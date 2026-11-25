@@ -23,6 +23,7 @@ from leihu.web.background import (
     remove_duet_leftovers,
     restore_queue,
     resume_downloads,
+    unfinished_sweep,
     watch_parent,
 )
 from leihu.web.common import HOST, PORT, VERSION
@@ -47,6 +48,7 @@ def main():
         threading.Thread(target=lead_fix_sweep, daemon=True, name="lead-fix").start()
         restore_queue()   # 先排回上次的佇列，再開始存新的
         threading.Thread(target=queue_saver, daemon=True, name="queue-saver").start()
+        threading.Thread(target=unfinished_sweep, daemon=True, name="unfinished").start()
         threading.Thread(target=remove_duet_leftovers, daemon=True, name="cleanup").start()
         threading.Thread(target=P.clear_false_recheck, daemon=True, name="recheck").start()
         threading.Thread(target=check_update, daemon=True, name="update").start()
