@@ -116,6 +116,7 @@ _stub(
         "lead_fix_sweep",
         "restore_queue",
         "queue_saver",
+        "unfinished_sweep",   # 2.3.6
         "remove_duet_leftovers",
         "check_update",
         "watch_parent",

@@ -150,6 +150,50 @@ def _lead_fix_scan() -> None:
         P.log_error("lead_fix_sweep", e)
 
 
+def unfinished_sweep() -> None:
+    """2.3.6：音檔已經下載好、卻沒分離完／沒分析完旋律，而且也不在佇列裡的歌（舊版關掉時佇列沒保存、
+    處理到一半被中斷留下來的），開程式後自動補排到佇列最後；之後每 5 分鐘再看一次。
+    以前要按「用高品質人聲模型重做全部歌曲」才會補做。被取消下載的不排；
+    這次開程式已經補排過一次的（例如失敗了）不會一直重排，重開程式才會再試一次。"""
+    _QUEUE_READY.wait()
+    time.sleep(20)
+    tried: set[str] = set()
+    while True:
+        try:
+            _unfinished_scan(tried)
+        except Exception as e:
+            P.log_error("unfinished_sweep", e)
+        time.sleep(300)
+
+
+def _unfinished_scan(tried: set) -> int:
+    if P.STORAGE.get("moving"):   # fork（6b）：搬移歌曲庫中不排新工作（會寫到舊位置），下一輪再看
+        return 0
+    with jobs.lock:   # 排隊中、處理中，或這次開程式被按過停止的：不自動排
+        busy = {j.get("song") for j in jobs.state.values()
+                if j.get("status") in ("queued", "running", "cancelled") or j.get("cancel")}
+    todo = []
+    for s in P.list_songs():
+        sid = s["id"]
+        st = s.get("steps") or {}
+        if sid in tried or sid in busy or not st.get("import"):
+            continue
+        if st.get("separate") and st.get("pitch"):
+            continue
+        if s.get("dl_state") or s.get("dl_cancelled"):
+            continue   # 下載排隊中、失敗、被取消的：照原本的下載流程
+        todo.append(s)
+    todo.sort(key=lambda m: m.get("created") or 0)
+    for s in todo:
+        tried.add(s["id"])
+        submit_unfinished(s["id"], ["separate", "pitch"])
+    if todo:
+        print(f"[job] {len(todo)} 首音檔已下載但還沒處理完的歌，已自動排進佇列："
+              + "、".join((m.get("title") or m["id"]) for m in todo[:10])
+              + ("…" if len(todo) > 10 else ""), flush=True)
+    return len(todo)
+
+
 def _lead_gap(sid: str) -> float | None:
     """只讀檔判斷主唱有沒有被分到合音。沒有的直接記下已檢查、回傳 None；有的回傳要搬幾秒；讀不了回傳 None。"""
     with P.library_writer():   # fork（69）：會寫 meta.json；搬移中等搬完再用新的位置
