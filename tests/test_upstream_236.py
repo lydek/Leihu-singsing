@@ -58,3 +58,36 @@ def test_resume_and_unfinished_are_both_live_background(app_module, monkeypatch,
     B._resubmit("res0000001", "resume")
     B._resubmit("res0000002", "unfinished")
     assert sent == ["resume", "unfinished"]
+
+def test_to_taiwan_only_converts_lines_with_simplified(app_module):
+    """2.3.6 上游：本來就是繁體的行不動（「擠回路邊」不會變「擠迴路邊」）；有簡體字的行才轉，轉出來的「迴」改回「回」。"""
+    import pipeline as P
+
+    assert P.to_taiwan("擠回路邊\n说回来") == "擠回路邊\n說回來"
+    assert P.fix_hui_text("擠迴路邊，輪迴") == "擠回路邊，輪迴"
+
+
+def test_fix_hui_library_uses_data_dir_and_library_writer(app_module, monkeypatch, tmp_path):
+    """fork：記號放 P.DATA（S28，和 .duet_cleaned 一樣）；每首歌在 library_writer 裡處理（69：搬移中等搬完）。"""
+    import contextlib
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    (lib / "hui0000001").mkdir(parents=True)
+    data.mkdir()
+    lrc = lib / "hui0000001" / "lyrics.lrc"
+    lrc.write_text("[00:01.00]擠迴路邊\n[00:02.00]輪迴", "utf-8")
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    held = []
+
+    @contextlib.contextmanager
+    def writer(wait=True):
+        held.append(True)
+        yield
+    monkeypatch.setattr(P, "library_writer", writer)
+    B.fix_hui_library()
+    assert lrc.read_text("utf-8") == "[00:01.00]擠回路邊\n[00:02.00]輪迴"
+    assert held == [True] and (data / ".hui_fixed").exists() and not (P.ROOT / ".hui_fixed").exists()

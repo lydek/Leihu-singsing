@@ -15,6 +15,7 @@ import pipeline as P
 from leihu import logstamp
 from leihu.web import create_app
 from leihu.web.background import (
+    fix_hui_library,
     lead_fix_sweep,
     live_light_upgrade,
     loudness_backfill,
@@ -50,6 +51,7 @@ def main():
         threading.Thread(target=queue_saver, daemon=True, name="queue-saver").start()
         threading.Thread(target=unfinished_sweep, daemon=True, name="unfinished").start()
         threading.Thread(target=remove_duet_leftovers, daemon=True, name="cleanup").start()
+        threading.Thread(target=fix_hui_library, daemon=True, name="fix-hui").start()
         threading.Thread(target=P.clear_false_recheck, daemon=True, name="recheck").start()
         threading.Thread(target=check_update, daemon=True, name="update").start()
     url = f"http://{HOST}:{PORT}"
