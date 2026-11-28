@@ -341,6 +341,8 @@ class Sandbox:
         if deterministic:
             os.environ.update(OMP_NUM_THREADS="1", MKL_NUM_THREADS="1")
             self.cond("OMP_NUM_THREADS、MKL_NUM_THREADS＝1（主程式與子程式）；處理時間不是效能基準")
+        if os.environ.get("OPENBLAS_NUM_THREADS"):   # 7b 的 R3。記在條件、不放 environment()：--against 會比整份 environment
+            self.cond(f"OPENBLAS_NUM_THREADS＝{os.environ['OPENBLAS_NUM_THREADS']}（殼層設定，主程式與子程式）")
         sys.path[:0] = [str(self.root), str(NETBLOCK_DIR)]
         os.chdir(self.root)
         import netblock  # noqa: F401  主程式不連網
