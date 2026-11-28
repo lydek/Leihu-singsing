@@ -225,6 +225,7 @@ Section "Uninstall"
     Delete "$INSTDIR\hotkeys_status.json*"
     Delete "$INSTDIR\.hotkeys_pause"
     Delete "$INSTDIR\.duet_cleaned"
+    Delete "$INSTDIR\.hui_fixed"
     Delete "$INSTDIR\spawn.log"
     RMDir "$INSTDIR"
   done:

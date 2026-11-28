@@ -118,6 +118,7 @@ _stub(
         "queue_saver",
         "unfinished_sweep",   # 2.3.6
         "remove_duet_leftovers",
+        "fix_hui_library",   # 2.3.6
         "check_update",
         "watch_parent",
     ],
