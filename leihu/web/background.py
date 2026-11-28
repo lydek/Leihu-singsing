@@ -135,7 +135,7 @@ def _lead_fix_scan() -> None:
             while P.live_status()["hold"] or P.STORAGE.get("moving"):
                 time.sleep(30)
             sid = s["id"]
-            if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube", "leadfix")):
+            if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube", "leadfix", "resume", "unfinished")):
                 continue
             if stale:
                 _PITCH_RETRIED.add(sid)
@@ -153,7 +153,7 @@ def _lead_fix_scan() -> None:
 def unfinished_sweep() -> None:
     """2.3.6：音檔已經下載好、卻沒分離完／沒分析完旋律，而且也不在佇列裡的歌（舊版關掉時佇列沒保存、
     處理到一半被中斷留下來的），開程式後自動補排到佇列最後；之後每 5 分鐘再看一次。
-    以前要按「用高品質人聲模型重做全部歌曲」才會補做。被取消下載的不排；
+    以前要按「用高品質人聲模型重做全部歌曲」才會補做。排成背景工作：直播中暫停，不搶直播的 CPU／顯示卡。被取消下載的不排；
     這次開程式已經補排過一次的（例如失敗了）不會一直重排，重開程式才會再試一次。"""
     _QUEUE_READY.wait()
     time.sleep(20)
@@ -186,7 +186,7 @@ def _unfinished_scan(tried: set) -> int:
     todo.sort(key=lambda m: m.get("created") or 0)
     for s in todo:
         tried.add(s["id"])
-        submit_unfinished(s["id"], ["separate", "pitch"])
+        submit_unfinished(s["id"], ["separate", "pitch"], label="resume")   # 背景工作：直播中暫停
     if todo:
         print(f"[job] {len(todo)} 首音檔已下載但還沒處理完的歌，已自動排進佇列："
               + "、".join((m.get("title") or m["id"]) for m in todo[:10])
@@ -340,6 +340,9 @@ def _resubmit(sid: str, label: str) -> None:
             proc(report)
             prerender_key(sid)
         jobs.submit("process", sid, run, label="upgrade")
+        return
+    if label == "resume":
+        submit_unfinished(sid, ["separate", "pitch"], label="resume")
         return
     if label == "unfinished":   # fork（Codex r5-5）：重做全部歌曲排的補做，重開後照樣直播中暫停
         submit_unfinished(sid, ["separate", "pitch"], label="unfinished")

@@ -20,17 +20,17 @@ def scan(app_module, monkeypatch):
     ]
     sent = []
     monkeypatch.setattr(P, "list_songs", lambda: songs)
-    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, *a, **k: sent.append((sid, steps)))
+    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, label=None: sent.append((sid, steps, label)))
     monkeypatch.setitem(P.STORAGE, "moving", False)
     return B, P, sent
 
 
 def test_unfinished_scan_queues_imported_but_unprocessed_songs(scan):
-    """2.3.6 上游：音檔已下載、沒分離完或沒分析完旋律的歌，依匯入順序補排；同一次開程式不重排。"""
+    """2.3.6 上游：音檔已下載、沒分離完或沒分析完旋律的歌，依匯入順序補排成背景工作 resume；同一次開程式不重排。"""
     B, _, sent = scan
     tried: set = set()
     assert B._unfinished_scan(tried) == 2
-    assert sent == [("unf0000002", ["separate", "pitch"]), ("unf0000001", ["separate", "pitch"])]
+    assert sent == [("unf0000002", ["separate", "pitch"], "resume"), ("unf0000001", ["separate", "pitch"], "resume")]
     assert B._unfinished_scan(tried) == 0
 
 
@@ -42,3 +42,19 @@ def test_unfinished_scan_waits_while_library_moving(scan):
     assert B._unfinished_scan(tried) == 0 and sent == [] and tried == set()
     P.STORAGE["moving"] = False
     assert B._unfinished_scan(tried) == 2
+
+
+def test_resume_and_unfinished_are_both_live_background(app_module, monkeypatch, tmp_path):
+    """上游 2.3.6 的 resume（開程式後自動補排）和 fork 的 unfinished（重做全部歌曲，Codex r5-5）都是背景工作：
+    直播中暫停，重開程式排回佇列時保留各自的標籤。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    assert {"resume", "unfinished"} <= P.LIVE_BACKGROUND
+    sent = []
+    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, label=None: sent.append(label))
+    monkeypatch.setattr(P, "song_dir", lambda sid: tmp_path)
+    monkeypatch.setattr(P, "read_meta", lambda d: {})
+    B._resubmit("res0000001", "resume")
+    B._resubmit("res0000002", "unfinished")
+    assert sent == ["resume", "unfinished"]

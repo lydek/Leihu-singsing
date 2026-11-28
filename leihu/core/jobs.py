@@ -215,7 +215,7 @@ def live_status(cfg: dict | None = None) -> dict:
 
 
 # 直播中要先停住的背景工作（使用者沒有在等結果的）
-LIVE_BACKGROUND = {"upgrade", "fine", "compact", "max", "leadfix",
+LIVE_BACKGROUND = {"upgrade", "fine", "compact", "max", "leadfix", "resume",
                    "unfinished"}   # fork（Codex r5-5）：2.3.5「重做全部歌曲」批次補做沒處理完的歌
 OVERLAP_GRACE = 60.0   # fork（36）：別首做完後這麼久內記憶體不夠，仍當成重疊處理造成的（子程式清理模型、回報錯誤要時間）
 
