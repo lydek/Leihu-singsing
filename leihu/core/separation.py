@@ -980,6 +980,8 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
         # 這次分離途中寫的（2.3.5 的「高品質…分離模型無法使用」）才留得住、畫面看得到
         meta["notes"] = [x for x in meta.get("notes", []) if "分離" not in x]
         write_meta(d, meta)
+    # 已經有 AI 分軌時，AI 分離失敗就停下來保留它；聲像分離品質差很多，蓋掉就回不來了
+    keep_ai = meta.get("separation") == "uvr" and stem_path(d, "lead").exists()
     if module_status()["uvr"]:
         try:
             try:
@@ -1004,6 +1006,8 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
             if _overlap_oom(e) or _no_worker(e):
                 raise   # fork（36）：交給佇列一次一首重做；第 7 批：處理程式開不起來直接失敗
             traceback.print_exc()
+            if keep_ai:
+                raise UserError(f"AI 分離失敗，保留原本的分軌：{e}") from e
             notes.append(f"AI 分離失敗，改用聲像分離：{e}")
             separate_dsp(d, report)
     else:
@@ -1018,4 +1022,4 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
         meta["acapella"] = acap
         meta["notes"] = meta.get("notes", []) + notes
         write_meta(d, meta)
-    return light
+    return light or method == "dsp"   # 聲像分離不算做到要求的品質：live_light 要留著

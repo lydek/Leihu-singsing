@@ -1354,6 +1354,7 @@ async function openSong(id) {
   pause();
   stopTap();
   const req = (S.openReq = (S.openReq || 0) + 1);   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
+  await flushLyrics();   // 還沒送出的歌詞時間先存好，下面讀到的才是新的
   const [song, pitch, lyr] = await Promise.all([
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
   ]);
@@ -1945,13 +1946,29 @@ function commitLines(save) {
   renderTiming(); S.dirty = true;
   if (save) saveLyricsSoon();
 }
-let saveTimer = null;
+/* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 */
+let saveTimer = null, savePending = null, saving = Promise.resolve();
 function saveLyricsSoon() {
+  const id = S.song.id;
+  if (savePending && savePending.id !== id) flushLyrics();
   clearTimeout(saveTimer);
-  saveTimer = setTimeout(async () => {
-    try { await api(`/api/songs/${S.song.id}/lyrics`, { method: "PUT", json: { lrc: $("#lrc").value } }); reloadLyrState().catch(() => {}); toast("歌詞已儲存", 1500); }
-    catch (e) { toast(e.message); }
-  }, 700);
+  savePending = { id, lrc: $("#lrc").value };
+  saveTimer = setTimeout(flushLyrics, 700);
+}
+function flushLyrics() {
+  clearTimeout(saveTimer);
+  const p = savePending;
+  if (!p) return saving;
+  savePending = null;
+  const lrc = S.song?.id === p.id ? $("#lrc").value : p.lrc;
+  saving = saving.then(async () => {
+    try {
+      await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: { lrc } });
+      if (S.song?.id === p.id) reloadLyrState().catch(() => {});
+      toast("歌詞已儲存", 1500);
+    } catch (e) { toast(e.message); }
+  });
+  return saving;
 }
 $("#lrc").oninput = e => setLines(e.target.value);
 $("#timing-box").addEventListener("toggle", () => { if ($("#timing-box").open) renderTiming(); });
@@ -3019,12 +3036,12 @@ function beginRecorder() {
   if (S.mic.tap) {
     const sr = mc().sampleRate;
     const rec = { pcm: [], n: 0, sr, f0: Math.round(mc().currentTime * sr), f1: null, start: cur() - 0.06 * S.speed,
-                  key: S.key, speed: S.speed, t0: performance.now(), keep: true, quiet: false };
+                  songId: S.song.id, key: S.key, speed: S.speed, t0: performance.now(), keep: true, quiet: false };
     S.recs.push(rec); S.rec = rec;
     return;
   }
   const mr = new MediaRecorder(S.mic.dest.stream);   // 錄的是調過增益、防爆音後的聲音
-  const rec = { mr, chunks: [], start: cur() - 0.06 * S.speed, key: S.key, speed: S.speed,
+  const rec = { mr, chunks: [], start: cur() - 0.06 * S.speed, songId: S.song.id, key: S.key, speed: S.speed,
                 t0: performance.now(), keep: true, quiet: false };
   mr.ondataavailable = e => e.data.size && rec.chunks.push(e.data);
   mr.onstop = () => { if (rec.keep) uploadTake(rec); };
@@ -3079,10 +3096,11 @@ async function uploadTake(r) {
     fd.append("start", r.start.toFixed(3)); fd.append("key", r.key);
     fd.append("speed", r.speed); fd.append("duration", dur.toFixed(2));
     toast("錄音已上傳，正在評分…");
-    const res = await api(`/api/songs/${S.song.id}/takes`, { method: "POST", body: fd });
+    // 上傳到錄音當時的那首（錄音中切歌時 S.song 已經換了）
+    const res = await api(`/api/songs/${r.songId}/takes`, { method: "POST", body: fd });
     await refreshTakes();
     await waitJob(res.job);
-    await refreshTakes(res.id);
+    await refreshTakes(S.song?.id === r.songId ? res.id : undefined);
   } catch (e) { toast(e.message); }
 }
 function encodeWav(x, sr) {
