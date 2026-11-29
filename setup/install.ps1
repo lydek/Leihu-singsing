@@ -7,11 +7,17 @@ $ProgressPreference = "SilentlyContinue"   # 關掉進度列，Invoke-WebRequest
 $Host.UI.RawUI.WindowTitle = "雷虎練唱台 安裝中…（請勿關閉）"
 New-Item -ItemType Directory -Force -Path "$AppDir\logs" | Out-Null
 $log = "$AppDir\logs\install.log"
-function Say($m) { Write-Host $m; Add-Content -Path $log -Value $m -Encoding UTF8 }
+function Say($m) { Write-Host $m; Add-Content -LiteralPath $log -Value $m -Encoding UTF8 }
 
 function Get-File($url, $out) {
+  # -OutFile 遇到含 [ ] 的路徑會失敗（跳脫也沒用）：先下載到暫存資料夾，再用 -LiteralPath 搬過去
+  $part = Join-Path $env:TEMP ("leihu-dl-" + [guid]::NewGuid().ToString("N"))
   for ($i = 1; $i -le 3; $i++) {
-    try { Invoke-WebRequest -Uri $url -OutFile $out -UseBasicParsing -ErrorAction Stop; return }
+    try {
+      Invoke-WebRequest -Uri $url -OutFile $part -UseBasicParsing -ErrorAction Stop
+      Move-Item -LiteralPath $part -Destination $out -Force -ErrorAction Stop
+      return
+    }
     catch { Say "  下載失敗（第 $i 次）：$($_.Exception.Message)"; Start-Sleep -Seconds 3 }
   }
   throw "無法下載 $url"
@@ -49,33 +55,35 @@ try {
   Say "========================================"
   # 關掉正在執行的雷虎練唱台，避免檔案被鎖住
   Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
-    Where-Object { $_.ExecutablePath -like "$AppDir\python\*" } |
+    Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$AppDir\python\", [StringComparison]::OrdinalIgnoreCase) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   $py = Join-Path $AppDir "python\python.exe"
-  if (Test-Path $py) {
+  # Expand-Archive 的 -DestinationPath 沒有 -LiteralPath 版本：路徑含 [ ] 時要先跳脫
+  $pyDirPattern = [WildcardPattern]::Escape((Join-Path $AppDir "python"))
+  if (Test-Path -LiteralPath $py) {
     # 上次安裝中斷時 Python 可能只解壓縮了一半：能執行才沿用，不能就整個重下
     & $py -c "import sys, zipfile, json, ssl" 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
       Say "偵測到不完整的 Python（可能是上次安裝中斷），清除後重新下載…"
-      Remove-Item (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue
     }
   }
-  if (-not (Test-Path $py)) {
+  if (-not (Test-Path -LiteralPath $py)) {
     Say "下載 Python 3.11（約 11 MB）…"
     $tmp = Join-Path $env:TEMP "leihu-python.zip"
-    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     Get-Python $tmp
-    try { Expand-Archive -Path $tmp -DestinationPath (Join-Path $AppDir "python") -Force -ErrorAction Stop }
+    try { Expand-Archive -LiteralPath $tmp -DestinationPath $pyDirPattern -Force -ErrorAction Stop }
     catch {   # 壓縮檔下載不完整：重下一次
       Say "  Python 壓縮檔損壞，重新下載…"
-      Remove-Item $tmp, (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $tmp, (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue
       Get-Python $tmp
-      Expand-Archive -Path $tmp -DestinationPath (Join-Path $AppDir "python") -Force -ErrorAction Stop
+      Expand-Archive -LiteralPath $tmp -DestinationPath $pyDirPattern -Force -ErrorAction Stop
     }
-    Remove-Item $tmp -Force -ErrorAction SilentlyContinue
-    if (-not (Test-Path $py)) { throw "Python 解壓縮失敗" }
+    Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
+    if (-not (Test-Path -LiteralPath $py)) { throw "Python 解壓縮失敗" }
     # 讓這份 Python 能安裝套件，並找得到程式本體（上一層資料夾）
-    Set-Content -Path (Join-Path $AppDir "python\python311._pth") -Encoding ASCII -Value @(
+    Set-Content -LiteralPath (Join-Path $AppDir "python\python311._pth") -Encoding ASCII -Value @(
       "python311.zip", ".", "Lib\site-packages", "..", "import site")
   }
   $pipOk = $false
@@ -85,7 +93,7 @@ try {
     Say "安裝 pip…"
     $gp = Join-Path $AppDir "python\get-pip.py"
     Get-GetPip $gp
-    & $py $gp --no-warn-script-location 2>&1 | ForEach-Object { "$_" } | Add-Content -Path $log -Encoding UTF8
+    & $py $gp --no-warn-script-location 2>&1 | ForEach-Object { "$_" } | Add-Content -LiteralPath $log -Encoding UTF8
     if ($LASTEXITCODE -ne 0) { throw "pip 安裝失敗" }
   }
   chcp 65001 > $null

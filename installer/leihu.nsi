@@ -4,6 +4,7 @@ ManifestDPIAware true
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 !define VERSION "2.3.5.1"
 !ifdef TEST_BUILD
@@ -84,12 +85,61 @@ FunctionEnd
   Sleep 1500
 !macroend
 
+; 只刪安裝程式自己放的檔案：資料夾可能是手動輸入的、裡面有別的東西。payload 多了檔案時這裡也要加
+!macro RemoveProgramFiles
+  RMDir /r "$INSTDIR\python"
+  RMDir /r "$INSTDIR\downloads"
+  RMDir /r "$INSTDIR\static"
+  RMDir /r "$INSTDIR\leihu"
+  RMDir /r "$INSTDIR\setup"
+  RMDir /r "$INSTDIR\bin"
+  RMDir /r "$INSTDIR\__pycache__"
+  RMDir /r "$INSTDIR\.webview"
+  RMDir /r "$INSTDIR\.appwin"
+  Delete "$INSTDIR\app.py"
+  Delete "$INSTDIR\desktop.py"
+  Delete "$INSTDIR\installer.py"
+  Delete "$INSTDIR\pipeline.py"
+  Delete "$INSTDIR\claude_api.py"
+  Delete "$INSTDIR\share.py"
+  Delete "$INSTDIR\score_sheet.py"
+  Delete "$INSTDIR\hotkeys.py"
+  Delete "$INSTDIR\gpu_worker.py"
+  Delete "$INSTDIR\exporter.py"
+  Delete "$INSTDIR\requirements-win.txt"
+  Delete "$INSTDIR\installed.json"
+!macroend
+
+; 解除安裝時另外要拿掉的（全新重裝保留模型和紀錄）
+!macro RemoveRestOfProgram
+  RMDir /r "$INSTDIR\models"
+  RMDir /r "$INSTDIR\logs"
+  Delete "$INSTDIR\版權與使用聲明.txt"
+  Delete "$INSTDIR\使用說明.html"
+  Delete "$INSTDIR\VERSION"
+  Delete "$INSTDIR\.test-install"
+  Delete "$INSTDIR\uninstall.exe"
+!macroend
+
 Function LaunchApp
   Exec '"$INSTDIR\python\pythonw.exe" "$INSTDIR\desktop.py"'
 FunctionEnd
 
 Section "Install"
   AddSize 7000000
+  ; 不能裝進已經放了別的東西的資料夾（例如手動輸入 D:\Music）：之後的更新、解除安裝可能刪到裡面的檔案。
+  ; 用「瀏覽」選的資料夾會自動加上 ${INSTNAME}；裝過的（含解除安裝時保留歌曲庫的）照常
+  ${GetFileName} "$INSTDIR" $1
+  ${DirState} "$INSTDIR" $2
+  ${If} $2 == 1
+  ${AndIf} $1 != "${INSTNAME}"
+  ${AndIfNot} ${FileExists} "$INSTDIR\setup\install.ps1"
+  ${AndIfNot} ${FileExists} "$INSTDIR\installed.json"
+  ${AndIfNot} ${FileExists} "$INSTDIR\library\*.*"
+  ${AndIfNot} ${FileExists} "$INSTDIR\ui_prefs.json"
+    MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：$INSTDIR$\r$\n$\r$\n請選空的資料夾，或按「瀏覽」讓安裝程式建立 ${INSTNAME} 資料夾。" /SD IDOK
+    Abort "請選其他安裝位置"
+  ${EndIf}
   ; 偵測之前的安裝：完整安裝過 → 問要更新還是全新重裝；裝到一半中斷 → 問要接著修復還是清除重裝
   ; 程式內一鍵更新會用安靜模式（/S）執行：不問，直接選「是」（沿用已下載的套件與模型）
   ${If} ${FileExists} "$INSTDIR\python\python.exe"
@@ -102,18 +152,7 @@ Section "Install"
   wipe:
     !insertmacro StopApp "$INSTDIR"
     DetailPrint "清除舊的程式與套件…"
-    RMDir /r "$INSTDIR\python"
-    RMDir /r "$INSTDIR\downloads"
-    RMDir /r "$INSTDIR\static"
-    RMDir /r "$INSTDIR\leihu"
-    RMDir /r "$INSTDIR\setup"
-    RMDir /r "$INSTDIR\bin"
-    RMDir /r "$INSTDIR\__pycache__"
-    RMDir /r "$INSTDIR\.webview"
-    RMDir /r "$INSTDIR\.appwin"
-    Delete "$INSTDIR\*.py"
-    Delete "$INSTDIR\requirements*.txt"
-    Delete "$INSTDIR\installed.json"
+    !insertmacro RemoveProgramFiles
   keep:
   ${EndIf}
   !insertmacro StopApp "$INSTDIR"
@@ -168,26 +207,33 @@ Section "Uninstall"
   DeleteRegKey HKCU "${REGKEY}"
   MessageBox MB_YESNO|MB_ICONQUESTION "要一併刪除歌曲庫、錄音與設定（含 API 金鑰）嗎？$\r$\n$\r$\n選「否」會保留在：$INSTDIR\library" IDYES all
     ; 保留歌曲庫：只移除程式
-    RMDir /r "$INSTDIR\python"
-    RMDir /r "$INSTDIR\downloads"
-    RMDir /r "$INSTDIR\models"
-    RMDir /r "$INSTDIR\static"
-    RMDir /r "$INSTDIR\leihu"
-    RMDir /r "$INSTDIR\setup"
-    RMDir /r "$INSTDIR\bin"
-    RMDir /r "$INSTDIR\logs"
-    RMDir /r "$INSTDIR\__pycache__"
-    RMDir /r "$INSTDIR\.webview"
-    RMDir /r "$INSTDIR\.appwin"
-    Delete "$INSTDIR\*.py"
-    Delete "$INSTDIR\*.txt"
-    Delete "$INSTDIR\*.html"
-    Delete "$INSTDIR\VERSION"
-    Delete "$INSTDIR\installed.json"
-    Delete "$INSTDIR\.test-install"
-    Delete "$INSTDIR\uninstall.exe"
+    !insertmacro RemoveProgramFiles
+    !insertmacro RemoveRestOfProgram
     Goto done
   all:
-    RMDir /r "$INSTDIR"
+    ${GetFileName} "$INSTDIR" $1
+    ${If} $1 == "${INSTNAME}"
+      RMDir /r "$INSTDIR"
+    ${Else}
+      ; 自訂資料夾：只刪自己的程式和資料，還有別的東西就把資料夾留著
+      !insertmacro RemoveProgramFiles
+      !insertmacro RemoveRestOfProgram
+      RMDir /r "$INSTDIR\library"
+      RMDir /r "$INSTDIR\setlists"
+      Delete "$INSTDIR\config.json"
+      Delete "$INSTDIR\config.json.*.bad"
+      Delete "$INSTDIR\usage.json"
+      Delete "$INSTDIR\usage.json.*.bad"
+      Delete "$INSTDIR\setlist.json"
+      Delete "$INSTDIR\setlist.json.*.bad"
+      Delete "$INSTDIR\ui_prefs.json"
+      Delete "$INSTDIR\ui_prefs.json.*.bad"
+      Delete "$INSTDIR\queue.json"
+      Delete "$INSTDIR\hotkeys_status.json"
+      Delete "$INSTDIR\.hotkeys_pause"
+      Delete "$INSTDIR\.duet_cleaned"
+      Delete "$INSTDIR\spawn.log"
+      RMDir "$INSTDIR"
+    ${EndIf}
   done:
 SectionEnd

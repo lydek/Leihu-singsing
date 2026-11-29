@@ -426,3 +426,131 @@ def test_n4_key_change_waits_only_while_stems_are_written(queues, app_module):
     q.state[jid]["status"] = "running"
     q._work(jid, fn)
     assert seen == [True, False]
+
+
+# ---------------------------------------------------------------- L6：解除安裝只刪自己放的檔案
+
+
+def test_l6_installer_deletes_only_its_own_files():
+    """不能用萬用字元刪安裝資料夾裡的 *.py、*.txt、*.html；打包進去的程式檔要逐一列在刪除清單。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    nsi = (root / "installer" / "leihu.nsi").read_text("utf-8")
+    assert not re.search(r'Delete "\$INSTDIR\\(\*|requirements\*)', nsi)
+    build = (root / "installer" / "build.sh").read_text("utf-8")
+    cp = next(line for line in build.splitlines() if line.startswith("cp ../app.py"))
+    for name in re.findall(r"\.\./([\w-]+\.(?:py|txt))", cp):
+        assert f'Delete "$INSTDIR\\{name}"' in nsi, name
+
+
+# ---------------------------------------------------------------- L7：安裝路徑含 [ ]
+
+
+def test_l7_install_script_works_in_a_folder_with_brackets(tmp_path):
+    """跑整支 install.ps1：假的 pip（不連網下載）和假的 installer.py。原本回 0 卻什麼都沒做。"""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    app = tmp_path / "Apps [v2]"
+    (app / "setup").mkdir(parents=True)
+    subprocess.run([sys._base_executable, "-m", "venv", "--without-pip", str(app / "python")], check=True)
+    shutil.copy2(app / "python" / "Scripts" / "python.exe", app / "python" / "python.exe")
+    script = app / "setup" / "install.ps1"
+    shutil.copy2(Path(__file__).resolve().parents[1] / "setup" / "install.ps1", script)
+    (tmp_path / "pip.py").write_text("", "utf-8")
+    (app / "installer.py").write_text(
+        "import pathlib\npathlib.Path(__file__).with_name('ran.txt').write_text('ok')\n", "utf-8")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                        "-AppDir", str(app)], cwd=tmp_path, capture_output=True, timeout=120)
+    assert r.returncode == 0
+    assert (app / "ran.txt").exists()
+    assert (app / "logs" / "install.log").exists()
+
+
+# ---------------------------------------------------------------- B3、B7：桌面版找伺服器
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    import importlib
+    import sys
+
+    out, err = sys.stdout, sys.stderr
+    monkeypatch.chdir(".")   # desktop 匯入時會 chdir、把 stdout 導到 logs/desktop.log
+    mod = importlib.import_module("desktop")
+    mod._log.flush()
+    sys.stdout, sys.stderr = out, err
+    return mod
+
+
+def _status(desktop, monkeypatch, header):
+    import io
+    from email.message import Message
+
+    def urlopen(url, timeout=None):
+        r = io.BytesIO(json.dumps({"root": str(desktop.ROOT)}).encode())
+        r.headers = Message()
+        if header is not None:
+            r.headers["X-Leihu-Data"] = header
+        return r
+
+    monkeypatch.setattr(desktop.urllib.request, "urlopen", urlopen)
+
+
+def test_b3_server_with_another_data_folder_is_not_shared(desktop, monkeypatch, tmp_path):
+    from urllib.parse import quote
+
+    monkeypatch.setenv("LIANTAI_DATA", str(tmp_path / "資料"))
+    _status(desktop, monkeypatch, quote(str((tmp_path / "資料").resolve())))
+    assert desktop.running_instance(1)
+    _status(desktop, monkeypatch, quote(str(desktop.ROOT)))
+    assert not desktop.running_instance(1)
+    monkeypatch.delenv("LIANTAI_DATA")
+    assert desktop.running_instance(1)
+    _status(desktop, monkeypatch, None)   # 舊版伺服器沒有這個標頭：資料就在程式資料夾
+    assert desktop.running_instance(1)
+
+
+def test_b3_status_reports_the_data_folder(app_module):
+    from urllib.parse import unquote
+
+    import pipeline as P
+
+    r = app_module.app.test_client().get("/api/status")
+    assert unquote(r.headers["X-Leihu-Data"]) == str(P.DATA.resolve())
+
+
+def test_b7_falls_back_to_a_port_that_will_be_scanned_again(desktop):
+    import socket
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        busy = s.getsockname()[1]
+        got = desktop.pick_port(busy)
+    assert busy < got < busy + desktop.PORT_SCAN
+
+
+# ---------------------------------------------------------------- B6：程式本體載不進來時安裝要失敗
+
+
+@pytest.mark.parametrize(("core_ok", "code"), [(False, 1), (True, 0)])
+def test_b6_install_fails_only_when_the_program_cannot_load(tmp_path, monkeypatch, core_ok, code):
+    import installer
+
+    monkeypatch.setattr(installer, "ROOT", tmp_path)
+    monkeypatch.setattr(installer, "DL", tmp_path / "downloads")
+    monkeypatch.setattr(installer, "SP", tmp_path / "sp")
+    for name, value in (("say", None), ("progress", None), ("stage", None), ("stop_app", None),
+                        ("clean_stale", None), ("prefetch_models", None), ("check_gpu_kernels", "cpu"),
+                        ("install_torch", True), ("install_packages", True), ("detect_gpu", ("cpu", "")),
+                        ("installed_versions", {}), ("verify", False)):
+        monkeypatch.setattr(installer, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(installer, "probe", lambda *a: (core_ok, "x"))
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
+    assert installer.main() == code
+    assert (tmp_path / "installed.json").exists() == core_ok
