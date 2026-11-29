@@ -52,6 +52,9 @@ def start_server(port: int) -> subprocess.Popen:
         pass
     log = open(lp, "a", encoding="utf-8", buffering=1)
     env = dict(os.environ, LIANTAI_PORT=str(port), PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    # fork（7b-1 R3）：OpenBLAS 預設替每個邏輯核心預先配緩衝區，24 核心時伺服器閒置就多約 640 MB 認可大小；
+    # 子程式會繼承（分離、音高、辨識用各自的執行緒池，不受影響）。使用者自己設過的值優先
+    env.setdefault("OPENBLAS_NUM_THREADS", "4")
     flags = 0x08000000 if sys.platform == "win32" else 0   # CREATE_NO_WINDOW
     # 伺服器要用 python.exe（不是 pythonw.exe）執行：pythonw 沒有主控台，之後伺服器每次呼叫 ffmpeg、pip 等程式，
     # Windows 都會替它們各開一個新的黑色視窗、閃一下就不見。用 python.exe 加上 CREATE_NO_WINDOW，
