@@ -226,6 +226,7 @@ Section "Uninstall"
     Delete "$INSTDIR\.hotkeys_pause"
     Delete "$INSTDIR\.duet_cleaned"
     Delete "$INSTDIR\.hui_fixed"
+    Delete "$INSTDIR\.twp_fixed.json"
     Delete "$INSTDIR\spawn.log"
     RMDir "$INSTDIR"
   done:

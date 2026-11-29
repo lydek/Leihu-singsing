@@ -114,6 +114,59 @@ def fix_hui_library() -> None:
         pass
 
 
+def twp_fix_library() -> None:
+    """2.3.6：11/13 以前抓的線上歌詞，轉繁體時被換成台灣電腦用語（窗口→視窗、打開→開啟、循環→迴圈…）。
+    在背景一首一首重新抓當初那份歌詞的原文，只把被改壞的詞改回來。直播中暫停；做完留記號，之後不再跑。
+    中途關掉程式，下次從沒做完的繼續。"""
+    flag = P.DATA / ".twp_fixed.json"   # fork（S28）：程式自己的資料放 P.DATA，和 .duet_cleaned 一樣
+    try:
+        st = json.loads(flag.read_text("utf-8")) if flag.exists() else {}
+    except Exception:
+        st = {}
+    if st.get("done"):
+        return
+    seen = set(st.get("seen") or [])
+    _QUEUE_READY.wait()
+    time.sleep(60)
+    fixed = int(st.get("fixed") or 0)
+    try:
+        dirs = sorted(d for d in P.LIB.iterdir() if d.is_dir())
+    except OSError:
+        return
+    for i, d in enumerate(dirs):
+        if d.name in seen:
+            continue
+        while P.live_status()["hold"]:
+            time.sleep(60)
+        try:
+            with P.library_writer():   # fork（69）：會寫歌詞檔；搬移中等搬完，再用新的位置
+                d = P.LIB / d.name
+                hit = (d / "lyrics_candidates.json").exists() and P.twp_fix_song(d)
+            if hit:
+                fixed += 1
+                print(f"[lyrics] 修正舊版轉繁體改壞的用詞：{d.name}", flush=True)
+            seen.add(d.name)
+        except OSError as e:
+            P.log_error(f"twp_fix {d.name}", e)   # 網路問題：下次開程式再試這首
+            if getattr(e, "code", None) in (400, 404, 410):
+                seen.add(d.name)    # 網站上已經沒有這份歌詞
+        except Exception as e:
+            P.log_error(f"twp_fix {d.name}", e)
+            seen.add(d.name)        # 資料有問題的就跳過，不要每次重試
+        if i % 20 == 0:
+            try:
+                P.atomic_write_text(flag, json.dumps({"seen": sorted(seen), "fixed": fixed}))
+            except OSError:
+                pass
+        time.sleep(0.3)
+    try:
+        P.atomic_write_text(flag, json.dumps({"done": True, "fixed": fixed}))
+    except OSError:
+        pass
+    if fixed:
+        print(f"[lyrics] 共 {fixed} 首歌修正了舊版轉繁體改壞的用詞", flush=True)
+
+
 def remove_duet_leftovers() -> None:
     """1.7.0 測試版的「男女對唱」已經拿掉：清掉它留下的模型（約 530 MB）、每首歌的男聲／女聲軌與聲部標記。
     只需要做一次，做完留一個記號，之後啟動不用再掃整個歌曲庫。"""

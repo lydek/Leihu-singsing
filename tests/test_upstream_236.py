@@ -91,3 +91,45 @@ def test_fix_hui_library_uses_data_dir_and_library_writer(app_module, monkeypatc
     B.fix_hui_library()
     assert lrc.read_text("utf-8") == "[00:01.00]擠回路邊\n[00:02.00]輪迴"
     assert held == [True] and (data / ".hui_fixed").exists() and not (P.ROOT / ".hui_fixed").exists()
+
+def test_twp_fix_pairs_restores_words_changed_by_s2twp(app_module):
+    """2.3.6 上游：用原文比對舊轉法（s2twp）和現在的轉法，把「開啟視窗」這類被換掉的詞改回來。"""
+    import pipeline as P
+
+    pairs = P.twp_fix_pairs("[00:01.00]打开窗口")
+    assert P.apply_pairs("[00:01.00]開啟視窗", pairs) == "[00:01.00]打開窗口"
+
+
+def test_twp_fix_library_uses_data_dir_and_library_writer(app_module, monkeypatch, tmp_path):
+    """fork：記號放 P.DATA（S28）；每首歌在 library_writer 裡處理（69：會寫歌詞檔，搬移中等搬完）。"""
+    import contextlib
+    import json
+    import threading
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    for sid in ("twp0000001", "twp0000002"):
+        (lib / sid).mkdir(parents=True)
+        (lib / sid / "lyrics_candidates.json").write_text("[]", "utf-8")
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+    held, done = [], []
+
+    @contextlib.contextmanager
+    def writer(wait=True):
+        held.append(True)
+        yield
+    monkeypatch.setattr(P, "library_writer", writer)
+    monkeypatch.setattr(P, "twp_fix_song", lambda d: done.append(d.name) or 1)
+    B.twp_fix_library()
+    assert done == ["twp0000001", "twp0000002"] and len(held) == 2
+    assert json.loads((data / ".twp_fixed.json").read_text("utf-8")) == {"done": True, "fixed": 2}
+    assert not (P.ROOT / ".twp_fixed.json").exists()

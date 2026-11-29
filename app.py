@@ -24,6 +24,7 @@ from leihu.web.background import (
     remove_duet_leftovers,
     restore_queue,
     resume_downloads,
+    twp_fix_library,
     unfinished_sweep,
     watch_parent,
 )
@@ -52,6 +53,7 @@ def main():
         threading.Thread(target=unfinished_sweep, daemon=True, name="unfinished").start()
         threading.Thread(target=remove_duet_leftovers, daemon=True, name="cleanup").start()
         threading.Thread(target=fix_hui_library, daemon=True, name="fix-hui").start()
+        threading.Thread(target=twp_fix_library, daemon=True, name="fix-twp").start()
         threading.Thread(target=P.clear_false_recheck, daemon=True, name="recheck").start()
         threading.Thread(target=check_update, daemon=True, name="update").start()
     url = f"http://{HOST}:{PORT}"
