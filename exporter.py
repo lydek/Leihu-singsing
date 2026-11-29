@@ -205,6 +205,11 @@ def songlist_xlsx(rows: list[dict], show_key: bool) -> bytes:
     return xlsx("歌單", head, data, [12, 22, 34] + ([8] if show_key else []))
 
 
+def _no_formula(s: str) -> str:
+    """歌手、曲名可能是別人取的（YouTube 標題）：Excel 會把 = + - @ 開頭的當公式。KEY 欄的 +2、-3 不處理。"""
+    return "'" + s if s.startswith(("=", "+", "-", "@")) else s
+
+
 def songlist_csv(rows: list[dict]) -> bytes:
     """和「批次加入」的歌單範本同一個格式：換電腦時用批次加入一次匯回（會照 YouTube 網址重新下載）。"""
     import csv
@@ -212,7 +217,8 @@ def songlist_csv(rows: list[dict]) -> bytes:
     w = csv.writer(s)
     w.writerow(["歌手", "曲名", "KEY", "語言", "YouTube"])
     for r in rows:
-        w.writerow([r["artist"], r["title"], r["key"], _CAT_LANG.get(r["category"], ""), r["url"]])
+        w.writerow([_no_formula(r["artist"]), _no_formula(r["title"]), r["key"],
+                    _CAT_LANG.get(r["category"], ""), r["url"]])
     return ("﻿" + s.getvalue()).encode("utf-8")
 
 

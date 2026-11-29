@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import os
-import threading
 import time
 
 from flask import request
@@ -15,7 +14,7 @@ VERSION = "2.3.5.1"   # fork：上游版本＋第 4 段 fork 序號
 HOST, PORT = "127.0.0.1", int(os.environ.get("LIANTAI_PORT", "8765"))
 
 
-_SETTINGS_LOCK = threading.Lock()   # 設定檔、分類清單：讀出→修改→存回 之間不讓別的請求插進來
+_SETTINGS_LOCK = P.CONFIG_LOCK   # 設定檔、分類清單：讀出→修改→存回 之間不讓別的請求插進來
 
 
 def _locked(fn):

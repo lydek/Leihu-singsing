@@ -1,0 +1,1 @@
+- [ ] 改了路由的回應格式：用裝了推論套件的 Python 跑過 `tests/contract/check_snapshot.py`（CI 不跑契約快照）

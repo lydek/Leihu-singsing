@@ -221,14 +221,24 @@ def take_export(sid, tid):
     # 2.3.3：同一次錄音匯出過，這次的檔名加上編號、不覆蓋上次的。
     # fork：檢查和產生檔名都用 SH.out_path（M4：歌名有「.」時 with_suffix 會截斷檔名）
     sib = tuple("." + f for f in ("wav", "mp3", "mp4") if f in opts["formats"]) + (("_成績卡.png",) if "png" in opts["formats"] else ())
-    if any(SH.out_path(base, s).exists() for s in sib):
-        n = 2
-        while any(SH.out_path(base.with_name(f"{base.name} ({n})"), s).exists() for s in sib):
-            n += 1
-        base = base.with_name(f"{base.name} ({n})")
+    def taken(b):
+        return any(q.exists() or q in P.RESERVED_EXPORTS for q in (SH.out_path(b, s) for s in sib))
+    with P.EXPORT_LOCK:
+        if taken(base):
+            n = 2
+            while taken(base.with_name(f"{base.name} ({n})")):
+                n += 1
+            base = base.with_name(f"{base.name} ({n})")
+        reserved = [SH.out_path(base, s) for s in sib]
+        P.RESERVED_EXPORTS.update(reserved)
     files = ([str(SH.out_path(base, "_成績卡.png"))] if "png" in opts["formats"] else []) + \
         [str(SH.out_path(base, "." + f)) for f in ("wav", "mp3", "mp4") if f in opts["formats"]]
-    jid = jobs.submit("export", sid, lambda report: SH.export_take(P.song_dir(sid), tid, opts, base, report), label=tid)  # 開始時才取路徑
+
+    def run(report):
+        out = SH.export_take(P.song_dir(sid), tid, opts, base, report)   # 開始時才取路徑
+        P.RESERVED_EXPORTS.difference_update(reserved)   # 寫出來了，之後看檔案在不在
+        return out
+    jid = jobs.submit("export", sid, run, label=tid)
     return jsonify(job=jid, files=files)
 
 
@@ -271,6 +281,11 @@ def claude_coach(sid):
         "說明可能原因（例如起音偏低、高音撐不住、尾音下墜）和具體練法。不要用條列以外的格式，不要客套。"
     )
     text, usage = C.ask_text(prompt, 3000, "coach", title)
-    t["coach"] = text
-    P.write_take_info(j.parent, j.stem, t)   # fork（M7）：等 Claude 回覆期間錄音可能被刪掉，照樣回傳建議
+    with P._TAKE_LOCK:
+        try:   # 等回覆期間可能重新評分過：只補建議，不用舊資料蓋掉
+            t = json.loads(j.read_text("utf-8"))
+        except (OSError, ValueError):
+            pass
+        t["coach"] = text
+        P.write_take_info(j.parent, j.stem, t)   # fork（M7）：等 Claude 回覆期間錄音可能被刪掉，照樣回傳建議
     return jsonify(text=text, usage=usage)

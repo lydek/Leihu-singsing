@@ -25,5 +25,7 @@ hotkeys_status.json
 .hotkeys_pause
 setlist.json
 .duet_cleaned
+# 壞掉的設定、用量、歌單改名保留的備份（config.json 的備份裡有 API 金鑰）
+*.bad
 # 測試的本機資料（基準結果、素材、模型），不進 git
 tests/private/
