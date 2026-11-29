@@ -4,6 +4,7 @@
 
 def process_song(song_id: str, steps: list[str], cfg_override: dict | None = None):
     lrc_before = _read_lyrics(LIB / song_id)   # 排入時的歌詞：之後手動儲存的版本，辨識完不覆蓋
+    saves_before = MANUAL_SAVES.get(song_id, 0)
 
     def run(report):
         d = song_dir(song_id)
@@ -60,7 +61,7 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
             search_lyrics_later(d, cfg, apply_first=True)
         elif "lyrics" in steps:
             try:
-                step_lyrics(d, dict(cfg, _lrc_before=lrc_before), report)   # 歌詞相關的提示由 step_lyrics 自己更新
+                step_lyrics(d, dict(cfg, _lrc_before=lrc_before, _manual_saves=saves_before), report)   # 歌詞相關的提示由 step_lyrics 自己更新
             except JobDeferred:
                 raise
             except JobCancelled:
