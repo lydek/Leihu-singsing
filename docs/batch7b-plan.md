@@ -53,7 +53,7 @@
   - soundfile 讀不了（`sf.SoundFileRuntimeError`）時：`fallback=False`（自己的分軌，第 6a 批）照樣報錯；`fallback=True` 才呼叫 `ffmpeg_path()`、退回 `librosa.load`，和現在一樣用 audioread 讀。只有 m4a、aac 這類 libsndfile 不支援的格式會走到。
   - 回傳的形狀、型別（float32，立體聲取前兩軌，單聲道複製成兩軌）不變。
 - `read_audio` 是上游的定義，多一處 fork 修改。上游改 `read_audio` 時由 `defmerge.py` 三方合併。
-- 依賴：soxr 現在是 librosa 帶進來的，沒有寫在依賴裡。直接 import 它，就在 `pyproject.toml`、`requirements-win.txt`、`requirements.txt` 寫明 `soxr==1.1.0`（和已安裝的相同，不用重裝）。`requirements-win.txt` 是上游的檔案。
+- 依賴：soxr 現在是 librosa 帶進來的，沒有寫在依賴裡。直接 import 它，就在 `pyproject.toml`、`requirements-win.txt` 寫明 `soxr==1.1.0`（和已安裝的相同，不用重裝）；`requirements.txt` 照它原本不釘版的慣例，只列 `soxr`。`requirements-win.txt` 是上游的檔案。
 - 備援路徑（`pyin`、librosa 移調、聲像分離）不改。
 
 ### 3.3 測試
