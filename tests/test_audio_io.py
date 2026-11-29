@@ -15,7 +15,7 @@ FORMATS = ("wav", "flac", "ogg", "mp3")
 
 
 def _write(path: Path, channels: int, sr: int, n: int | None = None) -> Path:
-    n = n or sr // 5
+    n = sr // 5 if n is None else n
     t = np.arange(n) / sr
     y = np.stack([0.3 * np.sin(2 * np.pi * (220 + 110 * c) * t) for c in range(channels)], axis=1)
     y += np.random.default_rng(channels * sr).standard_normal(y.shape) * 0.01
@@ -87,24 +87,61 @@ def _nan_wav(path: Path, sr: int) -> Path:
     return path
 
 
+def _outcome(f, *args, **kw):
+    try:
+        return "ok", f(*args, **kw)
+    except Exception as e:   # 比的是例外本身
+        return "raise", (type(e), str(e))
+
+
+def _float_wav(path: Path, y: np.ndarray, sr: int) -> Path:
+    sf.write(str(path), y, sr, subtype="FLOAT")
+    return path
+
+
+def test_edge_cases_match_librosa(tmp_path):
+    """邊界：0 個、1 個取樣；單獨 NaN、+Inf、-Inf；兩聲道都是有限的大數、平均時溢位成 Inf。
+    和 librosa.load 比：要嘛回傳值逐值相同，要嘛丟同型別、同訊息的例外。"""
+    import librosa
+
+    from leihu.audio_io import load_audio
+
+    big = np.full((64, 2), 3e38, np.float32)
+    cases = {"empty1": np.zeros((0,), np.float32), "empty2": np.zeros((0, 2), np.float32),
+             "one1": np.full((1,), 0.5, np.float32), "one2": np.full((1, 2), 0.5, np.float32), "overflow": big}
+    for name, v in (("nan", np.nan), ("pinf", np.inf), ("ninf", -np.inf)):
+        y = np.zeros((64, 2), np.float32)
+        y[10, 1] = v
+        cases[name] = y
+    for name, y in cases.items():
+        for src_sr in (44100, 48000):
+            p = _float_wav(tmp_path / f"{name}_{src_sr}.wav", y, src_sr)
+            for mono in (False, True):
+                want = _outcome(librosa.load, str(p), sr=44100, mono=mono)
+                want = (want[0], want[1][0]) if want[0] == "ok" else want
+                got = _outcome(load_audio, p, 44100, mono)
+                case = (name, src_sr, mono)
+                assert got[0] == want[0], (case, got, want)
+                if want[0] == "raise":
+                    assert got[1] == want[1], case
+                else:
+                    # 不 mono、取樣率不同時大數重新取樣後會有 NaN（librosa 只在重新取樣前檢查），兩邊位置要一樣
+                    assert got[1].dtype == want[1].dtype and np.array_equal(got[1], want[1], equal_nan=True), case
+    assert _outcome(librosa.load, str(tmp_path / "overflow_44100.wav"), sr=44100, mono=True)[0] == "raise"
+
+
 def test_non_finite_audio_raises_without_audioread(tmp_path, app_module, monkeypatch):
-    """含 NaN、Inf 的浮點 WAV：librosa 一定丟錯（valid_audio），新的讀法也要丟錯，而且不算 soundfile 讀不了、不退回 audioread。"""
+    """含 NaN、Inf 的浮點 WAV：librosa 一定丟錯（valid_audio），新的讀法丟同樣的錯，而且不算 soundfile 讀不了、不退回 audioread。"""
     import librosa
 
     import pipeline as P
-    from leihu.audio_io import load_audio
 
-    for sr in (P.SR, 48000):
-        p = _nan_wav(tmp_path / f"nan{sr}.wav", sr)
-        for mono in (False, True):
-            with pytest.raises(librosa.util.exceptions.ParameterError):
-                librosa.load(str(p), sr=P.SR, mono=mono)
-            with pytest.raises(ValueError):
-                load_audio(p, P.SR, mono)
+    p = _nan_wav(tmp_path / "nan48000.wav", 48000)
     monkeypatch.setattr(librosa, "load", lambda *a, **k: pytest.fail("不能退回 librosa"))
     for mono in (False, True):
-        with pytest.raises(ValueError):
-            P.read_audio(tmp_path / "nan48000.wav", mono=mono)
+        for fallback in (True, False):
+            with pytest.raises(librosa.util.exceptions.ParameterError, match="not finite"):
+                P.read_audio(p, mono=mono, fallback=fallback)
 
 
 def test_step_import_non_finite_is_user_error_and_keeps_original(tmp_path, app_module):
