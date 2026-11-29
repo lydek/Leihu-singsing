@@ -63,3 +63,16 @@ def test_picks_first_listening_port_that_is_this_install(desktop, monkeypatch):
         for s in socks:
             s.close()
     assert asked == [start + 2, start + 5]  # 依埠的順序問，找到就停
+
+
+def test_start_server_limits_openblas_threads(desktop, monkeypatch, tmp_path):
+    """7b-1 R3：伺服器（和它開的子程式）預設 OPENBLAS_NUM_THREADS=4；殼層設過的值優先。"""
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr(desktop, "ROOT", tmp_path)
+    envs = []
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda *a, **k: envs.append(k["env"]))
+    monkeypatch.delenv("OPENBLAS_NUM_THREADS", raising=False)
+    desktop.start_server(8765)
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "2")
+    desktop.start_server(8765)
+    assert [e["OPENBLAS_NUM_THREADS"] for e in envs] == ["4", "2"]
