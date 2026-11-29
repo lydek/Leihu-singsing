@@ -301,13 +301,14 @@ def serve(address, authkey_hex: str, parent_pid: int) -> None:
     os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cuda_malloc_async")
     from multiprocessing.connection import Client
     conn = Client(address, authkey=bytes.fromhex(authkey_hex))
-    conn.send(("hello", os.getpid()))
     threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True).start()
     sys.path.insert(0, str(ROOT))
     from leihu import logstamp
     logstamp.install()   # fork：子程式直接寫 app.log，不經過伺服器的 sys.stdout，要自己加時間
     import pipeline as P
     P.IN_WORKER = True
+    # import 成功才報到：失敗的子程式要讓主程式當成啟動失敗（有原因、會改用 CPU 備援）
+    conn.send(("hello", os.getpid()))
     if os.environ.get("LEIHU_CPU_WORKER"):
         try:
             import torch
@@ -476,6 +477,7 @@ class Pool:
         self.hello: dict[int, object] = {}
         self.authkey = secrets.token_bytes(16)
         self.started = False
+        self.generation = 0   # shutdown() 加一：啟動途中的子程式用的是舊設定，啟動完丟掉
 
     # -- 子程式管理
     def _start(self) -> None:
@@ -492,13 +494,20 @@ class Pool:
         while True:
             try:
                 c = self.listener.accept()
-                msg = c.recv()
-                if msg and msg[0] == "hello":
-                    with self.cv:
-                        self.hello[msg[1]] = c
-                        self.cv.notify_all()
+                # 子程式 import 完才報到：每個連線各自等，不擋住別個子程式
+                threading.Thread(target=self._hello, args=(c,), daemon=True, name="gpu-hello").start()
             except Exception:
                 time.sleep(0.5)
+
+    def _hello(self, c) -> None:
+        try:
+            msg = c.recv()
+        except Exception:
+            return   # 子程式沒報到就結束了：_spawn 看結束代碼
+        if msg and msg[0] == "hello":
+            with self.cv:
+                self.hello[msg[1]] = c
+                self.cv.notify_all()
 
     def _spawn(self) -> _Worker:
         # fork（第 7 批）：子程式開不起來（例如 import 失敗）時把 traceback 寫到暫存檔，錯誤訊息才有真正的原因，
@@ -539,53 +548,67 @@ class Pool:
             except Exception as e:
                 print(f"[gpu] 無法啟動處理程式：{e}", flush=True)
         end = time.time() + SPAWN_TIMEOUT
-        with self.cv:
+        check = getattr(CURRENT, "check", None)
+        try:
             while True:
-                # Windows 的虛擬環境 python.exe 會再開一個真正的 Python，回報的 pid 是那一個
-                got = None
-                for pid, c in list(self.hello.items()):
-                    if pid == proc.pid or _is_child(pid, proc.pid):
+                if check:
+                    check()   # 停止、全部暫停：不等到啟動完（鎖外呼叫）
+                with self.cv:
+                    # Windows 的虛擬環境 python.exe 會再開一個真正的 Python，回報的 pid 是那一個
+                    got = None
+                    for pid, c in list(self.hello.items()):
+                        if pid == proc.pid or _is_child(pid, proc.pid):
+                            got = (pid, self.hello.pop(pid))
+                            break
+                    if got is None and len(self.hello) == 1 and self.starting == 1 and sys.platform == "win32":
+                        pid = next(iter(self.hello))
                         got = (pid, self.hello.pop(pid))
-                        break
-                if got is None and len(self.hello) == 1 and self.starting == 1 and sys.platform == "win32":
-                    pid = next(iter(self.hello))
-                    got = (pid, self.hello.pop(pid))
-                if got:
-                    print(f"[gpu] {self.label} {got[0]} 已連上（{time.time() - t0:.1f} 秒）", flush=True)
-                    w = _Worker(proc, got[1], got[0])
-                    w.err = err
-                    return w
-                if proc.poll() is not None:
-                    raise WorkerFailed(f"{self.label}啟動失敗（代碼 {proc.returncode}）：{_exit_reason(err)}")
-                if time.time() > end:
-                    try:
-                        _kill_tree(proc)
-                    except Exception:
-                        pass
-                    proc.kill()
-                    raise WorkerFailed(f"{self.label}啟動逾時（{SPAWN_TIMEOUT:.0f} 秒還沒連上）")
-                self.cv.wait(0.5)
+                    if got:
+                        print(f"[gpu] {self.label} {got[0]} 已連上（{time.time() - t0:.1f} 秒）", flush=True)
+                        w = _Worker(proc, got[1], got[0])
+                        w.err = err
+                        return w
+                    if proc.poll() is not None:
+                        raise WorkerFailed(f"{self.label}啟動失敗（代碼 {proc.returncode}）：{_exit_reason(err)}")
+                    if time.time() > end:
+                        raise WorkerFailed(f"{self.label}啟動逾時（{SPAWN_TIMEOUT:.0f} 秒還沒連上）")
+                    self.cv.wait(0.5)
+        except BaseException:
+            try:
+                _kill_tree(proc)
+            except Exception:
+                pass
+            proc.kill()
+            raise
 
     def _acquire(self) -> _Worker:
-        with self.cv:
-            self._start()
-            while True:
-                for w in self.workers:
-                    if not w.busy and w.alive():
-                        w.busy = True
-                        return w
-                if len(self.workers) + self.starting < MAX_WORKERS:
-                    self.starting += 1
-                    break
-                self.cv.wait(1)
-        try:
-            w = self._spawn()
-        finally:
+        check = getattr(CURRENT, "check", None)
+        while True:
+            generation = None
+            while generation is None:
+                if check:
+                    check()   # 等空位時也要能停止（鎖外呼叫）
+                with self.cv:
+                    self._start()
+                    for w in self.workers:
+                        if not w.busy and w.alive():
+                            w.busy = True
+                            return w
+                    if len(self.workers) + self.starting < MAX_WORKERS:
+                        self.starting += 1
+                        generation = self.generation
+                    else:
+                        self.cv.wait(1)
+            try:
+                w = self._spawn()
+            finally:
+                with self.cv:
+                    self.starting -= 1
             with self.cv:
-                self.starting -= 1
-        with self.cv:
-            self.workers.append(w)
-        return w
+                if generation == self.generation:
+                    self.workers.append(w)
+                    return w
+            w.kill()   # 啟動途中 shutdown()（例如搬移歌曲庫）：重開一個
 
     def _release(self, w: _Worker) -> None:
         with self.cv:
@@ -622,6 +645,7 @@ class Pool:
 
     def shutdown(self) -> None:
         with self.cv:
+            self.generation += 1
             ws, self.workers = list(self.workers), []
         for w in ws:
             w.kill()
@@ -641,11 +665,26 @@ class Pool:
         t0 = last = time.time()
         print(f"[gpu] {name} 交給{'CPU ' if self.cpu else ''}處理程式 {w.pid}" + ("（直播中，低優先順序）" if low else ""),
               flush=True)
+
+        def died() -> RuntimeError:
+            try:
+                w.proc.wait(2)
+            except Exception:
+                pass
+            return RuntimeError(f"{self.label}意外結束（代碼 {w.proc.returncode}）：{_exit_reason(w.err)}")
         try:
-            w.conn.send(("task", name, args, kw, low))
+            try:
+                w.conn.send(("task", name, args, kw, low))
+            except (EOFError, OSError) as e:
+                raise died() from e
             while True:
-                if w.conn.poll(0.5):
-                    msg = w.conn.recv()
+                # 子程式死掉時管線關閉，poll／recv 直接丟例外，走不到下面的 alive() 檢查
+                try:
+                    ready = w.conn.poll(0.5)
+                    msg = w.conn.recv() if ready else None
+                except (EOFError, OSError) as e:
+                    raise died() from e
+                if ready:
                     last = time.time()
                     if msg[0] == "p":
                         if progress:
@@ -662,7 +701,7 @@ class Pool:
                 if check:
                     check()
                 if not w.alive():
-                    raise RuntimeError(f"{self.label}意外結束（代碼 {w.proc.returncode}）：{_exit_reason(w.err)}")
+                    raise died()
                 if time.time() - last > stall:
                     raise GpuStalled(f"{self.label} {stall:.0f} 秒沒有回應（{name}）")
         finally:

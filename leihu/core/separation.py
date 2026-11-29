@@ -676,6 +676,7 @@ def fine_job(song_id: str, after=None):
         fit_before = lyrics_timing_fit(d) if lrc else None
         used_light = step_separate(d, cfg, report)
         getattr(report, "gpu_done", lambda: None)()
+        getattr(report, "stems_done", lambda: None)()
         step_pitch(d, cfg, report)
         # fork（70）：依實際的分離方式。顯示卡卡住、中途改用 CPU＋標準模型時不算補做完成
         update_meta(d, fine_suggest=False, fine_done=True, fine_queued=False,

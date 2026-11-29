@@ -271,7 +271,7 @@ def song(sid):
     meta["norm_gain_db"] = P.norm_gain_db(meta)
     meta["norm_target"] = P.TARGET_LUFS
     meta["norm_range"] = [P.NORM_MIN_DB, P.NORM_MAX_DB]
-    meta["takes"] = P.list_takes(d)
+    meta["takes"] = P.list_takes(d, lambda tid: jobs.find("take", sid, tid))
     return jsonify(meta)
 
 

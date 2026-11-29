@@ -37,6 +37,7 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
             measure_stem_loudness(d)   # 各音軌響度，播放時依開著的音軌調整音量
         if early is not None:
             early = _apply_early_lyrics(d, cfg, early, report)
+        getattr(report, "stems_done", lambda: None)()   # 之後只分析旋律、歌詞
         if "pitch" in steps:
             step_pitch(d, cfg, report)
         if recheck:

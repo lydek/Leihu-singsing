@@ -1601,7 +1601,8 @@ def variant_ready(d: Path, key: int, speed: float) -> bool:
 
 # ---------------------------------------------------------------- 錄音評分
 
-def list_takes(d: Path) -> list[dict]:
+def list_takes(d: Path, scoring=lambda tid: False) -> list[dict]:
+    """scoring(錄音編號)：這次執行的佇列裡還有沒有它的評分工作。"""
     td = d / "takes"
     if not td.exists():
         return []
@@ -1611,7 +1612,8 @@ def list_takes(d: Path) -> list[dict]:
             t = json.loads(p.read_text("utf-8"))
             t.pop("pitch", None)
             # 評分中途程式被關掉：超過 5 分鐘還在「評分中」就標成失敗，讓使用者可以重新評分或刪除
-            if t.get("status") == "scoring" and time.time() - t.get("created", 0) > 300 and not t.get("_job"):
+            # 佇列很長時評分可能排好幾個小時，還在佇列裡的不算失敗
+            if t.get("status") == "scoring" and time.time() - t.get("created", 0) > 300 and not scoring(p.stem):
                 t["status"], t["error"] = "error", "評分沒有完成（可能是程式被關掉），可以按「重新評分」"
             out.append(t)
         except Exception:

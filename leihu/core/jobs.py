@@ -490,6 +490,7 @@ class Jobs:
         """fork（D6、68）：這首歌有沒有會重寫分軌的工作在執行（匯入、分離、主唱補回；只重做旋律、歌詞的不算）。"""
         with self.lock:
             return any(j["song"] == song_id and j["status"] == "running" and j["kind"] == "process"
+                       and not j.get("stems_done")
                        and not set(j["label"].split(",")) <= {"pitch", "lyrics"} for j in self.state.values())
 
     def song_running(self, song_id: str) -> bool:
@@ -605,6 +606,15 @@ class Jobs:
                     self.running[jid] = "post"
                     self.cv.notify_all()
         report.gpu_done = gpu_done
+
+        def stems_done():
+            """這個工作不會再寫分軌了：這首的移調不用等到整個工作結束（stems_busy）。"""
+            with self.cv:
+                if jid in self.state:
+                    self.state[jid]["stems_done"] = True
+        report.stems_done = stems_done
+        with self.cv:
+            self.state.get(jid, {}).pop("stems_done", None)   # 讓位後重做：分軌又要重寫
 
         def check(jid=jid):
             """顯示卡子程式在跑、沒有進度回報時，也要能馬上停止／暫停。"""
