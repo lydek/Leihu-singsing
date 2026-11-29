@@ -295,7 +295,7 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom:
 TASKS = {"probe": t_probe, "separate": t_separate, "pitch": t_pitch, "whisper": t_whisper}
 
 
-def serve(address, authkey_hex: str, parent_pid: int) -> None:
+def serve(address, authkey_hex: str, parent_pid: int, token: str = "") -> None:
     """子程式進入點。"""
     # CTranslate2 預設會把用過的顯示卡記憶體留著重複用；改成用完就還（要在載入 ctranslate2 之前設定）
     os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cuda_malloc_async")
@@ -308,7 +308,7 @@ def serve(address, authkey_hex: str, parent_pid: int) -> None:
     import pipeline as P
     P.IN_WORKER = True
     # import 成功才報到：失敗的子程式要讓主程式當成啟動失敗（有原因、會改用 CPU 備援）
-    conn.send(("hello", os.getpid()))
+    conn.send(("hello", os.getpid(), token))
     if os.environ.get("LEIHU_CPU_WORKER"):
         try:
             import torch
@@ -474,7 +474,7 @@ class Pool:
         self.workers: list[_Worker] = []
         self.starting = 0
         self.listener = None
-        self.hello: dict[int, object] = {}
+        self.hello: dict[str, tuple[int, object]] = {}   # 啟動編號 → (pid, 連線)
         self.authkey = secrets.token_bytes(16)
         self.started = False
         self.generation = 0   # shutdown() 加一：啟動途中的子程式用的是舊設定，啟動完丟掉
@@ -506,17 +506,18 @@ class Pool:
             return   # 子程式沒報到就結束了：_spawn 看結束代碼
         if msg and msg[0] == "hello":
             with self.cv:
-                self.hello[msg[1]] = c
+                self.hello[msg[2]] = (msg[1], c)
                 self.cv.notify_all()
 
     def _spawn(self) -> _Worker:
         # fork（第 7 批）：子程式開不起來（例如 import 失敗）時把 traceback 寫到暫存檔，錯誤訊息才有真正的原因，
         # 不是只有「代碼 1」
         err = Path(tempfile.gettempdir()) / f"leihu-spawn-{os.getpid()}-{secrets.token_hex(4)}.txt"
+        token = secrets.token_hex(8)   # 只認這次啟動的子程式報到，不會接到先前取消掉的那個
         code = ("import traceback\n"
                 "try:\n"
                 "    import gpu_worker\n"
-                f"    gpu_worker.serve({self.listener.address!r}, {self.authkey.hex()!r}, {os.getpid()})\n"
+                f"    gpu_worker.serve({self.listener.address!r}, {self.authkey.hex()!r}, {os.getpid()}, {token!r})\n"
                 "except BaseException as e:\n"
                 "    if not isinstance(e, SystemExit) or e.code not in (0, None):\n"
                 f"        open({str(err)!r}, 'w', encoding='utf-8').write(traceback.format_exc())\n"
@@ -554,15 +555,8 @@ class Pool:
                 if check:
                     check()   # 停止、全部暫停：不等到啟動完（鎖外呼叫）
                 with self.cv:
-                    # Windows 的虛擬環境 python.exe 會再開一個真正的 Python，回報的 pid 是那一個
-                    got = None
-                    for pid, c in list(self.hello.items()):
-                        if pid == proc.pid or _is_child(pid, proc.pid):
-                            got = (pid, self.hello.pop(pid))
-                            break
-                    if got is None and len(self.hello) == 1 and self.starting == 1 and sys.platform == "win32":
-                        pid = next(iter(self.hello))
-                        got = (pid, self.hello.pop(pid))
+                    # Windows 的虛擬環境 python.exe 會再開一個真正的 Python，回報的 pid 是那一個（不是 proc.pid）
+                    got = self.hello.pop(token, None)
                     if got:
                         print(f"[gpu] {self.label} {got[0]} 已連上（{time.time() - t0:.1f} 秒）", flush=True)
                         w = _Worker(proc, got[1], got[0])
@@ -574,6 +568,8 @@ class Pool:
                         raise WorkerFailed(f"{self.label}啟動逾時（{SPAWN_TIMEOUT:.0f} 秒還沒連上）")
                     self.cv.wait(0.5)
         except BaseException:
+            with self.cv:
+                self.hello.pop(token, None)
             try:
                 _kill_tree(proc)
             except Exception:

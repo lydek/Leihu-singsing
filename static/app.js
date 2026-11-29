@@ -3117,7 +3117,9 @@ function encodeWav(x, sr) {
 /* 錄音列表與評分 */
 async function refreshTakes(selectId) {
   if (!S.song) return;
-  const song = await api(`/api/songs/${S.song.id}`);
+  const sid = S.song.id;
+  const song = await api(`/api/songs/${sid}`);
+  if (S.song?.id !== sid) return;   // 等回應時切歌了：不要把上一首的清單畫上去
   renderTakes(song.takes);
   if (selectId) selectTake(selectId);
 }
@@ -3183,7 +3185,9 @@ async function rescoreTake(id, quiet) {
   } catch (e) { toast(e.message); }
 }
 async function selectTake(id) {
-  const t = await api(`/api/songs/${S.song.id}/takes/${id}`);
+  const sid = S.song.id;
+  const t = await api(`/api/songs/${sid}/takes/${id}`);
+  if (S.song?.id !== sid) return;   // 等回應時切歌了
   if (t.status === "done" && (t.algo || 1) < 5 && !S.rescored?.[id]) {
     // 1.2 以前的錄音：用新的分析方式（去掉音頭音尾往下掉的雜訊）自動重新評分一次
     (S.rescored ||= {})[id] = true;
@@ -3196,8 +3200,10 @@ async function selectTake(id) {
   renderTakeDetail();
   if (S.vol.take === 0) { S.vol.take = 0.9; renderFaders(); }
   try {
-    const r = await fetch(`/api/songs/${S.song.id}/takes/${id}/audio`);
-    S.takeBuf = await ac().decodeAudioData(await r.arrayBuffer());
+    const r = await fetch(`/api/songs/${sid}/takes/${id}/audio`);
+    const buf = await ac().decodeAudioData(await r.arrayBuffer());
+    if (S.song?.id !== sid) return;
+    S.takeBuf = buf;
   } catch {}
   if (t.status === "done" && Math.abs(t.speed - S.speed) > 1e-3) toast(`這次錄音用 ${Math.round(t.speed * 100)}% 速度，切換到相同速度才能一起播放`);
   if (t.pitch && !S.playing) seek(Math.max(0, t.pitch.t0 - 1));

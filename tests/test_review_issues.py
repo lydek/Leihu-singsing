@@ -710,9 +710,13 @@ def test_b7_falls_back_to_a_port_that_will_be_scanned_again(desktop):
     import socket
 
     with socket.socket() as s:
-        s.bind(("127.0.0.1", 0))
+        for busy in range(47000, 60000, 7):   # 不用系統隨機給的埠：可能剛好在上限附近
+            try:
+                s.bind(("127.0.0.1", busy))
+                break
+            except OSError:
+                continue
         s.listen()
-        busy = s.getsockname()[1]
         got = desktop.pick_port(busy)
     assert busy < got < busy + desktop.PORT_SCAN
 

@@ -234,11 +234,15 @@ def take_export(sid, tid):
     files = ([str(SH.out_path(base, "_成績卡.png"))] if "png" in opts["formats"] else []) + \
         [str(SH.out_path(base, "." + f)) for f in ("wav", "mp3", "mp4") if f in opts["formats"]]
 
+    def release():
+        P.RESERVED_EXPORTS.difference_update(reserved)   # 寫出來了就看檔案在不在；沒寫出來把名字讓出來
+
     def run(report):
-        out = SH.export_take(P.song_dir(sid), tid, opts, base, report)   # 開始時才取路徑
-        P.RESERVED_EXPORTS.difference_update(reserved)   # 寫出來了，之後看檔案在不在
-        return out
-    jid = jobs.submit("export", sid, run, label=tid)
+        try:
+            return SH.export_take(P.song_dir(sid), tid, opts, base, report)   # 開始時才取路徑
+        finally:
+            release()
+    jid = jobs.submit("export", sid, run, label=tid, on_cancel=release)
     return jsonify(job=jid, files=files)
 
 
