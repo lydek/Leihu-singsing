@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import time
+from pathlib import Path
 
 from flask import Blueprint, jsonify, request
 
@@ -109,11 +110,13 @@ def storage_adopt():
                 busy = bool(jobs.running)   # 凍結之前就開始的
             if busy:
                 raise P.UserError("還有工作在處理，請先按「全部暫停」等它停下來，或等處理完再切換")
+            before = P.LIB.resolve()
             out = P.adopt_storage(str(b.get("path") or ""))
-            # 排隊中的評分、匯出是舊歌曲庫的錄音，開始時才取路徑：留著會跑到新歌曲庫
-            for j in jobs.active():
-                if j["status"] == "queued" and j["kind"] in ("take", "export"):
-                    jobs.cancel(j["id"], queued_only=True)
+            # 排隊中的工作開始時才取路徑：換了歌曲庫還留著，會覆寫新歌曲庫裡同編號的歌（例如備份的那一份）
+            if Path(out.get("library") or "").resolve() != before:
+                for j in jobs.active():
+                    if j["status"] == "queued" and j["song"]:
+                        jobs.cancel(j["id"], queued_only=True)
     finally:
         jobs.freeze(False)
     try:

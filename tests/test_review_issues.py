@@ -402,7 +402,7 @@ def test_n2_adopting_another_library_cancels_queued_take_jobs(queues, monkeypatc
 
     jobs, _ = queues
     old = [jobs.submit("take", SID, lambda r: None, label="t1"), jobs.submit("export", SID, lambda r: None)]
-    keep = jobs.submit("process", SID, lambda r: None, label="all")
+    keep = jobs.submit("kana", "", lambda r: None)   # 不屬於任何一首歌
     monkeypatch.setattr(P, "adopt_storage", lambda path: {})
     assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
     assert [jobs.state[j]["status"] for j in old] == ["cancelled", "cancelled"]

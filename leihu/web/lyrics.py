@@ -125,6 +125,7 @@ def put_lyrics(sid):
     lrc = (request.get_json(force=True) or {}).get("lrc", "")
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
         P.atomic_write_text(d / "lyrics.lrc", lrc)
+        P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
         meta = P.read_meta(d)
         meta["steps"]["lyrics"] = bool(lrc.strip())
         if meta.get("lyrics_source") == "online" and lrc.strip():

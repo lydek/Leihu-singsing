@@ -498,15 +498,21 @@ class Jobs:
         """fork（D2）：這首歌有沒有工作在執行。呼叫端要拿著 self.lock。"""
         return any(j["song"] == song_id and j["status"] == "running" for j in self.state.values())
 
-    def cancel_song(self, song_id: str) -> None:
-        """fork（D4）：取消這首歌所有排隊中的工作（刪除歌曲時）。呼叫端要拿著 self.lock。"""
+    def cancel_song(self, song_id: str) -> list:
+        """fork（D4）：取消這首歌所有排隊中的工作（刪除歌曲時）。呼叫端要拿著 self.lock，
+        放開鎖之後呼叫回傳的收尾函式（submit 的 on_cancel）。"""
+        callbacks = []
         for j in self.state.values():
             if j["song"] == song_id and j["status"] == "queued":
                 j.update(status="cancelled", step="已取消", finished=time.time())
+                cb = self._on_cancel.pop(j["id"], None)
+                if cb:
+                    callbacks.append(cb)
         # Codex r4-1：同時從佇列拿掉。留在 pending 的話，一小時後 submit 清掉它的 state，
         # order()、move()、upcoming() 用 self.state[j] 就會丟 KeyError
         self.pending = [(jid, fn) for jid, fn in self.pending
                         if not (self.state[jid]["song"] == song_id and self.state[jid]["status"] == "cancelled")]
+        return callbacks
 
     def cancel(self, jid: str, queued_only: bool = False) -> bool:
         """使用者按「停止」：排隊中的直接取消；執行中的在下一個檢查點停下。

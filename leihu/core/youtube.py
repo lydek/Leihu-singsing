@@ -276,8 +276,11 @@ def youtube_job(song_id: str, url: str, after=None):
                 if locked:
                     lock.release()
         except JobDeferred:
-            if not _cancel_requested():   # fork：讓位途中按了停止，停止的路由已經標成已取消，不能再改回排隊
-                set_dl_state(d, "queued")   # 暫停：之後會重新下載，不算取消
+            # fork：讓位途中按了停止，停止的路由已經標成已取消，不能再改回排隊。判定和寫回在同一把鎖：
+            # 中間才按停止的話，路由寫的 "cancelled" 會排在後面
+            with _META_LOCK:
+                if not _cancel_requested() and not read_meta(d).get("dl_cancelled"):
+                    set_dl_state(d, "queued")   # 暫停：之後會重新下載，不算取消
             raise
         except JobCancelled:
             set_dl_state(d, "cancelled")

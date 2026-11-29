@@ -349,8 +349,10 @@ def delete_song(sid):
                 os.replace(d, gone)
             except OSError as e:
                 raise P.UserError(f"刪不掉這首歌（檔案可能被其他程式開著）：{e}") from e
-            jobs.cancel_song(sid)    # fork（D4）：排隊中的改成已取消，不再顯示
-            vjobs.cancel_song(sid)
+            callbacks = jobs.cancel_song(sid)    # fork（D4）：排隊中的改成已取消，不再顯示
+            callbacks += vjobs.cancel_song(sid)
+        for cb in callbacks:   # 鎖外收尾（例如放掉匯出保留的檔名）
+            cb()
     finally:
         dl.release()
     with _TRASH_LOCK:

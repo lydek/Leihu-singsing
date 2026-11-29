@@ -202,6 +202,83 @@ def test_b7_port_scan_stops_at_65535(monkeypatch, app_module):
     assert tried == [65534, 65535, 0]
 
 
+# ---------------------------------------------------------------- 第 2 輪
+
+
+def test_n1_saving_the_same_manual_text_again_is_still_protected(song, monkeypatch, app_module):
+    import gpu_worker as G
+    import pipeline as P
+
+    mine = "[00:01.00]和原本一樣"
+    (song / "lyrics.lrc").write_text(mine, "utf-8")
+    P.update_meta(song, lyrics_source="manual")
+
+    def call(*a, **k):
+        r = app_module.app.test_client().put(f"/api/songs/{SID}/lyrics", json={"lrc": mine})
+        assert r.status_code == 200
+        return {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [], "lang": "zh",
+                "lang_note": "", "language": "zh"}
+
+    monkeypatch.setattr(G, "call", call)
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
+    P.step_lyrics(song, {}, lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == mine
+
+
+def test_b4_pause_of_a_real_download_keeps_a_later_cancel(song, monkeypatch, app_module):
+    """讓位途中按了停止（停止的路由已寫好取消狀態）：收尾不能改回排隊。"""
+    import pipeline as P
+
+    P.update_meta(song, source_url="https://www.youtube.com/watch?v=x", dl_state="queued", steps={})
+
+    def step_youtube(d, url, report):
+        raise P.JobDeferred("paused")
+
+    def cancel_requested():
+        P.set_dl_state(song, "cancelled")   # 判定完、寫回前使用者按了停止
+        return False
+
+    monkeypatch.setattr(P, "step_youtube", step_youtube)
+    monkeypatch.setattr(P, "_cancel_requested", cancel_requested)
+    with pytest.raises(P.JobDeferred):
+        P.youtube_job(SID, "u")(lambda *a: None)
+    meta = json.loads((song / "meta.json").read_text("utf-8"))
+    assert (meta["dl_state"], meta.get("dl_cancelled")) == ("cancelled", True)
+
+
+def test_l1_deleting_the_song_releases_its_export_name(song, queues, app_module, monkeypatch):
+    import pipeline as P
+
+    for stem in P.STEMS:
+        P.save_stem(song, stem, np.zeros((2, N), np.float32))
+    monkeypatch.setattr(P, "RESERVED_EXPORTS", set())
+    client = app_module.app.test_client()
+    assert client.post(f"/api/songs/{SID}/mixdown", json={"vol": {}}).status_code == 200
+    assert client.delete(f"/api/songs/{SID}").status_code == 200
+    assert P.RESERVED_EXPORTS == set()
+
+
+def test_n2_queued_song_jobs_do_not_follow_into_another_library(queues, monkeypatch, app_module, tmp_path):
+    import pipeline as P
+
+    reprocess = queues.submit("process", SID, lambda r: None, label="all")
+    other = queues.submit("kana", "", lambda r: None)
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert (queues.state[reprocess]["status"], queues.state[other]["status"]) == ("cancelled", "queued")
+
+
+def test_n2_adopting_the_same_library_keeps_the_queue(queues, monkeypatch, app_module):
+    import pipeline as P
+
+    reprocess = queues.submit("process", SID, lambda r: None, label="all")
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(P.LIB)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert queues.state[reprocess]["status"] == "queued"
+
+
 # ---------------------------------------------------------------- L6、L7
 
 

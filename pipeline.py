@@ -1376,6 +1376,10 @@ def lyric_quality(stats: list, words: list, d: Path, lines: list) -> dict:
     return q
 
 
+# 這次執行裡每首歌手動儲存歌詞的次數：內容和原本一樣的儲存也要分得出來
+MANUAL_SAVES: dict[str, int] = {}
+
+
 def _read_lyrics(d: Path) -> str:
     try:
         return (d / "lyrics.lrc").read_text("utf-8")
@@ -1392,6 +1396,9 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
     lrc_before = cfg.get("_lrc_before")
     if lrc_before is None:
         lrc_before = _read_lyrics(d)
+    saves_before = cfg.get("_manual_saves")
+    if saves_before is None:
+        saves_before = MANUAL_SAVES.get(d.name, 0)
     report("載入語音辨識模型（第一次會下載）", 0.7)
     y16 = analysis_vocal(d)
     meta0 = read_meta(d)
@@ -1444,7 +1451,8 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
         meta = read_meta(d)
         current = _read_lyrics(d)
         source = meta.get("lyrics_source")
-        edited = source == "manual" and current != lrc_before   # 手動版本只保護等待期間存的；重新辨識照舊覆蓋舊的
+        # 手動版本只保護等待期間存的（內容變了，或按過儲存）；重新辨識照舊覆蓋舊的
+        edited = source == "manual" and (current != lrc_before or MANUAL_SAVES.get(d.name, 0) != saves_before)
         keep_user = (edited or source in ("online", "import", "claude")) and current.strip()
         notes = [x for x in meta.get("notes", []) if "歌詞" not in x and "辨識" not in x]
         if lang_note:

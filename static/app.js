@@ -3179,8 +3179,10 @@ function renderTakes(takes) {
 async function rescoreTake(id, quiet) {
   try {
     if (!quiet) toast("重新分析這次錄音…");
-    const r = await api(`/api/songs/${S.song.id}/takes/${id}/rescore`, { json: {} });
+    const sid = S.song.id;
+    const r = await api(`/api/songs/${sid}/takes/${id}/rescore`, { json: {} });
     await waitJob(r.job);
+    if (S.song?.id !== sid) return;   // 評分期間切歌了：不要用新的歌查舊的錄音
     await refreshTakes(id);
   } catch (e) { toast(e.message); }
 }
@@ -3205,6 +3207,7 @@ async function selectTake(id) {
     if (S.song?.id !== sid) return;
     S.takeBuf = buf;
   } catch {}
+  if (S.song?.id !== sid) return;   // 音訊載入失敗也一樣：不要拿這次錄音的位置去移動新的那首
   if (t.status === "done" && Math.abs(t.speed - S.speed) > 1e-3) toast(`這次錄音用 ${Math.round(t.speed * 100)}% 速度，切換到相同速度才能一起播放`);
   if (t.pitch && !S.playing) seek(Math.max(0, t.pitch.t0 - 1));
   S.dirty = true;
