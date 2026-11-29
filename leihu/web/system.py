@@ -8,6 +8,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from flask import Blueprint, abort, current_app, jsonify, request, send_from_directory
 
@@ -44,13 +45,16 @@ def status():
     live["paused"] = jobs.paused
     import gpu_worker as G  # 不會載入 torch
     fb = G.broken_info()   # fork（第 7 批）：顯示卡處理程式開不起來、暫時改用 CPU 時才有這一欄（狀態列顯示）
-    return jsonify(**({"gpu_fallback": fb} if fb else {}),
+    resp = jsonify(**({"gpu_fallback": fb} if fb else {}),
                    version=VERSION, root=str(P.ROOT), modules=mods, cuda_note=P.CUDA_NOTE, hq=hq,
                    vram=(P.gpu_info(block=False) or {}).get("vram"), parallel_ok=P.parallel_ok(),
                    hq_model=P.HQ_KARAOKE, hqv=hqv, live=live, yt=bool(cfg.get("yt_enabled")),
                    claude_ready=bool(cfg.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY")),
                    session_cost=C.summary()["session"]["cost_usd"],
                    remote=dict(REMOTE), yt_pause=dict(P.YT_PAUSE), update=dict(UPDATE), **_jobs_for_ui())
+    # 桌面版用來分辨同一份程式、不同資料夾的伺服器（放標頭：不改回應內容的格式）
+    resp.headers["X-Leihu-Data"] = quote(str(P.DATA.resolve()))
+    return resp
 
 
 # 遠端開歌：本機的其他程式（例如點歌系統）請練唱畫面打開某首歌並切到指定 KEY。

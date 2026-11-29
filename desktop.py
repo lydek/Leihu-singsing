@@ -14,6 +14,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -25,8 +26,12 @@ _log = open(ROOT / "logs" / "desktop.log", "a", encoding="utf-8", buffering=1)
 sys.stdout = sys.stderr = _log
 
 
+PORT_SCAN = 10   # 找已在跑的伺服器時掃的埠數
+
+
 def pick_port(preferred: int) -> int:
-    for port in (preferred, 0):
+    # 先在 find_instance 會掃的範圍裡找；都不行才讓系統隨機給（下次開啟找不到它）
+    for port in (*range(preferred, preferred + PORT_SCAN), 0):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", port))
@@ -98,8 +103,13 @@ def running_instance(port: int) -> bool:
     """同一台電腦上已經有練唱台在跑，就共用它的伺服器，避免兩份同時搶顯示卡。"""
     try:
         import json
-        data = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2).read())
-        return os.path.normcase(data.get("root", "")) == os.path.normcase(str(ROOT))   # 必須是同一份安裝
+        r = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2)
+        root = json.loads(r.read()).get("root", "")
+        # 同一份安裝、同一個資料夾（LIANTAI_DATA）；舊版伺服器沒有這個標頭，資料就在程式資料夾
+        other = urllib.parse.unquote(r.headers.get("X-Leihu-Data") or "") or root
+        mine = Path(os.environ.get("LIANTAI_DATA") or ROOT).resolve()
+        return (os.path.normcase(root) == os.path.normcase(str(ROOT))
+                and os.path.normcase(other) == os.path.normcase(str(mine)))
     except Exception:
         return False
 
@@ -113,7 +123,7 @@ def _listening(port: int) -> bool:
         return False
 
 
-def find_instance(preferred: int, count: int = 10) -> int | None:
+def find_instance(preferred: int, count: int = PORT_SCAN) -> int | None:
     """preferred 起 count 個埠裡，第一個跑著這份練唱台的埠；沒有就是 None。
     先同時檢查哪些埠有程式在聽，只對有在聽的埠依序呼叫 running_instance（逐一檢查 10 個空埠要 20 秒）。"""
     ports = list(range(preferred, preferred + count))

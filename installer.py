@@ -721,6 +721,10 @@ def main() -> int:
     prefetch_models(tag)
     stage(5, total, "檢查", 94, 99)
     ok = verify(tag)
+    # 其他元件壞掉只是部分功能不能用；程式本體載不進來就是沒裝好（不寫完成標記，安裝程式顯示失敗、下次接著修復）
+    if not ok and not probe(next(code for name, code, _ in CHECKS if name == "程式本體"))[0]:
+        say("\n程式本體無法載入，安裝沒有完成。請重新執行安裝程式，選「是」接著安裝。紀錄在 logs\\install.log。")
+        return 1
     stage(6, total, "完成", 99, 100)
     done_file.write_text(json.dumps(
         {"version": version, "torch": tag, "time": time.strftime("%Y-%m-%d %H:%M")}, ensure_ascii=False), "utf-8")
