@@ -409,7 +409,7 @@
 
 ## 修復紀錄
 
-分支 `claude/fix-review-issues`。各批的回歸測試在 `tests/test_review_issues.py`。
+分支 `claude/fix-review-issues`。各批的回歸測試在 `tests/test_review_issues.py`，修後審查補的在 `tests/test_review_codex.py`。
 
 和上面「修法」不同，或只修了一部分的項目：
 
@@ -428,16 +428,28 @@
 | F5 | 不修：要先用真模型量 CPU 耗時。 |
 | F7 | 不修：文件寫明是為了好同步上游。 |
 
+### 修完後的兩輪 Codex CLI 審查
+
+總表的 commit 是第一次修的版本；下列項目之後又補過。
+
+| 輪次 | commit | 補了什麼 |
+|---|---|---|
+| 1 | 5a97e8b | L6 解除安裝仍會整個遞迴刪除；L7 首次安裝仍解壓到錯誤資料夾；N1、B4 的鎖範圍；F1 分軌寫到一半失敗；R2 留下的舊連線；M2、N4、L1 漏掉的路徑；B7 埠號上限。 |
+| 2 | e10cb33 | N2 排隊中的重新處理仍會覆寫新庫；N1 重複儲存同樣內容；B4 正式下載的收尾；L1 刪歌時沒釋放檔名；M2 重新評分和音訊載入失敗的路徑。 |
+
+第 1 輪有一項沒照建議改：R1 子程序在工作途中死亡不改用 CPU 備援。備援原本只給「子程序開不起來」，維持原設計，只回報結束代碼和原因。
+
 整體驗證：
 
-- `pytest`：523 passed、1 deselected。
+- `pytest`：539 passed、1 deselected。
 - `ruff check --select E9,F .`：通過。
 - `tests/contract/check_snapshot.py`：144 個案例和快照相同，94 條路由都有案例。
-- 瀏覽器實測 M1、M2；真子程序實測 R1；`install.ps1` 在含 `[ ]` 的路徑端對端跑過（假的 `pip`、`installer.py`）。
+- 瀏覽器實測 M1、M2（含重新評分、音訊載入失敗時切歌）；真子程序實測 R1 和啟動握手；`install.ps1` 在含 `[ ]` 的路徑端對端跑過（假的 `pip`、`installer.py`）。
 - 安裝檔可編譯；安裝端的資料夾檢查實跑過六種情境。
 
 沒驗證：
 
+- 第 2 輪的修正（e10cb33）沒有再送審。
 - 解除安裝和全新重裝的刪除行為（探針安裝檔被系統拒絕執行）。
 - GitHub Actions 的修改。
 - 真模型、顯示卡、麥克風、YouTube、Claude API。
