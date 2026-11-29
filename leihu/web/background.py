@@ -30,9 +30,10 @@ def prefetcher() -> None:
 def resume_downloads() -> None:
     """程式關掉時還在排隊的 YouTube 下載，重新開啟後自動接著排隊（失敗、取消的不會自動重試）。"""
     try:
-        for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
-            if m["dl_state"] == "queued":
-                yt_submit(m["id"], m["source_url"])
+        with P.restoring():
+            for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
+                if m["dl_state"] == "queued":
+                    yt_submit(m["id"], m["source_url"])
     except Exception as e:
         P.log_error("resume_downloads", e)
 
@@ -251,17 +252,26 @@ def _queue_snapshot() -> list[dict]:
         return out
 
 
-def queue_saver() -> None:
-    _QUEUE_READY.wait()
-    last = None
-    while True:
+_SAVE_LOCK = threading.Lock()   # 取快照和寫檔一起做：較舊的快照不能晚寫、蓋掉較新的
+
+
+def save_queue() -> None:
+    """佇列寫進 queue.json。上次的還沒排回來之前不寫（會蓋掉它）。"""
+    if not _QUEUE_READY.is_set():
+        return
+    with _SAVE_LOCK:
         try:
-            snap = _queue_snapshot()
-            if snap != last:
-                P.atomic_write_text(QUEUE_FILE, json.dumps(snap, ensure_ascii=False))
-                last = snap
+            text = json.dumps(_queue_snapshot(), ensure_ascii=False)
+            if not QUEUE_FILE.exists() or QUEUE_FILE.read_text("utf-8") != text:
+                P.atomic_write_text(QUEUE_FILE, text)
         except Exception as e:
             P.log_error("queue_saver", e)
+
+
+def queue_saver() -> None:
+    _QUEUE_READY.wait()
+    while True:
+        save_queue()
         time.sleep(3)
 
 
@@ -317,12 +327,13 @@ def restore_queue() -> None:
         except Exception:
             saved = []
         n = 0
-        for it in saved:
-            try:
-                _resubmit(str(it["song"]), str(it["label"]))
-                n += 1
-            except Exception as e:
-                P.log_error("restore_queue", e)
+        with P.restoring():
+            for it in saved:
+                try:
+                    _resubmit(str(it["song"]), str(it["label"]))
+                    n += 1
+                except Exception as e:
+                    P.log_error("restore_queue", e)
         # 舊版留下的「精細處理排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
         # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細處理」按鈕，要做再按
         for m in P.list_songs():

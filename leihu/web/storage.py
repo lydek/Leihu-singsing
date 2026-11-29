@@ -9,6 +9,7 @@ from flask import Blueprint, jsonify, request
 
 import pipeline as P
 
+from .background import save_queue
 from .common import jobs, vjobs
 
 bp = Blueprint("storage", __name__)
@@ -97,6 +98,16 @@ def storage_move():
     return jsonify(job=jid)
 
 
+def _cancel_old_download(d: Path) -> None:
+    """舊歌曲庫裡排隊中的下載也記成取消，之後接回來重開才不會自己又下載。"""
+    try:
+        meta = P.read_meta(d)
+        if meta and not meta.get("steps", {}).get("import"):
+            P.set_dl_state(d, "cancelled")
+    except Exception as e:
+        P.log_error("cancel old download", e)
+
+
 @bp.post("/api/storage/adopt")
 def storage_adopt():
     """改用已經有歌曲庫的資料夾（換電腦、外接硬碟），不複製檔案。"""
@@ -115,8 +126,10 @@ def storage_adopt():
             # 排隊中的工作開始時才取路徑：換了歌曲庫還留著，會覆寫新歌曲庫裡同編號的歌（例如備份的那一份）
             if Path(out.get("library") or "").resolve() != before:
                 for j in jobs.active():
-                    if j["status"] == "queued" and j["song"]:
-                        jobs.cancel(j["id"], queued_only=True)
+                    if j["status"] == "queued" and j["song"] and jobs.cancel(j["id"], queued_only=True) \
+                            and j["label"] == "youtube":
+                        _cancel_old_download(before / j["song"])
+                save_queue()   # 不等背景那 3 秒：馬上關掉的話，舊工作會在新歌曲庫復活
     finally:
         jobs.freeze(False)
     try:

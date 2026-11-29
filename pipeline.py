@@ -1376,6 +1376,19 @@ def lyric_quality(stats: list, words: list, d: Path, lines: list) -> dict:
     return q
 
 
+# on＝正在把上次關掉時沒做完的工作排回來（這段期間 process_song 建立的工作）
+RESTORING = threading.local()
+
+
+@contextlib.contextmanager
+def restoring():
+    RESTORING.on = True
+    try:
+        yield
+    finally:
+        RESTORING.on = False
+
+
 # 這次執行裡每首歌手動儲存歌詞的次數：內容和原本一樣的儲存也要分得出來
 MANUAL_SAVES: dict[str, int] = {}
 
@@ -1451,9 +1464,12 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
         meta = read_meta(d)
         current = _read_lyrics(d)
         source = meta.get("lyrics_source")
-        # 手動版本只保護等待期間存的（內容變了，或按過儲存）；重新辨識照舊覆蓋舊的
-        edited = source == "manual" and (current != lrc_before or MANUAL_SAVES.get(d.name, 0) != saves_before)
-        keep_user = (edited or source in ("online", "import", "claude")) and current.strip()
+        # 手動版本只保護等待期間存的（內容變了，或按過儲存；清空也算）；重新辨識照舊覆蓋舊的。
+        # 重開後排回來的工作分不出是不是等待期間存的：有內容就保留（辨識結果另存，可以切換）
+        manual = source == "manual"
+        edited = manual and (current != lrc_before or MANUAL_SAVES.get(d.name, 0) != saves_before)
+        kept_after_restart = manual and cfg.get("_keep_manual") and current.strip()
+        keep_user = edited or kept_after_restart or (source in ("online", "import", "claude") and current.strip())
         notes = [x for x in meta.get("notes", []) if "歌詞" not in x and "辨識" not in x]
         if lang_note:
             notes.append(lang_note + "。")

@@ -279,6 +279,94 @@ def test_n2_adopting_the_same_library_keeps_the_queue(queues, monkeypatch, app_m
     assert queues.state[reprocess]["status"] == "queued"
 
 
+# ---------------------------------------------------------------- 第 3 輪
+
+
+def _recognition(monkeypatch, P, during=lambda: None):
+    import gpu_worker as G
+
+    def call(*a, **k):
+        during()
+        return {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [], "lang": "zh",
+                "lang_note": "", "language": "zh"}
+
+    monkeypatch.setattr(G, "call", call)
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
+
+
+def test_n1_clearing_lyrics_during_recognition_is_kept(song, monkeypatch, app_module):
+    import pipeline as P
+
+    (song / "lyrics.lrc").write_text("[00:01.00]舊的", "utf-8")
+    client = app_module.app.test_client()
+    _recognition(monkeypatch, P, lambda: client.put(f"/api/songs/{SID}/lyrics", json={"lrc": ""}))
+    P.step_lyrics(song, {}, lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == ""
+
+
+def test_n1_job_restored_after_restart_keeps_manual_lyrics(song, queues, monkeypatch, app_module):
+    """重開後不知道手動歌詞是不是排入之後存的：一律保留（辨識結果另存，可以切換）。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    mine = "[00:01.00]重開前改的"
+    (song / "lyrics.lrc").write_text(mine, "utf-8")
+    P.update_meta(song, lyrics_source="manual", steps={"import": True, "lyrics": True})
+    monkeypatch.setattr(B, "QUEUE_FILE", song / "queue.json")
+    monkeypatch.setattr(B, "_QUEUE_READY", threading.Event())
+    (song / "queue.json").write_text(json.dumps([{"song": SID, "label": "lyrics"}]), "utf-8")
+    B.restore_queue()
+    _recognition(monkeypatch, P)
+    monkeypatch.setattr(P, "search_lyrics_later", lambda *a, **k: None)
+    _, fn = queues.pending[0]
+    fn(lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == mine
+    assert "辨識" in (song / "lyrics_auto.lrc").read_text("utf-8")
+    assert not getattr(P.RESTORING, "on", False)
+
+
+def test_n1_resumed_downloads_are_marked_as_restored(monkeypatch, app_module):
+    import pipeline as P
+    from leihu.web import background as B
+
+    seen = []
+    monkeypatch.setattr(P, "pending_downloads", lambda: [{"id": "x", "dl_state": "queued", "source_url": "u"}])
+    monkeypatch.setattr(B, "yt_submit", lambda *a: seen.append(getattr(P.RESTORING, "on", False)))
+    B.resume_downloads()
+    assert seen == [True]
+    assert not getattr(P.RESTORING, "on", False)
+
+
+def test_n2_cancelled_jobs_leave_the_saved_queue_at_once(song, queues, monkeypatch, app_module, tmp_path):
+    """背景每 3 秒才存一次佇列：換庫後馬上關掉，舊工作不能從 queue.json 在新庫復活。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "QUEUE_FILE", tmp_path / "queue.json")
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+    queues.submit("process", SID, lambda r: None, label="all")
+    B.save_queue()
+    assert json.loads(B.QUEUE_FILE.read_text("utf-8")) == [{"song": SID, "label": "all"}]
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert json.loads(B.QUEUE_FILE.read_text("utf-8")) == []
+
+
+def test_b4_switching_library_cancels_the_old_downloads_on_disk(song, queues, monkeypatch, app_module, tmp_path):
+    import pipeline as P
+
+    P.update_meta(song, source_url="https://www.youtube.com/watch?v=x", dl_state="queued", steps={})
+    queues.submit("process", SID, lambda r: None, label="youtube")
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    meta = json.loads((song / "meta.json").read_text("utf-8"))
+    assert (meta["dl_state"], meta.get("dl_cancelled")) == ("cancelled", True)
+
+
 # ---------------------------------------------------------------- L6、L7
 
 
