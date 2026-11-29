@@ -1972,9 +1972,9 @@ function flushLyrics() {
 }
 $("#lrc").oninput = e => setLines(e.target.value);
 $("#timing-box").addEventListener("toggle", () => { if ($("#timing-box").open) renderTiming(); });
-$("#lrc-save").onclick = async () => {
-  try { await api(`/api/songs/${S.song.id}/lyrics`, { method: "PUT", json: { lrc: $("#lrc").value } }); reloadLyrState().catch(() => {}); toast("歌詞已儲存"); }
-  catch (e) { toast(e.message); }
+$("#lrc-save").onclick = () => {   // 和自動儲存排同一條：還沒送完的舊內容不能晚到、蓋掉這次的
+  savePending = { id: S.song.id, lrc: $("#lrc").value };
+  return flushLyrics();
 };
 /* 1.4.7：辨識結果和線上歌詞各自保存，可以切換；辨識不可靠時留白並建議找線上歌詞 */
 const SRC_NAMES = { whisper: "自動辨識結果", online: "線上歌詞", import: "匯入的歌詞檔", manual: "手動編輯的歌詞", claude: "Claude 對齊的歌詞" };
