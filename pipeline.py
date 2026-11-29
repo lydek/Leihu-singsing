@@ -741,11 +741,17 @@ _load_part("youtube")
 def read_audio(path: Path, sr: int = SR, mono: bool = False, fallback: bool = True) -> np.ndarray:
     """回傳 (ch, n) 或 mono 時 (n,) 的 float32。
     fallback=False（fork）：讀自己的分軌時，soundfile 讀不了就報錯，不退回 audioread（可能讀出殘缺的音訊又不報錯）。
-    傳 SoundFile 物件給 librosa 走的是同一段讀法，數值和預設完全相同。"""
-    import librosa
-    if path.suffix.lower() not in (".wav", ".flac", ".ogg"):
-        ffmpeg_path()  # m4a、mp3 等格式需要 ffmpeg
-    y, _ = librosa.load(str(path) if fallback else sf.SoundFile(str(path)), sr=sr, mono=mono)
+    fork（7b-1）：不看副檔名一律先用 leihu.audio_io（不載入 librosa，數值和 librosa.load 相同）；soundfile 讀不了時
+    fallback=True 才退回 librosa.load（audioread，m4a、aac 這類 libsndfile 不支援的格式需要 ffmpeg）。"""
+    from leihu.audio_io import load_audio
+    try:
+        y = load_audio(path, sr, mono)
+    except sf.SoundFileRuntimeError:
+        if not fallback:
+            raise
+        import librosa
+        ffmpeg_path()
+        y, _ = librosa.load(str(path), sr=sr, mono=mono)
     y = np.asarray(y, dtype=np.float32)
     if mono:
         return y
