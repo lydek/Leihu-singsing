@@ -229,7 +229,10 @@ def mixdown(sid):
     kname = f"KEY{key:+d}" if key else "原調"
     sname = f"_{int(round(speed * 100))}%" if abs(speed - 1) > 1e-3 else ""
     vname = "伴奏" if gains["lead"] == 0 else "混音"
-    out = P.unique_path(P.downloads_dir() / P.APP_NAME / f"{_safe_name(meta.get('title', '歌曲'))[:50]}_{vname}_{kname}{sname}.{fmt}")
+    name = f"{_safe_name(meta.get('title', '歌曲'))[:50]}_{vname}_{kname}{sname}.{fmt}"
+    with P.EXPORT_LOCK:
+        out = P.unique_path(P.downloads_dir() / P.APP_NAME / name)
+        P.RESERVED_EXPORTS.add(out)
 
     def run(report):
         d = P.song_dir(sid)   # fork（70）：開始時才取路徑（排隊期間可能搬移了歌曲庫）
@@ -250,6 +253,7 @@ def mixdown(sid):
         report("輸出檔案", 0.7)
         out.parent.mkdir(parents=True, exist_ok=True)
         SH.export_audio(mix.astype(np.float32), sr, out)
+        P.RESERVED_EXPORTS.discard(out)   # 寫出來了，之後看檔案在不在
     jid = jobs.submit("export", sid, run, label="mixdown")
     return jsonify(job=jid, file=str(out))
 

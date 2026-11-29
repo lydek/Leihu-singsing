@@ -2,7 +2,7 @@ name: test
 
 on:
   push:
-    branches: [main]   # 其他分支開 PR 時由 pull_request 跑，不重複跑兩次
+    branches: [main, refactor]   # 其他分支開 PR 時由 pull_request 跑，不重複跑兩次
     paths-ignore:   # 只改文件不跑（LICENSE.md 不在內：tests/test_fork_update.py 會讀）
       - "docs/**"
       - "README.md"
@@ -10,6 +10,7 @@ on:
     paths-ignore:
       - "docs/**"
       - "README.md"
+  workflow_call:   # installer.yml 發 release 前先跑
 
 permissions:
   contents: read   # 只跑測試，不需要寫入權限
@@ -27,4 +28,7 @@ jobs:
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d   # v10.4.0
       # Python 版本讀 .python-version；--locked：uv.lock 和 pyproject.toml 對不上就失敗
       - run: uv sync --locked --group test
+      # 只擋語法錯誤和 pyflakes（F）：其他規則還有三百多個既有項目
+      - run: uvx ruff@0.17.6 check --select E9,F .
+      # 契約快照不在這裡跑（要推論套件）：改了路由的回應格式，手動跑 tests/contract/check_snapshot.py
       - run: uv run pytest

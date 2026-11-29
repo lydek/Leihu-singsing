@@ -121,10 +121,14 @@ _SETLIST_LOCK = threading.Lock()
 SETLIST_GAP = 6 * 3600   # 距離上一首超過 6 小時就當成新的一場
 
 
+def _is_setlist(d) -> bool:
+    return isinstance(d, dict) and isinstance(d.get("items"), list)
+
+
 def _setlist_read() -> dict:
     try:
         d = json.loads(SETLIST_PATH.read_text("utf-8"))
-        if isinstance(d.get("items"), list):
+        if _is_setlist(d):
             return d
     except (OSError, ValueError):
         pass
@@ -133,7 +137,7 @@ def _setlist_read() -> dict:
 
 def _setlist_save_current(d: dict) -> None:
     # 壞掉的 setlist.json 讀起來是空歌單，直接寫會蓋掉原本的場次：先改名保留（防止資料遺失）
-    P.keep_corrupt(SETLIST_PATH, lambda x: isinstance(x, dict) and isinstance(x.get("items"), list))
+    P.keep_corrupt(SETLIST_PATH, _is_setlist)
     P.atomic_write_text(SETLIST_PATH, json.dumps(d, ensure_ascii=False))
 
 
@@ -154,9 +158,12 @@ def _setlist_load(name: str | None) -> dict:
     if not re.fullmatch(r"\d{8}-\d{6}\.json", name or ""):
         raise P.UserError("找不到這一場")
     try:
-        return json.loads((SETLIST_DIR / name).read_text("utf-8"))
+        d = json.loads((SETLIST_DIR / name).read_text("utf-8"))
     except (OSError, ValueError):
         raise P.UserError("找不到這一場")
+    if not _is_setlist(d):
+        raise P.UserError("這一場的歌單檔壞掉了，讀不出來")
+    return d
 
 
 @bp.get("/api/setlist")
@@ -219,6 +226,8 @@ def setlist_history():
             for p in sorted(SETLIST_DIR.glob("*.json"), reverse=True)[:60]:
                 try:
                     d = json.loads(p.read_text("utf-8"))
+                    if not _is_setlist(d):
+                        continue
                     out.append({"file": p.name, "started": d.get("started") or d["items"][0]["t"], "count": len(d["items"])})
                 except (OSError, ValueError, KeyError, IndexError):
                     continue

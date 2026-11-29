@@ -522,14 +522,18 @@ def export_video(d: Path, info: dict, timing: dict, title: str, audio: Path, out
     t_last = 0.0
     done = False
     try:
+        for k in range(total):
+            frame = painter.frame(k / FPS).tobytes()
+            try:
+                proc.stdin.write(frame)
+            except OSError:   # ffmpeg 已經結束（Windows 丟 Errno 22，不是 BrokenPipeError）：下面讀它的錯誤訊息
+                break
+            if time.time() - t_last > 0.5:
+                report(f"製作影片：{k / FPS:.0f}/{timing['dur']:.0f} 秒", 0.2 + 0.78 * k / max(1, total))
+                t_last = time.time()
         try:
-            for k in range(total):
-                proc.stdin.write(painter.frame(k / FPS).tobytes())
-                if time.time() - t_last > 0.5:
-                    report(f"製作影片：{k / FPS:.0f}/{timing['dur']:.0f} 秒", 0.2 + 0.78 * k / max(1, total))
-                    t_last = time.time()
             proc.stdin.close()
-        except BrokenPipeError:
+        except OSError:
             pass
         err = proc.stderr.read().decode("utf-8", "replace")
         if proc.wait():

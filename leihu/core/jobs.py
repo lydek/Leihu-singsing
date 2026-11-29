@@ -323,9 +323,10 @@ class Jobs:
                     (self.state.get(j) or {}).pop("pause", None)
             self.cv.notify_all()
         try:
-            cfg = load_config()
-            cfg["queue_paused"] = on
-            save_config(cfg)
+            with CONFIG_LOCK:
+                cfg = load_config()
+                cfg["queue_paused"] = on
+                save_config(cfg)
         except Exception as e:
             log_error("save queue_paused", e)
 

@@ -445,6 +445,188 @@ def test_l6_installer_deletes_only_its_own_files():
         assert f'Delete "$INSTDIR\\{name}"' in nsi, name
 
 
+# ---------------------------------------------------------------- F2、F3、R3、L4：檔案與匯入
+
+
+def test_f2_corrupt_file_backups_are_ignored_by_git():
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    for name in ("config.json", "usage.json", "setlist.json"):
+        r = subprocess.run(["git", "check-ignore", "-q", f"{name}.20260101-000000-abcdef.bad"], cwd=root)
+        assert r.returncode == 0, name
+
+
+@pytest.fixture
+def setlist(app_module):
+    from leihu.web import live
+
+    old = "20200101-000000.json"
+    live.SETLIST_DIR.mkdir(parents=True, exist_ok=True)
+    yield live, old
+    live.SETLIST_PATH.unlink(missing_ok=True)
+    shutil.rmtree(live.SETLIST_DIR, ignore_errors=True)
+    for p in live.SETLIST_PATH.parent.glob("setlist.json.*.bad"):
+        p.unlink()
+
+
+@pytest.mark.parametrize("body", ["[]", "null", '{"items": 3}'])
+def test_f3_r3_setlist_files_that_are_not_setlists(setlist, app_module, body):
+    live, old = setlist
+    client = app_module.app.test_client()
+    live.SETLIST_PATH.write_text(body, "utf-8")
+    (live.SETLIST_DIR / old).write_text(body, "utf-8")
+    assert client.get("/api/setlist").status_code == 200
+    r = client.get("/api/setlist/history")
+    assert r.status_code == 200 and r.get_json() == []
+    assert client.get(f"/api/setlist?file={old}").status_code == 400
+    assert client.post("/api/export/setlist", json={"file": old}).status_code == 400
+    assert client.post("/api/setlist/clear").status_code == 200
+
+
+def _xlsx(cell, row=""):
+    import io
+    import zipfile
+
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/worksheets/sheet1.xml",
+                   f'<worksheet xmlns="{ns}"><sheetData><row {row}>{cell}</row></sheetData></worksheet>')
+    return b.getvalue()
+
+
+@pytest.mark.parametrize(("cell", "row"), [('<c r="A1" t="s"><v>9</v></c>', ""), ('<c r="A1"><v>a</v></c>', 'r="x"')])
+def test_r3_broken_xlsx_is_a_user_error(app_module, cell, row):
+    import pipeline as P
+
+    with pytest.raises(P.UserError, match="讀不到"):
+        P.read_sheet(_xlsx(cell, row), "a.xlsx")
+
+
+def test_l4_huge_column_reference_is_ignored(app_module):
+    import pipeline as P
+
+    cells = '<c r="A1"><v>某首</v></c><c r="ZZZZZZ1"><v>x</v></c>'
+    assert P.read_sheet(_xlsx(cells), "a.xlsx") == [{"line": "某首"}]
+
+
+def test_l4_oversized_sheet_is_refused_before_parsing(app_module, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    import pipeline as P
+
+    data = _xlsx('<c r="A1"><v>' + "a" * (21 << 20) + "</v></c>")
+    monkeypatch.setattr(ET, "fromstring", lambda *a: pytest.fail("太大的工作表不該解析"))
+    with pytest.raises(P.UserError, match="太大"):
+        P.read_sheet(data, "a.xlsx")
+
+
+# ---------------------------------------------------------------- L3：CSV 公式注入
+
+
+def test_l3_csv_formulas_are_escaped_and_survive_reimport(app_module):
+    import exporter
+    import pipeline as P
+
+    rows = [{"artist": "+歌手", "title": '=HYPERLINK("x")', "key": "-3", "category": "", "url": ""},
+            {"artist": "@a", "title": "-b", "key": "+2", "category": "", "url": ""}]
+    data = exporter.songlist_csv(rows)
+    text = data.decode("utf-8-sig")
+    assert "'+歌手" in text and "'=HYPERLINK" in text and "'@a" in text and "'-b" in text
+    assert ",-3," in text and ",+2," in text   # KEY 欄照舊
+    got = P.read_sheet(data, "a.csv")
+    assert [(r["artist"], r["song"], r["key"]) for r in got] == [("+歌手", '=HYPERLINK("x")', -3), ("@a", "-b", 2)]
+
+
+# ---------------------------------------------------------------- L1、L2、L5：匯出與錄音
+
+
+def test_l1_queued_exports_get_different_names(song, queues, app_module):
+    import pipeline as P
+
+    for stem in P.STEMS:
+        P.save_stem(song, stem, np.zeros((2, N), np.float32))
+    client = app_module.app.test_client()
+    files = [client.post(f"/api/songs/{SID}/mixdown", json={"vol": {}}).get_json()["file"] for _ in range(2)]
+    assert files[0] != files[1]
+
+
+def test_l2_coach_reply_does_not_overwrite_a_rescore(song, monkeypatch, app_module):
+    import claude_api as C
+
+    td = song / "takes"
+    td.mkdir()
+    take = {"id": "t1", "status": "done", "acc": 0.1, "mean": 0.0, "spread": 0.0, "key": 0, "speed": 1.0, "lines": []}
+    (td / "t1.json").write_text(json.dumps(take), "utf-8")
+    (td / "t1.wav").write_bytes(b"x")
+
+    def ask_text(*a, **k):
+        (td / "t1.json").write_text(json.dumps(dict(take, acc=0.9)), "utf-8")   # 等回覆時重新評分完成
+        return "建議", {}
+
+    monkeypatch.setattr(C, "ask_text", ask_text)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
+    assert r.status_code == 200
+    saved = json.loads((td / "t1.json").read_text("utf-8"))
+    assert (saved["acc"], saved["coach"]) == (0.9, "建議")
+
+
+def test_l5_ffmpeg_error_is_reported_when_its_pipe_breaks(tmp_path, monkeypatch, app_module):
+    """Windows 寫進已經結束的子程序丟 OSError 22，不是 BrokenPipeError。"""
+    import io
+
+    import pipeline as P
+    import share as SH
+
+    class Stdin:
+        def write(self, b):
+            raise OSError(22, "Invalid argument")
+
+        def close(self):
+            raise OSError(22, "Invalid argument")
+
+    class Proc:
+        stdin, stderr = Stdin(), io.BytesIO(b"No space left on device")
+
+        def wait(self):
+            return 1
+
+        def poll(self):
+            return 1
+
+    class Painter:
+        def __init__(self, *a):
+            pass
+
+        def frame(self, t):
+            return np.zeros((2, 2, 3), np.uint8)
+
+    monkeypatch.setattr(SH, "VideoPainter", Painter)
+    monkeypatch.setattr(SH, "set_font_family", lambda *a: None)
+    monkeypatch.setattr(SH, "_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(SH.subprocess, "Popen", lambda *a, **k: Proc())
+    with pytest.raises(P.UserError, match="No space left"):
+        SH.export_video(tmp_path, {}, {"dur": 1.0}, "t", tmp_path / "a.wav", tmp_path / "o.mp4", lambda *a: None)
+
+
+# ---------------------------------------------------------------- B2：設定檔讀改寫共用一把鎖
+
+
+def test_b2_every_config_rewrite_holds_the_config_lock(monkeypatch, app_module):
+    import pipeline as P
+    from leihu.web import common
+
+    held = []
+    monkeypatch.setattr(P, "save_config", lambda cfg: held.append(P.CONFIG_LOCK._is_owned()))
+    q = P.Jobs()
+    q.set_paused(True)
+    app_module.app.test_client().post("/api/yt-unlock")
+    assert common._SETTINGS_LOCK is P.CONFIG_LOCK
+    assert held == [True, True]
+
+
 # ---------------------------------------------------------------- L7：安裝路徑含 [ ]
 
 

@@ -164,6 +164,9 @@ class UserError(Exception):
 
 # ---------------------------------------------------------------- 設定
 
+# config.json 的讀→改→存都要拿這把鎖（HTTP、佇列、搬移歌曲庫各自讀改寫，會互相蓋掉）
+CONFIG_LOCK = threading.RLock()
+
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
     if CONFIG_PATH.exists():
@@ -313,12 +316,20 @@ def cuda_ok() -> bool:
 
 # ---------------------------------------------------------------- 檔案
 
+# 已經排進佇列、檔案還沒寫出來的匯出檔名：排隊可能很久，同名的第二個匯出不能拿到同一個名字
+EXPORT_LOCK = threading.Lock()
+RESERVED_EXPORTS: set[Path] = set()
+
+
 def unique_path(p: Path, siblings: tuple[str, ...] = ()) -> Path:
     """2.3.3：下載資料夾裡已經有同名的檔案（或資料夾）時，改成「名稱 (2)」「名稱 (3)」…，不覆蓋、也不會因為
     舊檔正被播放器開著而匯出失敗。siblings：同一次匯出會一起產生的其他副檔名（例如 .mp3、.mp4），一起避開。"""
+    def used(q: Path) -> bool:
+        return q.exists() or q in RESERVED_EXPORTS
+
     def taken(q: Path) -> bool:
-        return q.exists() or any(q.with_name(q.name + s).exists() if s.startswith("_") else q.with_suffix(s).exists()
-                                 for s in siblings)
+        return used(q) or any(used(q.with_name(q.name + s) if s.startswith("_") else q.with_suffix(s))
+                              for s in siblings)
     if not taken(p):
         return p
     stem, suf = (p.stem, p.suffix) if p.suffix and not p.is_dir() else (p.name, "")
@@ -1838,7 +1849,7 @@ TOL_FRAMES = 10   # 評分的時間容錯：±0.1 秒
 
 # fork（M7）：錄音的寫入和刪除共用一把鎖。評分、Claude 建議、試聽處理期間錄音被刪掉時，
 # 寫回會留下孤兒檔（錄音清單裡出現沒有錄音檔的紀錄）。運算在鎖外做完，鎖內只確認錄音還在、寫檔。
-_TAKE_LOCK = threading.Lock()
+_TAKE_LOCK = threading.RLock()
 
 
 def write_take_info(td: Path, take_id: str, info: dict) -> bool:
@@ -2230,14 +2241,15 @@ def move_storage(target: str, what: list[str], report) -> dict:
             for _k, _src, dst2 in plan:   # fork：先複製好的那一項也要清，不然重試同一個位置會被擋（已經有檔案）
                 shutil.rmtree(dst2, ignore_errors=True)
             raise UserError("核對失敗：新位置的檔案總大小不符，已停止搬移（仍使用原本的位置）")
-    cfg = load_config()
-    old = list(cfg.get("storage_old", []))
-    for k, src, dst in plan:
-        cfg[k + "_dir"] = str(dst)
-        if str(src) not in old:
-            old.append(str(src))
-    cfg["storage_old"] = old
-    save_config(cfg)
+    with CONFIG_LOCK:
+        cfg = load_config()
+        old = list(cfg.get("storage_old", []))
+        for k, src, dst in plan:
+            cfg[k + "_dir"] = str(dst)
+            if str(src) not in old:
+                old.append(str(src))
+        cfg["storage_old"] = old
+        save_config(cfg)
     _apply_storage()
     try:
         _SONG_CACHE.clear()
@@ -2257,8 +2269,10 @@ def delete_old_storage(path: str) -> None:
     if _inside(LIB, p) or _inside(MODELS, p) or _inside(p, LIB) or _inside(p, MODELS):
         raise UserError("這是目前正在使用的位置，不能刪除")
     shutil.rmtree(p, ignore_errors=True)
-    cfg["storage_old"] = [x for x in old if x != path]
-    save_config(cfg)
+    with CONFIG_LOCK:   # 刪很久：重新讀一次再改
+        cfg = load_config()
+        cfg["storage_old"] = [x for x in cfg.get("storage_old", []) if x != path]
+        save_config(cfg)
 
 
 def adopt_storage(path: str) -> dict:
@@ -2272,14 +2286,15 @@ def adopt_storage(path: str) -> dict:
     n = sum(1 for d in lib.iterdir() if (d / "meta.json").exists()) if lib.is_dir() else 0
     if not n:
         raise UserError("這個資料夾裡沒有練唱台的歌曲庫（找不到任何歌曲）")
-    cfg = load_config()
-    cfg["library_dir"] = str(lib)
     out = {"library": str(lib), "songs": n}
-    models = lib.parent / "models"
-    if lib.name == "library" and (models / "uvr").is_dir():
-        cfg["models_dir"] = str(models)
-        out["models"] = str(models)
-    save_config(cfg)
+    with CONFIG_LOCK:
+        cfg = load_config()
+        cfg["library_dir"] = str(lib)
+        models = lib.parent / "models"
+        if lib.name == "library" and (models / "uvr").is_dir():
+            cfg["models_dir"] = str(models)
+            out["models"] = str(models)
+        save_config(cfg)
     _apply_storage()
     try:
         _SONG_CACHE.clear()
