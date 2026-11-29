@@ -7,7 +7,7 @@
 | 項目 | 來源 | 現在的程式 | 判斷 |
 |---|---|---|---|
 | R2：`/api/status` 不 import torch | 舊分支 `7ee7791` | 主程式本來就不載入 torch：`module_status()` 的 `cuda` 在主程式走 `gpu_info(block=False)`，讀 `models/gpu_probe.json`，沒有紀錄時在背景開顯示卡子程式檢查。7a 拿掉 `_local` 之後，主程式也不會再因為備援載入 torch（`tests/test_cpu_fallback.py` 有檢查） | **不用做**，上游已經解決 |
-| R3：`OPENBLAS_NUM_THREADS` | 舊分支 `7ee7791` | 沒有設。實測見第 2 節 | **做**（7b-1） |
+| R3：`OPENBLAS_NUM_THREADS` | 舊分支 `7ee7791` | 沒有設。實測見第 2 節 | **不做**（2026-11-29 決定）：效能基準顯示真實歌曲的歌詞辨識慢了 30% 以上、錄音評分也變慢（第 6 節開工前的結果），省下的只有認可大小 |
 | 伺服器不載入 librosa／numba | 3.19、舊分支 `c84046a` | 伺服器行程只剩 `read_audio` 會載入 librosa（連帶 numba、llvmlite）。旋律分析的 `librosa.feature.rms` 已經在子程式裡跑（`track_pitch` 交給 `gpu_worker`）。沒有 torchcrepe 時的 `pyin`、沒有 pedalboard 時的移調、聲像分離是備援路徑，已安裝版本平常走不到 | **做**（7b-1），逐值相同 |
 | 伺服器不載入 scipy | 同上 | `_block_power`（響度的 K 加權，`scipy.signal.lfilter`）、`share._resample`（`resample_poly`）、`share.peak_limit`（`minimum_filter1d`、`uniform_filter1d`） | **待決，建議先不做**（第 4 節）：可以分成 `scipy.signal`（響度、重新取樣）和 `scipy.ndimage`（限幅）兩半各自評估，但哪一半都會改變輸出 |
 | 38：濾波分段 | 舊分支 `73590fd` | 舊分支是把 scipy 的濾波換成 numpy 寫法之後，再分段算來壓低記憶體尖峰。現在用的是 scipy 的濾波，本來就沒有那份整首大小的暫存 | 只有做 scipy 那一半才需要，跟著第 4 節一起決定 |
@@ -35,7 +35,8 @@
 
 ## 3. 7b-1：不改輸出（一個 PR）
 
-### 3.1 R3：伺服器限制 OpenBLAS 的執行緒數
+### 3.1 R3：伺服器限制 OpenBLAS 的執行緒數（不做）
+不做，原因見第 6 節開工前的結果。以下保留原本的設計，供之後參考。
 - `desktop.py` 的 `start_server`：`env.setdefault("OPENBLAS_NUM_THREADS", "4")`。使用者自己設過的值優先。安裝版的捷徑都是 `pythonw.exe desktop.py`，伺服器都由這裡啟動。直接執行 `python app.py`（開發時）不受影響。
 - 顯示卡子程式和 CPU 處理程式由伺服器開，會繼承這個設定。它們的分離、音高、辨識用的是 ONNX Runtime、PyTorch、CTranslate2 自己的執行緒池（CPU 處理程式另外設了 `OMP_NUM_THREADS`、`MKL_NUM_THREADS`），不用 OpenBLAS。只有 numpy 的矩陣運算會受限，用 CPU 效能基準確認分離、音高的時間沒有變慢。
 - 風險：OpenBLAS 的執行緒數不同時，大矩陣運算的加總順序可能不同，最後幾位數可能不一樣。用數值基準確認（第 6 節）。
@@ -63,7 +64,6 @@
   - `.venv` 也裝了 librosa 0.11.0、soxr。
 - `read_audio` 的行為：讀不了的檔案 `fallback=False` 照樣丟 soundfile 的錯；`fallback=True` 改用 librosa（用替換確認有走到）。含 NaN、Inf 的浮點 WAV（取樣率相同、不同，`mono` 兩種）要報錯，而且不走 audioread；`step_import` 因此回 UserError、不會刪掉原始檔。
 - 防止退步：子行程 `import app`，讀 flac、wav、mp3，做 `integrated_loudness`、`share.peak_limit`、`share._resample`、`shift_audio`，結束時 `sys.modules` 裡不能有 librosa、numba、llvmlite。先把 `read_audio` 改回原本的寫法，確認這個測試會失敗。
-- R3：`start_server` 的環境變數有 `OPENBLAS_NUM_THREADS=4`；殼層已經設了別的值時保留。
 
 ### 3.4 範圍外
 - 伺服器其他會變大的地方（日文讀音的 sudachipy 字典、匯出影片的 Pillow）只有特定功能會用到，這次不量。
@@ -78,7 +78,7 @@
 
 | | 內容 |
 |---|---|
-| 省下的 | 伺服器 working set −62 MB；第一次算響度少 0.6 秒；private −151 MB（已設 R3 時） |
+| 省下的 | 伺服器 working set −62 MB；第一次算響度少 0.6 秒；private −793 MB（R3 不做，第 2 節沒設的那欄） |
 | 代價 | 匯出的取樣值會變：錄音取樣率和歌曲不同時（瀏覽器常錄成 48 kHz）一定會變，平均值濾波也只到 `allclose`。要先錄相似度基準（3.8，上游 v2.3.5 平常條件跑 3 次，約 1.5 小時），再判斷差距可不可以接受 |
 | 同步成本 | `share.py`、`pipeline.py` 多約 120 行 fork 的程式，取代上游的寫法 |
 
@@ -102,31 +102,49 @@
    - 每次約 30～45 分鐘，錄的時候電腦不要做別的事。
 3. 相似度基準：7b-1 不改輸出，不用錄。決定做 7b-2 時再錄。
 
-**實作（`claude/batch7b`）：**
+**開工前的結果（2026-11-29）：**
+- CPU 效能基準兩次都完成，各 3 次，報告沒有異常。摘要在 `tests/perf/baselines/9bb170e-desktop-9900x3d-cpu-{blas-default,blas4}-refactor.json`。中位數，左邊沒設、右邊設成 4：
+
+  | 項目 | 沒設 | 設成 4 |
+  |---|---|---|
+  | 主程式閒置 private（開始前） | 780 MB | 137 MB |
+  | 主程式閒置 private（處理完） | 1744 MB | 464 MB |
+  | 分離時主程式＋子程式合計 private | 8521 MB | 5899 MB |
+  | 主程式 working set | 大致相同 | 大致相同 |
+  | 分離 | 差不多 | 差不多 |
+  | real01 歌詞 | 54.3 秒 | 70.5 秒 |
+  | real02 歌詞 | 29.4 秒 | 39.0 秒 |
+  | real01 錄音評分 | 13.4 秒 | 16.6 秒 |
+  | real02 錄音評分 | 18.1 秒 | 22.5 秒 |
+
+  - 歌詞變慢的是子程式裡的 whisper（real01 三次 69.2、53.4、52.3 秒變成 68.3、69.4、69.7 秒；real02 28.4～29.1 秒變成 38.2～39.0 秒）。錄音評分變慢的是第二次音高分析（錄音那一軌）。
+  - 合成歌的歌詞、評分反而變快，但合成歌沒有真的歌詞，辨識時間不具代表性。
+- 排除的原因：
+  - whisper 的特徵擷取（numpy）：單獨量，不管設不設都是 0.08～0.09 秒。
+  - 辨識結果改變（例如溫度取樣重試）：在 `9bb170e` 殼層設成 4 錄 CPU 數值基準，和 `f7a57d4` 比 38／38 相同，歌詞逐位元組相同。這次數值基準把 OMP、MKL 限制成 1 個執行緒，whisper 6 段的時間反而比 `f7a57d4` 略短（例如 141.4 秒變 124.8 秒）。所以只有在平常的多執行緒條件下才會變慢，真正的原因沒有查出來。
+- 結論：R3 不符合「分離、音高、歌詞的時間不能變慢」，不做（第 1 節）。省下的是認可大小，工作管理員看到的記憶體幾乎不變。沙盒記錄 `OPENBLAS_NUM_THREADS` 的工具修改保留：之後有人在殼層設了它，報告看得出來。
+
+**實作（`claude/batch7b-1`）：**
 1. 3.3 的測試先寫，確認失敗。
-2. 3.2、3.1。
+2. 3.2。
 3. `uv run pytest`、ruff（不能比 311 多）。
 
 **驗證：**
-1. CPU 數值基準：在 7b-1 的 commit、殼層設 `OPENBLAS_NUM_THREADS=4`，`baseline.py <7b-1> --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json --against=f7a57d4`。
+R3 不做之後，驗證都不設 `OPENBLAS_NUM_THREADS`。殼層要是還留著，先 `Remove-Item Env:OPENBLAS_NUM_THREADS -ErrorAction SilentlyContinue`；報告的「執行條件」裡不能出現它。
+1. CPU 數值基準：`baseline.py <7b-1> --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json --against=f7a57d4`。
    - `f7a57d4` 是 7a 錄過的那次；之後到 `9bb170e` 只有審查修正和文件、工具，正常處理的輸出不變。
-   - 要 38／38 相同。不同時，先在 `9bb170e` 也錄一次（同樣設 4），分開看是 R3 還是 `read_audio` 造成的。
-2. CPU 效能基準：在 7b-1 的 commit 設成 4 跑一次（`--label=desktop-9900x3d-cpu-blas4`），和開工前那兩次比。
-   - 預期：伺服器閒置的 private bytes 少約 1.3 GB，working set 少約 86 MB；第一次讀音訊少約 0.9 秒。
+   - 要 38／38 相同。
+2. CPU 效能基準：在 7b-1 的 commit 跑一次（`--label=desktop-9900x3d-cpu`），和開工前沒設的那次（`blas-default`）比。
+   - 預期：伺服器處理完的閒置 working set 少約 86 MB；第一次讀音訊少約 0.9 秒。private bytes 只少約 57 MB（第 2 節 librosa 那列；OpenBLAS 的緩衝區在 `import app` 時就配了）。
    - 分離、音高、歌詞的時間不能變慢。
 3. 契約快照：`check_snapshot.py` 兩次都相同。只改讀檔，API 沒變。
-4. 筆電（發版前，和發版前的筆電實測一起做）：R3 會傳到顯示卡子程式，開發機的 CPU 基準又只走標準模型，顯示卡上的高品質模型路徑沒有涵蓋（Codex 審查）。
-   - 在 7b-1 的 commit、殼層設 `OPENBLAS_NUM_THREADS=4`，錄筆電顯示卡數值基準：`baseline.py <7b-1> --label=laptop-3060-gpu --plan=tests/private/plans/refactor.json --against=7a97899`。
-   - `7a97899` 是 2.3.5.1 發版前在筆電錄的那次，和 `cbfd6a1` 38／38 相同。這次也要 38／38 相同；耗時和那次比，不能明顯變慢。
-   - 不同時，在 `7a97899` 也設成 4 錄一次，分開看是 R3 還是 `read_audio` 造成的。
-   - 數值基準固定用標準模型、單執行緒，測不到高品質模型，耗時也不是效能基準（Codex 第 2 輪）。所以另外錄筆電效能基準（預設 `--quality=auto`，顯示卡 6 GB 會用高品質模型）：
-     1. 先清掉環境變數（上面的數值基準設過 4，不清的話兩次都是 4，量不到 R3，Codex 第 3 輪）：`Remove-Item Env:OPENBLAS_NUM_THREADS -ErrorAction SilentlyContinue`，再錄 `tests/perf/baseline.py 7a97899 --label=laptop-3060-gpu-blas-default --plan=tests/private/plans/refactor.json`。
-     2. `$env:OPENBLAS_NUM_THREADS = "4"`，在 7b-1 的 commit 錄 `--label=laptop-3060-gpu-blas4`。
-     3. 以兩首真實歌曲驗收：每次都要成功，報告的「實際使用的裝置與模型」要是 `cuda` 和高品質模型，分離、音高、歌詞的時間不能明顯變慢。合成歌在顯示卡上本來就會在匯出失敗（高品質模型濾掉合成人聲，`refactor-port-plan.md` 3.10），兩次都失敗、原因相同時不算 7b 造成的；結束代碼因此是 1 也一樣。
+4. 筆電（發版前，和發版前的筆電實測一起做）：錄筆電顯示卡數值基準 `baseline.py <7b-1> --label=laptop-3060-gpu --plan=tests/private/plans/refactor.json --against=7a97899`。
+   - `7a97899` 是 2.3.5.1 發版前在筆電錄的那次，和 `cbfd6a1` 38／38 相同。這次也要 38／38 相同。
+   - 7b-1 只改伺服器讀檔，不碰顯示卡子程式，所以不用再錄筆電效能基準。原本要錄，是因為 R3 會傳到顯示卡子程式（Codex 審查）。
 
 ## 7. 要你決定的
 
-1. R3 的值用 4（舊分支的值），還是依核心數算（例如 `min(4, os.cpu_count())`）。建議 4：核心數少於 4 時 OpenBLAS 本來就不會開更多執行緒。
+1. R3 的值用 4（舊分支的值），還是依核心數算（例如 `min(4, os.cpu_count())`）。建議 4：核心數少於 4 時 OpenBLAS 本來就不會開更多執行緒。**已決定（2026-11-29）：R3 不做**，見第 6 節開工前的結果。
 2. 7b-2（scipy）先不做，等 7b-1 的效能基準出來再決定。
 3. S31 不做。
 4. soxr 寫進 `requirements-win.txt`（上游的檔案），還是只寫在 `pyproject.toml`、`requirements.txt`。建議三個都寫：已安裝的環境本來就有，寫明之後 librosa 哪天不再依賴 soxr 也不會壞。
