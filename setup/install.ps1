@@ -36,11 +36,19 @@ function Get-Python($out) {
   throw "Python 安裝檔檢查碼不符，請確認網路連線後重新執行安裝程式"
 }
 
-# Expand-Archive 的 -DestinationPath 沒有 -LiteralPath 版本：路徑含 [ ] 時要跳脫；資料夾要先建好，
-# 不然它把跳脫用的反引號當成資料夾名稱的一部分
+# 解壓用 .NET，不用 Expand-Archive：它的目的資料夾遇 [ ] 會解錯地方；從 PowerShell 7 開出來時
+# 還會載到 PS7 的模組而直接失敗
 function Expand-Python($zip, $dir) {
-  [void][IO.Directory]::CreateDirectory($dir)
-  Expand-Archive -LiteralPath $zip -DestinationPath ([WildcardPattern]::Escape($dir)) -Force -ErrorAction Stop
+  Add-Type -AssemblyName System.IO.Compression.FileSystem
+  $archive = [IO.Compression.ZipFile]::OpenRead($zip)
+  try {
+    foreach ($entry in $archive.Entries) {
+      if (-not $entry.Name) { continue }   # 資料夾項目
+      $out = [IO.Path]::Combine($dir, $entry.FullName)
+      [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($out))
+      [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $out, $true)
+    }
+  } finally { $archive.Dispose() }
 }
 
 # get-pip.py 會被直接執行：釘住 pypa/get-pip 的 commit（2026-11-03 版，2026-11-21 下載核對過），核對 SHA-256 才執行

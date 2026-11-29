@@ -383,6 +383,8 @@ def test_l7_python_is_unzipped_into_a_new_folder_with_brackets(tmp_path):
 
     with zipfile.ZipFile(tmp_path / "z.zip", "w") as z:
         z.writestr("python.exe", "x")
+        z.writestr("Lib/sub/a.txt", "a")
+    (tmp_path / "bad.zip").write_bytes(b"PK broken")
     dest = tmp_path / "Apps [v2]" / "python"
     code = (
         "$ErrorActionPreference = 'Stop'\n"
@@ -391,9 +393,15 @@ def test_l7_python_is_unzipped_into_a_new_folder_with_brackets(tmp_path):
         "-and $n.Name -eq 'Expand-Python' }, $true)\n"
         "Invoke-Expression $f.Extent.Text\n"
         "Expand-Python $env:ZIP $env:DEST\n"
+        "Expand-Python $env:ZIP $env:DEST\n"   # 修復時蓋掉解到一半的檔案
+        "try { Expand-Python $env:BAD $env:DEST; exit 3 } catch { exit 0 }\n"   # 壞檔要丟例外，安裝腳本才會重下
     )
-    env = dict(os.environ, PS1=str(ROOT / "setup" / "install.ps1"), ZIP=str(tmp_path / "z.zip"), DEST=str(dest))
+    env = dict(os.environ, PS1=str(ROOT / "setup" / "install.ps1"), ZIP=str(tmp_path / "z.zip"),
+               BAD=str(tmp_path / "bad.zip"), DEST=str(dest))
     r = subprocess.run(["powershell", "-NoProfile", "-Command", code], env=env, capture_output=True, timeout=120)
     assert r.returncode == 0, r.stderr
     assert (dest / "python.exe").exists()
+    assert (dest / "Lib" / "sub" / "a.txt").read_text("utf-8") == "a"
     assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == ["Apps [v2]"]
+    # 不用 Expand-Archive：從 PowerShell 7 開出來的 5.1 會載到 PS7 的模組而失敗（GitHub Actions 就是這樣）
+    assert "Expand-Archive -" not in (ROOT / "setup" / "install.ps1").read_text("utf-8-sig")
