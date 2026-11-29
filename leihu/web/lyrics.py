@@ -109,8 +109,8 @@ def use_lyrics(sid):
     if not src or not (d / src).exists():
         raise P.UserError("沒有這份歌詞")
     lrc = (d / src).read_text("utf-8")
-    P.atomic_write_text(d / "lyrics.lrc", lrc)
-    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
+        P.atomic_write_text(d / "lyrics.lrc", lrc)
         meta = P.read_meta(d)
         meta["lyrics_source"] = "online" if which == "online" else "whisper"
         meta["lyrics_pending"] = False
@@ -123,8 +123,8 @@ def use_lyrics(sid):
 def put_lyrics(sid):
     d = P.song_dir(sid)
     lrc = (request.get_json(force=True) or {}).get("lrc", "")
-    P.atomic_write_text(d / "lyrics.lrc", lrc)
-    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
+        P.atomic_write_text(d / "lyrics.lrc", lrc)
         meta = P.read_meta(d)
         meta["steps"]["lyrics"] = bool(lrc.strip())
         if meta.get("lyrics_source") == "online" and lrc.strip():
@@ -202,9 +202,9 @@ def claude_align(sid):
         clean.append(round(t, 2))
         prev = t
     lrc = P.to_lrc([{"t": t, "text": txt} for t, txt in zip(clean, ref_lines)])
-    P.atomic_write_text(d / "lyrics.lrc", lrc)
     # Claude 回應要等一陣子，不能整段鎖住；fork：寫回時鎖內重讀，只改 lyrics，不蓋掉期間背景記下的步驟
     with P._META_LOCK:
+        P.atomic_write_text(d / "lyrics.lrc", lrc)
         m = P.read_meta(d)
         m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
         m["lyrics_source"] = "claude"

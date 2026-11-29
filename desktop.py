@@ -31,7 +31,7 @@ PORT_SCAN = 10   # 找已在跑的伺服器時掃的埠數
 
 def pick_port(preferred: int) -> int:
     # 先在 find_instance 會掃的範圍裡找；都不行才讓系統隨機給（下次開啟找不到它）
-    for port in (*range(preferred, preferred + PORT_SCAN), 0):
+    for port in (*range(preferred, min(preferred + PORT_SCAN, 65536)), 0):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", port))
@@ -126,7 +126,7 @@ def _listening(port: int) -> bool:
 def find_instance(preferred: int, count: int = PORT_SCAN) -> int | None:
     """preferred 起 count 個埠裡，第一個跑著這份練唱台的埠；沒有就是 None。
     先同時檢查哪些埠有程式在聽，只對有在聽的埠依序呼叫 running_instance（逐一檢查 10 個空埠要 20 秒）。"""
-    ports = list(range(preferred, preferred + count))
+    ports = list(range(preferred, min(preferred + count, 65536)))
     with ThreadPoolExecutor(len(ports)) as ex:
         up = list(ex.map(_listening, ports))
     return next((p for p, u in zip(ports, up, strict=True) if u and running_instance(p)), None)

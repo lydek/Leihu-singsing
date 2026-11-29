@@ -36,6 +36,13 @@ function Get-Python($out) {
   throw "Python 安裝檔檢查碼不符，請確認網路連線後重新執行安裝程式"
 }
 
+# Expand-Archive 的 -DestinationPath 沒有 -LiteralPath 版本：路徑含 [ ] 時要跳脫；資料夾要先建好，
+# 不然它把跳脫用的反引號當成資料夾名稱的一部分
+function Expand-Python($zip, $dir) {
+  [void][IO.Directory]::CreateDirectory($dir)
+  Expand-Archive -LiteralPath $zip -DestinationPath ([WildcardPattern]::Escape($dir)) -Force -ErrorAction Stop
+}
+
 # get-pip.py 會被直接執行：釘住 pypa/get-pip 的 commit（2026-11-03 版，2026-11-21 下載核對過），核對 SHA-256 才執行
 $GetPipUrl = "https://raw.githubusercontent.com/pypa/get-pip/c7135ee10cd1b1fcb8fbf63d5d0004885cba7aa4/public/get-pip.py"
 $GetPipSha = "356e0d0de21cdc348c3394084d90939b85e4246c4d14c76aee6ca4f46646ea98"
@@ -58,8 +65,6 @@ try {
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$AppDir\python\", [StringComparison]::OrdinalIgnoreCase) } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
   $py = Join-Path $AppDir "python\python.exe"
-  # Expand-Archive 的 -DestinationPath 沒有 -LiteralPath 版本：路徑含 [ ] 時要先跳脫
-  $pyDirPattern = [WildcardPattern]::Escape((Join-Path $AppDir "python"))
   if (Test-Path -LiteralPath $py) {
     # 上次安裝中斷時 Python 可能只解壓縮了一半：能執行才沿用，不能就整個重下
     & $py -c "import sys, zipfile, json, ssl" 2>&1 | Out-Null
@@ -73,12 +78,12 @@ try {
     $tmp = Join-Path $env:TEMP "leihu-python.zip"
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     Get-Python $tmp
-    try { Expand-Archive -LiteralPath $tmp -DestinationPath $pyDirPattern -Force -ErrorAction Stop }
+    try { Expand-Python $tmp (Join-Path $AppDir "python") }
     catch {   # 壓縮檔下載不完整：重下一次
       Say "  Python 壓縮檔損壞，重新下載…"
       Remove-Item -LiteralPath $tmp, (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue
       Get-Python $tmp
-      Expand-Archive -LiteralPath $tmp -DestinationPath $pyDirPattern -Force -ErrorAction Stop
+      Expand-Python $tmp (Join-Path $AppDir "python")
     }
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     if (-not (Test-Path -LiteralPath $py)) { throw "Python 解壓縮失敗" }

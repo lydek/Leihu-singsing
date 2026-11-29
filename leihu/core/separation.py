@@ -641,7 +641,9 @@ def lead_fix_job(song_id: str, after=None):
         d = song_dir(song_id)
         report("檢查主唱有沒有被分到合音", 0.05)
         # fork（69）：上次分軌改了、旋律還沒分析完就停止的，這次就算沒有要搬的也重新分析旋律
-        if fix_lead_gaps(d) > 0 or read_meta(d).get("pitch_stale"):
+        moved = fix_lead_gaps(d)
+        getattr(report, "stems_done", lambda: None)()   # 之後只分析旋律
+        if moved > 0 or read_meta(d).get("pitch_stale"):
             step_pitch(d, load_config(), report)
             if after:
                 after(song_id)
@@ -900,8 +902,9 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     back_p = _pick(outs2, "instrumental")
 
     n = sf.info(str(stem_path(d, "mix"))).frames
-    for name, p in (("lead", lead_p), ("back", back_p), ("inst", inst_p)):
-        save_stem(d, name, fit_length(read_audio(p), n))
+    # 三軌一起換：寫到一半失敗（磁碟滿、檔案被鎖）不會留下新主唱配舊伴奏
+    _replace_stems(d, {name: fit_length(read_audio(p), n)
+                       for name, p in (("lead", lead_p), ("back", back_p), ("inst", inst_p))})
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         fix_lead_gaps(d)   # 2.3.2：疊錄的副歌被整段分到合音 → 搬回主唱

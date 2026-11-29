@@ -211,7 +211,8 @@ def prefetch_youtube(song_id: str) -> bool:
                 raise JobDeferred()   # 搬移歌曲庫要開始了：停下來（下載可能超過搬移願意等的時間），之後再下載
 
         def requeue():   # 還沒處理，維持「排隊」；下載途中被取消的，維持「已取消」
-            set_dl_state(d, "cancelled" if read_meta(d).get("dl_cancelled") else "queued")
+            with _META_LOCK:   # 讀和寫中間按了停止的話，"queued" 會把取消標記拿掉
+                set_dl_state(d, "cancelled" if read_meta(d).get("dl_cancelled") else "queued")
         try:
             step_youtube(d, meta["source_url"], report)
         except JobDeferred:

@@ -200,8 +200,8 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
         raise UserError("讀不到歌詞內容，請確認檔案格式（LRC、SRT 或 TXT）")
     if cfg.get("convert_to_taiwan", True) and re.search(r"[\u4e00-\u9fff]", lrc):
         lrc = to_taiwan(lrc)
-    atomic_write_text(d / "lyrics.lrc", lrc)
-    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
+        atomic_write_text(d / "lyrics.lrc", lrc)
         meta = read_meta(d)
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "import"
@@ -237,9 +237,9 @@ def apply_candidate(d: Path, cand: dict) -> tuple[str, str]:
             lines = align_by_voice(plain_lines, d)
             how = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
     lrc = to_lrc(lines)
-    atomic_write_text(d / "lyrics.lrc", lrc)
-    atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
-    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
+        atomic_write_text(d / "lyrics.lrc", lrc)
+        atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
         meta = read_meta(d)
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "online"

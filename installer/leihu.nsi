@@ -211,29 +211,21 @@ Section "Uninstall"
     !insertmacro RemoveRestOfProgram
     Goto done
   all:
-    ${GetFileName} "$INSTDIR" $1
-    ${If} $1 == "${INSTNAME}"
-      RMDir /r "$INSTDIR"
-    ${Else}
-      ; 自訂資料夾：只刪自己的程式和資料，還有別的東西就把資料夾留著
-      !insertmacro RemoveProgramFiles
-      !insertmacro RemoveRestOfProgram
-      RMDir /r "$INSTDIR\library"
-      RMDir /r "$INSTDIR\setlists"
-      Delete "$INSTDIR\config.json"
-      Delete "$INSTDIR\config.json.*.bad"
-      Delete "$INSTDIR\usage.json"
-      Delete "$INSTDIR\usage.json.*.bad"
-      Delete "$INSTDIR\setlist.json"
-      Delete "$INSTDIR\setlist.json.*.bad"
-      Delete "$INSTDIR\ui_prefs.json"
-      Delete "$INSTDIR\ui_prefs.json.*.bad"
-      Delete "$INSTDIR\queue.json"
-      Delete "$INSTDIR\hotkeys_status.json"
-      Delete "$INSTDIR\.hotkeys_pause"
-      Delete "$INSTDIR\.duet_cleaned"
-      Delete "$INSTDIR\spawn.log"
-      RMDir "$INSTDIR"
-    ${EndIf}
+    ; 只刪自己的程式和資料（資料夾名稱是預設的也一樣，裡面可能放了別的東西），全空了才移除資料夾
+    !insertmacro RemoveProgramFiles
+    !insertmacro RemoveRestOfProgram
+    RMDir /r "$INSTDIR\library"
+    RMDir /r "$INSTDIR\setlists"
+    ; * 也包含改名保留的 *.bad 和寫到一半的 *.tmp（裡面可能有 API 金鑰）
+    Delete "$INSTDIR\config.json*"
+    Delete "$INSTDIR\usage.json*"
+    Delete "$INSTDIR\setlist.json*"
+    Delete "$INSTDIR\ui_prefs.json*"
+    Delete "$INSTDIR\queue.json*"
+    Delete "$INSTDIR\hotkeys_status.json*"
+    Delete "$INSTDIR\.hotkeys_pause"
+    Delete "$INSTDIR\.duet_cleaned"
+    Delete "$INSTDIR\spawn.log"
+    RMDir "$INSTDIR"
   done:
 SectionEnd
