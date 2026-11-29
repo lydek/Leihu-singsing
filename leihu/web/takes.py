@@ -32,7 +32,8 @@ def add_take(sid):
         key, speed = int(request.form.get("key", 0)), float(request.form.get("speed", 1))
     except (TypeError, ValueError):
         raise P.UserError("錄音的開始時間、長度、KEY 或速度格式不正確") from None
-    if not (math.isfinite(start) and math.isfinite(duration) and start >= 0 and duration >= 0):
+    # start 可以小幅負值：畫面送 播放位置 - 0.06×速度（最小 -0.09），在歌曲開頭錄音就是負的
+    if not (math.isfinite(start) and math.isfinite(duration) and start >= -0.5 and duration >= 0):
         raise P.UserError("錄音的開始時間或長度不正確")
     if not -6 <= key <= 6 or not 0.5 <= speed <= 1.5:
         raise P.UserError("KEY 範圍是 ±6，速度範圍是 50%–150%")

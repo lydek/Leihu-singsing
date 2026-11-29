@@ -148,6 +148,19 @@ def test_d3_valid_take_is_accepted(client, song, monkeypatch):
     assert (info["start"], info["key"], info["speed"], info["duration"]) == (12.345, -2, 0.8, 30.5)
 
 
+@pytest.mark.parametrize("start", ["-0.060", "-0.090"])
+def test_d3_take_at_song_start_is_accepted(client, song, start, monkeypatch):
+    """畫面送的是 播放位置 - 0.06×速度，在歌曲開頭錄音會是小幅負值；拒絕的話整段錄音就丟了。"""
+    from leihu.web import common
+
+    monkeypatch.setattr(common.jobs, "state", {})
+    monkeypatch.setattr(common.jobs, "pending", [])
+    r = _post_take(client, start=start, speed="1.5")
+    assert r.status_code == 200
+    info = json.loads((song / "takes" / f"{r.get_json()['id']}.json").read_text("utf-8"))
+    assert info["start"] == float(start)
+
+
 # ---------------------------------------------------------------- 36 留下的輸入驗證（第 4 批一起做）
 
 
