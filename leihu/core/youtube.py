@@ -206,22 +206,30 @@ def prefetch_youtube(song_id: str) -> bool:
         if YT_PAUSE["on"] or meta.get("steps", {}).get("import") or meta.get("prefetched") \
                 or meta.get("prefetch_failed") or meta.get("dl_state") != "queued" or not meta.get("source_url"):
             return False
+        def report(*_):
+            if STORAGE["moving"]:
+                raise JobDeferred()   # 搬移歌曲庫要開始了：停下來（下載可能超過搬移願意等的時間），之後再下載
+
+        def requeue():   # 還沒處理，維持「排隊」；下載途中被取消的，維持「已取消」
+            set_dl_state(d, "cancelled" if read_meta(d).get("dl_cancelled") else "queued")
         try:
-            step_youtube(d, meta["source_url"], lambda *a: None)
+            step_youtube(d, meta["source_url"], report)
+        except JobDeferred:
+            requeue()
+            return False
         except YouTubeRateLimited as e:
             if not YT_PAUSE["on"]:
                 YT_PAUSE.update(on=True, at=time.time(), reason=str(e))
                 log_error("youtube rate limited (prefetch)", e)
-            set_dl_state(d, "queued")
+            requeue()
             return False
         except Exception as e:   # 預先下載失敗沒關係，輪到這首時會再正式下載一次（失敗才標示）
             log_error(f"prefetch {song_id}", e)
             update_meta(d, prefetch_failed=True)
-            set_dl_state(d, "queued")
+            requeue()
             return False
         update_meta(d, prefetched=True)
-        # 還沒處理，維持「排隊」；程式重開也會接著處理。下載途中被取消的，維持「已取消」
-        set_dl_state(d, "cancelled" if read_meta(d).get("dl_cancelled") else "queued")
+        requeue()   # 程式重開也會接著處理
         return True
     finally:
         lock.release()
@@ -248,8 +256,14 @@ def youtube_job(song_id: str, url: str, after=None):
     def run(report):
         d = song_dir(song_id)
         update_meta(d, notes=[])
+        lock, locked = _dl_lock(song_id), False
         try:
-            with _dl_lock(song_id):   # 正在預先下載這首時，等它下載完
+            try:
+                # 正在預先下載這首時等它下載完；分段等，停止、全部暫停才有反應
+                locked = lock.acquire(timeout=0.5)
+                while not locked:
+                    report("等預先下載完成", 0.02)
+                    locked = lock.acquire(timeout=0.5)
                 meta = read_meta(d)
                 if meta.get("prefetched") and any(d.glob("original.*")):
                     report("已預先下載完成", 0.06)
@@ -257,6 +271,9 @@ def youtube_job(song_id: str, url: str, after=None):
                     set_dl_state(d, None)
                 else:
                     step_youtube(d, url, report)
+            finally:
+                if locked:
+                    lock.release()
         except JobDeferred:
             if not _cancel_requested():   # fork：讓位途中按了停止，停止的路由已經標成已取消，不能再改回排隊
                 set_dl_state(d, "queued")   # 暫停：之後會重新下載，不算取消
