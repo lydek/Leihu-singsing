@@ -1,0 +1,152 @@
+# 第 8 批：AMD 顯示卡實驗，第一步（標準分軌走 DirectML）計畫（2026-12-02，未實作）
+
+`next-version-plan.md` 第 2 節第 8 批：先讓標準分軌的兩個 ONNX 模型（`UVR-MDX-NET-Inst_HQ_3.onnx`、`UVR_MDXNET_KARA_2.onnx`）在 AMD 顯示卡上改走 ONNX Runtime DirectML，做成實驗開關，預設行為不變。高品質分軌、torchcrepe、歌詞辨識這次不做，只記評估結果（第 6 節）。
+
+這份文件對照 `refactor`（`cdfab9a`，2.3.6.1）。量測都在暫存環境做，沒有動已安裝的練唱台環境。
+
+## 1. 結論
+
+可行，而且差異比預期小很多：
+
+- DirectML 下兩個模型的 ONNX session 實際都用 `DmlExecutionProvider`，沒有退回 CPU。
+- 一首歌的標準分軌從 99～132 秒降到 24～31 秒（約 4 倍）。
+- 三軌和 CPU 的差距只有 24 位元 WAV 的最後幾個位元（SNR 80～98 dB，最大差 3～6×10⁻⁵）。主唱分到合音這類分離結果的差異不會發生。
+- `onnxruntime-directml` 的 CPU provider 和現在的 `onnxruntime`（CPU 版）輸出逐位元相同。只換套件、開關關著時，數值不變。
+
+## 2. 現在的程式怎麼選 provider
+
+- `separate_uvr`（`leihu/core/separation.py`）→ `_separate` → `gpu_worker.call("separate", …)` → 子程式的 `t_separate` 建 `Separator`、`load_model`、`separate`。
+- 直播中（`cfg["_cpu"]`）走 `CPU_POOL`，子程式有 `LEIHU_CPU_WORKER=1`、`CUDA_VISIBLE_DEVICES=-1`。顯示卡卡住（`GpuStalled`）時，`step_separate` 也改用這條路重做。
+- audio-separator 0.47.0 的 `Separator.setup_torch_device` 決定 `onnx_execution_provider`：
+  - 有 CUDA → `["CUDAExecutionProvider"]`。
+  - `use_directml=True` **而且**裝了 `torch_directml` → `configure_dml`，torch 裝置改成 DirectML，ONNX 用 `["DmlExecutionProvider"]`。
+  - 其他情況 → `["CPUExecutionProvider"]`。
+- `torch-directml` 最新版是 0.2.5.dev240914，要求 `torch==2.4.1`、`torchvision==0.19.1`，和現在的 torch 2.11.0 衝突。所以不能用 `use_directml=True`。
+- MDX 模型（兩個標準模型）在 `segment_size == dim_t` 時走 `ort.InferenceSession(model, providers=self.onnx_execution_provider)`。STFT 在 torch 裝置上算，維持 CPU 就好。現在的設定兩個模型都走這條路（量測時 session 都建起來了）。
+- 做法：在 `Separator(...)` 建好之後、`load_model` 之前，把 `sep.onnx_execution_provider` 改成 `["DmlExecutionProvider", "CPUExecutionProvider"]`。torch 裝置仍是 CPU。RoFormer（`.ckpt`，PyTorch）不讀這個欄位，不受影響。
+
+## 3. 量測（2026-12-02）
+
+環境：開發機（Ryzen 9 9900X3D、RX 9070 XT 16 GB，驅動 32.0.32029.2010；另有 CPU 內顯 AMD Radeon Graphics）。已安裝版本的內嵌 Python 複製兩份到 `D:\tmp`：
+
+- `leihu-cpu`：原樣（`onnxruntime` 1.22.0，provider 只有 Azure、CPU）。
+- `leihu-dml`：`pip uninstall onnxruntime`，`pip install --no-deps onnxruntime-directml==1.22.0`（和 `installer.ORT_VERSION` 同版）。provider 是 `DmlExecutionProvider`、`CPUExecutionProvider`。
+
+腳本在 `D:\tmp\leihu-dml\scripts`（不進 git）：`sep_bench.py` 照 `t_separate` 的參數建 `Separator`（WAV、44100 Hz、不開 autocast），先跑 HQ_3（混音 → 人聲／伴奏），再拿 HQ_3 的人聲跑 KARA_2（人聲 → 主唱／合音）。和 app 的分離流程相同。從 session 讀實際 provider。`run_bench.ps1` 同時每 0.5 秒讀 Windows 的 `GPU Process Memory`、`GPU Engine` 計數器記峰值。`compare.py` 逐軌比 SNR（以前者為參考）、最大絕對差、相關係數。
+
+### 3.1 耗時與顯示卡記憶體
+
+| 歌 | 後端 | HQ_3 載入／分離 | KARA_2 載入／分離 | 總計 | 顯示卡專用記憶體峰值 | 共用記憶體峰值 |
+|---|---|---|---|---|---|---|
+| real01（一般女聲，4 分 23 秒） | CPU（`onnxruntime`） | 2.7／58.6 秒 | 0.2／39.7 秒 | 101.3 秒 | 0 | 0 |
+| real01 | CPU（`onnxruntime-directml` 的 CPU provider） | 1.6／58.6 秒 | 0.1／38.2 秒 | 98.8 秒 | 0 | 0 |
+| real01 | DirectML（第 1 次） | 3.2／14.0 秒 | 0.2／9.9 秒 | 27.5 秒 | 1845 MB | 31 MB |
+| real01 | DirectML（第 2 次） | 1.8／12.7 秒 | 0.2／9.4 秒 | 24.3 秒 | 1845 MB | 31 MB |
+| real02（多層合音，約 6 分） | CPU（`onnxruntime-directml` 的 CPU provider） | 1.6／77.8 秒 | 0.1／52.3 秒 | 132.0 秒 | 0 | 0 |
+| real02 | DirectML | 1.6／16.7 秒 | 0.2／11.9 秒 | 30.6 秒 | 1845 MB | 31 MB |
+
+- 各組只跑 1 次（DirectML real01 跑 2 次），沒有取中位數。正式數字等效能基準（第 5 節）。
+- CPU 的時間和平常 app 裡的 90～140 秒一致。app 的一般子程式沒有限制 ONNX 的執行緒數，這裡也沒有限制。
+- 顯示卡引擎使用率峰值 37～42%：瓶頸在 CPU 上的 STFT 和前後處理，不在顯示卡。
+
+### 3.2 輸出差異
+
+輸出是 24 位元 WAV（`PCM_24`）。
+
+| 比較 | 歌 | 人聲 | 伴奏 | 主唱 | 合音 |
+|---|---|---|---|---|---|
+| CPU vs DirectML | real01 | 97.16 dB | 97.55 dB | 90.99 dB | 80.05 dB |
+| CPU vs DirectML | real02 | 94.33 dB | 98.23 dB | 82.13 dB | 85.30 dB |
+| DirectML 第 1 次 vs 第 2 次 | real01 | 353.61 dB | 353.76 dB | 353.09 dB | 341.12 dB |
+| `onnxruntime` vs `onnxruntime-directml`（都用 CPU provider） | real01 | 353.61 dB | 353.76 dB | 353.09 dB | 341.12 dB |
+
+- 數值是 SNR；所有比較的相關係數都是 1.000000，能量比都是 1.0000。
+- CPU vs DirectML 的最大絕對差 3×10⁻⁵（real02 主唱 6×10⁻⁵），只有 24 位元的最後幾個位元。主唱、合音的差距是人聲軌的差距再經過 KARA_2 放大後的結果，還是在聽不出來的範圍。
+- 最後兩列的「353 dB」是浮點計算的極限，代表檔案相同。主唱、合音兩個檔的 SHA-256 已核對相同。
+  - DirectML 同一台跑兩次結果相同：數值基準的「同一版逐檔相同」在 DirectML 下也可能成立。目前只看過這一首。
+  - 只換套件、開關關著時，輸出逐位元相同。
+
+### 3.3 其他檢查
+
+- **相依性**：`onnxruntime-directml` 和 `onnxruntime` 都裝在同一個 `onnxruntime` 資料夾，不能並存，要先移除 CPU 版。`pip check` 只多一行「faster-whisper 1.2.1 requires onnxruntime, which is not installed」。NVIDIA 使用者現在裝的 `onnxruntime-gpu` 也有同樣的情況。faster-whisper 的 Silero VAD（`get_vad_model()`）在 DirectML 版下載入正常。
+- **選哪張顯示卡**：DirectML 預設用 `device_id=0`。開發機上 `device_id=0` 是 RX 9070 XT（同一個模型跑 20 次 0.93 秒）；`device_id=1` 是內顯（28.97 秒，慢約 30 倍）。`device_id=0` 是 DXGI 列出的第一張卡，通常是接螢幕的那張。螢幕接在主機板（內顯）上的電腦可能會選到內顯。`performance_preference`、`device_filter` 這兩個選項在 1.22.0 測不出效果：`minimum_power` 也選到 9070 XT。
+- **套件大小**：`onnxruntime-directml` 1.22.0 的 cp311 wheel 23 MB，CPU 版 12 MB。
+
+## 4. 做法
+
+### 4.1 開關
+
+- 環境變數 `LEIHU_DIRECTML=1` 才啟用，預設關（要使用者決定的事 1）。主程式的環境會傳給子程式（`Pool._spawn` 用 `dict(os.environ, …)`）。
+- 啟用的條件全部成立才改 provider：
+  1. `LEIHU_DIRECTML=1`。
+  2. 不是 CPU 處理程式（沒有 `LEIHU_CPU_WORKER`）。直播中、顯示卡卡住後的重做都維持 CPU，不佔顯示卡。
+  3. audio-separator 自己選的是 `["CPUExecutionProvider"]`。有 NVIDIA 時照舊用 CUDA。
+  4. `onnxruntime.get_available_providers()` 裡有 `DmlExecutionProvider`。
+- 開關打開但條件 4 不成立（套件不是 DirectML 版）時，記一行 log 說明原因，照 CPU 跑。
+- 開關打開而且有 DirectML 時，記一行 log：「標準分軌改用 DirectML（實驗）」。實際 provider 由 `child_hook` 的 `[device]` 記錄（已支援 `dml`）。
+
+### 4.2 要改的檔案
+
+| 檔案 | 改動 | 上游檔案 |
+|---|---|---|
+| `leihu/core/separation.py` | 新增 `directml_providers(current)`：條件成立時回傳 `["DmlExecutionProvider", "CPUExecutionProvider"]`，否則回傳 `None`，並記 log | 否 |
+| `gpu_worker.py` | `t_separate` 在 `Separator(...)` 之後加 2 行：有回傳值就設定 `sep.onnx_execution_provider`。`_sep_diag` 的套件清單加上 `onnxruntime-directml` | 是，3 行 |
+| `installer.py` | 看要使用者決定的事 2。至少要在兩處移除清單（第 295 行的 `uninstall` 和第 526 行）加上 `onnxruntime-directml`，否則更新時會和 CPU 版混裝在同一個資料夾 | 是（不在 `--leak` 的 `FRONT` 清單裡，不用登記 `OWN_CHANGES`） |
+| `tests/test_directml.py`（新） | `directml_providers` 的 4 個條件各一個案例（`monkeypatch` 環境變數與 `ort.get_available_providers`）；開關關著時 `t_separate` 不改 `onnx_execution_provider`（假的 `Separator`）；安裝程式的移除清單包含 DirectML 版 | — |
+| `tests/numeric/baseline.py` | `gpu_used()` 把 `dml` 也算顯示卡（現在只認 `cuda`）。DirectML 跑的基準改用相似度判定，不要求和 CPU 逐檔相同。一起補 `assert` | — |
+| `docs/next-version-plan.md` | 第 8 批那一列補上這份文件的連結和結果 | — |
+
+前端（`static/*`）、`setup/install.ps1`、`installer/leihu.nsi` 都不改。
+
+### 4.3 測試順序
+
+先寫 `tests/test_directml.py` 和 `gpu_used` 的 `assert`，確認失敗後再改程式。
+
+## 5. 驗收
+
+| 項目 | 怎麼做 | 標準 |
+|---|---|---|
+| 開關關著、套件不變 | 已安裝版本的內嵌 Python：`tests/numeric/baseline.py <commit> --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json --against=cdfab9a` | 38／38 逐檔相同，異常「無」 |
+| 開關關著、換成 DirectML 版套件（決定 2 選 B 時必做） | `D:\tmp\leihu-dml` 的 Python 跑同一個指令，`--label=desktop-9900x3d-cpu-ortdml` | 38／38 和 `cdfab9a` 逐檔相同。證明 CPU 使用者換套件後輸出不變 |
+| 開關打開 | `D:\tmp\leihu-dml` 的 Python，`LEIHU_DIRECTML=1`，`--label=desktop-9070xt-dml`，同一個計畫 | `[device] separate onnx …` 兩個模型都是 `實際=dml`。分軌三軌和 CPU 的 SNR 寫進報告。下游旋律、歌詞、評分的差異列表說明（分軌差一點，下游可能放大）。異常「無」 |
+| 開關打開、同一版跑兩次 | 上一列跑 2 次 | 記錄是否逐檔相同（第 3.2 節的單首結果是相同） |
+| 效能 | `tests/perf/baseline.py` 開關關、開各一次（計畫 `refactor`，3 次取中位數） | 分離步驟的時間寫進報告 |
+| 顯示卡記憶體會還 | app 開著，開關打開，連續匯入 2 首，看工作管理員（或 `GPU Process Memory` 計數器）子程式的專用記憶體 | 每首結束後降回接近 0，不會一首一首累加 |
+| 聽 | 開關打開分 real02（多層合音），和 CPU 版比副歌的主唱軌、合音軌 | 主唱沒有被分到合音 |
+| 一般檢查 | `uv run pytest`、`uvx ruff@0.17.6 check --select E9,F .`、`tests/contract/check_snapshot.py`（內嵌 Python）、`compare_upstream.py v2.3.6 --leak --since=v2.3.5` | 全過；漏移檢查沒有新差異 |
+
+## 6. 範圍外與評估
+
+| 項目 | 評估 | 這次 |
+|---|---|---|
+| 高品質分軌（BS-RoFormer、MelBand RoFormer） | PyTorch 模型。要走 DirectML 需要 `torch-directml`，它要求 torch 2.4.1，和現在的 2.11.0 衝突，得另外維護一套 torch。audio-separator 0.47.0 在 `mdxc_separator.py` 寫明 RoFormer 在 DirectML 下預設回 CPU：torch-directml 的記憶體配置撐不住分段推論，會出現「DML allocator out of memory」。可以用 `AUDIO_SEPARATOR_FORCE_DML_MDXC=1` 強制試，但它自己說會用光顯示卡記憶體。另一條路是 PyTorch ROCm on Windows（RX 9070 XT 是 RDNA4），要另外評估套件來源與安裝大小 | 不做 |
+| torchcrepe（旋律） | 同上，要 `torch-directml` 或 ROCm 版 torch | 不做 |
+| 歌詞辨識（faster-whisper／CTranslate2） | CTranslate2 沒有 DirectML。可能的路是 CTranslate2 ROCm 版或 whisper.cpp（Vulkan），都要換後端 | 不做 |
+| 選顯示卡 | 第 3.3 節：預設 `device_id=0`，螢幕接內顯的電腦可能選到內顯 | 只記 log，不加選項（決定 3） |
+| `/api/status`、設定頁顯示 DirectML | 實驗階段看 log 就夠 | 不做 |
+
+## 7. 風險
+
+- **audio-separator 的內部欄位**：直接改 `sep.onnx_execution_provider` 依賴 0.47.0 的內部欄位。升級 audio-separator 時，要確認 `MDXSeparator.load_model` 還是讀這個欄位。開關打開時，`child_hook` 的 `[device]` 會顯示實際 provider。測試用假的 `Separator`，抓不到這種改變，靠開關打開的數值基準驗收。
+- **只在一張卡上試過**：只量了 RX 9070 XT。舊的 AMD 卡、Intel 內顯、驅動版本不同時，速度和數值差距可能不同。實驗開關不影響預設，影響限於自己打開的人。
+- **退回 CPU 不會出錯**：session 建不起來時，ORT 會照 provider 清單改用 CPU。開關打開也不會比現在差，只是慢。執行中改用 CPU 會被 `child_hook` 記錄。
+- **顯示卡記憶體**：一次分離約 1.8 GB。和別首重疊處理時是兩倍。16 GB 的卡沒有問題，4 GB 以下的卡可能不夠。不夠時 ORT 會丟錯誤，現有的 `_overlap_oom` 判斷字串是「out of memory」，DirectML 的訊息格式還沒確認。
+- **安裝程式**：決定 2 選 B 時，所有沒有 NVIDIA 的 Windows 使用者都會換成 DirectML 版套件（行為不變，但套件不同）。驗收的第 2 列就是為了確認這件事。
+
+## 8. 要你決定的
+
+1. **開關的形式**：
+   - A（建議）：環境變數 `LEIHU_DIRECTML=1`。不改前端和設定檔，只有打開的人受影響。
+   - B：設定頁加選項。要改 `static/*`、設定的預設值，並把設定傳到子程式（`t_separate` 現在拿不到 `cfg`）。適合實驗結束、要讓一般使用者選的時候。
+2. **安裝程式怎麼裝 DirectML 版**：
+   - A：只讓安裝程式認得 DirectML 版（移除清單加上它，避免混裝）。要試的人自己換套件：
+     ```powershell
+     & "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" -m pip uninstall -y onnxruntime
+     ```
+     ```powershell
+     & "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" -m pip install --no-deps onnxruntime-directml==1.22.0
+     ```
+     缺點是每次更新都會換回 CPU 版。開關打開時，log 會說找不到 DirectML。
+   - B（建議）：沒有 NVIDIA 的 Windows（`tag == "cpu"`）一律裝 `onnxruntime-directml`。CPU provider 的輸出逐位元相同（第 3.2 節，驗收第 2 列再用完整計畫確認）。套件大 11 MB。開關只決定用不用，更新也會保留。改動是 `installer.py` 第 525、601 行選套件的那一行，加上兩處移除清單。
+   - C：偵測到 AMD／Intel 的顯示卡才裝 DirectML 版。比 B 多一段偵測程式，好處不大。
+3. **多張顯示卡**：先固定 `device_id=0`，只在 log 記下來（建議）；或現在就加 `LEIHU_DML_DEVICE` 讓使用者指定。
