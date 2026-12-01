@@ -134,60 +134,61 @@ RULES: list[tuple[str, str, object]] = [
 NOT_PORTED: dict[str, str] = {}
 # 目前這一邊對前端、安裝檔的改動：(檔案, 改動行要符合的 regex)；和上游比，其他改動行都算漏移
 FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi"]
-# 第三欄（可省略）：這條最多放行幾行。逐行原字比對的通用行（例如 +}）沒有它的話，檔案裡任何地方多出同樣的行都會被放行
+# 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
+# 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     # fork 版號 2.3.5.2（3.15）
-    ("VERSION", r"-2\.3\.5"),
-    ("VERSION", r"\+2\.3\.5\.2"),
-    ("static/help.html", r"[-+].*2\.3\.5.*"),  # 標題、版號、安裝檔名
-    ("static/index.html", r"[-+].*id=\"ver\">2\.3\.5(\.\d+)?<.*"),
+    ("VERSION", r"-2\.3\.5", 1),
+    ("VERSION", r"\+2\.3\.5\.2", 1),
+    ("static/help.html", r"[-+].*2\.3\.5.*", 8),  # 標題、版號、安裝檔名
+    ("static/index.html", r"[-+].*id=\"ver\">2\.3\.5(\.\d+)?<.*", 2),
     # 更新提示改連 fork 的 release（3.15）
-    ("static/index.html", r"[-+].*href=\"https://github\.com/(LeihuTW|lydek)/Leihu-singsing/releases/latest\".*"),
+    ("static/index.html", r"[-+].*href=\"https://github\.com/(LeihuTW|lydek)/Leihu-singsing/releases/latest\".*", 2),
     # 安裝檔：版號與測試版開關（3.14、3.15）
-    ("installer/leihu.nsi", r"[-+]\s*!define (APPNAME|VERSION|REGKEY|INSTNAME|OUTNAME) .*"),
-    ("installer/leihu.nsi", r"\+!(ifdef TEST_BUILD|else|endif)"),
-    ("installer/leihu.nsi", r"\+\s*;.*"),
-    ("installer/leihu.nsi", r"[-+](OutFile|InstallDir|VIProductVersion) .*"),
-    ("installer/leihu.nsi", r"\+\s*File(Open|Write|Close) \$0.*"),
-    ("installer/leihu.nsi", r"\+\s*Delete \"\$INSTDIR\\\.test-install\""),
+    ("installer/leihu.nsi", r"[-+]\s*!define (APPNAME|VERSION|REGKEY|INSTNAME|OUTNAME) .*", 11),
+    ("installer/leihu.nsi", r"\+!(ifdef TEST_BUILD|else|endif)", 5),
+    ("installer/leihu.nsi", r"\+\s*;.*", 10),
+    ("installer/leihu.nsi", r"[-+](OutFile|InstallDir|VIProductVersion) .*", 6),
+    ("installer/leihu.nsi", r"\+\s*File(Open|Write|Close) \$0.*", 3),
+    ("installer/leihu.nsi", r"\+\s*Delete \"\$INSTDIR\\\.test-install\"", 1),
     # E 組步驟 1：程式拆到 leihu/，修復與解除安裝時清掉舊的（3.19）
-    ("installer/leihu.nsi", r"\+\s*RMDir /r \"\$INSTDIR\\leihu\""),
+    ("installer/leihu.nsi", r"\+\s*RMDir /r \"\$INSTDIR\\leihu\"", 1),
     # 下一版第 4 批 38：停止程式時路徑用環境變數傳給 PowerShell、用 StartsWith 比對（next-version-plan.md）
-    ("installer/leihu.nsi", r"-\s*nsExec::Exec .*ExecutablePath -like '\$\{DIR\}\\python\\\*'.*"),
-    ("installer/leihu.nsi", r"\+\s*System::Call 'kernel32::SetEnvironmentVariable\(t \"LEIHU_STOP_DIR\".*"),
-    ("installer/leihu.nsi", r"\+\s*nsExec::Exec .*StartsWith\(\$\$env:LEIHU_STOP_DIR.*"),
+    ("installer/leihu.nsi", r"-\s*nsExec::Exec .*ExecutablePath -like '\$\{DIR\}\\python\\\*'.*", 1),
+    ("installer/leihu.nsi", r"\+\s*System::Call 'kernel32::SetEnvironmentVariable\(t \"LEIHU_STOP_DIR\".*", 1),
+    ("installer/leihu.nsi", r"\+\s*nsExec::Exec .*StartsWith\(\$\$env:LEIHU_STOP_DIR.*", 1),
     # 下一版第 2 批 D2：刪除處理中、下載中的歌回 400，顯示錯誤（next-version-plan.md）
-    ("static/app.js", r"[-+]\s*(try \{ )?await api\(`/api/songs/\$\{s\.id\}`, \{ method: \"DELETE\" \}\);.*"),
+    ("static/app.js", r"[-+]\s*(try \{ )?await api\(`/api/songs/\$\{s\.id\}`, \{ method: \"DELETE\" \}\);.*", 2),
     # Codex r5-7：羅馬拼音 nn 後面接母音時第二個 n 屬於下一個音節（2.3.5 的 roma2hira，next-version-plan.md）
-    ("static/app.js", r"[-+]\s*if \(c === \"n\" && .*\{ out \+= \"ん\"; i \+= .*"),
-    ("static/app.js", r"\+\s*// fork（Codex r5-7）：nn .*"),
+    ("static/app.js", r"[-+]\s*if \(c === \"n\" && .*\{ out \+= \"ん\"; i \+= .*", 3),
+    ("static/app.js", r"\+\s*// fork（Codex r5-7）：nn .*", 1),
     # 複審 P3-5：讀不到顯示卡用量時畫面提示一次（next-version-plan.md）
-    ("static/app.js", r"\+.*gpuErrWas.*"),
+    ("static/app.js", r"\+.*gpuErrWas.*", 3),
     # 第 7 批：顯示卡處理程式開不起來、暫時改用 CPU 時狀態列和 toast 提示（/api/status 的 gpu_fallback）
-    ("static/app.js", r"\+.*(gpuFbWas|syncGpuFallback|fbSum|fbBar|fbOnly).*"),
+    ("static/app.js", r"\+.*(gpuFbWas|syncGpuFallback|fbSum|fbBar|fbOnly).*", 11),
     # 2.3.5.1 審查 L6：解除安裝、全新重裝只刪自己裝的項目（RemoveProgramFiles、RemoveRestOfProgram），
     # 不裝進放了別的東西的資料夾（docs/review-issues-2.3.5.1.md）。只放行現在清單裡的路徑；
     # 整個資料夾的遞迴刪除（RMDir /r "$INSTDIR"）只放行「拿掉」，新增的只能是不遞迴的 RMDir
-    ("installer/leihu.nsi", r'\+!include "FileFunc\.nsh"'),
-    ("installer/leihu.nsi", r"\+!macro (RemoveProgramFiles|RemoveRestOfProgram)"),
-    ("installer/leihu.nsi", r"\+!macroend"),
-    ("installer/leihu.nsi", r"\+\s*"),
-    ("installer/leihu.nsi", r'[-+]\s*RMDir /r "\$INSTDIR\\(python|downloads|static|leihu|setup|bin|__pycache__|\.webview|\.appwin|models|logs)"'),
-    ("installer/leihu.nsi", r'\+\s*RMDir /r "\$INSTDIR\\(library|setlists)"'),
-    ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR"'),
-    ("installer/leihu.nsi", r'\+\s*RMDir "\$INSTDIR"'),
-    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter)\.py"'),
-    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|spawn\.log)"'),
-    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(config|usage|setlist|ui_prefs|queue|hotkeys_status)\.json\*"'),
-    ("installer/leihu.nsi", r'-\s*Delete "\$INSTDIR\\(\*\.py|requirements\*\.txt|\*\.txt|\*\.html|installed\.json|VERSION|\.test-install|uninstall\.exe)"'),
-    ("installer/leihu.nsi", r"\+\s*!insertmacro (RemoveProgramFiles|RemoveRestOfProgram)"),
-    ("installer/leihu.nsi", r'\+\s*\$\{(GetFileName|DirState)\} "\$INSTDIR" \$[12]'),
-    ("installer/leihu.nsi", r"\+\s*\$\{If\} \$2 == 1"),
-    ("installer/leihu.nsi", r'\+\s*\$\{AndIf\} \$1 != "\$\{INSTNAME\}"'),
-    ("installer/leihu.nsi", r'\+\s*\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\(setup\\install\.ps1|installed\.json|library\\\*\.\*|ui_prefs\.json)"'),
-    ("installer/leihu.nsi", r'\+\s*MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：.*'),
-    ("installer/leihu.nsi", r'\+\s*Abort "請選其他安裝位置"'),
-    ("installer/leihu.nsi", r"\+\s*\$\{EndIf\}"),
+    ("installer/leihu.nsi", r'\+!include "FileFunc\.nsh"', 1),
+    ("installer/leihu.nsi", r"\+!macro (RemoveProgramFiles|RemoveRestOfProgram)", 2),
+    ("installer/leihu.nsi", r"\+!macroend", 2),
+    ("installer/leihu.nsi", r"\+\s*", 2),
+    ("installer/leihu.nsi", r'[-+]\s*RMDir /r "\$INSTDIR\\(python|downloads|static|leihu|setup|bin|__pycache__|\.webview|\.appwin|models|logs)"', 28),
+    ("installer/leihu.nsi", r'\+\s*RMDir /r "\$INSTDIR\\(library|setlists)"', 2),
+    ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR"', 1),
+    ("installer/leihu.nsi", r'\+\s*RMDir "\$INSTDIR"', 1),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter)\.py"', 10),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|spawn\.log)"', 9),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(config|usage|setlist|ui_prefs|queue|hotkeys_status)\.json\*"', 6),
+    ("installer/leihu.nsi", r'-\s*Delete "\$INSTDIR\\(\*\.py|requirements\*\.txt|\*\.txt|\*\.html|installed\.json|VERSION|\.test-install|uninstall\.exe)"', 9),
+    ("installer/leihu.nsi", r"\+\s*!insertmacro (RemoveProgramFiles|RemoveRestOfProgram)", 5),
+    ("installer/leihu.nsi", r'\+\s*\$\{(GetFileName|DirState)\} "\$INSTDIR" \$[12]', 2),
+    ("installer/leihu.nsi", r"\+\s*\$\{If\} \$2 == 1", 1),
+    ("installer/leihu.nsi", r'\+\s*\$\{AndIf\} \$1 != "\$\{INSTNAME\}"', 1),
+    ("installer/leihu.nsi", r'\+\s*\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\(setup\\install\.ps1|installed\.json|library\\\*\.\*|ui_prefs\.json)"', 4),
+    ("installer/leihu.nsi", r'\+\s*MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：.*', 1),
+    ("installer/leihu.nsi", r'\+\s*Abort "請選其他安裝位置"', 1),
+    ("installer/leihu.nsi", r"\+\s*\$\{EndIf\}", 1),
     # 2.3.5.1 審查 M1（與 Codex 第 3 輪）：歌詞自動儲存記下歌曲和內容、切歌前先存、手動儲存排同一條；逐行原字比對、限次數
     ("static/app.js", r"\+  await flushLyrics\(\);   // 還沒送出的歌詞時間先存好，下面讀到的才是新的", 1),
     ("static/app.js", r"-let saveTimer = null;", 1),
@@ -380,15 +381,20 @@ def leak_front(diff: str) -> list[str]:
     每一行歸給第一條符合的規則。"""
     problems: list[str] = []
     used: dict[int, int] = {}
-    cur = None
+    cur, in_hunk = None, False
     for line in diff.splitlines():
-        if line.startswith("+++ b/") or line.startswith("--- a/"):
-            cur = line[6:] if line.startswith("+++ b/") else cur or line[6:]
+        # 檔頭只出現在 diff 和第一個 @@ 之間：hunk 裡的 +++x;（新增一行 ++x;）是內容，不能當檔頭跳過
+        if line.startswith("diff "):
+            cur, in_hunk = None, False
             continue
-        if line.startswith(("+++", "---", "@@", "diff ", "index ", "new file", "deleted file")) or line[:1] not in (
-            "+",
-            "-",
-        ):
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk:
+            if line.startswith("+++ b/") or line.startswith("--- a/"):
+                cur = line[6:] if line.startswith("+++ b/") else cur or line[6:]
+            continue
+        if line[:1] not in ("+", "-"):
             continue
         hit = next((k for k, (f, rx, *_) in enumerate(OWN_CHANGES) if f == cur and re.fullmatch(rx, line)), None)
         if hit is None:
