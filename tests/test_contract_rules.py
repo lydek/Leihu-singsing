@@ -83,3 +83,18 @@ def test_leak_front_caps_generic_lines():
     assert C.leak_front(_front(["+}"])) == []
     assert C.leak_front(_front(["+}", "+}"]))
     assert C.leak_front(_front(["+    unregisteredChange();"]))
+
+def test_leak_front_caps_nsi_lines_too():
+    """Codex 擴大審查 P2：路徑對了但多一行也要抓到，例如全新重裝多刪一次歌曲庫。剛好等於上限照樣放行。"""
+    nsi = "installer/leihu.nsi"
+    two = ['+    RMDir /r "$INSTDIR\\library"', '+    RMDir /r "$INSTDIR\\setlists"']
+    assert C.leak_front(_front(two, nsi)) == []
+    assert C.leak_front(_front([*two, '+    RMDir /r "$INSTDIR\\library"'], nsi))
+
+
+def test_leak_front_hunk_lines_that_look_like_headers():
+    """Codex 擴大審查 P2：hunk 裡新增 ++x; 或刪掉 --x; 的那一行長得像檔頭（+++、---），不能跳過。"""
+    assert C.leak_front(_front(["+++missingPortCounter;"]))
+    assert C.leak_front(_front(["---missingPortCounter;"]))
+    two_files = _front(["+}"]) + _front(["+}"], "static/help.html")
+    assert any("static/help.html" in p for p in C.leak_front(two_files))
