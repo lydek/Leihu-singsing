@@ -64,3 +64,22 @@ def test_d4_rejects_jobs_of_other_songs():
     up[1]["song"], up[3]["song"] = "<id8>", "<id9>"   # 標籤和歌對調
     _, expected, unexpected = C.compare(_cases(MINE, 1), _cases(up, 3))
     assert "status_end" in unexpected and "D4" not in expected
+
+def _front(lines, path="static/app.js"):
+    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n" + "\n".join(lines) + "\n"
+
+
+def test_leak_front_l6_only_allows_listed_paths():
+    """2.3.5.1 審查 L6 的登記：只放行現在清單裡的路徑；整個資料夾的遞迴刪除只能是「拿掉」（Codex 審查 P2）。"""
+    nsi = "installer/leihu.nsi"
+    ok = ['+    RMDir /r "$INSTDIR\\library"', '-    RMDir /r "$INSTDIR"', '+    RMDir "$INSTDIR"', '+  Delete "$INSTDIR\\app.py"']
+    assert C.leak_front(_front(ok, nsi)) == []
+    for bad in ['+    RMDir /r "$INSTDIR"', '+    Delete "$INSTDIR\\personal.txt"', '+    RMDir /r "$INSTDIR\\Music"']:
+        assert C.leak_front(_front([bad], nsi)), bad
+
+
+def test_leak_front_caps_generic_lines():
+    """逐行原字比對的通用行有次數上限：別的地方多出同樣的 +} 也要抓到（Codex 審查 P2）。"""
+    assert C.leak_front(_front(["+}"])) == []
+    assert C.leak_front(_front(["+}", "+}"]))
+    assert C.leak_front(_front(["+    unregisteredChange();"]))
