@@ -62,6 +62,23 @@ GitHub 的 Actions → `installer` workflow → `refactor` 分支最新一次（
 | 記憶體（7b-1） | 處理完一首歌、閒置約 1 分鐘，在工作管理員的「詳細資料」看伺服器（`python.exe`，命令列有 `app.py`）的「記憶體（作用中的私人工作集）」和「認可大小」 | 記下數字（參考：開發機的認可大小約 400 MB） |
 | app.log | 上面做完後打開 `app.log` | 沒有 Traceback；沒有「交給 CPU 處理程式（顯示卡處理程式無法啟動」；每一行開頭有時間 |
 
+## 實測結果（2026-12-01，改在桌機做）
+
+筆電暫時不能做手動實測。只有顯示卡、高品質模型綁筆電，7b-1 已經在筆電錄過數值、效能基準；其他項目不是有單元測試、就是審查修正時在開發機的瀏覽器或真子程序實測過。所以縮成 4 項，在桌機（Ryzen 9 9900X3D、只用 CPU）用 CI run `46275440520` 的測試版安裝檔做。
+
+| 項目 | 結果 |
+|---|---|
+| 覆蓋安裝「更新」（L6） | 通過。2.3.4.2 → 2.3.5.2；安裝資料夾裡自己放的 `my.txt`、`my-folder\note.txt`、`library\_l6_keep.txt`、`config.json` 都在、內容沒變；和安裝前的檔案清單比沒有少檔案 |
+| 覆蓋安裝「全新重裝」（L6） | 通過。`python` 重新建立、重新下載 Python 和 PyTorch；上面 4 個檔案都在；少掉的只有 `leihu\__pycache__`、`leihu\web\__pycache__` 的 14 個 `.pyc`（整個 `leihu` 刪掉重放，執行時會再產生）；模型保留 |
+| 解除安裝、保留歌曲庫（L6） | 通過。程式檔、`models`、`logs`、`uninstall.exe`、登錄項目、桌面與開始功能表捷徑都刪掉；上面 4 個檔案和 `queue.json`、`hotkeys_status.json` 留著。裝回去時照常安裝（有 `library`） |
+| 匯入、錄音評分 | 通過。匯入一首歌，分離、旋律、歌詞都完成（whisper 43.9 秒、偵測語言 zh 1.00）；錄一段（`POST …/takes` 200）評分出來 |
+| app.log（`laptop_release_2.3.5.2.ps1 -Phase collect`） | 版本 2.3.5.2；Traceback、改用聲像分離、交給 CPU 處理程式、沒有回應、評分沒有完成都是 0；沒有時間的行 1 行：CTranslate2 自己（C++）寫的 float16 轉 float32 警告，不經過 Python 的 stdout，`logstamp` 管不到，CPU 上才會出現 |
+| 伺服器（7b-1） | 行程 1 個；閒置時 working set 132 MB、認可大小 300 MB；載入的 DLL 裡沒有 llvmlite（librosa、numba 沒載入），有 soxr、libsndfile |
+
+另外發現：安裝檔第一次執行時被 PC-cillin 雲端版擋下（Windows Defender 當時是關閉的、沒有紀錄），在 PC-cillin 允許之後才執行。安裝檔沒有程式碼簽章，用這類依信譽判斷的防毒的使用者，下載正式版時可能也會被擋；2.3.5.1 也一樣，不是這版造成的。
+
+沒測：開兩次程式（B7，有單元測試）、路徑有 `[ ]`（L7，`install.ps1` 在含 `[ ]` 的路徑端對端跑過）、真的顯示卡上的完整流程（靠筆電的 7b-1 基準）。
+
 ## 四、發版（測完之後）
 
 1. 我整理 release 說明（`docs/release-notes-2.3.5.2.md`）。
