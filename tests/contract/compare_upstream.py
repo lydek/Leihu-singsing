@@ -134,7 +134,8 @@ RULES: list[tuple[str, str, object]] = [
 NOT_PORTED: dict[str, str] = {}
 # 目前這一邊對前端、安裝檔的改動：(檔案, 改動行要符合的 regex)；和上游比，其他改動行都算漏移
 FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi"]
-OWN_CHANGES: list[tuple[str, str]] = [
+# 第三欄（可省略）：這條最多放行幾行。逐行原字比對的通用行（例如 +}）沒有它的話，檔案裡任何地方多出同樣的行都會被放行
+OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     # fork 版號 2.3.5.2（3.15）
     ("VERSION", r"-2\.3\.5"),
     ("VERSION", r"\+2\.3\.5\.2"),
@@ -165,83 +166,90 @@ OWN_CHANGES: list[tuple[str, str]] = [
     # 第 7 批：顯示卡處理程式開不起來、暫時改用 CPU 時狀態列和 toast 提示（/api/status 的 gpu_fallback）
     ("static/app.js", r"\+.*(gpuFbWas|syncGpuFallback|fbSum|fbBar|fbOnly).*"),
     # 2.3.5.1 審查 L6：解除安裝、全新重裝只刪自己裝的項目（RemoveProgramFiles、RemoveRestOfProgram），
-    # 不裝進放了別的東西的資料夾（docs/review-issues-2.3.5.1.md）。刪除清單用規則放行：清單本來就是 fork 自己維護的
+    # 不裝進放了別的東西的資料夾（docs/review-issues-2.3.5.1.md）。只放行現在清單裡的路徑；
+    # 整個資料夾的遞迴刪除（RMDir /r "$INSTDIR"）只放行「拿掉」，新增的只能是不遞迴的 RMDir
     ("installer/leihu.nsi", r'\+!include "FileFunc\.nsh"'),
     ("installer/leihu.nsi", r"\+!macro (RemoveProgramFiles|RemoveRestOfProgram)"),
     ("installer/leihu.nsi", r"\+!macroend"),
     ("installer/leihu.nsi", r"\+\s*"),
-    ("installer/leihu.nsi", r'[-+]\s*RMDir (/r )?"\$INSTDIR(\\[^"]+)?"'),
-    ("installer/leihu.nsi", r'[-+]\s*Delete "\$INSTDIR\\[^"]+"'),
+    ("installer/leihu.nsi", r'[-+]\s*RMDir /r "\$INSTDIR\\(python|downloads|static|leihu|setup|bin|__pycache__|\.webview|\.appwin|models|logs)"'),
+    ("installer/leihu.nsi", r'\+\s*RMDir /r "\$INSTDIR\\(library|setlists)"'),
+    ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR"'),
+    ("installer/leihu.nsi", r'\+\s*RMDir "\$INSTDIR"'),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter)\.py"'),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|spawn\.log)"'),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(config|usage|setlist|ui_prefs|queue|hotkeys_status)\.json\*"'),
+    ("installer/leihu.nsi", r'-\s*Delete "\$INSTDIR\\(\*\.py|requirements\*\.txt|\*\.txt|\*\.html|installed\.json|VERSION|\.test-install|uninstall\.exe)"'),
     ("installer/leihu.nsi", r"\+\s*!insertmacro (RemoveProgramFiles|RemoveRestOfProgram)"),
     ("installer/leihu.nsi", r'\+\s*\$\{(GetFileName|DirState)\} "\$INSTDIR" \$[12]'),
     ("installer/leihu.nsi", r"\+\s*\$\{If\} \$2 == 1"),
     ("installer/leihu.nsi", r'\+\s*\$\{AndIf\} \$1 != "\$\{INSTNAME\}"'),
-    ("installer/leihu.nsi", r'\+\s*\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\[^"]+"'),
+    ("installer/leihu.nsi", r'\+\s*\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\(setup\\install\.ps1|installed\.json|library\\\*\.\*|ui_prefs\.json)"'),
     ("installer/leihu.nsi", r'\+\s*MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：.*'),
     ("installer/leihu.nsi", r'\+\s*Abort "請選其他安裝位置"'),
     ("installer/leihu.nsi", r"\+\s*\$\{EndIf\}"),
-    # 2.3.5.1 審查 M1（與 Codex 第 3 輪）：歌詞自動儲存記下歌曲和內容、切歌前先存、手動儲存排同一條；逐行原字比對
-    ("static/app.js", r"\+  await flushLyrics\(\);   // 還沒送出的歌詞時間先存好，下面讀到的才是新的"),
-    ("static/app.js", r"-let saveTimer = null;"),
-    ("static/app.js", r"\+/\* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 \*/"),
-    ("static/app.js", r"\+let saveTimer = null, savePending = null, saving = Promise\.resolve\(\);"),
-    ("static/app.js", r"\+  const id = S\.song\.id;"),
-    ("static/app.js", r"\+  if \(savePending && savePending\.id !== id\) flushLyrics\(\);"),
-    ("static/app.js", r"-  saveTimer = setTimeout\(async \(\) => \{"),
-    ("static/app.js", r'-    try \{ await api\(`/api/songs/\$\{S\.song\.id\}/lyrics`, \{ method: "PUT", json: \{ lrc: \$\("#lrc"\)\.value \} \}\); reloadLyrState\(\)\.catch\(\(\) => \{\}\); toast\("歌詞已儲存", 1500\); \}'),
-    ("static/app.js", r"-    catch \(e\) \{ toast\(e\.message\); \}"),
-    ("static/app.js", r"-  \}, 700\);"),
-    ("static/app.js", r'\+  savePending = \{ id, lrc: \$\("#lrc"\)\.value \};'),
-    ("static/app.js", r"\+  saveTimer = setTimeout\(flushLyrics, 700\);"),
-    ("static/app.js", r"\+\}"),
-    ("static/app.js", r"\+function flushLyrics\(\) \{"),
-    ("static/app.js", r"\+  clearTimeout\(saveTimer\);"),
-    ("static/app.js", r"\+  const p = savePending;"),
-    ("static/app.js", r"\+  if \(!p\) return saving;"),
-    ("static/app.js", r"\+  savePending = null;"),
-    ("static/app.js", r'\+  const lrc = S\.song\?\.id === p\.id \? \$\("#lrc"\)\.value : p\.lrc;'),
-    ("static/app.js", r"\+  saving = saving\.then\(async \(\) => \{"),
-    ("static/app.js", r"\+    try \{"),
-    ("static/app.js", r'\+      await api\(`/api/songs/\$\{p\.id\}/lyrics`, \{ method: "PUT", json: \{ lrc \} \}\);'),
-    ("static/app.js", r"\+      if \(S\.song\?\.id === p\.id\) reloadLyrState\(\)\.catch\(\(\) => \{\}\);"),
-    ("static/app.js", r'\+      toast\("歌詞已儲存", 1500\);'),
-    ("static/app.js", r"\+    \} catch \(e\) \{ toast\(e\.message\); \}"),
-    ("static/app.js", r"\+  \}\);"),
-    ("static/app.js", r"\+  return saving;"),
-    ("static/app.js", r'-\$\("#lrc-save"\)\.onclick = async \(\) => \{'),
-    ("static/app.js", r'-  try \{ await api\(`/api/songs/\$\{S\.song\.id\}/lyrics`, \{ method: "PUT", json: \{ lrc: \$\("#lrc"\)\.value \} \}\); reloadLyrState\(\)\.catch\(\(\) => \{\}\); toast\("歌詞已儲存"\); \}'),
-    ("static/app.js", r"-  catch \(e\) \{ toast\(e\.message\); \}"),
-    ("static/app.js", r'\+\$\("#lrc-save"\)\.onclick = \(\) => \{   // 和自動儲存排同一條：還沒送完的舊內容不能晚到、蓋掉這次的'),
-    ("static/app.js", r'\+  savePending = \{ id: S\.song\.id, lrc: \$\("#lrc"\)\.value \};'),
-    ("static/app.js", r"\+  return flushLyrics\(\);"),
-    # 2.3.5.1 審查 M2（與 Codex 第 1、2 輪）：錄音記下錄的是哪一首，上傳、清單、評分、載入時切歌了就不畫；逐行原字比對
-    ("static/app.js", r"-                  key: S\.key, speed: S\.speed, t0: performance\.now\(\), keep: true, quiet: false \};"),
-    ("static/app.js", r"\+                  songId: S\.song\.id, key: S\.key, speed: S\.speed, t0: performance\.now\(\), keep: true, quiet: false \};"),
-    ("static/app.js", r"-  const rec = \{ mr, chunks: \[\], start: cur\(\) - 0\.06 \* S\.speed, key: S\.key, speed: S\.speed,"),
-    ("static/app.js", r"\+  const rec = \{ mr, chunks: \[\], start: cur\(\) - 0\.06 \* S\.speed, songId: S\.song\.id, key: S\.key, speed: S\.speed,"),
-    ("static/app.js", r'-    const res = await api\(`/api/songs/\$\{S\.song\.id\}/takes`, \{ method: "POST", body: fd \}\);'),
-    ("static/app.js", r"\+    // 上傳到錄音當時的那首（錄音中切歌時 S\.song 已經換了）"),
-    ("static/app.js", r'\+    const res = await api\(`/api/songs/\$\{r\.songId\}/takes`, \{ method: "POST", body: fd \}\);'),
-    ("static/app.js", r"-    await refreshTakes\(res\.id\);"),
-    ("static/app.js", r"\+    await refreshTakes\(S\.song\?\.id === r\.songId \? res\.id : undefined\);"),
-    ("static/app.js", r"-  const song = await api\(`/api/songs/\$\{S\.song\.id\}`\);"),
-    ("static/app.js", r"\+  const sid = S\.song\.id;"),
-    ("static/app.js", r"\+  const song = await api\(`/api/songs/\$\{sid\}`\);"),
-    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // 等回應時切歌了：不要把上一首的清單畫上去"),
-    ("static/app.js", r"-    const r = await api\(`/api/songs/\$\{S\.song\.id\}/takes/\$\{id\}/rescore`, \{ json: \{\} \}\);"),
-    ("static/app.js", r"\+    const sid = S\.song\.id;"),
-    ("static/app.js", r"\+    const r = await api\(`/api/songs/\$\{sid\}/takes/\$\{id\}/rescore`, \{ json: \{\} \}\);"),
-    ("static/app.js", r"\+    if \(S\.song\?\.id !== sid\) return;   // 評分期間切歌了：不要用新的歌查舊的錄音"),
-    ("static/app.js", r"-  const t = await api\(`/api/songs/\$\{S\.song\.id\}/takes/\$\{id\}`\);"),
-    ("static/app.js", r"\+  const t = await api\(`/api/songs/\$\{sid\}/takes/\$\{id\}`\);"),
-    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // 等回應時切歌了"),
-    ("static/app.js", r"-    const r = await fetch\(`/api/songs/\$\{S\.song\.id\}/takes/\$\{id\}/audio`\);"),
-    ("static/app.js", r"-    S\.takeBuf = await ac\(\)\.decodeAudioData\(await r\.arrayBuffer\(\)\);"),
-    ("static/app.js", r"\+    const r = await fetch\(`/api/songs/\$\{sid\}/takes/\$\{id\}/audio`\);"),
-    ("static/app.js", r"\+    const buf = await ac\(\)\.decodeAudioData\(await r\.arrayBuffer\(\)\);"),
-    ("static/app.js", r"\+    if \(S\.song\?\.id !== sid\) return;"),
-    ("static/app.js", r"\+    S\.takeBuf = buf;"),
-    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // 音訊載入失敗也一樣：不要拿這次錄音的位置去移動新的那首"),
+    # 2.3.5.1 審查 M1（與 Codex 第 3 輪）：歌詞自動儲存記下歌曲和內容、切歌前先存、手動儲存排同一條；逐行原字比對、限次數
+    ("static/app.js", r"\+  await flushLyrics\(\);   // 還沒送出的歌詞時間先存好，下面讀到的才是新的", 1),
+    ("static/app.js", r"-let saveTimer = null;", 1),
+    ("static/app.js", r"\+/\* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 \*/", 1),
+    ("static/app.js", r"\+let saveTimer = null, savePending = null, saving = Promise\.resolve\(\);", 1),
+    ("static/app.js", r"\+  const id = S\.song\.id;", 1),
+    ("static/app.js", r"\+  if \(savePending && savePending\.id !== id\) flushLyrics\(\);", 1),
+    ("static/app.js", r"-  saveTimer = setTimeout\(async \(\) => \{", 1),
+    ("static/app.js", r'-    try \{ await api\(`/api/songs/\$\{S\.song\.id\}/lyrics`, \{ method: "PUT", json: \{ lrc: \$\("#lrc"\)\.value \} \}\); reloadLyrState\(\)\.catch\(\(\) => \{\}\); toast\("歌詞已儲存", 1500\); \}', 1),
+    ("static/app.js", r"-    catch \(e\) \{ toast\(e\.message\); \}", 1),
+    ("static/app.js", r"-  \}, 700\);", 1),
+    ("static/app.js", r'\+  savePending = \{ id, lrc: \$\("#lrc"\)\.value \};', 1),
+    ("static/app.js", r"\+  saveTimer = setTimeout\(flushLyrics, 700\);", 1),
+    ("static/app.js", r"\+\}", 1),
+    ("static/app.js", r"\+function flushLyrics\(\) \{", 1),
+    ("static/app.js", r"\+  clearTimeout\(saveTimer\);", 1),
+    ("static/app.js", r"\+  const p = savePending;", 1),
+    ("static/app.js", r"\+  if \(!p\) return saving;", 1),
+    ("static/app.js", r"\+  savePending = null;", 1),
+    ("static/app.js", r'\+  const lrc = S\.song\?\.id === p\.id \? \$\("#lrc"\)\.value : p\.lrc;', 1),
+    ("static/app.js", r"\+  saving = saving\.then\(async \(\) => \{", 1),
+    ("static/app.js", r"\+    try \{", 1),
+    ("static/app.js", r'\+      await api\(`/api/songs/\$\{p\.id\}/lyrics`, \{ method: "PUT", json: \{ lrc \} \}\);', 1),
+    ("static/app.js", r"\+      if \(S\.song\?\.id === p\.id\) reloadLyrState\(\)\.catch\(\(\) => \{\}\);", 1),
+    ("static/app.js", r'\+      toast\("歌詞已儲存", 1500\);', 1),
+    ("static/app.js", r"\+    \} catch \(e\) \{ toast\(e\.message\); \}", 1),
+    ("static/app.js", r"\+  \}\);", 1),
+    ("static/app.js", r"\+  return saving;", 1),
+    ("static/app.js", r'-\$\("#lrc-save"\)\.onclick = async \(\) => \{', 1),
+    ("static/app.js", r'-  try \{ await api\(`/api/songs/\$\{S\.song\.id\}/lyrics`, \{ method: "PUT", json: \{ lrc: \$\("#lrc"\)\.value \} \}\); reloadLyrState\(\)\.catch\(\(\) => \{\}\); toast\("歌詞已儲存"\); \}', 1),
+    ("static/app.js", r"-  catch \(e\) \{ toast\(e\.message\); \}", 1),
+    ("static/app.js", r'\+\$\("#lrc-save"\)\.onclick = \(\) => \{   // 和自動儲存排同一條：還沒送完的舊內容不能晚到、蓋掉這次的', 1),
+    ("static/app.js", r'\+  savePending = \{ id: S\.song\.id, lrc: \$\("#lrc"\)\.value \};', 1),
+    ("static/app.js", r"\+  return flushLyrics\(\);", 1),
+    # 2.3.5.1 審查 M2（與 Codex 第 1、2 輪）：錄音記下錄的是哪一首，上傳、清單、評分、載入時切歌了就不畫；逐行原字比對、限次數
+    ("static/app.js", r"-                  key: S\.key, speed: S\.speed, t0: performance\.now\(\), keep: true, quiet: false \};", 1),
+    ("static/app.js", r"\+                  songId: S\.song\.id, key: S\.key, speed: S\.speed, t0: performance\.now\(\), keep: true, quiet: false \};", 1),
+    ("static/app.js", r"-  const rec = \{ mr, chunks: \[\], start: cur\(\) - 0\.06 \* S\.speed, key: S\.key, speed: S\.speed,", 1),
+    ("static/app.js", r"\+  const rec = \{ mr, chunks: \[\], start: cur\(\) - 0\.06 \* S\.speed, songId: S\.song\.id, key: S\.key, speed: S\.speed,", 1),
+    ("static/app.js", r'-    const res = await api\(`/api/songs/\$\{S\.song\.id\}/takes`, \{ method: "POST", body: fd \}\);', 1),
+    ("static/app.js", r"\+    // 上傳到錄音當時的那首（錄音中切歌時 S\.song 已經換了）", 1),
+    ("static/app.js", r'\+    const res = await api\(`/api/songs/\$\{r\.songId\}/takes`, \{ method: "POST", body: fd \}\);', 1),
+    ("static/app.js", r"-    await refreshTakes\(res\.id\);", 1),
+    ("static/app.js", r"\+    await refreshTakes\(S\.song\?\.id === r\.songId \? res\.id : undefined\);", 1),
+    ("static/app.js", r"-  const song = await api\(`/api/songs/\$\{S\.song\.id\}`\);", 1),
+    ("static/app.js", r"\+  const sid = S\.song\.id;", 2),
+    ("static/app.js", r"\+  const song = await api\(`/api/songs/\$\{sid\}`\);", 1),
+    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // 等回應時切歌了：不要把上一首的清單畫上去", 1),
+    ("static/app.js", r"-    const r = await api\(`/api/songs/\$\{S\.song\.id\}/takes/\$\{id\}/rescore`, \{ json: \{\} \}\);", 1),
+    ("static/app.js", r"\+    const sid = S\.song\.id;", 1),
+    ("static/app.js", r"\+    const r = await api\(`/api/songs/\$\{sid\}/takes/\$\{id\}/rescore`, \{ json: \{\} \}\);", 1),
+    ("static/app.js", r"\+    if \(S\.song\?\.id !== sid\) return;   // 評分期間切歌了：不要用新的歌查舊的錄音", 1),
+    ("static/app.js", r"-  const t = await api\(`/api/songs/\$\{S\.song\.id\}/takes/\$\{id\}`\);", 1),
+    ("static/app.js", r"\+  const t = await api\(`/api/songs/\$\{sid\}/takes/\$\{id\}`\);", 1),
+    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // 等回應時切歌了", 1),
+    ("static/app.js", r"-    const r = await fetch\(`/api/songs/\$\{S\.song\.id\}/takes/\$\{id\}/audio`\);", 1),
+    ("static/app.js", r"-    S\.takeBuf = await ac\(\)\.decodeAudioData\(await r\.arrayBuffer\(\)\);", 1),
+    ("static/app.js", r"\+    const r = await fetch\(`/api/songs/\$\{sid\}/takes/\$\{id\}/audio`\);", 1),
+    ("static/app.js", r"\+    const buf = await ac\(\)\.decodeAudioData\(await r\.arrayBuffer\(\)\);", 1),
+    ("static/app.js", r"\+    if \(S\.song\?\.id !== sid\) return;", 1),
+    ("static/app.js", r"\+    S\.takeBuf = buf;", 1),
+    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // 音訊載入失敗也一樣：不要拿這次錄音的位置去移動新的那首", 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
@@ -367,11 +375,13 @@ def _git(*args: str) -> str:
     ).stdout
 
 
-def leak_check(ref: str, since: str | None) -> list[str]:
-    """回傳漏移的項目（空的表示沒有）。"""
-    problems = []
+def leak_front(diff: str) -> list[str]:
+    """git diff -U0 的前端／安裝檔改動裡沒有登記在 OWN_CHANGES 的行；有第三欄的規則放行超過那個行數也算。
+    每一行歸給第一條符合的規則。"""
+    problems: list[str] = []
+    used: dict[int, int] = {}
     cur = None
-    for line in _git("diff", "-U0", ref, "--", *FRONT).splitlines():  # 和工作目錄比：移植完、提交前就要能檢查
+    for line in diff.splitlines():
         if line.startswith("+++ b/") or line.startswith("--- a/"):
             cur = line[6:] if line.startswith("+++ b/") else cur or line[6:]
             continue
@@ -380,8 +390,20 @@ def leak_check(ref: str, since: str | None) -> list[str]:
             "-",
         ):
             continue
-        if not any(f == cur and re.fullmatch(rx, line) for f, rx in OWN_CHANGES):
+        hit = next((k for k, (f, rx, *_) in enumerate(OWN_CHANGES) if f == cur and re.fullmatch(rx, line)), None)
+        if hit is None:
             problems.append(f"前端／安裝檔 {cur}：{line[:150]}")
+        else:
+            used[hit] = used.get(hit, 0) + 1
+    for k, (f, rx, *cap) in enumerate(OWN_CHANGES):
+        if cap and used.get(k, 0) > cap[0]:
+            problems.append(f"前端／安裝檔 {f}：最多放行 {cap[0]} 行的規則放行了 {used[k]} 行（{rx[:80]}）")
+    return problems
+
+
+def leak_check(ref: str, since: str | None) -> list[str]:
+    """回傳漏移的項目（空的表示沒有）。"""
+    problems = leak_front(_git("diff", "-U0", ref, "--", *FRONT))  # 和工作目錄比：移植完、提交前就要能檢查
     base = since or _git("merge-base", "HEAD", ref).strip()
     if _git("rev-parse", base).strip() == _git("rev-parse", ref).strip():
         return problems  # 上次同步點就是這個版本：後端沒有新的上游改動要檢查
