@@ -554,7 +554,7 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
    - 注意：`git apply --index` 會把改動放進暫存區。要先 commit 別的東西時，先確認暫存區裡只有那些檔案。
 4. 套完後檢查：
    - `uv run pytest`。
-   - `compare_upstream.py <新版本> --leak`：前端和安裝檔和上游比只能剩 `OWN_CHANGES`，上游新增的名稱都要找得到（它會搜尋包含 `leihu/` 的所有程式）。
+   - `compare_upstream.py <新版本> --leak`：前端和安裝檔（`FRONT`：`static`、`hotkeys.py`、`VERSION`、`installer/leihu.nsi`、`setup/install.ps1`、`installer/build.sh`、兩份 `requirements`）和上游比只能剩 `OWN_CHANGES`，每條規則有放行行數的上限（同步後行數變了，確認多出來的是自己的改動再改數字）；上游新增的名稱都要找得到（它會搜尋包含 `leihu/` 的所有程式）。報告另外列出 fork 改過、沒有逐行檢查的上游檔案（後端程式靠 defmerge 和測試）。
    - 契約：上游行為改變時，用 `compare_upstream.py <同步後的 commit> --record --base=<新版本>` 重錄快照（fork 和上游的差異都要符合 `RULES` 才寫入），再跑 `check_snapshot.py`。`compare_upstream.py`、`check_snapshot.py` 要用內嵌的 Python（`%LOCALAPPDATA%\LeihuLiantai\python\python.exe`）執行：快照是用它錄的，`.venv` 沒裝分離、音高、辨識的套件，`/api/status` 的 `modules` 會全部變成差異。上游新增路由時，`test_contract.py` 的 `CASES` 要補案例，路由數（`check_snapshot.py`、`test_contract.py`、`test_smoke.py`）一起改。
    - 數值：動到分離、音高、歌詞、評分時，挑合成素材或一首歌跑 `baseline.py <新版本>` 和 `baseline.py <同步後的 commit> --against=<新版本>`（3.8）。
    - 上游每個最上層定義都和現在的程式比對一次，比對時套用步驟 1 的改寫規則。確認沒有漏掉，fork 原本的修改也沒有被蓋掉。

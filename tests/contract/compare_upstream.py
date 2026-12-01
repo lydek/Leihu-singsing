@@ -133,7 +133,8 @@ RULES: list[tuple[str, str, object]] = [
 # 刻意不移植的上游名稱 → 原因（refactor 從 v2.3.2 開始，目前沒有）
 NOT_PORTED: dict[str, str] = {}
 # 目前這一邊對前端、安裝檔的改動：(檔案, 改動行要符合的 regex)；和上游比，其他改動行都算漏移
-FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi"]
+# 安裝流程的 install.ps1、build.sh 和依賴清單也照上游同步，一起逐行檢查（Codex 擴大審查）
+FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi", "setup/install.ps1", "installer/build.sh", "requirements.txt", "requirements-win.txt"]
 # 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
 # 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
@@ -251,6 +252,90 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"\+    if \(S\.song\?\.id !== sid\) return;", 1),
     ("static/app.js", r"\+    S\.takeBuf = buf;", 1),
     ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // 音訊載入失敗也一樣：不要拿這次錄音的位置去移動新的那首", 1),
+    # installer/build.sh：程式拆到 leihu/ 要一起打包（3.19）；-INPUTCHARSET UTF8、LEIHU_TEST 建測試版（3.14、3.16）；逐行原字比對、限次數
+    ("installer/build.sh", r"\+mkdir -p payload/leihu/web payload/leihu/core && cp \.\./leihu/\*\.py payload/leihu/ && cp \.\./leihu/web/\*\.py payload/leihu/web/ && cp \.\./leihu/core/\*\.py payload/leihu/core/", 1),
+    ("installer/build.sh", r"-LANG=C\.UTF-8 LC_ALL=C\.UTF-8 makensis -V2 leihu\.nsi", 1),
+    ("installer/build.sh", r"\+# -INPUTCHARSET UTF8：leihu\.nsi 是不含 BOM 的 UTF-8；Windows 版 makensis 不指定時用系統的 ANSI 編碼讀（Bad text encoding）", 1),
+    ("installer/build.sh", r"\+# LEIHU_TEST=1：建測試版（名稱、安裝位置、登錄檔和正式版分開，見 leihu\.nsi 的 TEST_BUILD）", 1),
+    ("installer/build.sh", r'\+DEFS=""', 1),
+    ("installer/build.sh", r'\+if \[ "\$\{LEIHU_TEST:-\}" = "1" \]; then DEFS="-DTEST_BUILD"; fi', 1),
+    ("installer/build.sh", r"\+LANG=C\.UTF-8 LC_ALL=C\.UTF-8 makensis -V2 -INPUTCHARSET UTF8 \$DEFS leihu\.nsi", 1),
+    # 第 7 批 7b-1：伺服器讀音訊直接用 soxr，寫進依賴清單（batch7b-plan.md 3.2）
+    ("requirements.txt", r"\+soxr", 1),
+    ("requirements-win.txt", r"\+soxr==1\.1\.0", 1),
+    # setup/install.ps1：2.3.5.1 審查 L7（路徑含 [ ]：-LiteralPath、先下載到暫存再搬、.NET 解壓）、O14（Python 與
+    # get-pip.py 釘版本並核對 SHA-256）、下一版第 4 批 38（停止程式用 StartsWith）；逐行原字比對、限次數
+    ("setup/install.ps1", r"-function Say\(\$m\) \{ Write-Host \$m; Add-Content -Path \$log -Value \$m -Encoding UTF8 \}", 1),
+    ("setup/install.ps1", r"\+function Say\(\$m\) \{ Write-Host \$m; Add-Content -LiteralPath \$log -Value \$m -Encoding UTF8 \}", 1),
+    ("setup/install.ps1", r"\+  # -OutFile 遇到含 \[ \] 的路徑會失敗（跳脫也沒用）：先下載到暫存資料夾，再用 -LiteralPath 搬過去", 1),
+    ("setup/install.ps1", r'\+  \$part = Join-Path \$env:TEMP \("leihu-dl-" \+ \[guid\]::NewGuid\(\)\.ToString\("N"\)\)', 1),
+    ("setup/install.ps1", r"-    try \{ Invoke-WebRequest -Uri \$url -OutFile \$out -UseBasicParsing -ErrorAction Stop; return \}", 1),
+    ("setup/install.ps1", r"\+    try \{", 1),
+    ("setup/install.ps1", r"\+      Invoke-WebRequest -Uri \$url -OutFile \$part -UseBasicParsing -ErrorAction Stop", 1),
+    ("setup/install.ps1", r"\+      Move-Item -LiteralPath \$part -Destination \$out -Force -ErrorAction Stop", 1),
+    ("setup/install.ps1", r"\+      return", 1),
+    ("setup/install.ps1", r"\+    \}", 2),
+    ("setup/install.ps1", r"\+# Python 安裝檔固定版本，下載後核對 SHA-256（O14）：下載不完整或被換掉就重下，兩次都不對就停止安裝", 1),
+    ("setup/install.ps1", r'\+\$PyZipUrl = "https://www\.python\.org/ftp/python/3\.11\.9/python-3\.11\.9-embed-amd64\.zip"', 1),
+    ("setup/install.ps1", r'\+\$PyZipSha = "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"', 1),
+    ("setup/install.ps1", r"\+function Get-Python\(\$out\) \{", 1),
+    ("setup/install.ps1", r"\+  for \(\$i = 1; \$i -le 2; \$i\+\+\) \{", 2),
+    ("setup/install.ps1", r"\+    Get-File \$PyZipUrl \$out", 1),
+    ("setup/install.ps1", r"\+    if \(\(Get-FileHash -LiteralPath \$out -Algorithm SHA256\)\.Hash -eq \$PyZipSha\) \{ return \}", 1),
+    ("setup/install.ps1", r'\+    Say "  Python 安裝檔檢查碼不符（下載不完整或被換掉），重新下載…"', 1),
+    ("setup/install.ps1", r"\+    Remove-Item -LiteralPath \$out -Force -ErrorAction SilentlyContinue", 2),
+    ("setup/install.ps1", r"\+  \}", 2),
+    ("setup/install.ps1", r'\+  throw "Python 安裝檔檢查碼不符，請確認網路連線後重新執行安裝程式"', 1),
+    ("setup/install.ps1", r"\+\}", 3),
+    ("setup/install.ps1", r"\+", 3),
+    ("setup/install.ps1", r"\+# 解壓用 \.NET，不用 Expand-Archive：它的目的資料夾遇 \[ \] 會解錯地方；從 PowerShell 7 開出來時", 1),
+    ("setup/install.ps1", r"\+# 還會載到 PS7 的模組而直接失敗", 1),
+    ("setup/install.ps1", r"\+function Expand-Python\(\$zip, \$dir\) \{", 1),
+    ("setup/install.ps1", r"\+  Add-Type -AssemblyName System\.IO\.Compression\.FileSystem", 1),
+    ("setup/install.ps1", r"\+  \$archive = \[IO\.Compression\.ZipFile\]::OpenRead\(\$zip\)", 1),
+    ("setup/install.ps1", r"\+  try \{", 1),
+    ("setup/install.ps1", r"\+    foreach \(\$entry in \$archive\.Entries\) \{", 1),
+    ("setup/install.ps1", r"\+      if \(-not \$entry\.Name\) \{ continue \}   # 資料夾項目", 1),
+    ("setup/install.ps1", r"\+      \$out = \[IO\.Path\]::Combine\(\$dir, \$entry\.FullName\)", 1),
+    ("setup/install.ps1", r"\+      \[void\]\[IO\.Directory\]::CreateDirectory\(\[IO\.Path\]::GetDirectoryName\(\$out\)\)", 1),
+    ("setup/install.ps1", r"\+      \[IO\.Compression\.ZipFileExtensions\]::ExtractToFile\(\$entry, \$out, \$true\)", 1),
+    ("setup/install.ps1", r"\+  \} finally \{ \$archive\.Dispose\(\) \}", 1),
+    ("setup/install.ps1", r"\+# get-pip\.py 會被直接執行：釘住 pypa/get-pip 的 commit（2026-11-03 版，2026-11-21 下載核對過），核對 SHA-256 才執行", 1),
+    ("setup/install.ps1", r'\+\$GetPipUrl = "https://raw\.githubusercontent\.com/pypa/get-pip/c7135ee10cd1b1fcb8fbf63d5d0004885cba7aa4/public/get-pip\.py"', 1),
+    ("setup/install.ps1", r'\+\$GetPipSha = "356e0d0de21cdc348c3394084d90939b85e4246c4d14c76aee6ca4f46646ea98"', 1),
+    ("setup/install.ps1", r"\+function Get-GetPip\(\$out\) \{", 1),
+    ("setup/install.ps1", r"\+    Get-File \$GetPipUrl \$out", 1),
+    ("setup/install.ps1", r"\+    if \(\(Get-FileHash -LiteralPath \$out -Algorithm SHA256\)\.Hash -eq \$GetPipSha\) \{ return \}", 1),
+    ("setup/install.ps1", r'\+    Say "  get-pip\.py 檢查碼不符（下載不完整或被換掉），重新下載…"', 1),
+    ("setup/install.ps1", r'\+  throw "get-pip\.py 檢查碼不符，請確認網路連線後重新執行安裝程式"', 1),
+    ("setup/install.ps1", r'-    Where-Object \{ \$_\.ExecutablePath -like "\$AppDir\\python\\\*" \} \|', 1),
+    ("setup/install.ps1", r'\+    Where-Object \{ \$_\.ExecutablePath -and \$_\.ExecutablePath\.StartsWith\("\$AppDir\\python\\", \[StringComparison\]::OrdinalIgnoreCase\) \} \|', 1),
+    ("setup/install.ps1", r"-  if \(Test-Path \$py\) \{", 1),
+    ("setup/install.ps1", r"\+  if \(Test-Path -LiteralPath \$py\) \{", 1),
+    ("setup/install.ps1", r'-      Remove-Item \(Join-Path \$AppDir "python"\) -Recurse -Force -ErrorAction SilentlyContinue', 1),
+    ("setup/install.ps1", r'\+      Remove-Item -LiteralPath \(Join-Path \$AppDir "python"\) -Recurse -Force -ErrorAction SilentlyContinue', 1),
+    ("setup/install.ps1", r"-  if \(-not \(Test-Path \$py\)\) \{", 1),
+    ("setup/install.ps1", r"\+  if \(-not \(Test-Path -LiteralPath \$py\)\) \{", 1),
+    ("setup/install.ps1", r"-    Remove-Item \$tmp -Force -ErrorAction SilentlyContinue", 2),
+    ("setup/install.ps1", r'-    Get-File "https://www\.python\.org/ftp/python/3\.11\.9/python-3\.11\.9-embed-amd64\.zip" \$tmp', 1),
+    ("setup/install.ps1", r'-    try \{ Expand-Archive -Path \$tmp -DestinationPath \(Join-Path \$AppDir "python"\) -Force -ErrorAction Stop \}', 1),
+    ("setup/install.ps1", r"\+    Remove-Item -LiteralPath \$tmp -Force -ErrorAction SilentlyContinue", 2),
+    ("setup/install.ps1", r"\+    Get-Python \$tmp", 1),
+    ("setup/install.ps1", r'\+    try \{ Expand-Python \$tmp \(Join-Path \$AppDir "python"\) \}', 1),
+    ("setup/install.ps1", r'-      Remove-Item \$tmp, \(Join-Path \$AppDir "python"\) -Recurse -Force -ErrorAction SilentlyContinue', 1),
+    ("setup/install.ps1", r'-      Get-File "https://www\.python\.org/ftp/python/3\.11\.9/python-3\.11\.9-embed-amd64\.zip" \$tmp', 1),
+    ("setup/install.ps1", r'-      Expand-Archive -Path \$tmp -DestinationPath \(Join-Path \$AppDir "python"\) -Force -ErrorAction Stop', 1),
+    ("setup/install.ps1", r'\+      Remove-Item -LiteralPath \$tmp, \(Join-Path \$AppDir "python"\) -Recurse -Force -ErrorAction SilentlyContinue', 1),
+    ("setup/install.ps1", r"\+      Get-Python \$tmp", 1),
+    ("setup/install.ps1", r'\+      Expand-Python \$tmp \(Join-Path \$AppDir "python"\)', 1),
+    ("setup/install.ps1", r'-    if \(-not \(Test-Path \$py\)\) \{ throw "Python 解壓縮失敗" \}', 1),
+    ("setup/install.ps1", r'\+    if \(-not \(Test-Path -LiteralPath \$py\)\) \{ throw "Python 解壓縮失敗" \}', 1),
+    ("setup/install.ps1", r'-    Set-Content -Path \(Join-Path \$AppDir "python\\python311\._pth"\) -Encoding ASCII -Value @\(', 1),
+    ("setup/install.ps1", r'\+    Set-Content -LiteralPath \(Join-Path \$AppDir "python\\python311\._pth"\) -Encoding ASCII -Value @\(', 1),
+    ("setup/install.ps1", r'-    Get-File "https://bootstrap\.pypa\.io/get-pip\.py" \$gp', 1),
+    ("setup/install.ps1", r'-    & \$py \$gp --no-warn-script-location 2>&1 \| ForEach-Object \{ "\$_" \} \| Add-Content -Path \$log -Encoding UTF8', 1),
+    ("setup/install.ps1", r"\+    Get-GetPip \$gp", 1),
+    ("setup/install.ps1", r'\+    & \$py \$gp --no-warn-script-location 2>&1 \| ForEach-Object \{ "\$_" \} \| Add-Content -LiteralPath \$log -Encoding UTF8', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
@@ -405,6 +490,13 @@ def leak_front(diff: str) -> list[str]:
         if cap and used.get(k, 0) > cap[0]:
             problems.append(f"前端／安裝檔 {f}：最多放行 {cap[0]} 行的規則放行了 {used[k]} 行（{rx[:80]}）")
     return problems
+
+
+def unchecked(ref: str) -> list[str]:
+    """上游有、fork 也改過，但不在 FRONT 逐行檢查的檔案（後端程式靠 defmerge 三方合併和測試）。
+    報告列出來：漏移 0 項不代表這些檔案的改動都核對過。"""
+    changed = _git("-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=M", ref, "--", ".", ":!tests", ":!docs").split()
+    return [f for f in changed if not any(f == x or f.startswith(x + "/") for x in FRONT)]
 
 
 def leak_check(ref: str, since: str | None) -> list[str]:
@@ -775,8 +867,10 @@ def main() -> int:  # noqa: C901
         problems = leak_check(args[0] if args else BASE, opt.get("--since") or None)
         body = "\n".join(f"- {p}" for p in problems) or "沒有漏移。"
         kept = "\n".join(f"- `{k}`：{v}" for k, v in NOT_PORTED.items())
+        rest = "\n".join(f"- `{f}`" for f in unchecked(args[0] if args else BASE)) or "沒有。"
         (OUT / name / "leak-report.md").write_text(
-            f"# 上游 {name} 漏移檢查\n\n{body}\n\n刻意不移植：\n\n{kept}\n", "utf-8"
+            f"# 上游 {name} 漏移檢查\n\n{body}\n\n刻意不移植：\n\n{kept}\n\n"
+            f"沒有逐行檢查（fork 改過的上游檔案，靠 defmerge 三方合併和測試）：\n\n{rest}\n", "utf-8"
         )
         print(f"漏移檢查：{len(problems)} 項；報告：{OUT / name / 'leak-report.md'}")
         rc = max(rc, 1 if problems else 0)

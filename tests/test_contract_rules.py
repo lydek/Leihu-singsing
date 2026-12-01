@@ -98,3 +98,9 @@ def test_leak_front_hunk_lines_that_look_like_headers():
     assert C.leak_front(_front(["---missingPortCounter;"]))
     two_files = _front(["+}"]) + _front(["+}"], "static/help.html")
     assert any("static/help.html" in p for p in C.leak_front(two_files))
+
+def test_unchecked_lists_changed_files_outside_front(monkeypatch):
+    """Codex 擴大審查 P2：FRONT 以外、fork 改過的上游檔案列在報告裡，安裝流程的檔案已經在 FRONT。"""
+    names = "app.py\ninstaller.py\nsetup/install.ps1\nstatic/app.js\ninstaller/leihu.nsi\nrequirements-win.txt\n"
+    monkeypatch.setattr(C, "_git", lambda *a: names)
+    assert C.unchecked("v2.3.5") == ["app.py", "installer.py"]
