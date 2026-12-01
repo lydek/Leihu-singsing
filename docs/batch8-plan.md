@@ -1,4 +1,4 @@
-# 第 8 批：AMD 顯示卡實驗，第一步（標準分軌走 DirectML）計畫（2026-12-02，未實作）
+# 第 8 批：AMD 顯示卡實驗，第一步（標準分軌走 DirectML）計畫（2026-12-02，已實作，驗收結果見第 5.1 節）
 
 `next-version-plan.md` 第 2 節第 8 批：先讓標準分軌的兩個 ONNX 模型（`UVR-MDX-NET-Inst_HQ_3.onnx`、`UVR_MDXNET_KARA_2.onnx`）在 AMD 顯示卡上改走 ONNX Runtime DirectML，做成實驗開關，預設行為不變。高品質分軌、torchcrepe、歌詞辨識這次不做，只記評估結果（第 6 節）。
 
@@ -115,6 +115,19 @@
 | 顯示卡記憶體會還 | app 開著，開關打開，連續匯入 2 首，看工作管理員（或 `GPU Process Memory` 計數器）子程式的專用記憶體 | 每首結束後降回接近 0，不會一首一首累加 |
 | 聽 | 開關打開分 real02（多層合音），和 CPU 版比副歌的主唱軌、合音軌 | 主唱沒有被分到合音 |
 | 一般檢查 | `uv run pytest`、`uvx ruff@0.17.6 check --select E9,F .`、`tests/contract/check_snapshot.py`（內嵌 Python）、`compare_upstream.py v2.3.6 --leak --since=v2.3.5` | 全過；漏移檢查沒有新差異 |
+
+### 5.1 驗收結果（2026-12-02，程式 `df7d70a`）
+
+`cdfab9a` 之前沒有錄過 CPU 數值基準，先用同一個標籤、計畫錄了一份（1073.5 秒，異常「無」），當作第 1 列的對照。錄的途中共用的私有素材（`tests/private` 的歌、模型、合成素材、測試計畫）被 app 的 worktree 清理刪掉，已經照 `cdfab9a` 的 `run.json` 記的 sha256 重建到 worktree 以外的資料夾，模型 15 個、合成素材 3 個、真實歌曲 4 首全部相同。下面 4 列都是重建後跑的。摘要在 `tests/numeric/baselines/`（`cdfab9a-desktop-9900x3d-cpu-refactor.json`、`df7d70a-*-refactor.json`）。
+
+| 項目 | 結果 |
+|---|---|
+| 開關關著、套件不變（`desktop-9900x3d-cpu`） | `--against=cdfab9a` 38／38 個檔案完全相同，異常「無」，1029.7 秒 |
+| 開關關著、換成 DirectML 版套件（`desktop-9900x3d-cpu-ortdml`） | `compare.py` 和 `cdfab9a` 逐檔核對 38／38 相同，異常「無」，1048.7 秒。兩個分離模型都是 `實際=cpu`，`environment` 記到 `onnxruntime-directml 1.22.0` |
+| 開關打開（`desktop-9070xt-dml`） | 異常「無」，690.6 秒（同一個計畫，開關關著是 1029.7 秒）。兩個分離模型都是 `實際=dml`；旋律、歌詞（含 Silero VAD）照舊是 `cpu`。和第 1 列比：差距表 98 項全部在固定門檻內，分離 SDR 71.4～98.6 dB，音符數、音符起點與結束、歌詞字元、評分全部相同。逐檔核對 17 個相同、21 個不同：分軌 18 個檔每個取樣最大差 3.05×10⁻⁵～6.1×10⁻⁵，`songsing01/export.wav` 最大差 3.67×10⁻⁵，real02 的 `lyrics_auto.lrc` 有 1 行時間差 60 毫秒（01:40.83 → 01:40.89），real02 `meta.json` 的歌詞涵蓋率 `cover` 0.452 → 0.451 |
+| 開關打開、同一版跑兩次（`desktop-9070xt-dml-2`） | 700.0 秒，和上一列逐檔核對 38／38 相同。DirectML 在這張卡上同一版逐位元相同，`gpu_used()` 不改的判斷成立 |
+| 一般檢查 | `uv run pytest` 586 個通過；ruff 通過；契約快照 144 個案例兩次都相同；漏移檢查 0 項 |
+| 效能基準、顯示卡記憶體會還、聽 | **還沒做**。數值基準的耗時只是 1 次的總時間，不是效能基準 |
 
 ## 6. 範圍外與評估
 
