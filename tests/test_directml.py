@@ -64,7 +64,7 @@ def test_providers_without_directml_package(ort, monkeypatch, capsys):
 
 # ---- t_separate：載入模型時用的 provider
 
-def _separate(monkeypatch, tmp_path) -> list:
+def _separate(monkeypatch, tmp_path, model: str = "UVR-MDX-NET-Inst_HQ_3.onnx") -> list:
     import gpu_worker as G
 
     seen = []
@@ -86,7 +86,7 @@ def _separate(monkeypatch, tmp_path) -> list:
     monkeypatch.setitem(sys.modules, "audio_separator.separator", mod)
     P = types.SimpleNamespace(MODELS=tmp_path, SR=44100, MODEL_FILES={},
                               _sep_progress=lambda *a: contextlib.nullcontext(), _outputs=lambda o, d: o)
-    G.t_separate(P, lambda *a: None, "UVR-MDX-NET-Inst_HQ_3.onnx", "in.wav", str(tmp_path), 2, False, "分離", 0.0, 1.0)
+    G.t_separate(P, lambda *a: None, model, "in.wav", str(tmp_path), 2, False, "分離", 0.0, 1.0)
     return seen
 
 
@@ -97,6 +97,14 @@ def test_t_separate_unchanged_when_off(ort, monkeypatch, tmp_path):
 def test_t_separate_uses_directml_when_on(ort, monkeypatch, tmp_path):
     monkeypatch.setenv("LEIHU_DIRECTML", "1")
     assert _separate(monkeypatch, tmp_path) == [DML]
+
+
+def test_t_separate_leaves_pytorch_models_alone(ort, monkeypatch, tmp_path, capsys):
+    """高品質模型（.ckpt）走 PyTorch、不讀 onnx_execution_provider：不改、也不印「改用 DirectML」。"""
+    monkeypatch.setenv("LEIHU_DIRECTML", "1")
+    seen = _separate(monkeypatch, tmp_path, "model_bs_roformer_ep_317_sdr_12.9755.ckpt")
+    assert seen == [["CPUExecutionProvider"]]
+    assert "DirectML" not in capsys.readouterr().out
 
 
 # ---- 安裝程式：三個 onnxruntime 套件裝在同一個資料夾，裝之前全部移除

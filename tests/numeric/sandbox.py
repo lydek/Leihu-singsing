@@ -335,6 +335,7 @@ class Sandbox:
                   " get_providers()，在計時範圍內；參數與回傳值不變")
         if device == "cpu":  # 一定要在 import torch 之前；子程式繼承
             os.environ["CUDA_VISIBLE_DEVICES"] = "-1"
+            os.environ.pop("LEIHU_DIRECTML", None)   # 第 8 批：殼層開著 DirectML 也不能用顯示卡
             self.cond("強制只用 CPU（CUDA_VISIBLE_DEVICES=-1，主程式與子程式）")
         elif device != "auto":
             raise SystemExit(f"--device 只能是 auto 或 cpu：{device}")
@@ -343,8 +344,8 @@ class Sandbox:
             self.cond("OMP_NUM_THREADS、MKL_NUM_THREADS＝1（主程式與子程式）；處理時間不是效能基準")
         if os.environ.get("OPENBLAS_NUM_THREADS"):   # 7b 的 R3。記在條件、不放 environment()：--against 會比整份 environment
             self.cond(f"OPENBLAS_NUM_THREADS＝{os.environ['OPENBLAS_NUM_THREADS']}（殼層設定，主程式與子程式）")
-        if os.environ.get("LEIHU_DIRECTML"):   # 第 8 批的實驗開關，同上記在條件
-            self.cond(f"LEIHU_DIRECTML＝{os.environ['LEIHU_DIRECTML']}（殼層設定，標準分軌走 DirectML）")
+        if os.environ.get("LEIHU_DIRECTML") == "1":   # 第 8 批的實驗開關（leihu/directml.py 只認 "1"），同上記在條件
+            self.cond("LEIHU_DIRECTML＝1（殼層設定，標準分軌走 DirectML）")
         sys.path[:0] = [str(self.root), str(NETBLOCK_DIR)]
         os.chdir(self.root)
         import netblock  # noqa: F401  主程式不連網
