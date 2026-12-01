@@ -15,7 +15,7 @@ from flask import Blueprint, abort, current_app, jsonify, request, send_from_dir
 import claude_api as C
 import pipeline as P
 
-from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, jobs, resume_steps, submit_unfinished, vjobs, yt_submit
+from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, jobs, resume_steps, submit_unfinished, unfinished_steps, vjobs, yt_submit
 from .update import UPDATE
 
 bp = Blueprint("system", __name__)
@@ -230,7 +230,8 @@ def _mark_dl_cancelled_after_move(sid: str, gen: int = 0) -> None:
 def _to_front(sid: str, j: dict) -> tuple[str, str] | None:
     """排隊中的工作移到最前面，回傳 (工作, what)；已經不在排隊就回 None。"""
     if j.get("label") in ("unfinished", "resume"):   # resume：上游 2.3.6 的自動補排，同樣在 LIVE_BACKGROUND
-        steps = resume_steps(P.read_meta(P.song_dir(sid))) if j.get("label") == "resume" else ["separate", "pitch"]
+        meta = P.read_meta(P.song_dir(sid))
+        steps = resume_steps(meta) if j.get("label") == "resume" else unfinished_steps(meta)
         jid = _reprioritize_unfinished(sid, j["id"], steps)
         return (jid, "process") if jid else None
     return (j["id"], "moved") if jobs.to_front(j["id"]) else None

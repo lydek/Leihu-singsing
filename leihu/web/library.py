@@ -28,6 +28,7 @@ from .common import (
     queue_fine,
     queue_max,
     submit_unfinished,
+    unfinished_steps,
     vjobs,
     yt_submit,
 )
@@ -521,7 +522,8 @@ def upgrade_separation():
             continue   # 音檔還沒下載好（要先下載）
         if not stp.get("separate") or not stp.get("pitch") or s.get("separation") != "uvr":
             # 2.3.5：從來沒分離完（匯入到一半被中斷）、只分析到一半、或 AI 分離失敗改用聲像分離的：也一起補做
-            submit_unfinished(s["id"], ["separate", "pitch"], label="unfinished")   # fork（Codex r5-5）：直播中暫停
+            # fork（Codex r5-5）：直播中暫停；2.3.6 審查：已經用高品質模型分離完、只差旋律的只補旋律
+            submit_unfinished(s["id"], unfinished_steps(s), label="unfinished")
             n += 1
             unfinished += 1
             continue

@@ -116,6 +116,14 @@ def resume_steps(meta: dict) -> list[str]:
     return ["pitch"] if st.get("separate") and meta.get("separation") == "uvr" else ["separate", "pitch"]
 
 
+def unfinished_steps(meta: dict) -> list[str]:
+    """fork（2.3.6 審查）：「重做全部歌曲」的補做（unfinished）是要升級分離，但已經用高品質人聲模型分離完、
+    只差旋律的歌只補旋律（直播中按優先處理會用 CPU 標準模型重新分離，蓋掉高品質分軌）。"""
+    st = meta.get("steps") or {}
+    done = st.get("separate") and meta.get("separation") == "uvr" and meta.get("vocal_model") == "bs_roformer"
+    return ["pitch"] if done else ["separate", "pitch"]
+
+
 def yt_submit(sid: str, url: str) -> str:
     return jobs.submit("process", sid, P.youtube_job(sid, url, after=after_process), label="youtube")
 
