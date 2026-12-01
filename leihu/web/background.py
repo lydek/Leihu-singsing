@@ -129,6 +129,7 @@ def twp_fix_library() -> None:
     _QUEUE_READY.wait()
     time.sleep(60)
     fixed = int(st.get("fixed") or 0)
+    retry = False   # fork（2.3.6 同步審查 P2）：有網路暫時失敗、要下次再試的歌，整輪做完也不能記成完成
     try:
         dirs = sorted(d for d in P.LIB.iterdir() if d.is_dir())
     except OSError:
@@ -150,6 +151,8 @@ def twp_fix_library() -> None:
             P.log_error(f"twp_fix {d.name}", e)   # 網路問題：下次開程式再試這首
             if getattr(e, "code", None) in (400, 404, 410):
                 seen.add(d.name)    # 網站上已經沒有這份歌詞
+            else:
+                retry = True
         except Exception as e:
             P.log_error(f"twp_fix {d.name}", e)
             seen.add(d.name)        # 資料有問題的就跳過，不要每次重試
@@ -160,7 +163,7 @@ def twp_fix_library() -> None:
                 pass
         time.sleep(0.3)
     try:
-        P.atomic_write_text(flag, json.dumps({"done": True, "fixed": fixed}))
+        P.atomic_write_text(flag, json.dumps({"seen": sorted(seen), "fixed": fixed} if retry else {"done": True, "fixed": fixed}))
     except OSError:
         pass
     if fixed:
@@ -383,7 +386,9 @@ _QUEUE_READY = threading.Event()
 
 
 def _restorable(label: str) -> bool:
-    if label in ("all", "fine", "max", "upgrade", "unfinished"):   # unfinished：fork（Codex r5-5）
+    # unfinished：fork（Codex r5-5）；resume：上游 2.3.6 加了 _resubmit 卻沒加這裡（fork，2.3.6 同步審查），
+    # 不加的話不會存進 queue.json，重開後要等 unfinished_sweep 重新發現、排隊順序也不見
+    if label in ("all", "fine", "max", "upgrade", "unfinished", "resume"):
         return True
     parts = label.split(",") if label else []
     return bool(parts) and all(x in ("import", "separate", "pitch", "lyrics") for x in parts)

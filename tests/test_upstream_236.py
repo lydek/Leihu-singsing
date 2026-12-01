@@ -44,20 +44,60 @@ def test_unfinished_scan_waits_while_library_moving(scan):
     assert B._unfinished_scan(tried) == 2
 
 
-def test_resume_and_unfinished_are_both_live_background(app_module, monkeypatch, tmp_path):
+@pytest.fixture
+def queue(app_module, monkeypatch):
+    """佇列換成空的；兩首存在的歌。"""
+    import json
+    import shutil
+
+    import pipeline as P
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    ids = ["que0000001", "que0000002"]
+    for sid in ids:
+        (P.LIB / sid).mkdir(parents=True, exist_ok=True)
+        (P.LIB / sid / "meta.json").write_text(json.dumps({"id": sid, "steps": {"import": True}}), "utf-8")
+    yield common.jobs, ids
+    for sid in ids:
+        shutil.rmtree(P.LIB / sid, ignore_errors=True)
+
+
+def test_resume_and_unfinished_survive_restart(queue):
     """上游 2.3.6 的 resume（開程式後自動補排）和 fork 的 unfinished（重做全部歌曲，Codex r5-5）都是背景工作：
-    直播中暫停，重開程式排回佇列時保留各自的標籤。"""
+    直播中暫停；關程式時存進佇列快照（2.3.6 同步審查：上游的 _restorable 漏了 resume），重開排回來標籤照舊。"""
     import pipeline as P
     from leihu.web import background as B
 
+    jobs, (a, b) = queue
     assert {"resume", "unfinished"} <= P.LIVE_BACKGROUND
-    sent = []
-    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, label=None: sent.append(label))
-    monkeypatch.setattr(P, "song_dir", lambda sid: tmp_path)
-    monkeypatch.setattr(P, "read_meta", lambda d: {})
-    B._resubmit("res0000001", "resume")
-    B._resubmit("res0000002", "unfinished")
-    assert sent == ["resume", "unfinished"]
+    jobs.submit("process", a, lambda r: None, label="resume")
+    jobs.submit("process", b, lambda r: None, label="unfinished")
+    snap = B._queue_snapshot()
+    assert snap == [{"song": a, "label": "resume"}, {"song": b, "label": "unfinished"}]
+    jobs.pending.clear()
+    jobs.state.clear()   # 當成重開練唱台：從快照排回去
+    for it in snap:
+        B._resubmit(it["song"], it["label"])
+    assert [jobs.state[j]["label"] for j, _ in jobs.pending] == ["resume", "unfinished"]
+
+
+def test_prioritize_queued_resume_runs_while_live(queue):
+    """2.3.6 同步審查（複審 P3-4 的同一種情況）：直播中對自動補排的 resume 按「優先處理」，
+    要取消後用步驟標籤重排，不能只移到最前面、直播中照樣暫停。"""
+    jobs, (a, _) = queue
+    import app
+
+    old = jobs.submit("process", a, lambda r: None, label="resume")
+    r = app.app.test_client().post(f"/api/songs/{a}/prioritize")
+    assert r.status_code == 200 and r.get_json()["what"] == "process"
+    new = r.get_json()["job"]
+    assert jobs.state[old]["status"] == "cancelled" and jobs.state[new]["label"] == "separate,pitch"
+    jid, _, _ = jobs._next(hold=True, slots=1)
+    assert jid == new   # 直播中照樣開始
 
 def test_to_taiwan_only_converts_lines_with_simplified(app_module):
     """2.3.6 上游：本來就是繁體的行不動（「擠回路邊」不會變「擠迴路邊」）；有簡體字的行才轉，轉出來的「迴」改回「回」。"""
@@ -180,3 +220,72 @@ def test_lead_fix_scan_rechecks_songs_moved_by_old_version(app_module, monkeypat
     monkeypatch.setattr(B.time, "sleep", lambda s: None)
     B._lead_fix_scan()
     assert sent == [("lfx0000001", "leadfix")] and read == ["lfx0000002"]
+
+def test_twp_fix_song_keeps_lyrics_saved_while_fetching(app_module, monkeypatch, tmp_path):
+    """2.3.6 同步審查 P1：連網抓原文期間使用者存了歌詞，寫回時要套在新的內容上，不能用連網前讀的蓋掉。"""
+    import pipeline as P
+
+    d = tmp_path / "song"
+    d.mkdir()
+    lrc = d / "lyrics.lrc"
+    lrc.write_text("[00:01.00]開啟視窗\n", "utf-8")
+    (d / "lyrics_candidates.json").write_text("[]", "utf-8")
+    monkeypatch.setattr(P, "_applied_candidate", lambda dd: {"id": "lrclib:1"})
+
+    def fetch(cand):   # 等網路的時候，使用者加了一句並儲存
+        lrc.write_text("[00:01.00]開啟視窗\n[00:02.00]新加的一句\n", "utf-8")
+        return "[00:01.00]打开窗口"
+    monkeypatch.setattr(P, "fetch_lyric_by_id", fetch)
+    assert P.twp_fix_song(d) == 1
+    assert lrc.read_text("utf-8") == "[00:01.00]打開窗口\n[00:02.00]新加的一句\n"
+
+
+def test_twp_fix_library_retries_after_network_error(app_module, monkeypatch, tmp_path):
+    """2.3.6 同步審查 P2：網路暫時失敗的歌下次開程式要再試，整輪做完不能記成完成；下次成功了才記完成。"""
+    import contextlib
+    import json
+    import threading
+    import urllib.error
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    for sid in ("twr0000001", "twr0000002"):
+        (lib / sid).mkdir(parents=True)
+        (lib / sid / "lyrics_candidates.json").write_text("[]", "utf-8")
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    monkeypatch.setattr(P, "log_error", lambda *a, **k: None)
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+    monkeypatch.setattr(P, "library_writer", lambda wait=True: contextlib.nullcontext())
+    tries = []
+
+    def fix(d):
+        tries.append(d.name)
+        if d.name == "twr0000002" and tries.count(d.name) == 1:
+            raise urllib.error.URLError("timed out")
+        return 1
+    monkeypatch.setattr(P, "twp_fix_song", fix)
+    flag = data / ".twp_fixed.json"
+    B.twp_fix_library()
+    assert json.loads(flag.read_text("utf-8")) == {"seen": ["twr0000001"], "fixed": 1}
+    B.twp_fix_library()   # 下次開程式：只試沒成功的那首
+    assert tries == ["twr0000001", "twr0000002", "twr0000002"]
+    assert json.loads(flag.read_text("utf-8")) == {"done": True, "fixed": 2}
+
+
+def test_hui_keeps_s2twp_words_for_twp(app_module):
+    """2.3.6 同步審查：fix_hui_library 先跑，不能把舊版 s2twp 造出來的「迴圈」「遞迴」改成「回圈」「遞回」，
+    留給 twp_fix_library 依原文改回「循環」。"""
+    import pipeline as P
+
+    assert P.fix_hui_text("無限迴圈的愛，遞迴") == "無限迴圈的愛，遞迴"
+    assert P.fix_hui_text("擠迴路邊") == "擠回路邊"
+    pairs = P.twp_fix_pairs("[00:01.00]无限循环的爱")
+    assert P.apply_pairs(P.fix_hui_text("[00:01.00]無限迴圈的愛"), pairs) == "[00:01.00]無限循環的愛"
