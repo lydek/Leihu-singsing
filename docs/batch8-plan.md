@@ -91,25 +91,26 @@
 |---|---|---|
 | `leihu/core/separation.py` | 新增 `directml_providers(current)`：條件成立時回傳 `["DmlExecutionProvider", "CPUExecutionProvider"]`，否則回傳 `None`，並記 log | 否 |
 | `gpu_worker.py` | `t_separate` 在 `Separator(...)` 之後加 2 行：有回傳值就設定 `sep.onnx_execution_provider`。`_sep_diag` 的套件清單加上 `onnxruntime-directml` | 是，3 行 |
-| `installer.py` | 看要使用者決定的事 2。至少要在兩處移除清單（第 295 行的 `uninstall` 和第 526 行）加上 `onnxruntime-directml`，否則更新時會和 CPU 版混裝在同一個資料夾 | 是（不在 `--leak` 的 `FRONT` 清單裡，不用登記 `OWN_CHANGES`） |
-| `tests/test_directml.py`（新） | `directml_providers` 的 4 個條件各一個案例（`monkeypatch` 環境變數與 `ort.get_available_providers`）；開關關著時 `t_separate` 不改 `onnx_execution_provider`（假的 `Separator`）；安裝程式的移除清單包含 DirectML 版 | — |
-| `tests/numeric/baseline.py` | `gpu_used()` 把 `dml` 也算顯示卡（現在只認 `cuda`）。DirectML 跑的基準改用相似度判定，不要求和 CPU 逐檔相同。一起補 `assert` | — |
+| `installer.py` | `install_packages` 結尾（第 524～527 行）和 `verify()` 的自動修復（第 600～602 行）都在裝 ONNX Runtime，收成一個小函式：先 `pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-directml`，再 `--force-reinstall --no-deps` 裝目標套件。目標套件看要使用者決定的事 2。三個套件都裝在同一個 `onnxruntime` 資料夾：`verify()` 現在沒有先移除就重裝，原本是另一個套件時會混裝；每次更新，`requirements-win.txt` 的 faster-whisper 也會把 CPU 版裝回來疊在上面，要靠這一步清乾淨。`installed_versions()`（第 295 行）的 `onnxruntime*` 項目沒有人讀（只有 `TORCH` 的版本會被比對），不改 | 是（不在 `--leak` 的 `FRONT` 清單裡，不用登記 `OWN_CHANGES`） |
+| `tests/test_directml.py`（新） | `directml_providers` 的 4 個條件各一個案例（`monkeypatch` 環境變數與 `ort.get_available_providers`）；開關關著時 `t_separate` 不改 `onnx_execution_provider`（假的 `Separator`）；安裝 ONNX Runtime 的函式先移除三個套件再裝目標套件（假的 `pip`，`install_packages`、`verify()` 兩條路都測） | — |
+| `tests/numeric/sandbox.py` | `environment()` 的套件清單加上 `onnxruntime-directml`（CPU 版環境沒裝它就不會記，`--against=cdfab9a` 比的整份 `environment` 不變）。有 `LEIHU_DIRECTML` 時用 `self.cond(...)` 記在條件裡，照 `OPENBLAS_NUM_THREADS` 的做法（不放進 `environment()`） | — |
+| `tests/numeric/baseline.py` | `FLOOR_PACKAGES` 加上 `onnxruntime-directml`。`gpu_used()` 不改：第 3.2 節同一台跑兩次逐位元相同，DirectML 先照 CPU 的標準要求同一版逐檔相同（比相似度下限更嚴）。如果它把 `dml` 也算顯示卡，跑 2 次以上時會去找 `v2.3.2-<標籤>-similarity-fixed.json`；`v2.3.2` 沒有 DirectML，這個下限錄不出來，報告一定會列異常。之後真的遇到 DirectML 不穩定，再另外決定判定方式 | — |
 | `docs/next-version-plan.md` | 第 8 批那一列補上這份文件的連結和結果 | — |
 
 前端（`static/*`）、`setup/install.ps1`、`installer/leihu.nsi` 都不改。
 
 ### 4.3 測試順序
 
-先寫 `tests/test_directml.py` 和 `gpu_used` 的 `assert`，確認失敗後再改程式。
+先寫 `tests/test_directml.py`，確認失敗後再改程式。
 
 ## 5. 驗收
 
 | 項目 | 怎麼做 | 標準 |
 |---|---|---|
 | 開關關著、套件不變 | 已安裝版本的內嵌 Python：`tests/numeric/baseline.py <commit> --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json --against=cdfab9a` | 38／38 逐檔相同，異常「無」 |
-| 開關關著、換成 DirectML 版套件（決定 2 選 B 時必做） | `D:\tmp\leihu-dml` 的 Python 跑同一個指令，`--label=desktop-9900x3d-cpu-ortdml` | 38／38 和 `cdfab9a` 逐檔相同。證明 CPU 使用者換套件後輸出不變 |
-| 開關打開 | `D:\tmp\leihu-dml` 的 Python，`LEIHU_DIRECTML=1`，`--label=desktop-9070xt-dml`，同一個計畫 | `[device] separate onnx …` 兩個模型都是 `實際=dml`。分軌三軌和 CPU 的 SNR 寫進報告。下游旋律、歌詞、評分的差異列表說明（分軌差一點，下游可能放大）。異常「無」 |
-| 開關打開、同一版跑兩次 | 上一列跑 2 次 | 記錄是否逐檔相同（第 3.2 節的單首結果是相同） |
+| 開關關著、換成 DirectML 版套件（決定 2 選 B 時必做） | `D:\tmp\leihu-dml` 的 Python：`baseline.py <commit> --label=desktop-9900x3d-cpu-ortdml --plan=tests/private/plans/refactor.json`（**不加** `--against`：它用同一個標籤找對照，而且會比整份 `environment`，套件不同一定報異常）。再用 `tests/numeric/compare.py <第 1 列的 run1> <這一列的 run1>` 逐檔核對（輸出在 `tests/private/upstream/<版本>/numeric/<標籤>-refactor/run1`） | `compare.py` 的逐檔核對 38／38 相同，`baseline.py` 異常「無」。證明 CPU 使用者換套件後輸出不變 |
+| 開關打開 | `D:\tmp\leihu-dml` 的 Python，`LEIHU_DIRECTML=1`：`baseline.py <commit> --label=desktop-9070xt-dml --plan=tests/private/plans/refactor.json`（不加 `--against`，計畫的數值段落是 1 次，不會走相似度下限）。再用 `compare.py <第 1 列的 run1> <這一列的 run1>` 印逐檔核對和差距表 | 報告的 `[device] separate onnx …` 兩個模型都是 `實際=dml`；其他步驟照舊是 `cpu`。`baseline.py` 異常「無」。`compare.py` 的逐檔核對預期不同（結束代碼 1 是正常的）。差距表全部附在報告；分軌三軌的 SNR 另外算；超過固定門檻的項目（旋律、歌詞、評分可能被分軌的小差異放大）逐項說明原因 |
+| 開關打開、同一版跑兩次 | 上一列換一個標籤（`--label=desktop-9070xt-dml-2`）再跑 1 次，`compare.py <上一列的 run1> <這次的 run1>` | 逐檔核對相同。不同時列出差距表，回頭決定 DirectML 的穩定性判定（第 4.2 節 `gpu_used()` 那一列） |
 | 效能 | `tests/perf/baseline.py` 開關關、開各一次（計畫 `refactor`，3 次取中位數） | 分離步驟的時間寫進報告 |
 | 顯示卡記憶體會還 | app 開著，開關打開，連續匯入 2 首，看工作管理員（或 `GPU Process Memory` 計數器）子程式的專用記憶體 | 每首結束後降回接近 0，不會一首一首累加 |
 | 聽 | 開關打開分 real02（多層合音），和 CPU 版比副歌的主唱軌、合音軌 | 主唱沒有被分到合音 |
@@ -135,6 +136,8 @@
 
 ## 8. 要你決定的
 
+計畫審查（2026-12-02）同意下面三項的建議；審查指出的驗收流程和安裝程式問題已經改進第 4.2、5 節。
+
 1. **開關的形式**：
    - A（建議）：環境變數 `LEIHU_DIRECTML=1`。不改前端和設定檔，只有打開的人受影響。
    - B：設定頁加選項。要改 `static/*`、設定的預設值，並把設定傳到子程式（`t_separate` 現在拿不到 `cfg`）。適合實驗結束、要讓一般使用者選的時候。
@@ -147,6 +150,6 @@
      & "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" -m pip install --no-deps onnxruntime-directml==1.22.0
      ```
      缺點是每次更新都會換回 CPU 版。開關打開時，log 會說找不到 DirectML。
-   - B（建議）：沒有 NVIDIA 的 Windows（`tag == "cpu"`）一律裝 `onnxruntime-directml`。CPU provider 的輸出逐位元相同（第 3.2 節，驗收第 2 列再用完整計畫確認）。套件大 11 MB。開關只決定用不用，更新也會保留。改動是 `installer.py` 第 525、601 行選套件的那一行，加上兩處移除清單。
+   - B（建議）：沒有 NVIDIA 的 Windows（`tag == "cpu"`）一律裝 `onnxruntime-directml`。CPU provider 的輸出逐位元相同（第 3.2 節，驗收第 2 列再用完整計畫確認）。套件大 11 MB。開關只決定用不用，更新也會保留。改動是第 4.2 節那個安裝 ONNX Runtime 的函式裡選套件的那一行。
    - C：偵測到 AMD／Intel 的顯示卡才裝 DirectML 版。比 B 多一段偵測程式，好處不大。
 3. **多張顯示卡**：先固定 `device_id=0`，只在 log 記下來（建議）；或現在就加 `LEIHU_DML_DEVICE` 讓使用者指定。
