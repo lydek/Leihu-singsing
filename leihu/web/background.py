@@ -18,6 +18,7 @@ from .common import (
     queue_max,
     resume_steps,
     submit_unfinished,
+    unfinished_steps,
     vjobs,
     yt_submit,
 )
@@ -159,7 +160,10 @@ def twp_fix_library() -> None:
             return   # fork（2.3.6 審查）：搬移或換了歌曲庫：手上是舊的清單，下次開程式從沒做完的繼續（不記完成）
         try:
             # fork（69、2.3.6 審查）：寫入者在 twp_fix_song 寫回時才登記，連網那段不佔著；搬移後用新的位置
-            if (P.LIB / d.name / "lyrics_candidates.json").exists() and P.twp_fix_song(P.LIB / d.name):
+            hit = (P.LIB / d.name / "lyrics_candidates.json").exists() and P.twp_fix_song(P.LIB / d.name)
+            if P.LIB.resolve() != lib0:
+                return   # 連網期間換了歌曲庫：twp_fix_song 沒寫，這首不能記成做過（最後一首時也不能記完成）
+            if hit:
                 fixed += 1
                 print(f"[lyrics] 修正舊版轉繁體改壞的用詞：{d.name}", flush=True)
             seen.add(d.name)
@@ -178,6 +182,8 @@ def twp_fix_library() -> None:
             except OSError:
                 pass
         time.sleep(0.3)
+    if P.LIB.resolve() != lib0:
+        return
     try:
         P.atomic_write_text(flag, json.dumps({"seen": sorted(seen), "fixed": fixed} if retry else {"done": True, "fixed": fixed}))
     except OSError:
@@ -248,6 +254,15 @@ def _busy(sid: str) -> bool:
                    and not j.get("cancel") for j in jobs.state.values())
 
 
+def _submit_leadfix(sid: str, lib0) -> bool:
+    """fork（2.3.6 審查）：排主唱補回。登記成寫入者再排：搬移、切換歌曲庫中，或歌曲庫已經換了（手上是舊的清單）就不排。"""
+    with P.library_write_slot() as w:
+        if not w or P.LIB.resolve() != lib0:
+            return False
+        jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+        return True
+
+
 def _lead_fix_scan() -> None:
     try:
         with _SETLIST_LOCK:
@@ -269,18 +284,17 @@ def _lead_fix_scan() -> None:
             if _busy(sid):   # fork（2.3.6 審查）：任何排隊中、處理中的處理工作都算（原本列標籤，漏了步驟標籤）
                 continue
             if stale:
-                _PITCH_RETRIED.add(sid)
-                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+                if _submit_leadfix(sid, lib0):
+                    _PITCH_RETRIED.add(sid)
                 continue
             if (s.get("lead_fix") or 0) < 3 and (s.get("lead_fix_sec") or 0) > 0:
                 # 2.3.6：以前搬過的歌，先檢查有沒有把沒歌詞的間奏、尾奏誤搬到主唱（背景、直播中暫停）
-                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+                _submit_leadfix(sid, lib0)
                 time.sleep(0.5)
                 continue
             sec = _lead_gap(sid)
-            if sec is not None:
+            if sec is not None and _submit_leadfix(sid, lib0):
                 print(f"[separate] {s.get('title') or sid}：主唱約 {sec:.0f} 秒被分到合音，排入背景修正", flush=True)
-                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
             time.sleep(0.5)
     except Exception as e:
         P.log_error("lead_fix_sweep", e)
@@ -495,7 +509,7 @@ def _resubmit(sid: str, label: str) -> None:
         submit_unfinished(sid, resume_steps(meta), label="resume")
         return
     if label == "unfinished":   # fork（Codex r5-5）：重做全部歌曲排的補做，重開後照樣直播中暫停
-        submit_unfinished(sid, ["separate", "pitch"], label="unfinished")
+        submit_unfinished(sid, unfinished_steps(meta), label="unfinished")
         return
     if label == "all":
         steps = ["import", "separate", "pitch", "lyrics"]

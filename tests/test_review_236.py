@@ -378,3 +378,86 @@ def test_14_cancelled_queued_jobs_get_finished_time(app_module):
     q.cancel(a)
     q.cancel_queued("variant", SID, keep_label="k2")
     assert q.state[a].get("finished") and q.state[b].get("finished")
+
+# ---------------------------------------------------------------- 第 2 輪（對 3f54e49 的審查）
+
+
+def test_r2_1_spawn_registers_token_before_starting_child(app_module, monkeypatch):
+    """子程式報到得比 _spawn 登記還快時不能被 _hello 當成沒人要的關掉：開子程式之前就要登記；開不起來時要拿掉。"""
+    import types
+
+    import gpu_worker as G
+
+    pool = G.Pool.__new__(G.Pool)
+    pool.cv, pool.hello, pool.waiting = threading.Condition(), {}, set()
+    pool.listener, pool.authkey, pool.cpu, pool.label = types.SimpleNamespace(address=("127.0.0.1", 1)), b"k", False, "測試"
+    seen = []
+
+    def popen(*a, **k):
+        seen.append(set(pool.waiting))
+        raise OSError("開不起來")
+    monkeypatch.setattr(G.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        pool._spawn()
+    assert len(seen[0]) == 1 and pool.waiting == set()
+    short = _Conn(("hello",))
+    pool._hello(short)   # 長度不對：不能丟 IndexError、連線要關
+    assert short.closed
+
+
+def test_r2_2_twp_does_not_mark_song_done_when_library_changed_during_fetch(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, other, data = tmp_path / "lib", tmp_path / "other", tmp_path / "data"
+    (lib / "twl0000001").mkdir(parents=True)
+    (lib / "twl0000001" / "lyrics_candidates.json").write_text("[]", "utf-8")
+    other.mkdir()
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+
+    def fix(d):   # 連網期間換了歌曲庫：twp_fix_song 沒寫、回傳 0
+        monkeypatch.setattr(P, "LIB", other)
+        return 0
+    monkeypatch.setattr(P, "twp_fix_song", fix)
+    B.twp_fix_library()
+    assert not (data / ".twp_fixed.json").exists()   # 最後一首也不能記成全部做完
+
+
+def test_r2_3_leadfix_is_submitted_only_inside_writer_slot(queues, app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    jobs, _ = queues
+    monkeypatch.setattr(P, "lead_fix_job", lambda sid, after=None: lambda r: None)
+    lib0 = P.LIB.resolve()
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    assert not B._submit_leadfix("lfx0000001", lib0)   # 搬移、切換中
+    monkeypatch.setitem(P.STORAGE, "moving", False)
+    assert not B._submit_leadfix("lfx0000001", tmp_path)   # 歌曲庫已經換了
+    assert B._submit_leadfix("lfx0000001", lib0)
+    assert [jobs.state[j]["label"] for j, _ in jobs.pending] == ["leadfix"]
+
+
+def test_r2_4_unfinished_only_redoes_pitch_after_hq_separation(app_module, monkeypatch, tmp_path):
+    """「重做全部歌曲」是要升級分離，但已經用高品質人聲模型分離完、只差旋律的只補旋律；舊的標準模型照樣重新分離。"""
+    import pipeline as P
+    from leihu.web import background as B
+    from leihu.web import common
+
+    hq = {"steps": {"separate": True}, "separation": "uvr", "vocal_model": "bs_roformer"}
+    assert common.unfinished_steps(hq) == ["pitch"]
+    assert common.unfinished_steps({**hq, "vocal_model": "mdx"}) == ["separate", "pitch"]
+    assert common.unfinished_steps({"steps": {}}) == ["separate", "pitch"]
+    sent = []
+    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, label=None: sent.append((steps, label)))
+    monkeypatch.setattr(P, "song_dir", lambda sid: tmp_path)
+    monkeypatch.setattr(P, "read_meta", lambda d: hq)
+    B._resubmit("unf0000009", "unfinished")
+    assert sent == [(["pitch"], "unfinished")]

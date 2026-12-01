@@ -508,7 +508,7 @@ class Pool:
             c.close()
             return   # 子程式沒報到就結束了：_spawn 看結束代碼
         with self.cv:
-            if msg and msg[0] == "hello" and msg[2] in self.waiting:
+            if isinstance(msg, tuple) and len(msg) >= 3 and msg[0] == "hello" and msg[2] in self.waiting:
                 self.hello[msg[2]] = (msg[1], c)
                 self.cv.notify_all()
                 return
@@ -544,8 +544,15 @@ class Pool:
         print(f"[gpu] 開啟{self.label}…", flush=True)
         if sys.platform == "win32":
             flags |= 0x00000004   # CREATE_SUSPENDED：先放進工作物件再開始跑，它開出的 Python 才會一起被管到
-        proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, creationflags=flags,
-                                stdout=out, stderr=subprocess.STDOUT if out else None)
+        with self.cv:
+            self.waiting.add(token)   # fork（2.3.6 審查）：開子程式之前就登記，報到得快也不會被 _hello 當成沒人要的關掉
+        try:
+            proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, creationflags=flags,
+                                    stdout=out, stderr=subprocess.STDOUT if out else None)
+        except BaseException:
+            with self.cv:
+                self.waiting.discard(token)
+            raise
         _bind_to_job(proc)
         if sys.platform == "win32":
             try:
@@ -555,8 +562,6 @@ class Pool:
                 print(f"[gpu] 無法啟動處理程式：{e}", flush=True)
         end = time.time() + SPAWN_TIMEOUT
         check = getattr(CURRENT, "check", None)
-        with self.cv:
-            self.waiting.add(token)
         try:
             while True:
                 if check:
