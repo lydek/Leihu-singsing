@@ -188,21 +188,27 @@ def twp_fix_song(d: Path) -> int:
     if not pairs:
         return 0
     n = 0
-    for f, t in texts.items():
-        t2 = apply_pairs(t, pairs)
-        if t2 != t:
-            n += sum(t.count(a) for a, _ in pairs)
-            atomic_write_text(f, t2)
-    cf = d / "lyrics_candidates.json"
-    try:
-        cands = json.loads(cf.read_text("utf-8"))
-        for c in cands:
-            for k in ("synced", "plain", "preview"):
-                if isinstance(c.get(k), str):
-                    c[k] = apply_pairs(c[k], pairs)
-        atomic_write_text(cf, json.dumps(cands, ensure_ascii=False))
-    except Exception:
-        pass
+    # fork（2.3.6 同步審查 P1）：連網期間使用者或別的工作可能已經存了新的歌詞（存歌詞的地方都在 _META_LOCK 裡寫）。
+    # 寫回時在鎖裡重讀目前的檔案再套用，不用連網前讀的內容蓋掉
+    with _META_LOCK:
+        for f in files:
+            if not f.exists():
+                continue
+            t = f.read_text("utf-8")
+            t2 = apply_pairs(t, pairs)
+            if t2 != t:
+                n += sum(t.count(a) for a, _ in pairs)
+                atomic_write_text(f, t2)
+        cf = d / "lyrics_candidates.json"
+        try:
+            cands = json.loads(cf.read_text("utf-8"))
+            for c in cands:
+                for k in ("synced", "plain", "preview"):
+                    if isinstance(c.get(k), str):
+                        c[k] = apply_pairs(c[k], pairs)
+            atomic_write_text(cf, json.dumps(cands, ensure_ascii=False))
+        except Exception:
+            pass
     return n
 
 

@@ -226,14 +226,14 @@ def _mark_dl_cancelled_after_move(sid: str) -> None:
 
 def _to_front(sid: str, j: dict) -> tuple[str, str] | None:
     """排隊中的工作移到最前面，回傳 (工作, what)；已經不在排隊就回 None。"""
-    if j.get("label") == "unfinished":
+    if j.get("label") in ("unfinished", "resume"):   # resume：上游 2.3.6 的自動補排，同樣在 LIVE_BACKGROUND
         jid = _reprioritize_unfinished(sid, j["id"])
         return (jid, "process") if jid else None
     return (j["id"], "moved") if jobs.to_front(j["id"]) else None
 
 
 def _reprioritize_unfinished(sid: str, old: str) -> str | None:
-    """fork（複審 P3-4）：「重做全部歌曲」排的在 LIVE_BACKGROUND，只移到最前面直播中還是會暫停；
+    """fork（複審 P3-4）：「重做全部歌曲」排的（和 2.3.6 開程式自動補排的 resume）在 LIVE_BACKGROUND，只移到最前面直播中還是會暫停；
     取消後改用單首優先處理的步驟標籤重排到最前面（unfinished 一律是分離＋旋律）。已經不在排隊就回 None。"""
     if not jobs.cancel(old, queued_only=True):   # 剛好開始了就不動
         if (jobs.get(old) or {}).get("status") == "running":   # Codex r6-2：不能再往下補排一份

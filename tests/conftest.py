@@ -43,6 +43,8 @@ _USER_DATA = (
     ".hotkeys_pause",
     ".appwin",
     ".duet_cleaned",
+    ".hui_fixed",
+    ".twp_fixed.json",
     "spawn.log",
     "logs/lyrics.log",
     "logs/claude.log",
