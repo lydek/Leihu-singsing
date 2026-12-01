@@ -89,7 +89,7 @@
 
 | 檔案 | 改動 | 上游檔案 |
 |---|---|---|
-| `leihu/core/separation.py` | 新增 `directml_providers(current)`：條件成立時回傳 `["DmlExecutionProvider", "CPUExecutionProvider"]`，否則回傳 `None`，並記 log | 否 |
+| `leihu/directml.py`（新） | `providers(current)`（原本打算放在 `leihu/core/separation.py`，但那個檔案由 `pipeline._load_part` 載入、不能單獨 import，`t_separate` 拿到的 `P` 在測試裡也是假的，所以獨立成一個模組）：條件成立時回傳 `["DmlExecutionProvider", "CPUExecutionProvider"]`，否則回傳 `None`，並記 log | 否 |
 | `gpu_worker.py` | `t_separate` 在 `Separator(...)` 之後加 2 行：有回傳值就設定 `sep.onnx_execution_provider`。`_sep_diag` 的套件清單加上 `onnxruntime-directml` | 是，3 行 |
 | `installer.py` | `install_packages` 結尾（第 524～527 行）和 `verify()` 的自動修復（第 600～602 行）都在裝 ONNX Runtime，收成一個小函式：先 `pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-directml`，再 `--force-reinstall --no-deps` 裝目標套件。目標套件看要使用者決定的事 2。三個套件都裝在同一個 `onnxruntime` 資料夾：`verify()` 現在沒有先移除就重裝，原本是另一個套件時會混裝；每次更新，`requirements-win.txt` 的 faster-whisper 也會把 CPU 版裝回來疊在上面，要靠這一步清乾淨。`installed_versions()`（第 295 行）的 `onnxruntime*` 項目沒有人讀（只有 `TORCH` 的版本會被比對），不改 | 是（不在 `--leak` 的 `FRONT` 清單裡，不用登記 `OWN_CHANGES`） |
 | `tests/test_directml.py`（新） | `directml_providers` 的 4 個條件各一個案例（`monkeypatch` 環境變數與 `ort.get_available_providers`）；開關關著時 `t_separate` 不改 `onnx_execution_provider`（假的 `Separator`）；安裝 ONNX Runtime 的函式先移除三個套件再裝目標套件（假的 `pip`，`install_packages`、`verify()` 兩條路都測） | — |
