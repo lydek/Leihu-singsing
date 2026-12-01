@@ -1,0 +1,380 @@
+"""2.3.6 同步後的審查（另一個審查者，2026-12-02）找到的問題。每段標題是報告的編號。"""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import shutil
+import subprocess
+import sys
+import threading
+from pathlib import Path
+
+import numpy as np
+import pytest
+from test_upstream_235 import CFG, N, _fake_models
+
+ROOT = Path(__file__).resolve().parents[1]
+SID = "rev2360001"
+
+
+@pytest.fixture
+def queues(monkeypatch, app_module):
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    return common.jobs, common.vjobs
+
+
+@pytest.fixture
+def song(app_module):
+    import pipeline as P
+
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "steps": {"import": True}}), "utf-8")
+    P.save_stem(d, "mix", np.full((2, N), 0.3, np.float32))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- 1：搬移、接用歌曲庫
+
+
+def test_1_adopt_cancels_queued_key_and_compact_jobs(queues, monkeypatch, app_module, tmp_path):
+    """換成另一個歌曲庫：排隊中的 KEY 轉換（vjobs）和壓縮（song 是空的）也是開始時才取路徑，要一起取消；
+    和歌曲庫無關的照舊。"""
+    import pipeline as P
+
+    jobs, vjobs = queues
+    key = vjobs.submit("variant", SID, lambda r: None, label="k2")
+    compact = jobs.submit("process", "", lambda r: None, label="compact")
+    kana = jobs.submit("kana", "", lambda r: None)
+    gen = P.STORAGE.get("adopt_gen", 0)
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert vjobs.state[key]["status"] == "cancelled" and jobs.state[compact]["status"] == "cancelled"
+    assert jobs.state[kana]["status"] == "queued"
+    assert P.STORAGE["adopt_gen"] == gen + 1
+
+
+def test_1_adopt_refuses_while_move_is_queued(queues, monkeypatch, app_module):
+    import pipeline as P
+
+    jobs, _ = queues
+    jobs.submit("storage", "", lambda r: None, label="move")
+    monkeypatch.setattr(P, "adopt_storage", lambda path: pytest.fail("排隊中的搬移還沒做，不能切換"))
+    r = app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"})
+    assert r.status_code == 400
+
+
+def test_1_second_storage_request_is_refused_while_first_is_checking(queues, app_module):
+    """兩個搬移同時進來：第二個不能也通過檢查（會把「已經暫停」記成原本的狀態，搬完佇列一直停著）。"""
+    from leihu.web import storage
+
+    jobs, _ = queues
+    assert storage._STORAGE_OP.acquire(blocking=False)
+    try:
+        r = app_module.app.test_client().post("/api/storage/move", json={"target": "D:/x", "library": True})
+        assert r.status_code == 400 and not jobs.pending
+    finally:
+        storage._STORAGE_OP.release()
+
+
+# ---------------------------------------------------------------- 2：自動補做只補沒做的步驟
+
+
+def test_2_resume_only_redoes_pitch_for_separated_songs(app_module):
+    from leihu.web import common
+
+    assert common.resume_steps({"steps": {"separate": True}, "separation": "uvr"}) == ["pitch"]
+    assert common.resume_steps({"steps": {"separate": True}, "separation": "dsp"}) == ["separate", "pitch"]
+    assert common.resume_steps({"steps": {}}) == ["separate", "pitch"]
+
+
+def test_2_unfinished_scan_and_prioritize_use_resume_steps(queues, monkeypatch, app_module, song):
+    """已經用 AI 分離完、只差旋律：自動補排和直播中按「優先處理」都只補旋律，不能重新分離（直播中會用 CPU 標準模型蓋掉）。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    P.update_meta(song, steps={"import": True, "separate": True}, separation="uvr")
+    steps = []
+    monkeypatch.setattr(P, "process_song", lambda sid, st: steps.append(list(st)) or (lambda r: None))
+    monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(song)])
+    assert B._unfinished_scan(set()) == 1 and steps == [["pitch"]]
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/prioritize")
+    assert r.status_code == 200 and steps == [["pitch"], ["pitch"]]
+
+
+# ---------------------------------------------------------------- 4：LIANTAI_DATA 相對路徑
+
+
+def test_4_desktop_resolves_relative_data_dir_before_chdir(tmp_path):
+    """相對路徑要照啟動時的工作目錄轉，不是程式資料夾（desktop 一 import 就 chdir 到程式資料夾）。"""
+    out = tmp_path / "out.txt"
+    code = (f"import os, sys; sys.path.insert(0, {str(ROOT)!r}); os.environ['LIANTAI_DATA'] = 'rel-data'\n"
+            "try:\n    import desktop\nexcept BaseException:\n    pass\n"
+            f"open({str(out)!r}, 'w', encoding='utf-8').write(os.environ['LIANTAI_DATA'])\n")
+    subprocess.run([sys.executable, "-c", code], cwd=tmp_path, timeout=60, capture_output=True)
+    assert Path(out.read_text("utf-8")) == (tmp_path / "rel-data").resolve()
+
+
+# ---------------------------------------------------------------- 5、11：gpu_worker
+
+
+class _Conn:
+    def __init__(self, msg):
+        self.msg, self.closed = msg, False
+
+    def recv(self):
+        if isinstance(self.msg, Exception):
+            raise self.msg
+        return self.msg
+
+    def close(self):
+        self.closed = True
+
+
+def test_5_hello_after_spawn_gave_up_is_closed(app_module):
+    """取消、逾時之後才來的報到、格式不對、收不到的：沒人會領，連線要關、不留在 hello。"""
+    import gpu_worker as G
+
+    pool = G.Pool.__new__(G.Pool)
+    pool.cv, pool.hello, pool.waiting = threading.Condition(), {}, {"tok1"}
+    late, bad, broken, ok = _Conn(("hello", 1, "old")), _Conn(("x",)), _Conn(EOFError()), _Conn(("hello", 2, "tok1"))
+    for c in (late, bad, broken, ok):
+        pool._hello(c)
+    assert late.closed and bad.closed and broken.closed and not ok.closed
+    assert pool.hello == {"tok1": (2, ok)}
+
+
+def test_11_stalled_pitch_falls_back_through_cpu_call(app_module, monkeypatch):
+    """顯示卡卡住、音高分析改用 CPU：CPU 處理程式也開不起來時要是統一的錯誤（worker_unavailable），不是 WorkerFailed。"""
+    import gpu_worker as G
+
+    monkeypatch.setattr(G, "_BROKEN", {"until": 0.0, "why": ""})
+
+    def stalled(*a, **k):
+        raise G.GpuStalled("卡住")
+
+    def no_cpu(*a, **k):
+        raise G.WorkerFailed("開不起來")
+    monkeypatch.setattr(G.POOL, "call", stalled)
+    monkeypatch.setattr(G.CPU_POOL, "call", no_cpu)
+    monkeypatch.setattr(G, "_gate", lambda progress: contextlib.nullcontext())
+    with pytest.raises(Exception) as e:
+        G.call("pitch", 1)
+    assert getattr(e.value, "worker_unavailable", False)
+
+
+def test_11_cpu_fallback_uses_the_reason_read_with_the_check(app_module, monkeypatch):
+    """10 分鐘到期那一刻別的執行緒清掉 _BROKEN：原因要用判斷時一起讀到的那一份。"""
+    import time
+
+    import gpu_worker as G
+
+    monkeypatch.setattr(G, "_BROKEN", {"until": time.time() + 60, "why": "DLL 載入失敗"})
+    got = []
+    monkeypatch.setattr(G, "_cpu_fallback", lambda name, args, progress, kw, why: got.append(why))
+    G.call("pitch", 1)
+    assert got == ["DLL 載入失敗"]
+
+
+# ---------------------------------------------------------------- 6：安裝檢查
+
+
+def test_6_installer_checks_soxr():
+    import installer
+
+    body = next(c for c in installer.CHECKS if c[0] == "程式本體")
+    assert "soxr" in body[1] and "soxr" in body[2]
+
+
+# ---------------------------------------------------------------- 7、8：背景掃描
+
+
+def test_7_cancel_mark_skipped_after_adopting_another_library(app_module, monkeypatch):
+    import pipeline as P
+    from leihu.web import system
+
+    marked = []
+    monkeypatch.setattr(system, "_mark_dl_cancelled", lambda sid: marked.append(sid))
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 5)
+    system._mark_dl_cancelled_after_move("a", 4)   # 等的期間換成別的歌曲庫
+    system._mark_dl_cancelled_after_move("b", 5)   # 只是搬移：照樣寫到新的位置
+    assert marked == ["b"]
+
+
+def test_7_lead_fix_scan_stops_when_library_changed_while_waiting(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    calls = {"n": 0}
+
+    def hold(*a, **k):   # 第一次：直播中、等的期間換了歌曲庫
+        calls["n"] += 1
+        if calls["n"] == 1:
+            monkeypatch.setattr(P, "LIB", tmp_path)
+            return {"hold": True}
+        return {"hold": False}
+    monkeypatch.setattr(P, "list_songs", lambda: [{"id": "lfx0000009", "pitch_stale": True, "steps": {"separate": True}}])
+    monkeypatch.setattr(P, "usage_score", lambda m, sl: 0)
+    monkeypatch.setattr(P, "live_status", hold)
+    monkeypatch.setattr(B, "_setlist_read", lambda: {"items": []})
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(B.jobs, "submit", lambda *a, **k: pytest.fail("舊的清單不能排到新的歌曲庫"))
+    B._lead_fix_scan()
+
+
+def test_7_live_light_scan_waits_while_moving(app_module, monkeypatch):
+    import pipeline as P
+    from leihu.web import background as B
+
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    monkeypatch.setattr(P, "list_songs", lambda: pytest.fail("搬移、切換中不掃"))
+    B._live_light_scan(set())
+
+
+def test_8_live_light_skips_song_with_any_queued_process_job(queues, monkeypatch, app_module):
+    """已經有自動補做（resume）或步驟標籤的工作在排：不能再排一次高品質重做。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    jobs, _ = queues
+    jobs.submit("process", "lll0000001", lambda r: None, label="resume")
+    jobs.submit("process", "lll0000002", lambda r: None, label="separate,pitch")
+    monkeypatch.setattr(P, "list_songs", lambda: [{"id": "lll0000001", "live_light": True},
+                                                  {"id": "lll0000002", "live_light": True},
+                                                  {"id": "lll0000003", "live_light": True}])
+    monkeypatch.setattr(P, "process_song", lambda sid, st: lambda r: None)
+    B._live_light_scan(set())
+    assert [jobs.state[j]["song"] for j, _ in jobs.pending if jobs.state[j]["label"] == "upgrade"] == ["lll0000003"]
+
+
+# ---------------------------------------------------------------- 9：分離失敗時 meta 不能先記成新模型
+
+
+def test_9_model_names_written_only_after_stems_replaced(song, monkeypatch):
+    import pipeline as P
+
+    _fake_models(P, monkeypatch)
+    P.update_meta(song, vocal_model="mdx", karaoke="old_kara.onnx")
+
+    def fail(d, stems):
+        raise OSError("磁碟滿了")
+    monkeypatch.setattr(P, "_replace_stems", fail)
+    with pytest.raises(OSError):
+        P.separate_uvr(song, dict(CFG), lambda *a: None)
+    m = P.read_meta(song)
+    assert (m["vocal_model"], m["karaoke"]) == ("mdx", "old_kara.onnx")
+
+
+# ---------------------------------------------------------------- 10：歌詞背景修正
+
+
+def test_10_fix_hui_library_skips_non_dict_candidates_and_uses_lock(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    (lib / "hui0000009").mkdir(parents=True)
+    data.mkdir()
+    cf = lib / "hui0000009" / "lyrics_candidates.json"
+    cf.write_text(json.dumps(["壞掉的一筆", {"plain": "擠迴路邊"}], ensure_ascii=False), "utf-8")
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    held = []
+    real = P._META_LOCK
+
+    class Lock:
+        def __enter__(self):
+            held.append(1)
+            return real.__enter__()
+
+        def __exit__(self, *a):
+            return real.__exit__(*a)
+    monkeypatch.setattr(P, "_META_LOCK", Lock())
+    B.fix_hui_library()
+    assert json.loads(cf.read_text("utf-8")) == ["壞掉的一筆", {"plain": "擠回路邊"}] and held
+
+
+def test_10_twp_retries_after_truncated_response(app_module, monkeypatch, tmp_path):
+    """回應被截斷（http.client.IncompleteRead，不是 OSError）也是網路問題：下次開程式再試，不記進 seen。"""
+    import http.client
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    (lib / "twi0000001").mkdir(parents=True)
+    (lib / "twi0000001" / "lyrics_candidates.json").write_text("[]", "utf-8")
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    monkeypatch.setattr(P, "log_error", lambda *a, **k: None)
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+
+    def cut(d):
+        raise http.client.IncompleteRead(b"")
+    monkeypatch.setattr(P, "twp_fix_song", cut)
+    B.twp_fix_library()
+    assert json.loads((data / ".twp_fixed.json").read_text("utf-8")) == {"seen": [], "fixed": 0}
+
+
+def test_10_twp_fix_song_skips_write_after_adopting_another_library(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+
+    d = tmp_path / "song"
+    d.mkdir()
+    lrc = d / "lyrics.lrc"
+    lrc.write_text("[00:01.00]開啟視窗\n", "utf-8")
+    monkeypatch.setattr(P, "LIB", tmp_path)
+    monkeypatch.setattr(P, "_applied_candidate", lambda dd: {"id": "lrclib:1"})
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 1)
+
+    def fetch(cand):   # 連網期間換成別的歌曲庫
+        P.STORAGE["adopt_gen"] = 2
+        return "[00:01.00]打开窗口"
+    monkeypatch.setattr(P, "fetch_lyric_by_id", fetch)
+    assert P.twp_fix_song(d) == 0 and lrc.read_text("utf-8") == "[00:01.00]開啟視窗\n"
+
+
+# ---------------------------------------------------------------- 12～14
+
+
+def test_12_empty_or_non_string_take_id(song, app_module):
+    c = app_module.app.test_client()
+    assert c.post(f"/api/songs/{SID}/takes/delete", json={"ids": [""]}).status_code == 404
+    r = c.post(f"/api/songs/{SID}/claude/coach", json={"take": 5})
+    assert r.status_code == 400 and r.get_json()["error"] == "找不到這次錄音"
+
+
+def test_13_writelines_is_stamped(app_module):
+    import io
+
+    from leihu import logstamp
+
+    buf = io.StringIO()
+    s = logstamp.Stamped(buf)
+    s.writelines(["a\n", "b\n"])
+    lines = buf.getvalue().splitlines()
+    assert len(lines) == 2 and all(len(x) > 15 and x.endswith(("a", "b")) and x[2] == "-" for x in lines)
+
+
+def test_14_cancelled_queued_jobs_get_finished_time(app_module):
+    import pipeline as P
+
+    q = P.Jobs()
+    a = q.submit("export", SID, lambda r: None)
+    b = q.submit("variant", SID, lambda r: None, label="k1")
+    q.submit("variant", SID, lambda r: None, label="k2")
+    q.cancel(a)
+    q.cancel_queued("variant", SID, keep_label="k2")
+    assert q.state[a].get("finished") and q.state[b].get("finished")

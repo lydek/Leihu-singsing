@@ -18,7 +18,10 @@ function Get-File($url, $out) {
       Move-Item -LiteralPath $part -Destination $out -Force -ErrorAction Stop
       return
     }
-    catch { Say "  下載失敗（第 $i 次）：$($_.Exception.Message)"; Start-Sleep -Seconds 3 }
+    catch {
+      Remove-Item -LiteralPath $part -Force -ErrorAction SilentlyContinue   # fork（2.3.6 審查）：不留半個暫存檔
+      Say "  下載失敗（第 $i 次）：$($_.Exception.Message)"; Start-Sleep -Seconds 3
+    }
   }
   throw "無法下載 $url"
 }

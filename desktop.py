@@ -20,6 +20,10 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# S28：相對路徑的 LIANTAI_DATA 先照啟動時的工作目錄轉成絕對路徑寫回（fork，2.3.6 審查：原本在 chdir 之後才轉，
+# 變成相對於程式資料夾），伺服器（cwd 是 ROOT）繼承後才對得上
+if os.environ.get("LIANTAI_DATA"):
+    os.environ["LIANTAI_DATA"] = str(Path(os.environ["LIANTAI_DATA"]).resolve())
 os.chdir(ROOT)
 (ROOT / "logs").mkdir(exist_ok=True)
 _log = open(ROOT / "logs" / "desktop.log", "a", encoding="utf-8", buffering=1)
@@ -187,9 +191,7 @@ class Api:
 
 # 全域快捷鍵（練唱台不在最前面也能用，Stream Deck／巨集鍵盤可以直接綁）。
 # 按鍵定義在 hotkeys.py；設定改了（config.json）或設定畫面正在錄新按鍵時，會自動重新註冊，不用重開
-# S28：和 pipeline.DATA 同一個規則（伺服器的環境變數由這裡傳下去，兩邊一定對得上）
-if os.environ.get("LIANTAI_DATA"):   # 相對路徑先轉成絕對路徑寫回，伺服器（cwd 是 ROOT）繼承後才對得上
-    os.environ["LIANTAI_DATA"] = str(Path(os.environ["LIANTAI_DATA"]).resolve())
+# S28：和 pipeline.DATA 同一個規則（伺服器的環境變數由這裡傳下去，兩邊一定對得上；相對路徑在檔案開頭已經轉好）
 DATA = Path(os.environ["LIANTAI_DATA"]) if os.environ.get("LIANTAI_DATA") else ROOT
 HOTKEY_STATUS = DATA / "hotkeys_status.json"
 HOTKEY_PAUSE = DATA / ".hotkeys_pause"

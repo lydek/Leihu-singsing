@@ -274,7 +274,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("setup/install.ps1", r"\+      Invoke-WebRequest -Uri \$url -OutFile \$part -UseBasicParsing -ErrorAction Stop", 1),
     ("setup/install.ps1", r"\+      Move-Item -LiteralPath \$part -Destination \$out -Force -ErrorAction Stop", 1),
     ("setup/install.ps1", r"\+      return", 1),
-    ("setup/install.ps1", r"\+    \}", 2),
+    ("setup/install.ps1", r"\+    \}", 3),   # 3：2.3.6 審查的 Get-File catch 多一個
     ("setup/install.ps1", r"\+# Python 安裝檔固定版本，下載後核對 SHA-256（O14）：下載不完整或被換掉就重下，兩次都不對就停止安裝", 1),
     ("setup/install.ps1", r'\+\$PyZipUrl = "https://www\.python\.org/ftp/python/3\.11\.9/python-3\.11\.9-embed-amd64\.zip"', 1),
     ("setup/install.ps1", r'\+\$PyZipSha = "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"', 1),
@@ -336,6 +336,17 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("setup/install.ps1", r'-    & \$py \$gp --no-warn-script-location 2>&1 \| ForEach-Object \{ "\$_" \} \| Add-Content -Path \$log -Encoding UTF8', 1),
     ("setup/install.ps1", r"\+    Get-GetPip \$gp", 1),
     ("setup/install.ps1", r'\+    & \$py \$gp --no-warn-script-location 2>&1 \| ForEach-Object \{ "\$_" \} \| Add-Content -LiteralPath \$log -Encoding UTF8', 1),
+    # 2.3.6 同步後的審查（2026-12-02）：app.js 的 reloadLyrState 回應回來時已經切歌就不套（第 3 項）；
+    # install.ps1 的 Get-File 下載失敗清掉暫存檔（第 15 項）；逐行原字比對、限次數
+    ("setup/install.ps1", r'-    catch \{ Say "  下載失敗（第 \$i 次）：\$\(\$_\.Exception\.Message\)"; Start-Sleep -Seconds 3 \}', 1),
+    ("setup/install.ps1", r"\+    catch \{", 1),
+    ("setup/install.ps1", r"\+      Remove-Item -LiteralPath \$part -Force -ErrorAction SilentlyContinue   # fork（2\.3\.6 審查）：不留半個暫存檔", 1),
+    ("setup/install.ps1", r'\+      Say "  下載失敗（第 \$i 次）：\$\(\$_\.Exception\.Message\)"; Start-Sleep -Seconds 3', 1),
+    ("static/app.js", r"-  const lyr = await api\(`/api/songs/\$\{S\.song\.id\}/lyrics`\);", 1),
+    ("static/app.js", r"\+  const sid = S\.song\?\.id;", 1),
+    ("static/app.js", r"\+  if \(!sid\) return;", 1),
+    ("static/app.js", r"\+  const lyr = await api\(`/api/songs/\$\{sid\}/lyrics`\);", 1),
+    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // fork（2\.3\.6 審查）：等回應時切歌了，不要把上一首的歌詞狀態蓋到這首", 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

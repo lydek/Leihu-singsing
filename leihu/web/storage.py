@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 import time
 from pathlib import Path
 
@@ -37,6 +38,9 @@ def storage_location():
     return jsonify(P.storage_info())
 
 
+# fork（2.3.6 審查）：搬移、接用歌曲庫的檢查和登記一次只讓一個請求做（兩個搬移同時進來會都通過檢查，
+# 第二個把「已經暫停」記成原本的狀態，搬完佇列就一直停著）
+_STORAGE_OP = threading.Lock()
 MOVE_WAIT = 600   # fork（69）：搬移前等 KEY 轉換、背景寫入做完的上限（秒），超過就放棄搬移
 ADOPT_WAIT = 30   # 接用現有歌曲庫是畫面上直接等的請求，等短一點
 
@@ -71,6 +75,15 @@ def storage_move():
         raise P.UserError("請選擇或輸入新的位置")
     if not what:
         raise P.UserError("請至少選一項要搬移的東西")
+    if not _STORAGE_OP.acquire(blocking=False):
+        raise P.UserError("正在處理另一個搬移或切換歌曲庫的要求，請稍後再試")
+    try:
+        return _submit_move(target, what)
+    finally:
+        _STORAGE_OP.release()
+
+
+def _submit_move(target: str, what: list[str]):
     if P.STORAGE["moving"] or jobs.find("storage", "", "move"):
         raise P.UserError("已經在搬移中")
     if "models" in what and (P.HQ_DL.get("state") == "downloading" or P.HQV_DL.get("state") == "downloading"):
@@ -111,7 +124,16 @@ def _cancel_old_download(d: Path) -> None:
 @bp.post("/api/storage/adopt")
 def storage_adopt():
     """改用已經有歌曲庫的資料夾（換電腦、外接硬碟），不複製檔案。"""
-    if P.STORAGE["moving"] or jobs.running:
+    if not _STORAGE_OP.acquire(blocking=False):
+        raise P.UserError("正在處理另一個搬移或切換歌曲庫的要求，請稍後再試")
+    try:
+        return _adopt()
+    finally:
+        _STORAGE_OP.release()
+
+
+def _adopt():
+    if P.STORAGE["moving"] or jobs.running or jobs.find("storage", "", "move"):   # fork：排隊中的搬移也算
         raise P.UserError("還有工作在處理，請先按「全部暫停」等它停下來，或等處理完再切換")
     b = request.get_json(force=True) or {}
     jobs.freeze(True)   # fork（70）：切換期間主佇列也不開始新的工作（排隊中的評分、匯出會抓住舊路徑）
@@ -125,10 +147,17 @@ def storage_adopt():
             out = P.adopt_storage(str(b.get("path") or ""))
             # 排隊中的工作開始時才取路徑：換了歌曲庫還留著，會覆寫新歌曲庫裡同編號的歌（例如備份的那一份）
             if Path(out.get("library") or "").resolve() != before:
+                # fork（2.3.6 審查）：KEY 轉換（vjobs）和整個歌曲庫的工作（壓縮）也是開始時才取路徑，一起取消；
+                # 和歌曲庫無關的（例如安裝日文假名套件）照舊排著
                 for j in jobs.active():
-                    if j["status"] == "queued" and j["song"] and jobs.cancel(j["id"], queued_only=True) \
-                            and j["label"] == "youtube":
+                    if j["status"] == "queued" and (j["song"] or j["label"] == "compact") \
+                            and jobs.cancel(j["id"], queued_only=True) and j["song"] and j["label"] == "youtube":
                         _cancel_old_download(before / j["song"])
+                for j in vjobs.active():
+                    if j["status"] == "queued":
+                        vjobs.cancel(j["id"], queued_only=True)
+                # 換成另一個歌曲庫的次數：等搬移結束才寫的收尾（例如取消下載的記號）看到它變了就不寫（不是同一首歌）
+                P.STORAGE["adopt_gen"] = P.STORAGE.get("adopt_gen", 0) + 1
                 save_queue()   # 不等背景那 3 秒：馬上關掉的話，舊工作會在新歌曲庫復活
     finally:
         jobs.freeze(False)

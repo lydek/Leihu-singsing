@@ -35,6 +35,10 @@ class Stamped:
         self._dest = dest or _Dest()
         self._pending: dict[int, str] = {}   # 執行緒 → 還沒寫完的一行
 
+    def writelines(self, lines) -> None:   # fork（2.3.6 審查）：不然會經 __getattr__ 直接寫原本的串流，沒有時間
+        for s in lines:
+            self.write(s)
+
     def write(self, text: str) -> int:
         if not text or not isinstance(text, str):
             # 空字串、bytes 照原樣交給原本的串流：click 用 write(b"") 判斷是不是二進位串流，要和原本一樣丟 TypeError

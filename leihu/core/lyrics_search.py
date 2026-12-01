@@ -174,6 +174,7 @@ def _applied_candidate(d: Path) -> dict | None:
 
 def twp_fix_song(d: Path) -> int:
     """修正一首歌的舊轉法用詞，回傳改了幾處（0 = 不用改／抓不到原文）。"""
+    gen = STORAGE.get("adopt_gen", 0)   # fork（2.3.6 審查）：連網期間換成別的歌曲庫，就不寫（同編號的不是這首）
     files = [f for f in (d / "lyrics.lrc", d / "lyrics_online.lrc") if f.exists()]
     texts = {f: f.read_text("utf-8") for f in files}
     if not any(has_tw_terms(t) for t in texts.values()):
@@ -190,8 +191,12 @@ def twp_fix_song(d: Path) -> int:
     n = 0
     # fork（2.3.6 同步審查 P1）：連網期間使用者或別的工作可能已經存了新的歌詞（存歌詞的地方都在 _META_LOCK 裡寫）。
     # 寫回時在鎖裡重讀目前的檔案再套用，不用連網前讀的內容蓋掉
-    with _META_LOCK:
-        for f in files:
+    # fork（2.3.6 審查）：寫入者只包本機讀寫，不包上面的連網（慢網時會拖住搬移、讓切換歌曲庫逾時）；搬移後用新的位置
+    with library_writer(), _META_LOCK:
+        if STORAGE.get("adopt_gen", 0) != gen:
+            return 0
+        d = LIB / d.name
+        for f in (d / "lyrics.lrc", d / "lyrics_online.lrc"):
             if not f.exists():
                 continue
             t = f.read_text("utf-8")

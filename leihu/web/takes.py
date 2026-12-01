@@ -67,7 +67,7 @@ def _score(d, tid, report):
 
 def _take_paths(sid, tid):
     d = P.song_dir(sid)
-    if not all(c.isalnum() or c == "-" for c in tid):
+    if not isinstance(tid, str) or not tid or not all(c.isalnum() or c == "-" for c in tid):   # fork（2.3.6 審查）：空的也不行
         abort(404)
     return d, d / "takes" / f"{tid}.json", d / "takes" / f"{tid}.wav"
 
@@ -265,7 +265,9 @@ def delete_take(sid, tid):
 def claude_coach(sid):
     d = P.song_dir(sid)
     tid = (request.get_json(force=True) or {}).get("take")
-    _, j, _ = _take_paths(sid, tid or "")
+    if not isinstance(tid, str) or not tid:   # fork（2.3.6 審查）：沒給或不是字串：照舊回 400，不是 500
+        raise P.UserError("找不到這次錄音")
+    _, j, _ = _take_paths(sid, tid)
     if not j.exists():
         raise P.UserError("找不到這次錄音")
     t = json.loads(j.read_text("utf-8"))
