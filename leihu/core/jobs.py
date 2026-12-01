@@ -471,7 +471,7 @@ class Jobs:
             for j in self.state.values():
                 if j["kind"] == kind and j["song"] == song_id and j["label"] != keep_label:
                     if j["status"] == "queued":
-                        j.update(status="cancelled", step="已取消")
+                        j.update(status="cancelled", step="已取消", finished=time.time())   # fork（2.3.6 審查）
                         n += 1
                     elif j["status"] == "running":
                         j["cancel"] = True   # 執行中的工作會在下一段處理完時停下
@@ -523,7 +523,7 @@ class Jobs:
                 return False
             cb = None
             if j["status"] == "queued":
-                j.update(status="cancelled", step="已取消")
+                j.update(status="cancelled", step="已取消", finished=time.time())   # fork（2.3.6 審查）：沒有的話一直不會清掉
                 cb = self._on_cancel.pop(jid, None)
             elif j["status"] == "running" and not queued_only:
                 j["cancel"] = True

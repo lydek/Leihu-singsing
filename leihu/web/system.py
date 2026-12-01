@@ -15,7 +15,7 @@ from flask import Blueprint, abort, current_app, jsonify, request, send_from_dir
 import claude_api as C
 import pipeline as P
 
-from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, jobs, submit_unfinished, vjobs, yt_submit
+from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, jobs, resume_steps, submit_unfinished, vjobs, yt_submit
 from .update import UPDATE
 
 bp = Blueprint("system", __name__)
@@ -206,7 +206,8 @@ def job_cancel(jid):
             if w:
                 _mark_dl_cancelled(j["song"])
         if not w:   # fork（70）：搬移中，搬完再寫到新的位置（不讓這個請求等幾分鐘；不寫的話重開會自動重新下載）
-            threading.Thread(target=_mark_dl_cancelled_after_move, args=(j["song"],), daemon=True).start()
+            gen = P.STORAGE.get("adopt_gen", 0)
+            threading.Thread(target=_mark_dl_cancelled_after_move, args=(j["song"], gen), daemon=True).start()
     return jsonify(ok=True)
 
 
@@ -219,27 +220,30 @@ def _mark_dl_cancelled(sid: str) -> None:
         pass
 
 
-def _mark_dl_cancelled_after_move(sid: str) -> None:
+def _mark_dl_cancelled_after_move(sid: str, gen: int = 0) -> None:
     with P.library_writer():
+        if P.STORAGE.get("adopt_gen", 0) != gen:   # fork（2.3.6 審查）：等的是接用別的歌曲庫：同編號的不是這首
+            return
         _mark_dl_cancelled(sid)
 
 
 def _to_front(sid: str, j: dict) -> tuple[str, str] | None:
     """排隊中的工作移到最前面，回傳 (工作, what)；已經不在排隊就回 None。"""
     if j.get("label") in ("unfinished", "resume"):   # resume：上游 2.3.6 的自動補排，同樣在 LIVE_BACKGROUND
-        jid = _reprioritize_unfinished(sid, j["id"])
+        steps = resume_steps(P.read_meta(P.song_dir(sid))) if j.get("label") == "resume" else ["separate", "pitch"]
+        jid = _reprioritize_unfinished(sid, j["id"], steps)
         return (jid, "process") if jid else None
     return (j["id"], "moved") if jobs.to_front(j["id"]) else None
 
 
-def _reprioritize_unfinished(sid: str, old: str) -> str | None:
+def _reprioritize_unfinished(sid: str, old: str, steps: list[str] | None = None) -> str | None:
     """fork（複審 P3-4）：「重做全部歌曲」排的（和 2.3.6 開程式自動補排的 resume）在 LIVE_BACKGROUND，只移到最前面直播中還是會暫停；
     取消後改用單首優先處理的步驟標籤重排到最前面（unfinished 一律是分離＋旋律）。已經不在排隊就回 None。"""
     if not jobs.cancel(old, queued_only=True):   # 剛好開始了就不動
         if (jobs.get(old) or {}).get("status") == "running":   # Codex r6-2：不能再往下補排一份
             raise P.UserError("這首正在處理中")
         return None
-    jid = submit_unfinished(sid, ["separate", "pitch"])
+    jid = submit_unfinished(sid, steps or ["separate", "pitch"])
     jobs.to_front(jid)
     return jid
 

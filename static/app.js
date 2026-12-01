@@ -2002,7 +2002,10 @@ function applyLyrState(lyr) {
     : "相似度是和自動辨識結果比對的程度，越高越可能是同一首歌、同一個版本。";
 }
 async function reloadLyrState() {
-  const lyr = await api(`/api/songs/${S.song.id}/lyrics`);
+  const sid = S.song?.id;
+  if (!sid) return;
+  const lyr = await api(`/api/songs/${sid}/lyrics`);
+  if (S.song?.id !== sid) return;   // fork（2.3.6 審查）：等回應時切歌了，不要把上一首的歌詞狀態蓋到這首
   S.autoLrc = lyr.auto; applyLyrState(lyr);
   return lyr;
 }

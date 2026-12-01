@@ -917,7 +917,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir()
         outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu)
-    update_meta(d, vocal_model="bs_roformer" if vhq else "mdx")   # 之後可以找出還沒用新模型處理的歌
+    vname = "bs_roformer" if vhq else "mdx"   # 之後可以找出還沒用新模型處理的歌（fork：三軌換好才寫進 meta）
     voc = tmp / "vocals_only.wav"
     _pick(outs, "vocals").replace(voc)
     inst_p = _pick(outs, "instrumental")
@@ -963,10 +963,6 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
         report("把人聲分成主唱與合音（標準）", 0.35)
         ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
         outs2 = run_kara(kara, "把人聲分成主唱與合音（標準）", autocast)
-    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
-        meta = read_meta(d)
-        meta["karaoke"] = kara
-        write_meta(d, meta)
     lead_p = _pick(outs2, "vocals")
     back_p = _pick(outs2, "instrumental")
 
@@ -974,6 +970,13 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     # 三軌一起換：寫到一半失敗（磁碟滿、檔案被鎖）不會留下新主唱配舊伴奏
     _replace_stems(d, {name: fit_length(read_audio(p), n)
                        for name, p in (("lead", lead_p), ("back", back_p), ("inst", inst_p))})
+    # fork（2.3.6 審查）：模型名稱等三軌真的換好才寫。之前先寫，分離途中失敗、保留舊分軌（F1）時 meta 會記成新模型，
+    # 「升級全部歌曲」「優先處理」就以為升級過了
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        meta = read_meta(d)
+        meta["vocal_model"] = vname
+        meta["karaoke"] = kara
+        write_meta(d, meta)
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         fix_lead_gaps(d)   # 2.3.2：疊錄的副歌被整段分到合音 → 搬回主唱

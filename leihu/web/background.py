@@ -1,6 +1,7 @@
 """啟動時開的背景工作（app.main 啟動；契約沙盒從 app 模組替換掉）。"""
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import sys
@@ -9,7 +10,17 @@ import time
 
 import pipeline as P
 
-from .common import after_process, jobs, prerender_key, queue_fine, queue_max, submit_unfinished, vjobs, yt_submit
+from .common import (
+    after_process,
+    jobs,
+    prerender_key,
+    queue_fine,
+    queue_max,
+    resume_steps,
+    submit_unfinished,
+    vjobs,
+    yt_submit,
+)
 from .live import _SETLIST_LOCK, _setlist_read
 
 
@@ -82,27 +93,31 @@ def fix_hui_library() -> None:
             try:
                 changed = False
                 for f in d.glob("lyrics*.lrc"):
-                    t = f.read_text("utf-8")
-                    if "迴" in t and not P.is_japanese(t):
-                        t2 = P.fix_hui_text(t)
-                        if t2 != t:
-                            P.atomic_write_text(f, t2)
-                            changed = True
+                    with P._META_LOCK:   # fork（2.3.6 審查）：和存歌詞的請求一樣在鎖裡讀改寫，不蓋掉剛存的
+                        t = f.read_text("utf-8")
+                        if "迴" in t and not P.is_japanese(t):
+                            t2 = P.fix_hui_text(t)
+                            if t2 != t:
+                                P.atomic_write_text(f, t2)
+                                changed = True
                 cf = d / "lyrics_candidates.json"
-                if cf.exists():
-                    raw = cf.read_text("utf-8")
-                    c = json.loads(raw)
-                    hit = False
-                    for x in c if isinstance(c, list) else []:
-                        for k in ("synced", "plain", "preview"):
-                            v = x.get(k)
-                            if isinstance(v, str) and "迴" in v and not P.is_japanese(v):
-                                v2 = P.fix_hui_text(v)
-                                if v2 != v:
-                                    x[k] = v2
-                                    hit = True
-                    if hit:
-                        P.atomic_write_text(cf, json.dumps(c, ensure_ascii=False))
+                with P._META_LOCK:
+                    if cf.exists():
+                        raw = cf.read_text("utf-8")
+                        c = json.loads(raw)
+                        hit = False
+                        for x in c if isinstance(c, list) else []:
+                            if not isinstance(x, dict):
+                                continue
+                            for k in ("synced", "plain", "preview"):
+                                v = x.get(k)
+                                if isinstance(v, str) and "迴" in v and not P.is_japanese(v):
+                                    v2 = P.fix_hui_text(v)
+                                    if v2 != v:
+                                        x[k] = v2
+                                        hit = True
+                        if hit:
+                            P.atomic_write_text(cf, json.dumps(c, ensure_ascii=False))
                 n += changed
             except Exception as e:
                 P.log_error("fix_hui_library", e)
@@ -131,6 +146,7 @@ def twp_fix_library() -> None:
     fixed = int(st.get("fixed") or 0)
     retry = False   # fork（2.3.6 同步審查 P2）：有網路暫時失敗、要下次再試的歌，整輪做完也不能記成完成
     try:
+        lib0 = P.LIB.resolve()
         dirs = sorted(d for d in P.LIB.iterdir() if d.is_dir())
     except OSError:
         return
@@ -139,15 +155,15 @@ def twp_fix_library() -> None:
             continue
         while P.live_status()["hold"]:
             time.sleep(60)
+        if P.LIB.resolve() != lib0:
+            return   # fork（2.3.6 審查）：搬移或換了歌曲庫：手上是舊的清單，下次開程式從沒做完的繼續（不記完成）
         try:
-            with P.library_writer():   # fork（69）：會寫歌詞檔；搬移中等搬完，再用新的位置
-                d = P.LIB / d.name
-                hit = (d / "lyrics_candidates.json").exists() and P.twp_fix_song(d)
-            if hit:
+            # fork（69、2.3.6 審查）：寫入者在 twp_fix_song 寫回時才登記，連網那段不佔著；搬移後用新的位置
+            if (P.LIB / d.name / "lyrics_candidates.json").exists() and P.twp_fix_song(P.LIB / d.name):
                 fixed += 1
                 print(f"[lyrics] 修正舊版轉繁體改壞的用詞：{d.name}", flush=True)
             seen.add(d.name)
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:   # fork（2.3.6 審查）：回應被截斷（IncompleteRead）也是網路問題
             P.log_error(f"twp_fix {d.name}", e)   # 網路問題：下次開程式再試這首
             if getattr(e, "code", None) in (400, 404, 410):
                 seen.add(d.name)    # 網站上已經沒有這份歌詞
@@ -225,10 +241,18 @@ def lead_fix_sweep() -> None:
 _PITCH_RETRIED: set[str] = set()   # 這次開程式已經排過補做旋律的歌（pitch_stale）
 
 
+def _busy(sid: str) -> bool:
+    """這首歌有排隊中或處理中的處理工作（任何標籤）。"""
+    with jobs.lock:
+        return any(j.get("kind") == "process" and j.get("song") == sid and j.get("status") in ("queued", "running")
+                   and not j.get("cancel") for j in jobs.state.values())
+
+
 def _lead_fix_scan() -> None:
     try:
         with _SETLIST_LOCK:
             sl = {i.get("id") for i in _setlist_read()["items"]}
+        lib0 = P.LIB.resolve()
         songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))
         for s in songs:
             # fork（69、70）：分軌改了、旋律還沒重新分析就停止的歌，排一次工作補做（同一次開程式只排一次，避免一直失敗一直重排）
@@ -239,8 +263,10 @@ def _lead_fix_scan() -> None:
                 continue
             while P.live_status()["hold"] or P.STORAGE.get("moving"):
                 time.sleep(30)
+            if P.LIB.resolve() != lib0:
+                return   # fork（2.3.6 審查）：等的期間搬移或換了歌曲庫：手上是舊的清單，下一輪重新掃
             sid = s["id"]
-            if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube", "leadfix", "resume", "unfinished")):
+            if _busy(sid):   # fork（2.3.6 審查）：任何排隊中、處理中的處理工作都算（原本列標籤，漏了步驟標籤）
                 continue
             if stale:
                 _PITCH_RETRIED.add(sid)
@@ -277,8 +303,12 @@ def unfinished_sweep() -> None:
 
 
 def _unfinished_scan(tried: set) -> int:
-    if P.STORAGE.get("moving"):   # fork（6b）：搬移歌曲庫中不排新工作（會寫到舊位置），下一輪再看
-        return 0
+    # fork（6b、2.3.6 審查）：搬移、切換歌曲庫中不排新工作，下一輪再看；登記成寫入者，檢查到排完之間不會開始搬移
+    with P.library_write_slot() as w:
+        return _unfinished_scan_now(tried) if w else 0
+
+
+def _unfinished_scan_now(tried: set) -> int:
     with jobs.lock:   # 排隊中、處理中，或這次開程式被按過停止的：不自動排
         busy = {j.get("song") for j in jobs.state.values()
                 if j.get("status") in ("queued", "running", "cancelled") or j.get("cancel")}
@@ -296,7 +326,7 @@ def _unfinished_scan(tried: set) -> int:
     todo.sort(key=lambda m: m.get("created") or 0)
     for s in todo:
         tried.add(s["id"])
-        submit_unfinished(s["id"], ["separate", "pitch"], label="resume")   # 背景工作：直播中暫停
+        submit_unfinished(s["id"], resume_steps(s), label="resume")   # 背景工作：直播中暫停
     if todo:
         print(f"[job] {len(todo)} 首音檔已下載但還沒處理完的歌，已自動排進佇列："
               + "、".join((m.get("title") or m["id"]) for m in todo[:10])
@@ -322,6 +352,31 @@ def _lead_gap(sid: str) -> float | None:
             return None
 
 
+def _live_light_scan(tried: set) -> None:
+    # fork（2.3.6 審查）：搬移、切換歌曲庫中不排（會排到別的歌曲庫）；登記成寫入者，掃到排完之間不會開始搬移
+    with P.library_write_slot() as w:
+        if not w:
+            return
+        for s in P.list_songs():
+            sid = s["id"]
+            if not s.get("live_light") or sid in tried:
+                continue
+            if _busy(sid):   # fork（2.3.6 審查）：任何排隊中、處理中的處理工作都算（原本漏了 resume、unfinished、步驟標籤）
+                continue
+            proc = P.process_song(sid, ["separate", "pitch"])
+
+            def run(report, sid=sid, proc=proc):
+                if P.hq_disabled(P.load_config()):   # 排隊期間高品質停用了：做了也只是標準模型，標記留著
+                    return
+                proc(report)
+                try:
+                    prerender_key(sid)   # 重新分軌會清掉舊的移調版本
+                except Exception as e:
+                    P.log_error("live_light_upgrade prerender", e)
+            jobs.submit("process", sid, run, label="upgrade")
+            tried.add(sid)
+
+
 def live_light_upgrade() -> None:
     """直播中匯入、先用輕量模型處理的歌：直播結束後自動用高品質模型重新分離＋分析旋律（歌詞、錄音不動）。
     upgrade 是背景工作，萬一又開播會自動暫停。"""
@@ -332,24 +387,7 @@ def live_light_upgrade() -> None:
             cfg = P.load_config()
             # fork（Codex r5-3）：高品質這次執行已停用時不排，等下次開程式再試
             if not P.live_status(cfg)["hold"] and P.hq_models_ready(cfg) and not P.hq_disabled(cfg):
-                for s in P.list_songs():
-                    sid = s["id"]
-                    if not s.get("live_light") or sid in tried:
-                        continue
-                    if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube")):
-                        continue
-                    proc = P.process_song(sid, ["separate", "pitch"])
-
-                    def run(report, sid=sid, proc=proc):
-                        if P.hq_disabled(P.load_config()):   # 排隊期間高品質停用了：做了也只是標準模型，標記留著
-                            return
-                        proc(report)
-                        try:
-                            prerender_key(sid)   # 重新分軌會清掉舊的移調版本
-                        except Exception as e:
-                            P.log_error("live_light_upgrade prerender", e)
-                    jobs.submit("process", sid, run, label="upgrade")
-                    tried.add(sid)
+                _live_light_scan(tried)
         except Exception as e:
             P.log_error("live_light_upgrade", e)
         time.sleep(120)
@@ -454,7 +492,7 @@ def _resubmit(sid: str, label: str) -> None:
         jobs.submit("process", sid, run, label="upgrade")
         return
     if label == "resume":
-        submit_unfinished(sid, ["separate", "pitch"], label="resume")
+        submit_unfinished(sid, resume_steps(meta), label="resume")
         return
     if label == "unfinished":   # fork（Codex r5-5）：重做全部歌曲排的補做，重開後照樣直播中暫停
         submit_unfinished(sid, ["separate", "pitch"], label="unfinished")

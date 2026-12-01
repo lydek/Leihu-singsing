@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import gc
 import os
 import secrets
@@ -475,6 +476,7 @@ class Pool:
         self.starting = 0
         self.listener = None
         self.hello: dict[str, tuple[int, object]] = {}   # 啟動編號 → (pid, 連線)
+        self.waiting: set[str] = set()   # fork（2.3.6 審查）：還在等報到的啟動編號；不在裡面的報到（取消、逾時之後才來）直接關掉
         self.authkey = secrets.token_bytes(16)
         self.started = False
         self.generation = 0   # shutdown() 加一：啟動途中的子程式用的是舊設定，啟動完丟掉
@@ -503,11 +505,14 @@ class Pool:
         try:
             msg = c.recv()
         except Exception:
+            c.close()
             return   # 子程式沒報到就結束了：_spawn 看結束代碼
-        if msg and msg[0] == "hello":
-            with self.cv:
+        with self.cv:
+            if msg and msg[0] == "hello" and msg[2] in self.waiting:
                 self.hello[msg[2]] = (msg[1], c)
                 self.cv.notify_all()
+                return
+        c.close()   # fork（2.3.6 審查）：格式不對，或那次啟動已經取消、逾時：沒人會領，不關會一直佔著連線
 
     def _spawn(self) -> _Worker:
         # fork（第 7 批）：子程式開不起來（例如 import 失敗）時把 traceback 寫到暫存檔，錯誤訊息才有真正的原因，
@@ -550,6 +555,8 @@ class Pool:
                 print(f"[gpu] 無法啟動處理程式：{e}", flush=True)
         end = time.time() + SPAWN_TIMEOUT
         check = getattr(CURRENT, "check", None)
+        with self.cv:
+            self.waiting.add(token)
         try:
             while True:
                 if check:
@@ -558,6 +565,7 @@ class Pool:
                     # Windows 的虛擬環境 python.exe 會再開一個真正的 Python，回報的 pid 是那一個（不是 proc.pid）
                     got = self.hello.pop(token, None)
                     if got:
+                        self.waiting.discard(token)
                         print(f"[gpu] {self.label} {got[0]} 已連上（{time.time() - t0:.1f} 秒）", flush=True)
                         w = _Worker(proc, got[1], got[0])
                         w.err = err
@@ -569,12 +577,19 @@ class Pool:
                     self.cv.wait(0.5)
         except BaseException:
             with self.cv:
-                self.hello.pop(token, None)
+                self.waiting.discard(token)
+                got = self.hello.pop(token, None)
+            if got:   # fork（2.3.6 審查）：已經報到、但這次放棄了：連線要關
+                with contextlib.suppress(Exception):
+                    got[1].close()
             try:
                 _kill_tree(proc)
             except Exception:
                 pass
             proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(5)
+            err.unlink(missing_ok=True)   # 錯誤訊息已經讀進例外了
             raise
 
     def _acquire(self) -> _Worker:
@@ -788,11 +803,11 @@ def broken_info() -> dict | None:
     return None
 
 
-def _cpu_fallback(name: str, args: tuple, progress, kw: dict):
+def _cpu_fallback(name: str, args: tuple, progress, kw: dict, why: str):
     """fork（第 7 批，next-version-plan.md 第 1 節）：顯示卡處理程式開不起來時交給 CPU 處理程式，不在伺服器裡做
     （原本的 _local 會讓伺服器載入 torch、CUDA）。CPU 處理程式也開不起來就讓這首失敗，錯誤訊息是真正的原因。
-    CURRENT.cpu_fallback 記下原因，佇列做完這首後寫進歌曲的說明（Jobs._work）。"""
-    why = _BROKEN["why"]
+    CURRENT.cpu_fallback 記下原因，佇列做完這首後寫進歌曲的說明（Jobs._work）。
+    why 由呼叫端傳入（fork，2.3.6 審查：在這裡重讀 _BROKEN，10 分鐘到期那一刻別的執行緒剛好清掉，會讀到空的）。"""
     print(f"[gpu] {name} 交給 CPU 處理程式（顯示卡處理程式無法啟動：{why}）", flush=True)
     try:
         res = CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
@@ -839,11 +854,12 @@ def call(name: str, *args, progress=None, cpu: bool = False, **kw):
         low = bool(P.live_status()["hold"])
     except Exception:
         pass
-    if _BROKEN["until"] and time.time() >= _BROKEN["until"]:
+    until, why = _BROKEN["until"], _BROKEN["why"]   # fork（2.3.6 審查）：一次讀出來，下面判斷和原因用同一份
+    if until and time.time() >= until:
         print("[gpu] 10 分鐘到了，重新試著開顯示卡處理程式", flush=True)
         _BROKEN.update(until=0.0, why="")
-    if time.time() < _BROKEN["until"]:
-        return _cpu_fallback(name, args, progress, kw)
+    elif time.time() < until:
+        return _cpu_fallback(name, args, progress, kw, why)
     try:
         with _gate(progress):
             return POOL.call(name, *args, progress=progress, low=low, **kw)
@@ -856,10 +872,10 @@ def call(name: str, *args, progress=None, cpu: bool = False, **kw):
             pass
         if name == "pitch":
             print("[gpu] 顯示卡太忙，音高分析改用 CPU 處理", flush=True)
-            return CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
+            return _cpu_call(name, args, progress, kw)   # fork（2.3.6 審查）：CPU 處理程式也開不起來時用統一的錯誤
         raise   # separate：由 pipeline 改用 CPU＋標準模型重做；其他工作直接回報失敗
     except WorkerFailed as e:   # 子程式根本開不起來：交給 CPU 處理程式
         traceback.print_exc()
         _BROKEN.update(until=time.time() + 600, why=str(e))
         print(f"[gpu] 顯示卡處理程式無法啟動，接下來 10 分鐘的工作改交給 CPU 處理程式：{e}", flush=True)
-        return _cpu_fallback(name, args, progress, kw)
+        return _cpu_fallback(name, args, progress, kw, str(e))

@@ -109,6 +109,13 @@ def submit_unfinished(sid: str, steps: list[str], label: str | None = None) -> s
     return jobs.submit("process", sid, run, label=label or ",".join(steps))
 
 
+def resume_steps(meta: dict) -> list[str]:
+    """fork（2.3.6 審查）：自動補做（resume）時，已經用 AI 分離完、只差旋律的歌只補旋律。上游一律重新分離：
+    直播中會用 CPU＋標準模型蓋掉已經做好的高品質分軌。"""
+    st = meta.get("steps") or {}
+    return ["pitch"] if st.get("separate") and meta.get("separation") == "uvr" else ["separate", "pitch"]
+
+
 def yt_submit(sid: str, url: str) -> str:
     return jobs.submit("process", sid, P.youtube_job(sid, url, after=after_process), label="youtube")
 
