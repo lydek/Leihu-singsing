@@ -522,8 +522,14 @@ def install_packages(tag: str) -> bool:
         return False
     pip("install", "-U", "yt-dlp")   # YouTube 常改版，下載工具保持最新
     # faster-whisper 會帶進 CPU 版 onnxruntime；換成固定版本（顯示卡用 CUDA 12 版）
-    pkg = "onnxruntime-gpu" if tag != "cpu" else "onnxruntime"
-    pip("uninstall", "-y", "onnxruntime", "onnxruntime-gpu")
+    return install_ort(tag)
+
+
+def install_ort(tag: str) -> bool:
+    """fork（第 8 批）：三個 onnxruntime 套件都裝在同一個 onnxruntime 資料夾，先全部移除再裝，不會混裝。
+    沒有 NVIDIA 時裝 DirectML 版：CPU 的輸出和 CPU 版逐位元相同，設定 LEIHU_DIRECTML=1 才會用顯示卡（docs/batch8-plan.md）。"""
+    pkg = "onnxruntime-gpu" if tag != "cpu" else "onnxruntime-directml"
+    pip("uninstall", "-y", "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml")
     return pip("install", "--force-reinstall", "--no-deps", f"{pkg}=={ORT_VERSION}") == 0
 
 
@@ -599,8 +605,7 @@ def verify(tag: str) -> bool:
             else:
                 pip("install", "--force-reinstall", "--no-deps", *_pinned(fix))
                 if name == "人聲分離":
-                    pkg = "onnxruntime-gpu" if tag != "cpu" else "onnxruntime"
-                    pip("install", "--force-reinstall", "--no-deps", f"{pkg}=={ORT_VERSION}")
+                    install_ort(tag)
             ok, out = probe(code)
         say(f"  {'✓' if ok else '✗'} {name}：{out}")
         ok_all &= ok or name == "視窗介面"

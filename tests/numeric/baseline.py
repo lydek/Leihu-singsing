@@ -195,8 +195,8 @@ def valid_runs(base: Path, logs: dict) -> list[int]:
     return out
 
 
-FLOOR_PACKAGES = ("torch", "onnxruntime", "onnxruntime-gpu", "audio-separator", "faster-whisper", "ctranslate2",
-                  "torchcrepe")
+FLOOR_PACKAGES = ("torch", "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml", "audio-separator",
+                  "faster-whisper", "ctranslate2", "torchcrepe")
 
 
 def floor_source(floor_path: Path, expect: dict, mode: str = "fixed",

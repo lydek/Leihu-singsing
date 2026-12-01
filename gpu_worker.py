@@ -146,7 +146,7 @@ def _sep_diag(P, model: str) -> None:
 
         import torch
         vers = [f"torch {torch.__version__}（CUDA {torch.version.cuda}）"]
-        for n in ("audio-separator", "onnxruntime-gpu", "onnxruntime"):
+        for n in ("audio-separator", "onnxruntime-gpu", "onnxruntime", "onnxruntime-directml"):
             with contextlib.suppress(PackageNotFoundError):
                 vers.append(f"{n} {version(n)}")
         lines.append("  " + "、".join(vers))
@@ -203,6 +203,9 @@ def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autoca
                     # 高品質模型（Roformer）每一段音訊預設重複算 4 次再平均；2 次的結果幾乎一樣，時間約省一半
                     mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": None,
                                  "overlap": overlap, "pitch_shift": 0})
+    from leihu import directml   # fork（第 8 批）：DirectML 實驗開關，預設關
+    if prov := directml.providers(getattr(sep, "onnx_execution_provider", None)):
+        sep.onnx_execution_provider = prov
     # 2.3.5：audio-separator 模型載入失敗時會直接 sys.exit(1)，錯誤只剩「SystemExit: 1」看不出原因。
     # 把它的錯誤訊息收起來，改丟一般的錯誤，主程式才能改用標準模型、也能在歌曲清單上顯示真正的原因
     import logging
