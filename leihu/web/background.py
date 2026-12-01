@@ -243,6 +243,11 @@ def _lead_fix_scan() -> None:
                 _PITCH_RETRIED.add(sid)
                 jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
                 continue
+            if (s.get("lead_fix") or 0) < 3 and (s.get("lead_fix_sec") or 0) > 0:
+                # 2.3.6：以前搬過的歌，先檢查有沒有把沒歌詞的間奏、尾奏誤搬到主唱（背景、直播中暫停）
+                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+                time.sleep(0.5)
+                continue
             sec = _lead_gap(sid)
             if sec is not None:
                 print(f"[separate] {s.get('title') or sid}：主唱約 {sec:.0f} 秒被分到合音，排入背景修正", flush=True)
