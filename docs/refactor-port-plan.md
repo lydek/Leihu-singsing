@@ -581,6 +581,14 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 版號：照 3.15 改成 2.3.5.1，`OWN_CHANGES` 的 `VERSION`、`help.html`、`index.html` 規則改成 2.3.5；`leihu.nsi` 保留測試版開關。
 - 驗證：v2.3.5 `app.py`、`pipeline.py` 的 477 個最上層定義都找得到；上游這次改的 14 個和上游相同，fork 也改過的只有 `VERSION`、`USER_AGENT`（版號）；上游沒改的定義同步前後都沒變（用暫時的比對腳本，註解不算）。漏移檢查（`--since=v2.3.4`）0 項。契約快照以 v2.3.5 重錄：144 個案例 119 個相同、25 個是已登記的 F1、D4、S15、D1、D1-後續，快照檔沒有變；`check_snapshot.py` 兩次都和快照相同、94 條路由都有案例。`uv run pytest` 247 passed。數值基準（CPU，測試計畫）`v2.3.5`、`43ddbb0` 各跑 1 次：異常都是「無」，`43ddbb0` 和 `v2.3.5` 逐檔核對 38／38 個檔案完全相同（這組素材的分離都沒有走到失敗退回）。
 
+**v2.3.6 同步（2026-12-01）**：上游 6 個 commit 各一個同步 commit（`defmerge.py v2.3.5 v2.3.6 --next`，第一次正式用），版號 2.3.6.1，之後一個 fork 修正 commit。
+- 開程式後自動補排沒處理完的歌（`unfinished_sweep`、`_unfinished_scan`）、補排改成背景工作 `resume`：放 `leihu/web/background.py`；`submit_unfinished` 沿用 fork 在 2.3.5 加的 `label`（Codex r5-5 的 `unfinished`），`LIVE_BACKGROUND`、`_resubmit`、`_restorable`、`_lead_fix_scan`、「優先處理」都同時處理 `resume` 和 `unfinished`。fork 的調整：搬移歌曲庫中不排新工作。
+- 轉繁體只轉有簡體字的行、「回」不再被改成「迴」（`_has_simplified`、`fix_hui`、`fix_hui_text`，在 `pipeline.py`），背景修正舊歌詞（`fix_hui_library`）；修正舊版 s2twp 改壞的用詞（`twp_fix_pairs` 等放 `leihu/core/lyrics_search.py`，`twp_fix_library` 放 `background.py`）。fork 的調整：記號 `.hui_fixed`、`.twp_fixed.json` 放 `P.DATA`（S28），每首歌在 `library_writer` 裡（69），解除安裝的刪除清單、`.gitignore`、conftest 一起加。
+- 主唱補回只搬有歌詞的地方、把誤搬的間奏搬回合音（`LEAD_FIX_V = 3`、`_span_mask`、`undo_misplaced_lead`，在 `leihu/core/separation.py`）。fork 的調整：`undo_misplaced_lead` 和 `fix_lead_gaps` 一樣先 `invalidate_variants`、標記 `pitch_stale`，用 `_replace_stems` 兩軌一起換（69、70）；`lead_fix_job` 合併 `stems_done`、`pitch_stale`。
+- defmerge 新增的定義有兩處漏了上游的註解、空行不同（`_HUI_KEEP` 前、`lyrics_search.py` 的段落開頭、`LEAD_FIX_V` 後一行），換成上游原文。拆檔後 `app.py` 的 `main()` 每次都衝突，照 fork 的 `if not P.NO_BACKGROUND` 寫法加執行緒和 import。契約沙盒（`serve_upstream.py`）替換三個新的背景工作。
+- 審查（Codex CLI 一輪、另開 session 驗證）：沒有漏搬；上游這次帶進來的邏輯有 7 項問題，都修了（fork 修正 commit）：背景修正歌詞會蓋掉連網期間存的歌詞（P1，寫回時 `_META_LOCK` 裡重讀）、網路暫時失敗也記完成（P2，上游也是）、`fix_hui_library` 先跑把「迴圈」「遞迴」改壞讓 twp 修不回來（P2，上游的錯誤，`_HUI_KEEP` 加兩個詞）、`resume` 沒進佇列保存、直播中優先處理 `resume` 仍暫停、記號檔沒進 `.gitignore`／conftest、測試假通過（P3）。
+- 驗證：上游 v2.3.6 `app.py`、`pipeline.py` 的 496 個最上層定義都找得到；上游這次改的定義 20 個和上游逐字相同，其餘是 fork 的調整或版號。漏移檢查（`--since=v2.3.5`）0 項；契約比對 144 個案例 119 個相同、25 個已登記，`check_snapshot.py` 兩次相同、94 條路由都有案例，快照不用重錄。CPU 數值基準（測試計畫 refactor，真實歌曲 4 首）：`d86a51e` 和 `v2.3.6` 38／38 相同，異常「無」（修正 commit 只改背景工作、佇列、優先處理，不影響輸出）。`uv run pytest` 574 passed。
+- 沒有驗證：顯示卡上的數值基準、效能基準；twp 實際連 lrclib、網易、酷狗（測試用假的抓取）；直播偵測與安裝的實機測試。
 ## 4. 要先決定的事
 - 舊分支要留著（唯讀）還是封存成 tag，`claude/original-refactor-behavior-comparison-d469de` 也一樣。在搬完之前不要刪。
 - 測試歌曲的清單和授權（3.8）。
