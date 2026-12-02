@@ -11,9 +11,9 @@ FORK = "https://github.com/lydek/Leihu-singsing"
 
 
 def test_version_is_fork_version(app_module):
-    assert app_module.VERSION == "2.3.6.1"
+    assert app_module.VERSION == "2.4.0.1"
     assert (ROOT / "VERSION").read_text("utf-8").strip() == app_module.VERSION
-    assert '!define VERSION "2.3.6.1"' in (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
+    assert '!define VERSION "2.4.0.1"' in (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
 
 
 def test_ver_compares_four_parts(app_module):
@@ -46,10 +46,10 @@ def update(app_module, monkeypatch):
 
 def test_update_checks_fork_releases(update):
     app, release, calls = update
-    release("v2.3.6.2", f"{FORK}/releases/download/v2.3.6.2/LeihuLiantai-2.3.6.2-Setup.exe")
+    release("v2.4.0.2", f"{FORK}/releases/download/v2.4.0.2/LeihuLiantai-2.4.0.2-Setup.exe")
     app.check_update()
     assert calls == ["https://api.github.com/repos/lydek/Leihu-singsing/releases/latest"]
-    assert app.UPDATE["latest"] == "2.3.6.2"
+    assert app.UPDATE["latest"] == "2.4.0.2"
     assert app._UPDATE_ASSET["url"].startswith(FORK + "/releases/download/")
     assert app.UPDATE["url"] == f"{FORK}/releases/latest"
 
