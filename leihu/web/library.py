@@ -375,7 +375,8 @@ def reprocess(sid):
     steps = [s for s in steps if s in ("import", "separate", "pitch", "lyrics")]
     body = request.get_json(force=True) or {}
     if "vocal_mode" in body:   # 合唱模式：旋律與辨識改用主唱＋合音（多人輪流唱的歌）
-        P.update_meta(P.song_dir(sid), vocal_mode="all" if body["vocal_mode"] == "all" else None)
+        P.update_meta(P.song_dir(sid), vocal_mode="all" if body["vocal_mode"] == "all" else None,
+                      vocal_mode_user=True, vocal_mode_auto=None)   # 使用者自己選的：之後不再自動切換
     if body.get("max_quality"):
         return jsonify(job=queue_max(sid))
     label = ",".join(steps)

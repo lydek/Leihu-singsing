@@ -263,6 +263,15 @@ def _submit_leadfix(sid: str, lib0) -> bool:
         return True
 
 
+def _submit_auto_group(sid: str, lib0) -> bool:
+    """2.3.7 舊歌改用合唱模式、排重新分析旋律。fork：和 _submit_leadfix 一樣登記成寫入者再改 meta.json、排工作（69、2.3.6 審查）。"""
+    with P.library_write_slot() as w:
+        if not w or P.LIB.resolve() != lib0 or not P.auto_group_old(P.song_dir(sid)):
+            return False
+        jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
+        return True
+
+
 def _lead_fix_scan() -> None:
     try:
         with _SETLIST_LOCK:
@@ -274,6 +283,15 @@ def _lead_fix_scan() -> None:
             if s.get("pitch_stale") and s.get("id") in _PITCH_RETRIED:
                 continue   # 這次開程式已經補做過一次（失敗了）：不再走下面的一般檢查一直重排
             stale = s.get("pitch_stale") and (s.get("steps") or {}).get("separate")   # 沒分離完的新歌不用補旋律
+            # 2.3.7：以前只留「可以開合唱模式」提醒的歌，直接改用合唱模式重新分析旋律（背景、直播中暫停）
+            if not stale and (s.get("split_suspect") or 0) >= 3 and s.get("vocal_mode") != "all" and not s.get("vocal_mode_user")                     and s.get("steps", {}).get("pitch") and not P.lead_fix_needed(s):
+                while P.live_status()["hold"] or P.STORAGE.get("moving"):
+                    time.sleep(30)
+                if P.LIB.resolve() != lib0:
+                    return   # fork：等的期間搬移或換了歌曲庫，下一輪重新掃
+                if not _busy(s["id"]) and _submit_auto_group(s["id"], lib0):
+                    time.sleep(0.5)
+                continue
             if not stale and not P.lead_fix_needed(s):
                 continue
             while P.live_status()["hold"] or P.STORAGE.get("moving"):
@@ -349,7 +367,7 @@ def _unfinished_scan_now(tried: set) -> int:
 
 
 def _lead_gap(sid: str) -> float | None:
-    """只讀檔判斷主唱有沒有被分到合音。沒有的直接記下已檢查、回傳 None；有的回傳要搬幾秒；讀不了回傳 None。"""
+    """只讀檔判斷主唱有沒有被分到合音。沒有的直接記下已檢查（2.3.7：自動改用合唱模式時排重新分析旋律）、回傳 None；有的回傳要搬幾秒；讀不了回傳 None。"""
     with P.library_writer():   # fork（69）：會寫 meta.json；搬移中等搬完再用新的位置
         try:
             d = P.song_dir(sid)
@@ -357,8 +375,10 @@ def _lead_gap(sid: str) -> float | None:
             back = P.read_audio(P.stem_path(d, "back"), sr=P.PITCH_SR, mono=True, fallback=False)
             g, sec, stats = P._lead_gap_gain(lead, back, P.PITCH_SR, P._lyric_spans(d))
             if g is None:
-                P._split_note(d, stats)
+                switched = P._split_note(d, stats)
                 P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d))
+                if switched and (P.read_meta(d).get("steps") or {}).get("pitch"):   # 2.3.7：自動改用合唱模式，重新分析旋律
+                    jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
                 return None
             return sec
         except Exception as e:
