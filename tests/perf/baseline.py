@@ -165,7 +165,14 @@ class GpuProcMem:
         self.q, self.c = wintypes.HANDLE(), wintypes.HANDLE()
         if (self.pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.q))
                 or self.pdh.PdhAddEnglishCounterW(self.q, r"\GPU Process Memory(*)\Dedicated Usage", 0, ctypes.byref(self.c))):
+            self.close()
             raise OSError("讀不到 GPU Process Memory 計數器")
+
+    def close(self) -> None:
+        """關掉 PDH query（可以重複呼叫）。"""
+        if self.q:
+            self.pdh.PdhCloseQuery(self.q)
+            self.q = wintypes.HANDLE()
 
     def __call__(self, pids: set[int]) -> dict | None:
         if self.pdh.PdhCollectQueryData(self.q):
@@ -181,14 +188,20 @@ class GpuProcMem:
 
 
 def gpu_reader():
-    """每秒取樣顯示卡的函式（參數是被測程式的 pid）：有 nvidia-smi 用它；沒有就讀 Windows 計數器；都讀不到就不記。"""
+    """每秒取樣顯示卡的函式（參數是被測程式的 pid）：有 nvidia-smi 用它；沒有就讀 Windows 計數器；都讀不到就不記。
+    讀計數器時回傳的函式有 close()，取樣結束要呼叫（run_one）。"""
     if gpu_sample() is not None:
         return lambda root: gpu_sample()
     try:
         read = GpuProcMem()
     except OSError:
         return lambda root: None
-    return lambda root: read({root, *(pid for pid, _ in descendants(root))})
+
+    def sample(root: int) -> dict | None:
+        return read({root, *(pid for pid, _ in descendants(root))})
+
+    sample.close = read.close
+    return sample
 
 
 def synth_song() -> Path:
@@ -248,6 +261,8 @@ def run_one(code: Path, song: Path, out: Path, quality: str, timeout: float, dev
             time.sleep(0.25)
         stop.set()
         th.join(timeout=5)
+        if not th.is_alive():  # 取樣執行緒還卡在讀計數器時不關，免得關到正在用的 query
+            getattr(read_gpu, "close", lambda: None)()
     if timed_out:  # 結束行程樹的結果寫回 log 檔（報告另外列在異常）
         with open(log, "a", encoding="utf-8") as f:
             f.write(f"\n[baseline] 逾時，{'已結束整個行程樹' if stopped else '未確認全部停止'}"
