@@ -49,7 +49,8 @@ addopts = "-m 'not models' --ignore=tests/private --deselect tests/contract/test
 # 子程式（gpu_worker 等）跑的程式不會算進去
 [tool.coverage.run]
 source = ["."]
-omit = ["tests/*", "models/*", "logs/*"]
+# part.py：tests/test_pipeline_split.py 用這個不存在的檔名編譯測試用程式，不排除的話報告會找不到原始檔而失敗
+omit = ["tests/*", "models/*", "logs/*", "part.py"]
 
 [tool.coverage.report]
 skip_empty = true
