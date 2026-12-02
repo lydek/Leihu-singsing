@@ -20,7 +20,7 @@ import webbrowser
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))  # 內嵌 Python（._pth）不會自動加入腳本所在資料夾
-import netblock  # noqa: E402, F401  import 就擋掉對外連線
+import netblock  # noqa: F401  import 就擋掉對外連線
 
 DATA = Path(os.environ["LIANTAI_DATA"])
 DOWNLOADS = Path(os.environ["LIANTAI_DOWNLOADS"])

@@ -164,7 +164,7 @@ def test_fix_octaves_score_thresholds(monkeypatch):
     for score, up, down in cases:
         monkeypatch.setattr(PT, "octave_low_score", lambda *a, s=score: s)
         for target, moves in ((72, up), (48, down)):
-            for weak, move in zip((False, True), moves):
+            for weak, move in zip((False, True), moves, strict=True):
                 got = PT.fix_octaves(melody(target), level(weak), y)
                 assert same(got, melody(60 if move else target)), (score, target, weak)
 

@@ -217,14 +217,14 @@ def test_chunks_terminates_when_cut_equals_segment_start():
 
 def test_chunks_still_splits_long_line_between_chars():
     line = {"t": 0.0, "end": 12.0, "text": "abcd",
-            "chars": [{"c": c, "t": t} for c, t in zip("abcd", (0.0, 3.0, 6.0, 9.0))]}
+            "chars": [{"c": c, "t": t} for c, t in zip("abcd", (0.0, 3.0, 6.0, 9.0), strict=True)]}
     assert _chunks_in_subprocess(line, 2, 100.0) == [[0.0, 6.0, "ab"], [6.0, 12.0, "cd"]]
 
 
 def test_chunks_terminates_with_char_just_before_segment_start():
     """5.9995 秒的字比段落起點 6 秒早不到 1 毫秒，仍算進第二段；剩下同時間的字不能當切點。"""
     line = {"t": 0.0, "end": 12.0, "text": "abcd",
-            "chars": [{"c": c, "t": t} for c, t in zip("abcd", (0.0, 5.9995, 6.0, 6.0))]}
+            "chars": [{"c": c, "t": t} for c, t in zip("abcd", (0.0, 5.9995, 6.0, 6.0), strict=True)]}
     assert _chunks_in_subprocess(line, 1, 100.0) == [[0.0, 6.0, "a"], [6.0, 12.0, "bcd"]]
 
 

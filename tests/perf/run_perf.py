@@ -15,6 +15,7 @@ variant（移調 +2）、score、export（wav）、idle_after（等顯示卡子�
 
 from __future__ import annotations
 
+import functools
 import json
 import shutil
 import sys
@@ -69,14 +70,13 @@ for ready, what in (("hqv_ready", "高品質人聲分離模型（BS-Roformer）"
     if hasattr(P, ready) and not getattr(P, ready)():
         BOX.cond(f"{what}不在模型資料夾：要用高品質時會改用標準模型（平常會在背景下載）")
 BOX.cond("評分用的錄音是這首歌分出來的主唱")
-for name in ("step_separate", "step_pitch", "step_lyrics"):  # 只包一層計時，不改行為
-    f = getattr(P, name)
-    setattr(P, name, (lambda f, n: lambda *a, **k: _timed(n, f, *a, **k))(f, name[5:]))
-
-
 def _timed(name, f, *a, **k):
     with phase(name):
         return f(*a, **k)
+
+
+for name in ("step_separate", "step_pitch", "step_lyrics"):  # 只包一層計時，不改行為
+    setattr(P, name, functools.partial(_timed, name[5:], getattr(P, name)))
 
 
 def report(step, p):
@@ -166,7 +166,7 @@ def write_aborted(e: BaseException) -> None:
     (out / "run.json").write_text(
         json.dumps(
             {"code": str(code), "incomplete": True, "conditions": BOX.conditions,
-             "problems": [f"執行中斷：{type(e).__name__}: {e}"[:300]] + BOX.problems(out),
+             "problems": [f"執行中斷：{type(e).__name__}: {e}"[:300], *BOX.problems(out)],
              "worker_spawns": BOX.spawns, "environment": BOX.environment(), "models": BOX.models_sha},
             ensure_ascii=False, indent=1),
         "utf-8",

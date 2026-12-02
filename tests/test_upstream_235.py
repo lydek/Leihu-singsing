@@ -280,7 +280,7 @@ def test_redo_all_unfinished_pauses_while_live(library_songs, monkeypatch):
     labels = [jobs.state[j]["label"] for j, _ in jobs.pending]
     assert labels == ["unfinished", "unfinished"]
     assert "unfinished" in P.LIVE_BACKGROUND
-    jid, fn, only_held = jobs._next(hold=True, slots=1)
+    jid, _fn, only_held = jobs._next(hold=True, slots=1)
     assert jid is None and only_held is True        # 直播中：兩個都跳過
     assert background._restorable("unfinished")
     jobs.pending.clear()

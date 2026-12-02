@@ -271,7 +271,7 @@ def test_waiting_for_stems_is_not_reported_as_live_hold(app_module):
     q = P.Jobs(wait_for=lambda st: st.get("song") == "busysong1")
     jid = q.submit("variant", "busysong1", lambda r: None, label="2:1.0")
     with q.lock:
-        got, fn, held = q._next(hold=False, slots=1)
+        got, _fn, held = q._next(hold=False, slots=1)
     assert got is None and held is False
     assert q.state[jid]["step"] == "等這首歌的分軌處理完"
     q2 = P.Jobs()

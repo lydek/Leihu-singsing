@@ -30,5 +30,7 @@ jobs:
       - run: uv sync --locked --group test
       # 只擋語法錯誤和 pyflakes（F）：其他規則還有三百多個既有項目
       - run: uvx ruff@0.17.6 check --select E9,F .
+      # tests/ 是 fork 自己的程式（不跟上游同步）：用 pyproject.toml 的完整規則
+      - run: uvx ruff@0.17.6 check tests
       # 契約快照不在這裡跑（要推論套件）：改了路由的回應格式，手動跑 tests/contract/check_snapshot.py
       - run: uv run pytest

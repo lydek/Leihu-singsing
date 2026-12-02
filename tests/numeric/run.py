@@ -190,7 +190,7 @@ def write_aborted(e: BaseException) -> None:
     (out / "run.json").write_text(
         json.dumps(
             {"code": str(code), "incomplete": True, "conditions": BOX.conditions,
-             "problems": [f"執行中斷：{type(e).__name__}: {e}"[:300]] + BOX.problems(out),
+             "problems": [f"執行中斷：{type(e).__name__}: {e}"[:300], *BOX.problems(out)],
              "worker_spawns": BOX.spawns, "environment": BOX.environment(), "models": BOX.models_sha},
             ensure_ascii=False, indent=1),
         "utf-8",

@@ -216,9 +216,9 @@ def test_lead_fix_scan_rechecks_songs_moved_by_old_version(app_module, monkeypat
 
 def test_twp_fix_song_keeps_lyrics_saved_while_fetching(app_module, monkeypatch, tmp_path):
     """2.3.6 同步審查 P1：連網抓原文期間使用者存了歌詞，寫回時要套在新的內容上，不能用連網前讀的蓋掉。"""
-    import pipeline as P
-
     import contextlib
+
+    import pipeline as P
 
     d = tmp_path / "song"
     d.mkdir()

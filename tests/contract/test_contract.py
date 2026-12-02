@@ -513,7 +513,7 @@ def _wait_jobs(port: int, body: dict, n: Normalizer, name: str = "") -> dict:
     raise TimeoutError(f"工作 {jid} 沒有在時間內結束")
 
 
-def run_contract(tmp: Path, cases=None, env_extra=None, serve_args=(), setup=None, server=None) -> dict:
+def run_contract(tmp: Path, cases=None, env_extra=None, serve_args=(), setup=None, server=None) -> dict:  # noqa: C901
     """cases 預設是步驟 0 的 CASES；setup(data) 在建好測試歌曲庫之後、啟動伺服器之前呼叫。
     server 是啟動伺服器的指令（預設 serve.py；和上游比對時用 serve_upstream.py）。"""
     data, downloads = tmp / "data", tmp / "downloads"
