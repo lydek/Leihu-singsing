@@ -27,7 +27,7 @@ import numpy as np
 import soundfile as sf
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import make_inputs as MI  # noqa: E402
+import make_inputs as MI
 
 SONGS = ("songsing01", "songspeech01")
 META_KEYS = ("separation", "vocal_model", "karaoke", "acapella", "language", "lyrics_unreliable", "harmony")
@@ -124,7 +124,7 @@ def required(d: Path) -> list[str]:
                     bad += [f"{sid}/{f} 格式不對：{x}" for x in shape[:5]]
                 elif p.suffix in (".flac", ".wav"):
                     sf.info(str(p))
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 bad.append(f"{sid}/{f} 讀不了：{type(e).__name__}: {e}"[:200])
     return bad
 
@@ -154,7 +154,7 @@ def pitch_shape(j) -> list[str]:
     return bad
 
 
-def exact(a: Path, b: Path) -> list[dict]:  # noqa: C901
+def exact(a: Path, b: Path) -> list[dict]:
     """逐檔核對兩份輸出是否完全相同（必要檔案缺少另由 required() 檢查）。"""
     fa, fb = _files(a), _files(b)
     rows = [row(f, f"只有{'A' if f in fa else 'B'}有這個檔案", "兩邊都有", False) for f in sorted(fa ^ fb)]
@@ -268,7 +268,7 @@ def match_notes(na: list, nb: list, tol: float = 0.1) -> tuple[list, int, int]:
 assert match_notes([[0, 1, 60], [0.01, 1, 60], [1, 2, 60]], [[0, 1, 60], [1, 2, 60], [9, 10, 60]])[1:] == (1, 1)
 
 
-def take_shape(k: dict) -> list[str]:
+def take_shape(k: dict) -> list[str]:  # noqa: C901
     """評分 JSON 的必要欄位與型別（缺少、null、型別不對都列出來；空的 lines、midi 是合法的，但欄位一定要在）。"""
     bad = []
 
@@ -429,7 +429,7 @@ def _lines_rows(la, lb) -> list[dict]:
         acc = max(abs(x["acc"] - y["acc"]) for x, y in zip(la, lb, strict=True)) * 100
         mean = max(abs(x["mean"] - y["mean"]) for x, y in zip(la, lb, strict=True))
     except (KeyError, TypeError):
-        return rows + [row("評分逐句欄位", "acc 或 mean 缺少、不是數字", "都是數字", False)]
+        return [*rows, row("評分逐句欄位", "acc 或 mean 缺少、不是數字", "都是數字", False)]
     rows.append(row("評分逐句準確率最大差", f"{acc:.1f} 分（{len(la)} 句）", "<= 5 分", acc <= 5, acc))
     rows.append(row("評分逐句 mean 最大差", f"{mean:.1f} cents", "<= 3 cents", mean <= 3, mean))
     return rows
@@ -447,9 +447,9 @@ def _take_pitch_rows(pa, pb) -> list[dict]:
                         abs(x - y) if x is not None and y is not None else None))
     ma, mb = (np.array([np.nan if v is None else v for v in p["midi"]], dtype=float) for p in (pa, pb))
     if len(ma) != len(mb):
-        return rows + [row("評分錄音音高影格數", f"{len(ma)} vs {len(mb)}", "相同", False, abs(len(ma) - len(mb)))]
+        return [*rows, row("評分錄音音高影格數", f"{len(ma)} vs {len(mb)}", "相同", False, abs(len(ma) - len(mb)))]
     if not len(ma):  # 錄音沒有音高影格：兩邊一樣是空的，但這不是可以比的結果
-        return rows + [row("評分錄音音高影格", "兩邊都沒有", "有音高", False)]
+        return [*rows, row("評分錄音音高影格", "兩邊都沒有", "有音高", False)]
     agree = float(np.mean(np.isnan(ma) == np.isnan(mb)))
     both = ~np.isnan(ma) & ~np.isnan(mb)
     cents = float(np.median(np.abs(ma[both] - mb[both])) * 100) if both.any() else 0.0

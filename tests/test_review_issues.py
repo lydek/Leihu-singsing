@@ -359,7 +359,7 @@ def test_b5_waiting_for_prefetch_lock_can_be_cancelled(queued):
     def go():
         try:
             run(report)
-        except BaseException as e:   # noqa: BLE001
+        except BaseException as e:
             out.append(type(e).__name__)
 
     t = threading.Thread(target=go, daemon=True)

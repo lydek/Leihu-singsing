@@ -82,7 +82,7 @@ def acquire_recording(what: str) -> list[str]:
     raise SystemExit(f"拿不到錄製鎖 {LOCK}（一直被別的行程搶走）")
 
 
-def remove_tree(d: Path, allowed: tuple[Path, ...] = ()) -> str:
+def remove_tree(d: Path, allowed: tuple[Path, ...] = ()) -> str:  # noqa: C901
     """刪掉這個工具建立的資料夾：先把裡面所有 junction／符號連結只拆連結（不跟進去），全部拆掉才 rmtree，
     不可能刪到模型資料夾。只接受系統暫存資料夾底下 PREFIX／STAGE 開頭的資料夾（或 allowed 裡的上層資料夾底下的），
     而且本身不能是連結。回傳空字串＝刪乾淨（或本來就不在）；否則是沒刪掉的原因（資料夾保留）。"""
@@ -131,7 +131,7 @@ def remove_tree(d: Path, allowed: tuple[Path, ...] = ()) -> str:
     return "刪不掉（可能還有行程在用）"
 
 
-def process_start(pid: int) -> int | None | str:
+def process_start(pid: int) -> int | str | None:
     """行程的建立時間（FILETIME 整數，用來分辨 PID 被重用）；行程不存在回傳 None；沒有權限查回傳 "unknown"。"""
     import ctypes
     from ctypes import wintypes
@@ -202,7 +202,7 @@ def clean_stale(parent: Path | None = None, pattern: str | None = None, allowed:
                     continue
                 why = remove_tree(d, allowed)
                 out.append(f"{CLEANED}{d.name}" + (f"：沒刪成功，{why}" if why else ""))
-            except Exception as e:  # noqa: BLE001  清理出錯不能讓整個基準中止
+            except Exception as e:  # 清理出錯不能讓整個基準中止
                 out.append(f"清理 {d.name} 時出錯，保留不刪：{type(e).__name__}: {e}")
     return out
 
@@ -272,7 +272,7 @@ def still_alive(tree: list[tuple[int, int | str]]) -> list[int]:
     out = []
     for pid, start in tree:
         now = process_start(pid)
-        if now == "unknown" or start == "unknown" and now is not None or now == start:
+        if now == "unknown" or (start == "unknown" and now is not None) or now == start:
             out.append(pid)
     return out
 
@@ -295,7 +295,7 @@ def mark_keep(log_text: str, tree, why: str) -> str:
 
 
 class Sandbox:
-    def __init__(self, code: Path, models: Path, tag: str, deterministic: bool, device: str = "auto"):
+    def __init__(self, code: Path, models: Path, tag: str, deterministic: bool, device: str = "auto"):  # noqa: C901
         self.models, self.tag = Path(models).resolve(), tag  # 之後會 chdir 到沙盒：相對路徑要先轉成絕對路徑
         self.conditions: list[str] = []
         # 先清上一次被強制結束留下的：確定沒人用、刪乾淨的寫進執行條件；其他的 problems() 列為異常
@@ -474,7 +474,7 @@ class Sandbox:
             import onnxruntime
 
             env["onnx_providers"] = onnxruntime.get_available_providers()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             env["onnx_providers"] = f"讀不到：{e}"
         probe = self.root / "models" / "gpu_probe.json"
         env["gpu_probe"] = json.loads(probe.read_text("utf-8")) if probe.exists() else None
@@ -486,7 +486,7 @@ class Sandbox:
         for pool in (getattr(G, "POOL", None), getattr(G, "CPU_POOL", None)):
             try:
                 pool and pool.shutdown()
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 print(f"{self.tag} 關閉子程式失敗：{e}", flush=True)
         self.junctions = []
         os.chdir(HERE)  # 這個行程的 cwd 在 ROOT：不先離開的話 ROOT 刪不掉

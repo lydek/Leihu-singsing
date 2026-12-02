@@ -174,7 +174,7 @@ def test_l1_name_is_released_when_export_does_not_happen(song, queues, app_modul
         _, fn = queues.pending[0]
         with pytest.raises(P.UserError):
             fn(lambda *a: None)
-    assert P.RESERVED_EXPORTS == set()
+    assert P.RESERVED_EXPORTS == set()  # noqa: SIM300  RESERVED_EXPORTS 是大寫命名的可變集合，不是常數
 
 
 # ---------------------------------------------------------------- B7：埠號上限
@@ -257,7 +257,7 @@ def test_l1_deleting_the_song_releases_its_export_name(song, queues, app_module,
     client = app_module.app.test_client()
     assert client.post(f"/api/songs/{SID}/mixdown", json={"vol": {}}).status_code == 200
     assert client.delete(f"/api/songs/{SID}").status_code == 200
-    assert P.RESERVED_EXPORTS == set()
+    assert P.RESERVED_EXPORTS == set()  # noqa: SIM300  RESERVED_EXPORTS 是大寫命名的可變集合，不是常數
 
 
 def test_n2_queued_song_jobs_do_not_follow_into_another_library(queues, monkeypatch, app_module, tmp_path):

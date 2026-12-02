@@ -37,9 +37,9 @@ sys.path[:0] = [str(HERE), str(ROOT / "tests" / "contract")]
 
 import compare as C  # noqa: E402
 import numpy as np  # noqa: E402
-from baseline import INPUTS, MODELS, SUMMARY, TIMEOUT, log_alerts, machine, run_logged, used, valid_runs  # noqa: E402
 import plan as PLAN  # noqa: E402
-from compare_upstream import EXPORT_CLEANED, EXPORT_NOTES, write_summary, tools_dirty, OUT, _git, commit_of, export  # noqa: E402
+from baseline import INPUTS, MODELS, SUMMARY, TIMEOUT, log_alerts, machine, run_logged, used, valid_runs  # noqa: E402
+from compare_upstream import EXPORT_CLEANED, EXPORT_NOTES, OUT, _git, commit_of, export, tools_dirty, write_summary  # noqa: E402
 
 
 def number(r: dict) -> float | None:
@@ -127,7 +127,7 @@ def main() -> int:  # noqa: C901
     for i, j in itertools.combinations(ok_runs, 2):
         try:
             pairs[f"{i}-{j}"] = C.pair(base / f"run{i}", base / f"run{j}")
-        except Exception as e:  # noqa: BLE001  比對本身出錯也要寫出報告
+        except Exception as e:  # 比對本身出錯也要寫出報告
             problems.append(f"第 {i} 次和第 {j} 次比對時出錯：{type(e).__name__}: {e}"[:300])
     items: dict[str, dict] = {}
     for rows in pairs.values():
@@ -146,7 +146,7 @@ def main() -> int:  # noqa: C901
     for i in ok_runs:
         try:
             quality_runs[i] = C.quality(base / f"run{i}")
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             problems.append(f"第 {i} 次和標準答案比時出錯：{type(e).__name__}: {e}"[:300])
     rj = json.loads((base / f"run{ok_runs[0]}" / "run.json").read_text("utf-8")) if ok_runs else {}
     mach = machine()

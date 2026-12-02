@@ -27,6 +27,7 @@ r"""錄一個版本在這台電腦上的數值基準（docs/refactor-port-plan.m
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import platform
@@ -42,7 +43,20 @@ sys.path[:0] = [str(HERE), str(ROOT / "tests" / "contract")]
 
 import compare as C  # noqa: E402
 import plan as PLAN  # noqa: E402
-from compare_upstream import BASE, EXPORT_CLEANED, EXPORT_NOTES, private_copy, ref_name, write_summary, tools_dirty, LOG_ALERTS, OUT, _git, commit_of, export  # noqa: E402
+from compare_upstream import (  # noqa: E402
+    BASE,
+    EXPORT_CLEANED,
+    EXPORT_NOTES,
+    LOG_ALERTS,
+    OUT,
+    _git,
+    commit_of,
+    export,
+    private_copy,
+    ref_name,
+    tools_dirty,
+    write_summary,
+)
 
 INPUTS = ROOT / "tests" / "private" / "numeric" / "inputs"
 MODELS = ROOT / "tests" / "private" / "models"
@@ -64,7 +78,7 @@ def machine() -> dict:
         q = subprocess.run(["nvidia-smi", "--query-gpu=name,memory.total,driver_version,power.limit",
                             "--format=csv,noheader"], capture_output=True, text=True, timeout=10)
         info["nvidia_smi"] = q.stdout.strip() or q.stderr.strip()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         info["nvidia_smi"] = f"沒有 nvidia-smi（{type(e).__name__}）"
     return info
 
@@ -88,10 +102,8 @@ def kill_tree(p: subprocess.Popen) -> tuple[bool, str]:
         note = "" if r.returncode == 0 else f"taskkill 結束代碼 {r.returncode}：{(r.stdout + r.stderr).strip()[:200]}"
     except subprocess.TimeoutExpired:
         note = "taskkill 60 秒沒有結束"
-    try:
+    with contextlib.suppress(subprocess.TimeoutExpired):
         p.wait(timeout=60)
-    except subprocess.TimeoutExpired:
-        pass
     if tree is None:
         return False, f"行程快照建不起來，無法確認子孫行程都停了（{note or 'taskkill 回報成功'}），沙盒保留不刪"
     for _ in range(20):
@@ -176,7 +188,7 @@ def valid_runs(base: Path, logs: dict) -> list[int]:
         f = base / f"run{i}" / "run.json"
         try:
             ok = f.exists() and not json.loads(f.read_text("utf-8")).get("incomplete") and not C.required(base / f"run{i}")
-        except Exception:  # noqa: BLE001
+        except Exception:
             ok = False
         if ok:
             out.append(i)
@@ -390,7 +402,7 @@ def main() -> int:  # noqa: C901
     for i in (i for i in ok_runs if i != 1 and 1 in ok_runs):
         try:
             exact[i], pairs[i] = C.exact(base / "run1", base / f"run{i}"), C.pair(base / "run1", base / f"run{i}")
-        except Exception as e:  # noqa: BLE001  比對本身出錯也要寫出報告
+        except Exception as e:  # 比對本身出錯也要寫出報告
             problems.append(f"第 1 次和第 {i} 次比對時出錯：{type(e).__name__}: {e}"[:300])
     # 下限一律用上游（--floor-version，預設 v2.3.2）在這台電腦錄的，不用被測版本自己的
     floor_path = SUMMARY / f"{opt.get('floor-version', BASE)}-{label}-similarity-fixed.json"
@@ -414,7 +426,7 @@ def main() -> int:  # noqa: C901
     for i in ok_runs:
         try:
             quality[i] = C.quality(base / f"run{i}")
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             problems.append(f"第 {i} 次和標準答案比時出錯：{type(e).__name__}: {e}"[:300])
     rj = json.loads((base / f"run{ok_runs[0]}" / "run.json").read_text("utf-8")) if ok_runs else {}
     mach = machine()

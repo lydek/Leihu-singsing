@@ -39,9 +39,9 @@ HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path[:0] = [str(ROOT / "tests" / "numeric"), str(ROOT / "tests" / "contract")]
 
-from baseline import KILL, TIMEOUT, device_report, kill_tree, log_alerts, machine  # noqa: E402  tests/numeric/baseline.py
 import plan as PLAN  # noqa: E402  tests/numeric/plan.py
-from compare_upstream import EXPORT_CLEANED, EXPORT_NOTES, write_summary, tools_dirty, OUT, _git, commit_of, export  # noqa: E402
+from baseline import KILL, TIMEOUT, device_report, kill_tree, log_alerts, machine  # noqa: E402  tests/numeric/baseline.py
+from compare_upstream import EXPORT_CLEANED, EXPORT_NOTES, OUT, _git, commit_of, export, tools_dirty, write_summary  # noqa: E402
 
 PRIVATE = ROOT / "tests" / "private"
 MODELS = PRIVATE / "models"
@@ -133,7 +133,7 @@ def gpu_sample() -> dict | None:
                            capture_output=True, text=True, timeout=5)
         used, util = (float(x) for x in r.stdout.strip().splitlines()[0].split(","))
         return {"t": time.time(), "mem_mb": used, "util": util}
-    except Exception:  # noqa: BLE001  沒有 nvidia-smi 或讀不到：不記
+    except Exception:  # 沒有 nvidia-smi 或讀不到：不記
         return None
 
 
@@ -278,9 +278,7 @@ def main() -> int:  # noqa: C901
             rc, mems, gpus, log = run_one(code, song, out, quality, float(opt.get("timeout", TIMEOUT)),
                                           opt.get("device", "auto"))
             if rc is None:
-                from sandbox import clean_stale
-
-                from sandbox import mark_keep
+                from sandbox import clean_stale, mark_keep
 
                 stopped = RUN_STATE["stopped"]
                 problems += [f"{sid} 第 {i} 次超過 {opt.get('timeout', TIMEOUT)} 秒沒有結束，"
@@ -373,7 +371,7 @@ def main() -> int:  # noqa: C901
                 continue
             if len(vals) < len(rec["runs"]):
                 ph = f"{ph}（{len(vals)}／{len(rec['runs'])} 次成功）"
-            col = lambda k: stats([v[k] for v in vals])  # noqa: E731
+            col = lambda k, vals=vals: stats([v[k] for v in vals])  # noqa: E731
             rep.append(f"| {ph} | {col('seconds')} | {col('main_ws_mb')} | {col('main_private_mb')} | "
                        f"{col('children_ws_mb')} | {col('children_private_mb')} | {col('total_private_mb')} | "
                        f"{col('gpu_mem_mb')} | {col('gpu_util')} |")
