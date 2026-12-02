@@ -1,18 +1,18 @@
 # 2.3.6.1 發版前的實測（桌機）
 
-`refactor` 從 2.3.5.2 之後多了上游 2.3.6 的同步（6 個同步 commit）和三批 fork 修正（同步審查 7 項、同步後審查兩輪 18 項）。同步時已經驗證過 `d86a51e` 和 `v2.3.6` 的 CPU 數值基準 38／38 相同；之後的修正改了分離寫 meta 的時機、佇列、背景工作，處理結果應該不變，但還沒驗證。這份文件列出發版前要做的事。
+`refactor` 從 2.3.5.2 之後多了上游 2.3.6 的同步（6 個同步 commit）和三批 fork 修正（同步審查 7 項、同步後審查兩輪 18 項）。同步時已經驗證過 `d86a51e` 和 `v2.3.6` 的 CPU 數值基準 38／38 相同；之後的修正改了分離寫 meta 的時機、佇列、背景工作，在 `a7c00f9` 重錄確認處理結果沒變（見一）。這份文件列出發版前要做的事。
 
 安裝檔的改動只有版號和解除安裝時多刪兩個記號檔（`.hui_fixed`、`.twp_fixed.json`），比照 2.3.5.2 在桌機用 CI 的測試版做，不另外在筆電測（顯示卡上的高品質模型路徑這次沒改）。
 
-## 一、CPU 數值基準
+## 一、CPU 數值基準（已完成）
 
-等 DirectML 實驗的 session 錄完它的基準（同一時間只能錄一個），在 `refactor` 最新的 commit 錄一次，和 `v2.3.6` 比：
+2026-12-02 在 `refactor` 最新的 `a7c00f9` 錄，和 `v2.3.6` 比：38／38 個檔案完全相同，異常「無」，1022.8 秒。摘要在 `tests/numeric/baselines/a7c00f9-desktop-9900x3d-cpu-refactor.json`。
 
 ```powershell
-& "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" tests\numeric\baseline.py <refactor 最新 commit> --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json --against=v2.3.6
+& "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" tests\numeric\baseline.py a7c00f9 --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json --against=v2.3.6
 ```
 
-要 38／38 相同、異常「無」。
+錄之前 `tests/private` 的私有素材被 worktree 清理刪掉過，改放在 worktree 外的 `D:\code\lydek\Leihu-singsing-private`（各 worktree 的 `tests/private/*` 用 junction 指過去）；歌曲、模型、合成素材都照 sha256 核對過，和 `v2.3.6` 那次相同。
 
 ## 二、安裝檔實測（桌機，CI 的測試版）
 
