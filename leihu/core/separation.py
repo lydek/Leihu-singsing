@@ -444,6 +444,9 @@ def hqv_status() -> dict:
     return dict(HQV_DL)
 
 
+NO_GPU_NOTE = "（沒有偵測到顯示卡，這首用標準模式）"
+
+
 HQ_MIN_VRAM = 6e9   # fork（22）：auto 模式下顯示卡記憶體不到這個就用標準模型（BS-Roformer 放不下）；暫定，未實測
 
 
@@ -888,8 +891,15 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     vhq = vmodel == HQ_VOCAL
     missed = not vhq and _uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] >= 2   # 要高品質、但這次執行已停用
     ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
-    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質）" if cpu else "") + ("（高品質）" if vhq else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
+    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
     report(vlabel, 0.08)
+    if not vhq and not cpu and not cuda_ok():   # 2.3.7：沒有顯示卡自動用標準，歌曲下方也寫出原因
+        with _META_LOCK:
+            meta = read_meta(d)
+            msg = "沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）"
+            if msg not in meta.get("notes", []):
+                meta["notes"] = meta.get("notes", []) + [msg]
+                write_meta(d, meta)
     try:
         try:
             outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
@@ -933,7 +943,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     hq = kara == HQ_KARAOKE
     missed = missed or (not hq and _uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] >= 2)
     waiting = not hq and HQ_DL["state"] == "downloading"
-    label = "把人聲分成主唱與合音" + ("（高品質）" if hq else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
+    label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
     if not hq:
         ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
     report(label, 0.35)

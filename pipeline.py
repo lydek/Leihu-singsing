@@ -175,6 +175,9 @@ def load_config() -> dict:
             cfg.update(json.loads(CONFIG_PATH.read_text("utf-8")))
         except Exception:
             pass
+    # 2.3.7：分離品質不再讓使用者選：有顯示卡用高品質，沒有顯示卡自動用標準（分離時會顯示原因）。
+    # 舊設定存的「標準」「高品質」一律當「自動」；直播輕量、最高品質重做這些程式內部的覆寫不受影響
+    cfg["vocal_quality"] = cfg["karaoke_quality"] = "auto"
     return cfg
 
 
