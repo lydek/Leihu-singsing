@@ -429,6 +429,18 @@ def test_running_variant_finishing_after_stems_changed_stays_stale(song, monkeyp
     assert not P.variant_ready(song, 2, 1.0)
 
 
+def test_variant_of_empty_stem_reports_user_error(song, monkeypatch):
+    """舊的 WAV 分軌是 0 秒：要顯示能看懂的錯誤，不是 range() arg 3 must not be zero（0 秒的 FLAC 讀檔就會失敗）。"""
+    import pipeline as P
+
+    P.stem_path(song, "lead").unlink()
+    P.write_wav(song / "lead.wav", np.zeros((2, 0), np.float32))
+    P.invalidate_variants(song)
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    with pytest.raises(P.UserError, match="分軌檔是空的"):
+        P.step_variant(song, 2, 1.0, lambda *a: None)
+
+
 def test_compact_keeps_newer_flac_over_leftover_wav(song):
     """主唱補回換好了新的 FLAC，舊 WAV 刪不掉留著；之後「轉成 FLAC 節省空間」不能拿舊 WAV 蓋掉新分軌。"""
     import pipeline as P

@@ -1615,6 +1615,8 @@ def shift_parts(n: int, sr: int, cpus: int = 0) -> list[tuple[int, int]]:
 
     好處有兩個：所有 CPU 核心可以一起算；而且移調演算法處理長音檔時時間會慢慢漂移
     （實測 40 秒累積約 45 毫秒），切短後每段重新對齊，伴奏和旋律線、歌詞不會越來越不同步。"""
+    if n <= 0:   # 0 秒的分軌切不出段落，join_pieces 也接不回去
+        raise UserError("分軌檔是空的（0 秒），請重新處理這首歌再移調")
     parts = max(1, -(-n // (6 * sr)))
     step = -(-n // parts)
     return [(a, min(n, a + step)) for a in range(0, n, step)]
