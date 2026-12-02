@@ -763,7 +763,13 @@ def read_audio(path: Path, sr: int = SR, mono: bool = False, fallback: bool = Tr
 def write_wav(path: Path, y: np.ndarray, sr: int = SR) -> None:
     """寫成 16 位元音訊；副檔名是 .flac 就存成 FLAC（無損壓縮，大小約 WAV 的一半，音質完全相同）。"""
     data = y.T if y.ndim == 2 else y
-    sf.write(str(path), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
+    # 分塊截斷再寫：整首 np.clip 加上 soundfile 轉成連續記憶體，立體聲會多出兩份整首大小的暫存
+    with sf.SoundFile(str(path), "w", sr, 1 if data.ndim == 1 else data.shape[1], subtype="PCM_16") as f:
+        for i in range(0, len(data), WAV_CHUNK):
+            f.write(np.clip(data[i:i + WAV_CHUNK], -1.0, 1.0))
+
+
+WAV_CHUNK = 1 << 18   # write_wav 每次寫入的取樣數（約 6 秒）
 
 
 # 分軌（mix／lead／back／inst，含移調版本）存成 FLAC；舊的 WAV 照樣讀得到，可以在設定裡一次轉換。
@@ -1682,21 +1688,27 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
     total = sum(len(v[2]) for v in data.values())
     report(f"{label}：用 {min(cpus, total)} 個 CPU 核心同時處理", 0.05)
     results = {stem: [None] * len(v[2]) for stem, v in data.items()}
+    left = {stem: len(v[2]) for stem, v in data.items()}
     done = 0
     ex = ThreadPoolExecutor(max_workers=cpus)
     try:
+        # 照軌的順序送出，前面的軌會先做完
         futs = {ex.submit(shift_piece, y, sr, key, speed, a, b): (stem, i)
                 for stem, (y, sr, parts) in data.items() for i, (a, b) in enumerate(parts)}
         for f in as_completed(futs):
-            stem, i = futs[f]
+            stem, i = futs.pop(f)   # 不留著 future：它抓著這段的結果，接回之後才放得掉
             results[stem][i] = f.result()
             done += 1
             report(f"{label}：{done}/{total} 段（{min(cpus, total)} 核心同時處理）", 0.05 + 0.9 * done / total)
+            left[stem] -= 1
+            if not left[stem]:
+                # 這一軌的段落都好了：先接回、寫檔、放掉原音和各段，不等另外兩軌（其他段落照樣在背景處理）
+                y, sr, parts = data.pop(stem)
+                n = y.shape[1]
+                del y   # 接回只需要長度：原音先放掉，不和接回的整首重疊
+                save_stem(vd, stem, join_pieces(results.pop(stem), parts, n, sr, speed), sr)
     finally:
         ex.shutdown(wait=True, cancel_futures=True)   # 取消時，還沒開始的段落直接丟掉
-    for stem, (y, sr, parts) in data.items():
-        out = join_pieces(results[stem], parts, y.shape[1], sr, speed)
-        save_stem(vd, stem, out, sr)
     if _stems_sig(d) == src:
         (vd / VARIANT_STALE).unlink(missing_ok=True)
     else:   # 期間原調分軌換過（重新分離、主唱補回）：留記號，下次整份重做

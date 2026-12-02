@@ -182,6 +182,7 @@ def mix_take(d: Path, tid: str, opts: dict) -> tuple[np.ndarray, int, dict]:
     total = back.shape[1]
     vocal = vocal_track(d, tid, opts, sr, total) * _db(opts.get("vocal_db", 0))
     out = back * _db(opts.get("back_db", 0)) + inst * _db(opts.get("inst_db", 0)) + vocal[None, :]
+    del back, inst, vocal   # 後面量響度、限幅會再配置整首大小的暫存，先放掉三軌輸入
 
     if opts.get("range") == "take":
         voc_len = sf.info(str(d / "takes" / f"{tid}.wav")).duration

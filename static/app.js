@@ -1360,7 +1360,8 @@ async function openSong(id) {
   ]);
   if (req !== S.openReq) return;
   pause();
-  S.bufs = {}; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
+  S.bufs = {}; S.guide = null; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
+  $("#sh-close").click();   // 分享的是上一首的錄音：關掉、放掉試聽音訊，載入中的試聽也作廢（遠端、快捷鍵、待唱清單換歌時視窗可能開著）
   S.song = song; titles[id] = song.title; syncGroupBtn(); syncFlagBtns();
   { const e = LIB.songs.find(x => x.id === id);
     if (e && e.lyrics_recheck && !LIVE.on) toast("這首重新分離後，歌詞和歌聲對不太上，建議重新匯入歌詞（搜尋線上歌詞或重新貼上）", 6000); }
@@ -3319,12 +3320,15 @@ async function shPrepare(withBalance) {
     if (withBalance) setBalance(r.balance);
     // 合音、伴奏：和練唱畫面是同一個 KEY／速度就直接共用，不必重新載入
     const same = S.key === r.key && Math.abs(S.speed - r.speed) < 1e-3 && S.bufs.back;
-    const key = `${r.key}:${r.speed}`;
+    const key = `${S.song.id}:${r.key}:${r.speed}`;   // 含歌曲：換歌後同 KEY／速度不能沿用上一首的伴奏
     if (SH.bufs.key !== key) {
-      SH.bufs = { key, back: same ? S.bufs.back : await fetchBuf(r.back), inst: same ? S.bufs.inst : await fetchBuf(r.inst) };
+      const back = same ? S.bufs.back : await fetchBuf(r.back), inst = same ? S.bufs.inst : await fetchBuf(r.inst);
+      if (req !== SH.req) return;   // 載入中關掉分享：不要再把音訊放回 SH.bufs
+      SH.bufs = { key, back, inst };
     }
-    SH.bufs.vocal = await fetchBuf(r.vocal);
+    const vocal = await fetchBuf(r.vocal);
     if (req !== SH.req) return;
+    SH.bufs.vocal = vocal;
     SH.start = r.start; SH.master = r.master_db || 0;
     const dur = SH.bufs.inst.duration;
     $("#sh-pos").max = String(dur);
@@ -3448,7 +3452,7 @@ $$("[data-share]").forEach(btn => (btn.onclick = () => {
   if (files.length) files[files.length - 1].click();   // 同時打開檔案位置，方便拖進網頁
   api("/api/open-url", { json: { url: btn.dataset.share } }).catch(() => window.open(btn.dataset.share, "_blank"));
 }));
-$("#sh-close").onclick = () => { shStop(); SH.req++; $("#share").hidden = true; };
+$("#sh-close").onclick = () => { shStop(); SH.req++; SH.bufs = {}; $("#share").hidden = true; };   // 放掉試聽音訊
 $("#share").addEventListener("click", e => { if (e.target.id === "share") $("#sh-close").click(); });
 
 /* ------------------------------------------------------------ 繪圖 */
