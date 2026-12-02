@@ -2,7 +2,8 @@ r"""錄一個版本在這台電腦上的效能基準（docs/refactor-port-plan.m
 
 每首歌跑 N 次（次數寫在測試計畫的 perf 段落；沒給計畫是 3 次）tests/perf/run_perf.py，同時每 0.25 秒取樣那個行程和它底下所有子孫行程的記憶體
 （working set、private bytes；內嵌 Python 沒有 psutil，用 Windows API），有 nvidia-smi 時每秒記顯示卡記憶體與使用率
-（整張卡，含其他程式；所以另外記 idle_before 時的值當底）。各階段取中位數，並列出最小、最大值看變異。
+（整張卡，含其他程式；所以另外記 idle_before 時的值當底）；沒有 nvidia-smi（AMD、Intel 顯示卡）時每秒讀 Windows 的
+GPU Process Memory 計數器，只算被測程式行程樹的專用記憶體，沒有使用率。各階段取中位數，並列出最小、最大值看變異。
 
 歌曲：
 - 合成歌（一定會跑）：tests/private/numeric/inputs/sing.flac 接 7 次（約 3.6 分鐘），沒有授權問題，兩台電腦都能用；
@@ -132,9 +133,62 @@ def gpu_sample() -> dict | None:
         r = subprocess.run(["nvidia-smi", "--query-gpu=memory.used,utilization.gpu", "--format=csv,noheader,nounits"],
                            capture_output=True, text=True, timeout=5)
         used, util = (float(x) for x in r.stdout.strip().splitlines()[0].split(","))
-        return {"t": time.time(), "mem_mb": used, "util": util}
+        return {"t": time.time(), "mem_mb": used, "util": util, "src": "nvidia-smi"}
     except Exception:  # 沒有 nvidia-smi 或讀不到：不記
         return None
+
+
+GPU_SRC = {"nvidia-smi": "nvidia-smi 的整張卡（含其他程式，看 idle_before 當底），使用率 %",
+           "pdh": "Windows「GPU Process Memory」計數器的專用記憶體，只算被測程式和它的子程式（不含其他程式；沒有使用率）"}
+
+
+class _PdhItem(ctypes.Structure):  # PDH_FMT_COUNTERVALUE_ITEM_W，值用 PDH_FMT_LARGE
+    _fields_ = [("name", wintypes.LPWSTR), ("status", wintypes.DWORD), ("value", ctypes.c_longlong)]
+
+
+def proc_mem_mb(items, pids: set[int]) -> int:
+    """GPU Process Memory 的 (instance 名稱, 狀態, 位元組) 裡，pids 這些行程在各顯示卡上的合計（MiB）。
+    instance 名稱是 pid_<pid>_luid_<…>_phys_<n>；狀態 0、1（PDH_CSTATUS_VALID_DATA、NEW_DATA）才算。"""
+    total = 0
+    for name, status, value in items:
+        m = re.match(r"pid_(\d+)_", name or "")
+        if m and int(m[1]) in pids and status in (0, 1):
+            total += value
+    return round(total / 2**20)
+
+
+class GpuProcMem:
+    """沒有 nvidia-smi 時（AMD、Intel 顯示卡）讀 Windows 的 GPU Process Memory 計數器（內嵌 Python 沒有 pywin32，用 PDH API）。"""
+
+    def __init__(self):
+        self.pdh = ctypes.windll.pdh
+        self.q, self.c = wintypes.HANDLE(), wintypes.HANDLE()
+        if (self.pdh.PdhOpenQueryW(None, 0, ctypes.byref(self.q))
+                or self.pdh.PdhAddEnglishCounterW(self.q, r"\GPU Process Memory(*)\Dedicated Usage", 0, ctypes.byref(self.c))):
+            raise OSError("讀不到 GPU Process Memory 計數器")
+
+    def __call__(self, pids: set[int]) -> dict | None:
+        if self.pdh.PdhCollectQueryData(self.q):
+            return None
+        size, n = wintypes.DWORD(0), wintypes.DWORD(0)
+        self.pdh.PdhGetFormattedCounterArrayW(self.c, 0x400, ctypes.byref(size), ctypes.byref(n), None)  # 先問要多大
+        buf = ctypes.create_string_buffer(size.value or 1)
+        if self.pdh.PdhGetFormattedCounterArrayW(self.c, 0x400, ctypes.byref(size), ctypes.byref(n), buf):
+            return None  # 兩次呼叫之間行程變多（PDH_MORE_DATA）等：這一秒不記
+        arr = ctypes.cast(buf, ctypes.POINTER(_PdhItem))
+        items = [(arr[i].name, arr[i].status, arr[i].value) for i in range(n.value)]
+        return {"t": time.time(), "mem_mb": proc_mem_mb(items, pids), "util": None, "src": "pdh"}
+
+
+def gpu_reader():
+    """每秒取樣顯示卡的函式（參數是被測程式的 pid）：有 nvidia-smi 用它；沒有就讀 Windows 計數器；都讀不到就不記。"""
+    if gpu_sample() is not None:
+        return lambda root: gpu_sample()
+    try:
+        read = GpuProcMem()
+    except OSError:
+        return lambda root: None
+    return lambda root: read({root, *(pid for pid, _ in descendants(root))})
 
 
 def synth_song() -> Path:
@@ -172,10 +226,11 @@ def run_one(code: Path, song: Path, out: Path, quality: str, timeout: float, dev
         mems: list[dict] = []
         gpus: list[dict] = []
         stop = threading.Event()
+        read_gpu = gpu_reader()
 
         def gpu_loop():
             while not stop.wait(1.0):
-                if (g := gpu_sample()) is not None:
+                if (g := read_gpu(p.pid)) is not None:
                     gpus.append(g)
 
         th = threading.Thread(target=gpu_loop, daemon=True)
@@ -214,7 +269,7 @@ def per_phase(phases: list[dict], mems: list[dict], gpus: list[dict]) -> dict:
                for k in KEYS},
             "procs": sorted({x for m in inside for x in m["procs"]}),
             "gpu_mem_mb": max((x["mem_mb"] for x in g), default=None),
-            "gpu_util": max((x["util"] for x in g), default=None),
+            "gpu_util": max((x["util"] for x in g if x["util"] is not None), default=None),
         }
     return out
 
@@ -265,6 +320,7 @@ def main() -> int:  # noqa: C901
     first_log = ""
     first_run = None
     all_logs: dict[str, str] = {}  # 每一次的 log：實際裝置逐次列
+    gpu_srcs: set[str] = set()  # 顯示卡記憶體用哪種方式量（GPU_SRC）
     for sid, song, source in songs:
         sha = hashlib.sha256(song.read_bytes()).hexdigest()
         rec = {"sha256": sha, "source": source, "runs": []}
@@ -277,6 +333,7 @@ def main() -> int:  # noqa: C901
             print(f"{sid} 第 {i} 次 → {out}", flush=True)
             rc, mems, gpus, log = run_one(code, song, out, quality, float(opt.get("timeout", TIMEOUT)),
                                           opt.get("device", "auto"))
+            gpu_srcs |= {g["src"] for g in gpus}
             if rc is None:
                 from sandbox import clean_stale, mark_keep
 
@@ -322,8 +379,10 @@ def main() -> int:  # noqa: C901
         f"- 電腦：{mach['cpu']}（{mach['logical_cpus']} 個邏輯處理器）；{mach['ram_gb']} GB RAM；{mach['os']}",
         f"- 顯示卡：{mach['gpus']}；nvidia-smi：{mach['nvidia_smi']}",
         f"- 每首歌跑 {runs} 次；分離品質：{quality}；時間：{time.strftime('%Y-%m-%d %H:%M:%S')}",
-        "- 數字是中位數（括號是最小～最大）。時間單位秒、記憶體 MiB（2^20 位元組；顯示卡記憶體是 nvidia-smi 的 MiB、使用率 %）；記憶體是各階段裡取樣到的最大值"
+        "- 數字是中位數（括號是最小～最大）。時間單位秒、記憶體 MiB（2^20 位元組）；記憶體是各階段裡取樣到的最大值"
         "（每 0.25 秒取樣，working set／private bytes）。main＝被測程式的主程式，children＝它底下所有子程式",
+        "- 顯示卡記憶體（每秒取樣）：" + ("；".join(GPU_SRC[s] for s in sorted(gpu_srcs))
+                                   or "沒有取樣到（沒有 nvidia-smi，也讀不到 Windows 計數器）"),
         "",
         "## 異常",
         "",
@@ -390,7 +449,7 @@ def main() -> int:  # noqa: C901
         "conditions": notes + ((first_run or {}).get("conditions") or []),
         "plan": {"name": plan["name"], "runs": runs, "songs": [s["id"] for s in plan["songs"]]} if plan else None,
         "quality": quality,
-        "units": {"*_mb": "MiB（2^20 位元組）", "gpu_mem_mb": "MiB（nvidia-smi）", "gpu_util": "%", "seconds": "秒"},
+        "units": {"*_mb": "MiB（2^20 位元組）", "gpu_mem_mb": f"MiB（{'、'.join(sorted(gpu_srcs)) or '沒有取樣'}）", "gpu_util": "%", "seconds": "秒"},
         "runs_per_song": runs,
         "problems": problems,
         "songs": {sid: {"sha256": rec["sha256"], "source": rec["source"],
