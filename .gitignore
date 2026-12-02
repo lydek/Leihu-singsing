@@ -31,3 +31,8 @@ setlist.json
 *.bad
 # 測試的本機資料（基準結果、素材、模型），不進 git
 tests/private/
+# 覆蓋率與 Hypothesis 的本機資料
+.coverage
+.coverage.*
+htmlcov/
+.hypothesis/
