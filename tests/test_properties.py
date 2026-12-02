@@ -6,7 +6,7 @@ from itertools import pairwise
 
 import numpy as np
 import pytest
-from hypothesis import given
+from hypothesis import example, given
 from hypothesis import strategies as st
 
 from leihu import lyrics_text as T
@@ -33,8 +33,11 @@ lrc_time = st.floats(min_value=0, max_value=5999, allow_nan=False)
 
 
 @given(lrc_time)
+@example(59.996)  # 曾經輸出 00:60.00
 def test_fmt_lrc_time_round_trips(t):
-    (line,) = T.parse_lrc(f"[{T.fmt_lrc_time(t)}]x")
+    s = T.fmt_lrc_time(t)
+    assert float(s.split(":")[1]) < 60
+    (line,) = T.parse_lrc(f"[{s}]x")
     assert abs(line["t"] - t) <= 0.005 + 1e-9  # 兩位小數
 
 
@@ -48,7 +51,11 @@ def test_lrc_round_trip(pairs):
 
 @given(
     st.lists(
-        st.tuples(st.integers(0, 99 * 3600 * 1000), st.lists(lyric_text.filter(bool), min_size=1, max_size=3)),
+        # 10 ms 的整數倍：LRC 只到 0.01 秒，四捨五入到同一格的兩段字幕分不出先後
+        st.tuples(
+            st.integers(0, 99 * 360 * 1000).map(lambda cs: cs * 10),
+            st.lists(lyric_text.filter(bool), min_size=1, max_size=3),
+        ),
         max_size=10,
     )
 )
@@ -68,12 +75,16 @@ def test_srt_to_lrc_keeps_start_times_and_joins_lines(subs):
 # ---------------------------------------------------------------- 檔名
 
 
-@given(st.text())
+@given(st.one_of(st.text(), st.sampled_from(["CON", "con.lrc", "Nul ", "COM1.x.y", "LPT9"])))
+@example("a\x01b")  # 曾經留下控制字元
 def test_safe_name_strips_forbidden_characters(name):
     out = _safe_name(name)
     assert 0 < len(out) <= 80
-    assert not set(out) & set('\\/:*?"<>|\r\n\t')
+    assert not set(out) & set('\\/:*?"<>|\x7f').union(map(chr, range(32)))
     assert not out.startswith((" ", "."))
+    assert out.split(".")[0].rstrip().upper() not in {"CON", "PRN", "AUX", "NUL"} | {
+        f"{d}{i}" for d in ("COM", "LPT") for i in range(1, 10)
+    }
 
 
 # ---------------------------------------------------------------- 移調切段

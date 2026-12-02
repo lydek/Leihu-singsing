@@ -6,9 +6,8 @@ from pathlib import Path
 
 
 def fmt_lrc_time(t: float) -> str:
-    t = max(0.0, t)
-    m = int(t // 60)
-    return f"{m:02d}:{t - m * 60:05.2f}"
+    m, cs = divmod(round(max(0.0, t) * 100), 6000)   # 先四捨五入到 0.01 秒再進位分鐘，59.996 秒才不會變成 00:60.00
+    return f"{m:02d}:{cs / 100:05.2f}"
 
 
 def parse_lrc(text: str) -> list[dict]:

@@ -196,9 +196,14 @@ def _key_speed():
     return key, round(speed, 2)
 
 
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
 def _safe_name(name: str) -> str:
     import re
-    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", name).strip(" .") or "歌詞"
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', " ", name).strip(" .") or "歌詞"   # 控制字元 Windows 檔名也不能用
+    if name.split(".")[0].rstrip().upper() in _RESERVED_NAMES:   # Windows 裝置名稱（加副檔名的 CON.lrc 也不行）：前面加底線
+        name = "_" + name
     return name[:80]
 
 
