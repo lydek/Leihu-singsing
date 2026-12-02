@@ -347,6 +347,21 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"\+  if \(!sid\) return;", 1),
     ("static/app.js", r"\+  const lyr = await api\(`/api/songs/\$\{sid\}/lyrics`\);", 1),
     ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // fork（2\.3\.6 審查）：等回應時切歌了，不要把上一首的歌詞狀態蓋到這首", 1),
+    # 降記憶體第 1 批：分享試聽的快取鍵含歌曲（換歌同 KEY 播到上一首伴奏）、關掉分享和換歌時放掉試聽音訊；逐行原字比對、限次數
+    ("static/app.js", r"-  S\.bufs = \{\}; S\.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首", 1),
+    ("static/app.js", r"\+  S\.bufs = \{\}; S\.guide = null; S\.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首", 1),
+    ("static/app.js", r'\+  \$\("#sh-close"\)\.click\(\);   // 分享的是上一首的錄音：關掉、放掉試聽音訊，載入中的試聽也作廢（遠端、快捷鍵、待唱清單換歌時視窗可能開著）', 1),
+    ("static/app.js", r"-    const key = `\$\{r\.key\}:\$\{r\.speed\}`;", 1),
+    ("static/app.js", r"\+    const key = `\$\{S\.song\.id\}:\$\{r\.key\}:\$\{r\.speed\}`;   // 含歌曲：換歌後同 KEY／速度不能沿用上一首的伴奏", 1),
+    ("static/app.js", r"-      SH\.bufs = \{ key, back: same \? S\.bufs\.back : await fetchBuf\(r\.back\), inst: same \? S\.bufs\.inst : await fetchBuf\(r\.inst\) \};", 1),
+    ("static/app.js", r"\+      const back = same \? S\.bufs\.back : await fetchBuf\(r\.back\), inst = same \? S\.bufs\.inst : await fetchBuf\(r\.inst\);", 1),
+    ("static/app.js", r"\+      if \(req !== SH\.req\) return;   // 載入中關掉分享：不要再把音訊放回 SH\.bufs", 1),
+    ("static/app.js", r"\+      SH\.bufs = \{ key, back, inst \};", 1),
+    ("static/app.js", r"-    SH\.bufs\.vocal = await fetchBuf\(r\.vocal\);", 1),
+    ("static/app.js", r"\+    const vocal = await fetchBuf\(r\.vocal\);", 1),
+    ("static/app.js", r"\+    SH\.bufs\.vocal = vocal;", 1),
+    ("static/app.js", r'-\$\("#sh-close"\)\.onclick = \(\) => \{ shStop\(\); SH\.req\+\+; \$\("#share"\)\.hidden = true; \};', 1),
+    ("static/app.js", r'\+\$\("#sh-close"\)\.onclick = \(\) => \{ shStop\(\); SH\.req\+\+; SH\.bufs = \{\}; \$\("#share"\)\.hidden = true; \};   // 放掉試聽音訊', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

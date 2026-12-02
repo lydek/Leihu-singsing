@@ -642,7 +642,10 @@ def fix_lead_gaps(d: Path) -> float:
         # 換分軌途中失敗或被關掉，最多多做一次 KEY 版本和旋律，不會把舊的當成有效
         invalidate_variants(d)
         update_meta(d, pitch_stale=True)
-        _replace_stems(d, {"lead": lead + back * g, "back": back * (1 - g)})   # 兩軌一起換
+        # 原地運算省一份整首暫存；back *= 1 - g 和 back * (1 - g) 逐位元相同（back -= back * g 不同）
+        lead += back * g
+        back *= 1 - g
+        _replace_stems(d, {"lead": lead, "back": back})   # 兩軌一起換
         invalidate_variants(d)   # 換的期間做好的 KEY 版本（移調在換之前就開始了）也是舊的
         print(f"[separate] 主唱有 {sec:.0f} 秒（{stats['moved_lines']} 句歌詞）被分到合音，已搬回主唱", flush=True)
     _split_note(d, stats)
@@ -691,7 +694,9 @@ def undo_misplaced_lead(d: Path) -> float:
     # fork（69、70）：和 fix_lead_gaps 一樣，先標記舊的 KEY 版本失效、旋律要重新分析，再兩軌一起換
     invalidate_variants(d)
     update_meta(d, pitch_stale=True)
-    _replace_stems(d, {"back": back + lead * g, "lead": lead * (1 - g)})
+    back += lead * g   # 原地運算，和 fix_lead_gaps 一樣逐位元相同
+    lead *= 1 - g
+    _replace_stems(d, {"back": back, "lead": lead})
     invalidate_variants(d)
     print(f"[separate] {d.name}：{sec:.0f} 秒沒有歌詞的段落之前被搬到主唱，已搬回合音", flush=True)
     return sec
