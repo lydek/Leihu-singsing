@@ -1,7 +1,7 @@
 {
- "version": "df7d70a",
- "label": "desktop-9070xt-dml",
- "tool_commit": "df7d70a",
+ "version": "3679a02",
+ "label": "desktop-9900x3d-cpu",
+ "tool_commit": "3679a02",
  "machine": {
   "os": "Windows-10-10.0.26200-SP0",
   "cpu": "AMD Ryzen 9 9900X3D 12-Core Processor",
@@ -13,13 +13,13 @@
  "environment": {
   "python": "3.11.9",
   "torch": "2.11.0+cpu",
-  "onnxruntime-directml": "1.22.0",
+  "onnxruntime": "1.22.0",
   "audio-separator": "0.47.0",
   "faster-whisper": "1.2.1",
   "ctranslate2": "4.8.2",
   "torchcrepe": "0.0.24",
   "onnx_providers": [
-   "DmlExecutionProvider",
+   "AzureExecutionProvider",
    "CPUExecutionProvider"
   ],
   "gpu_probe": {
@@ -35,7 +35,6 @@
   "只跑 1 次（測試計畫指定）：同一版的穩定性沒有判定",
   "顯示卡子程式裡裝了 child_hook（記錄實際裝置）：ONNX session 的 run() 多包一層、每次呼叫後讀一次 get_providers()，在計時範圍內；參數與回傳值不變",
   "OMP_NUM_THREADS、MKL_NUM_THREADS＝1（主程式與子程式）；處理時間不是效能基準",
-  "LEIHU_DIRECTML＝1（殼層設定，標準分軌走 DirectML）",
   "torchcrepe 隨機抖動關掉（主程式與子程式）",
   "CTranslate2 亂數種子固定為 0（主程式與子程式；Whisper 溫度取樣重試時才會用到）",
   "pipeline.search_lyrics_later：不搜尋線上歌詞（要連網，和推論無關）",
@@ -52,7 +51,7 @@
   "runs": 1,
   "songs": []
  },
- "commit": "df7d70a65b73f9e2f6cb069d9b4876adfc332037",
+ "commit": "3679a022cb7de9c7e58ef2d403c9501e882eead0",
  "inputs": {
   "tts_voice": "Microsoft Hanhan Desktop",
   "sha256": {
@@ -83,7 +82,109 @@
  "on_gpu": false,
  "exact": {},
  "stability": [],
- "against": null,
+ "against": {
+  "version": "c5b673f",
+  "rows": [
+   {
+    "item": "songsing01/back.flac",
+    "value": "解碼後每個取樣逐位元相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songsing01/export.wav",
+    "value": "解碼後每個取樣逐位元相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songsing01/inst.flac",
+    "value": "解碼後每個取樣逐位元相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songsing01/lead.flac",
+    "value": "解碼後每個取樣逐位元相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songsing01/lyrics_auto.lrc",
+    "value": "位元組相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songsing01/meta.json",
+    "value": "相同（combo_lufs_sig 只比欄位與格式）",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songsing01/pitch.json",
+    "value": "相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songsing01/take_take01.json",
+    "value": "相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songspeech01/back.flac",
+    "value": "解碼後每個取樣逐位元相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songspeech01/inst.flac",
+    "value": "解碼後每個取樣逐位元相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songspeech01/lead.flac",
+    "value": "解碼後每個取樣逐位元相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songspeech01/lyrics_auto.lrc",
+    "value": "位元組相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songspeech01/meta.json",
+    "value": "相同（combo_lufs_sig 只比欄位與格式）",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   },
+   {
+    "item": "songspeech01/pitch.json",
+    "value": "相同",
+    "limit": "完全相同",
+    "ok": true,
+    "num": null
+   }
+  ]
+ },
  "quality": {
   "1": [
    {
@@ -165,14 +266,14 @@
    },
    {
     "item": "songsing01 處理時間（不是效能基準；執行緒數見執行條件）",
-    "value": "process 41.4 秒、score 4.9 秒",
+    "value": "process 56.4 秒、score 5.4 秒",
     "limit": "",
     "ok": null,
     "num": null
    },
    {
     "item": "songspeech01 處理時間（不是效能基準；執行緒數見執行條件）",
-    "value": "process 33.3 秒",
+    "value": "process 42.9 秒",
     "limit": "",
     "ok": null,
     "num": null
@@ -180,7 +281,7 @@
   ]
  },
  "wall_seconds": {
-  "1": 690.6
+  "1": 1065.2
  },
  "real_songs": {
   "count": 4,

@@ -1,7 +1,7 @@
 {
- "version": "df7d70a",
- "label": "desktop-9070xt-dml-2",
- "tool_commit": "df7d70a",
+ "version": "3679a02",
+ "label": "desktop-9070xt-dml",
+ "tool_commit": "3679a02",
  "machine": {
   "os": "Windows-10-10.0.26200-SP0",
   "cpu": "AMD Ryzen 9 9900X3D 12-Core Processor",
@@ -52,7 +52,7 @@
   "runs": 1,
   "songs": []
  },
- "commit": "df7d70a65b73f9e2f6cb069d9b4876adfc332037",
+ "commit": "3679a022cb7de9c7e58ef2d403c9501e882eead0",
  "inputs": {
   "tts_voice": "Microsoft Hanhan Desktop",
   "sha256": {
@@ -165,14 +165,14 @@
    },
    {
     "item": "songsing01 處理時間（不是效能基準；執行緒數見執行條件）",
-    "value": "process 42.0 秒、score 4.9 秒",
+    "value": "process 44.8 秒、score 5.1 秒",
     "limit": "",
     "ok": null,
     "num": null
    },
    {
     "item": "songspeech01 處理時間（不是效能基準；執行緒數見執行條件）",
-    "value": "process 33.4 秒",
+    "value": "process 43.5 秒",
     "limit": "",
     "ok": null,
     "num": null
@@ -180,7 +180,7 @@
   ]
  },
  "wall_seconds": {
-  "1": 700.0
+  "1": 746.1
  },
  "real_songs": {
   "count": 4,

@@ -1,7 +1,7 @@
 {
- "version": "df7d70a",
+ "version": "c5b673f",
  "label": "desktop-9900x3d-cpu",
- "tool_commit": "df7d70a",
+ "tool_commit": "3679a02",
  "machine": {
   "os": "Windows-10-10.0.26200-SP0",
   "cpu": "AMD Ryzen 9 9900X3D 12-Core Processor",
@@ -51,7 +51,7 @@
   "runs": 1,
   "songs": []
  },
- "commit": "df7d70a65b73f9e2f6cb069d9b4876adfc332037",
+ "commit": "c5b673f45d4654765bf0ba48b0664cebb0ef6fb1",
  "inputs": {
   "tts_voice": "Microsoft Hanhan Desktop",
   "sha256": {
@@ -78,112 +78,15 @@
   "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/snapshots/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/vocabulary.json": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
   "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/trees/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf.json": "7d08abef5876605d66d3fc4f95b3bb53a0a73aca8b03faa15c57a9282275e988"
  },
- "problems": [],
+ "problems": [
+  "<repo>\\tests\\private\\upstream\\a7c00f9\\numeric\\desktop-9900x3d-cpu-refactor\\run1 沒有完整的輸出：先用同一個 --label、--plan 錄 a7c00f9"
+ ],
  "on_gpu": false,
  "exact": {},
  "stability": [],
  "against": {
-  "version": "cdfab9a",
-  "rows": [
-   {
-    "item": "songsing01/back.flac",
-    "value": "解碼後每個取樣逐位元相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songsing01/export.wav",
-    "value": "解碼後每個取樣逐位元相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songsing01/inst.flac",
-    "value": "解碼後每個取樣逐位元相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songsing01/lead.flac",
-    "value": "解碼後每個取樣逐位元相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songsing01/lyrics_auto.lrc",
-    "value": "位元組相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songsing01/meta.json",
-    "value": "相同（combo_lufs_sig 只比欄位與格式）",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songsing01/pitch.json",
-    "value": "相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songsing01/take_take01.json",
-    "value": "相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songspeech01/back.flac",
-    "value": "解碼後每個取樣逐位元相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songspeech01/inst.flac",
-    "value": "解碼後每個取樣逐位元相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songspeech01/lead.flac",
-    "value": "解碼後每個取樣逐位元相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songspeech01/lyrics_auto.lrc",
-    "value": "位元組相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songspeech01/meta.json",
-    "value": "相同（combo_lufs_sig 只比欄位與格式）",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   },
-   {
-    "item": "songspeech01/pitch.json",
-    "value": "相同",
-    "limit": "完全相同",
-    "ok": true,
-    "num": null
-   }
-  ]
+  "version": "a7c00f9",
+  "rows": []
  },
  "quality": {
   "1": [
@@ -266,14 +169,14 @@
    },
    {
     "item": "songsing01 處理時間（不是效能基準；執行緒數見執行條件）",
-    "value": "process 55.2 秒、score 5.3 秒",
+    "value": "process 54.8 秒、score 5.0 秒",
     "limit": "",
     "ok": null,
     "num": null
    },
    {
     "item": "songspeech01 處理時間（不是效能基準；執行緒數見執行條件）",
-    "value": "process 42.5 秒",
+    "value": "process 43.7 秒",
     "limit": "",
     "ok": null,
     "num": null
@@ -281,7 +184,7 @@
   ]
  },
  "wall_seconds": {
-  "1": 1029.7
+  "1": 1064.4
  },
  "real_songs": {
   "count": 4,
