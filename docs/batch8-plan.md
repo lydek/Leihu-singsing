@@ -2,7 +2,7 @@
 
 `next-version-plan.md` 第 2 節第 8 批：先讓標準分軌的兩個 ONNX 模型（`UVR-MDX-NET-Inst_HQ_3.onnx`、`UVR_MDXNET_KARA_2.onnx`）在 AMD 顯示卡上改走 ONNX Runtime DirectML，做成實驗開關，預設行為不變。高品質分軌、torchcrepe、歌詞辨識這次不做，只記評估結果（第 6 節）。
 
-這份文件對照 `refactor`（`cdfab9a`，2.3.6.1）。量測都在暫存環境做，沒有動已安裝的練唱台環境。
+這份文件原本對照 `refactor`（`cdfab9a`，2.3.6.1）寫成；實作之後 rebase 到 `c5b673f`，驗收重錄（第 5.1 節）。量測都在暫存環境做，沒有動已安裝的練唱台環境。
 
 ## 1. 結論
 
@@ -92,7 +92,7 @@
 | `leihu/directml.py`（新） | `providers(current)`（原本打算放在 `leihu/core/separation.py`，但那個檔案由 `pipeline._load_part` 載入、不能單獨 import，`t_separate` 拿到的 `P` 在測試裡也是假的，所以獨立成一個模組）：條件成立時回傳 `["DmlExecutionProvider", "CPUExecutionProvider"]`，否則回傳 `None`，並記 log | 否 |
 | `gpu_worker.py` | `t_separate` 在 `Separator(...)` 之後加 2 行：有回傳值就設定 `sep.onnx_execution_provider`。`_sep_diag` 的套件清單加上 `onnxruntime-directml` | 是，3 行 |
 | `installer.py` | `install_packages` 結尾（第 524～527 行）和 `verify()` 的自動修復（第 600～602 行）都在裝 ONNX Runtime，收成一個小函式：先 `pip uninstall -y onnxruntime onnxruntime-gpu onnxruntime-directml`，再 `--force-reinstall --no-deps` 裝目標套件。目標套件看要使用者決定的事 2。三個套件都裝在同一個 `onnxruntime` 資料夾：`verify()` 現在沒有先移除就重裝，原本是另一個套件時會混裝；每次更新，`requirements-win.txt` 的 faster-whisper 也會把 CPU 版裝回來疊在上面，要靠這一步清乾淨。`installed_versions()`（第 295 行）的 `onnxruntime*` 項目沒有人讀（只有 `TORCH` 的版本會被比對），不改 | 是（不在 `--leak` 的 `FRONT` 清單裡，不用登記 `OWN_CHANGES`） |
-| `tests/test_directml.py`（新） | `directml_providers` 的 4 個條件各一個案例（`monkeypatch` 環境變數與 `ort.get_available_providers`）；開關關著時 `t_separate` 不改 `onnx_execution_provider`（假的 `Separator`）；安裝 ONNX Runtime 的函式先移除三個套件再裝目標套件（假的 `pip`，`install_packages`、`verify()` 兩條路都測） | — |
+| `tests/test_directml.py`（新） | `directml_providers` 的 4 個條件各一個案例（`monkeypatch` 環境變數與 `ort.get_available_providers`）；開關關著時 `t_separate` 不改 `onnx_execution_provider`（假的 `Separator`）。rebase 到 `c5b673f` 後照 `tests/test_properties.py` 改成 Hypothesis 性質測試：開關的條件、只有 `.onnx` 模型才換 provider 都用隨機輸入對照規格，原本的案例留成 `@example`；`tests/test_perf_gpu.py` 同樣測 `GPU Process Memory` 的加總；安裝 ONNX Runtime 的函式先移除三個套件再裝目標套件（假的 `pip`，`install_packages`、`verify()` 兩條路都測） | — |
 | `tests/numeric/sandbox.py` | `environment()` 的套件清單加上 `onnxruntime-directml`（CPU 版環境沒裝它就不會記，`--against=cdfab9a` 比的整份 `environment` 不變）。有 `LEIHU_DIRECTML` 時用 `self.cond(...)` 記在條件裡，照 `OPENBLAS_NUM_THREADS` 的做法（不放進 `environment()`） | — |
 | `tests/numeric/baseline.py` | `FLOOR_PACKAGES` 加上 `onnxruntime-directml`。`gpu_used()` 不改：第 3.2 節同一台跑兩次逐位元相同，DirectML 先照 CPU 的標準要求同一版逐檔相同（比相似度下限更嚴）。如果它把 `dml` 也算顯示卡，跑 2 次以上時會去找 `v2.3.2-<標籤>-similarity-fixed.json`；`v2.3.2` 沒有 DirectML，這個下限錄不出來，報告一定會列異常。之後真的遇到 DirectML 不穩定，再另外決定判定方式 | — |
 | `docs/next-version-plan.md` | 第 8 批那一列補上這份文件的連結和結果 | — |
@@ -116,20 +116,22 @@
 | 聽 | 開關打開分 real02（多層合音），和 CPU 版比副歌的主唱軌、合音軌 | 主唱沒有被分到合音 |
 | 一般檢查 | `uv run pytest`、`uvx ruff@0.17.6 check --select E9,F .`、`tests/contract/check_snapshot.py`（內嵌 Python）、`compare_upstream.py v2.3.6 --leak --since=v2.3.5` | 全過；漏移檢查沒有新差異 |
 
-### 5.1 驗收結果（2026-12-02，程式 `df7d70a`）
+### 5.1 驗收結果（2026-12-03，rebase 到 `refactor` 的 `c5b673f` 之後重錄，程式 `3679a02`）
 
-`cdfab9a` 之前沒有錄過 CPU 數值基準，先用同一個標籤、計畫錄了一份（1073.5 秒，異常「無」），當作第 1 列的對照。錄的途中共用的私有素材（`tests/private` 的歌、模型、合成素材、測試計畫）被 app 的 worktree 清理刪掉，已經照 `cdfab9a` 的 `run.json` 記的 sha256 重建到 worktree 以外的資料夾，模型 15 個、合成素材 3 個、真實歌曲 4 首全部相同。下面 4 列都是重建後跑的。摘要在 `tests/numeric/baselines/`（`cdfab9a-desktop-9900x3d-cpu-refactor.json`、`df7d70a-*-refactor.json`）。
+2026-12-02 第一次驗收是在 `cdfab9a` 上做的（程式 `df7d70a`）。之後 `refactor` 前進到 `c5b673f`（2.3.6 同步後審查的修正、Hypothesis 性質測試、`tests/` 的 ruff 清理），分支 rebase 上去，下面全部重錄；舊的 `df7d70a-*` 摘要已經刪掉，結果寫在這一節。rebase 前後 DirectML 的輸出逐位元相同（第 3 列）。
+
+`c5b673f` 之前沒有 CPU 數值基準，先用同一個標籤、計畫錄一份當第 1、2 列的對照：異常只有 `--against=a7c00f9` 找不到 a7c00f9 的完整輸出（這個 worktree 沒有，只有進 git 的摘要），另外用 `compare.py` 和主 worktree 裡 a7c00f9 的輸出逐檔核對，38／38 相同。摘要在 `tests/numeric/baselines/`、`tests/perf/baselines/`（`c5b673f-desktop-9900x3d-cpu-refactor.json`、`3679a02-*-refactor.json`）。
 
 | 項目 | 結果 |
 |---|---|
-| 開關關著、套件不變（`desktop-9900x3d-cpu`） | `--against=cdfab9a` 38／38 個檔案完全相同，異常「無」，1029.7 秒 |
-| 開關關著、換成 DirectML 版套件（`desktop-9900x3d-cpu-ortdml`） | `compare.py` 和 `cdfab9a` 逐檔核對 38／38 相同，異常「無」，1048.7 秒。兩個分離模型都是 `實際=cpu`，`environment` 記到 `onnxruntime-directml 1.22.0` |
-| 開關打開（`desktop-9070xt-dml`） | 異常「無」，690.6 秒（同一個計畫，開關關著是 1029.7 秒）。兩個分離模型都是 `實際=dml`；旋律、歌詞（含 Silero VAD）照舊是 `cpu`。和第 1 列比：差距表 98 項全部在固定門檻內，分離 SDR 71.4～98.6 dB，音符數、音符起點與結束、歌詞字元、評分全部相同。逐檔核對 17 個相同、21 個不同：分軌 18 個檔每個取樣最大差 3.05×10⁻⁵～6.1×10⁻⁵，`songsing01/export.wav` 最大差 3.67×10⁻⁵，real02 的 `lyrics_auto.lrc` 有 1 行時間差 60 毫秒（01:40.83 → 01:40.89），real02 `meta.json` 的歌詞涵蓋率 `cover` 0.452 → 0.451 |
-| 開關打開、同一版跑兩次（`desktop-9070xt-dml-2`） | 700.0 秒，和上一列逐檔核對 38／38 相同。DirectML 在這張卡上同一版逐位元相同，`gpu_used()` 不改的判斷成立 |
-| 一般檢查 | `uv run pytest` 586 個通過；ruff 通過；契約快照 144 個案例兩次都相同；漏移檢查 0 項 |
-| 效能基準（`tests/perf/baseline.py df7d70a`，計畫 `refactor`，各 3 次取中位數，異常都是「無」） | 開關關著用已安裝版本的內嵌 Python（`desktop-9900x3d-cpu`），開關打開用 DirectML 版套件（`desktop-9070xt-dml`）。分離（`separate` 階段，含兩個模型與前後處理）：synth 84.46 → 23.66 秒、real01 100.96 → 27.22 秒、real02 135.32 → 35.36 秒，約快 3.6～3.8 倍。子程式裡兩個模型各自的時間：real01 HQ_3 57.5～58.3 → 13.3～13.8 秒、KARA_2 38.0～38.1 → 9.0～9.2 秒；real02 HQ_3 78.8 → 16.8～17.4 秒、KARA_2 50.4～51.0 → 11.8～12.2 秒。分離時子程式的 private bytes 從約 6.8～7.0 GB 降到 4.3～4.6 GB（模型和中間結果放在顯示卡上）。其他階段（旋律、歌詞、移調、評分、匯出）的中位數差距都在 1 秒內，而且兩組 3 次的範圍重疊（最大的是 real01 歌詞 69.48 vs 68.66 秒，CPU 那組 3 次就差了 1.7 秒），不受影響。這兩份基準錄的時候工具只用 nvidia-smi 量顯示卡記憶體，所以 AMD 卡沒有數字，看下一列 |
-| 顯示卡記憶體會還 | 沒有在 app 裡匯入，改用 `D:\tmp\leihu-dml\scripts\vram_release.py`：在同一個行程裡用真正的 `gpu_worker.t_separate`（開關打開）連續分 real01、real02，外面每 0.4 秒讀這個行程的 `GPU Process Memory` 專用記憶體。HQ_3 峰值 1845～1848 MB、KARA_2 1039 MB，每首分完降到 73 MB，第二首結束後也是 73 MB，不會一首一首累加。沒有驗證 app 的子程式（`Pool`）經過多首歌、別的工作（旋律、歌詞）交錯時的情況 |
-| 效能工具補量 AMD 顯示卡記憶體 | `tests/perf/baseline.py` 沒有 nvidia-smi 時，改成每秒讀 Windows 的 `GPU Process Memory` 計數器（PDH API），加總被測程式和子程式的專用記憶體；只算這些行程，不含其他程式，沒有使用率（報告和摘要的 `units` 會寫用哪種方式量）。在 9070 XT 上用 `df7d70a`、開關打開、synth 和 real02 各跑 1 次試過（摘要沒有留）：分離階段 1845 MiB，旋律、歌詞階段 73 MiB（子程式還在，模型已經釋放），`idle_after` 0，和上一列手動量的相同 |
+| 開關關著、套件不變（`desktop-9900x3d-cpu`） | `--against=c5b673f` 38／38 個檔案完全相同，異常「無」，1065.2 秒 |
+| 開關關著、換成 DirectML 版套件（`desktop-9900x3d-cpu-ortdml`） | `compare.py` 和 `c5b673f` 逐檔核對 38／38 相同，異常「無」，1126.5 秒。兩個分離模型都是 `實際=cpu` |
+| 開關打開（`desktop-9070xt-dml`） | 異常「無」，746.1 秒（同一個計畫，開關關著是 1065.2 秒）。兩個分離模型都是 `實際=dml`；旋律、歌詞（含 Silero VAD）照舊是 `cpu`。和第 1 列比：差距表 98 項全部在固定門檻內，分離 SDR 71.4～98.6 dB，匯出檔 96.1 dB。逐檔核對 17 個相同、21 個不同：分軌 18 個檔每個取樣最大差 3.05×10⁻⁵～6.1×10⁻⁵，`songsing01/export.wav` 最大差 3.67×10⁻⁵，real02 的 `lyrics_auto.lrc` 有 1 行時間差 60 毫秒（01:40.83 → 01:40.89），real02 `meta.json` 的歌詞涵蓋率 `cover` 0.452 → 0.451。和 rebase 前（`df7d70a`）開關打開的輸出逐檔核對 38／38 相同 |
+| 開關打開、同一版跑兩次（`desktop-9070xt-dml-2`） | 744.2 秒，和上一列逐檔核對 38／38 相同。DirectML 在這張卡上同一版逐位元相同，`gpu_used()` 不改的判斷成立 |
+| 一般檢查 | `uv run pytest` 623 個通過（`uv sync --locked --group test` 的環境，和 CI 相同）；`uvx ruff@0.17.6 check --select E9,F .`、`uvx ruff@0.17.6 check tests` 通過；`check_snapshot.py`（內嵌 Python）兩次都是 144 個案例和快照相同、94 條路由都有案例；`compare_upstream.py v2.3.6 --leak --since=v2.3.5` 漏移檢查 0 項。測試改成 Hypothesis 性質測試後，故意改壞程式 9 處（開關的值、CPU 處理程式、CUDA、回傳共用串列、`.onnx` 大小寫、PDH 狀態、instance 名稱兩種、`close()` 後沒清掉 handle）都會失敗 |
+| 效能基準（`tests/perf/baseline.py 3679a02`，計畫 `refactor`，各 3 次取中位數，異常都是「無」） | 開關關著用已安裝版本的內嵌 Python（`desktop-9900x3d-cpu`），開關打開用 DirectML 版套件（`desktop-9070xt-dml`）。分離（`separate` 階段，含兩個模型與前後處理）：synth 84.13 → 23.63 秒、real01 100.5 → 27.15 秒、real02 135.43 → 35.1 秒，約快 3.6～3.9 倍。子程式裡兩個模型各自的時間：real01 HQ_3 57.5～57.7 → 13.3～13.5 秒、KARA_2 38.0～38.2 → 8.8～9.2 秒；real02 HQ_3 78.2～78.6 → 17.0～17.1 秒、KARA_2 50.8～51.2 → 12.1～12.2 秒。分離時子程式的 private bytes 從約 6.8～7.0 GB 降到 4.3～4.5 GB。旋律、移調、評分、匯出的中位數差距都在 0.3 秒內，範圍重疊。歌詞三首開關打開都慢一點：synth 15.17 → 15.72 秒（3 次的範圍不重疊）、real01 67.85 → 68.66 秒、real02 38.18 → 39.29 秒（範圍重疊），約 3%；子程式的 whisper 工作也是一樣慢 0.5～1 秒。原因沒有查：可能是 Silero VAD 改用 DirectML 版套件裡的 CPU provider，或分離後顯示卡驅動還佔著 CPU。和分離省下的 60～100 秒相比很小，先記下來 |
+| 顯示卡記憶體（效能基準裡量的） | 補上的工具這次量得到 AMD 顯示卡：每秒讀 `GPU Process Memory` 計數器，只算被測程式和子程式。開關打開：三首的分離階段都是 1845 MiB，之後的旋律、歌詞、移調、評分、匯出階段都是 73 MiB（子程式還在、模型已經釋放），`idle_after` 0；9 次都一樣，不會一首一首累加。開關關著全部是 0。這是 `run_perf.py` 一首歌一個新的被測程式量的；沒有驗證 app 開著連續匯入很多首時的情況 |
+| 顯示卡記憶體會還（2026-12-02 手動量） | 用 `D:\tmp\leihu-dml\scripts\vram_release.py` 在同一個行程裡用真正的 `gpu_worker.t_separate`（開關打開）連續分 real01、real02，外面每 0.4 秒讀這個行程的 `GPU Process Memory`。HQ_3 峰值 1845～1848 MB、KARA_2 1039 MB，每首分完降到 73 MB，第二首結束後也是 73 MB，和上一列相同 |
 | 聽 | **略過，依數值判斷**（2026-12-02 使用者決定）：real02 的主唱、合音和 CPU 版的 SDR 是 82.0、85.1 dB，音符完全相同；每個取樣最大差 6.1×10⁻⁵（約 -84 dBFS），遠低於聽得出來的程度。分好的檔案留在 `D:\tmp\leihu-dml\out\real02-dml`、`real02-cpu`，之後要聽可以直接比 |
 
 ## 6. 範圍外與評估

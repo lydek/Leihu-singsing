@@ -1,7 +1,7 @@
 {
- "version": "df7d70a",
+ "version": "3679a02",
  "label": "desktop-9900x3d-cpu",
- "tool_commit": "990e9d1",
+ "tool_commit": "3679a02",
  "machine": {
   "os": "Windows-10-10.0.26200-SP0",
   "cpu": "AMD Ryzen 9 9900X3D 12-Core Processor",
@@ -30,7 +30,7 @@
    "torch": "2.11.0+cpu"
   }
  },
- "commit": "df7d70a65b73f9e2f6cb069d9b4876adfc332037",
+ "commit": "3679a022cb7de9c7e58ef2d403c9501e882eead0",
  "models": {
   "uvr/download_checks.json": "d3622e1fa19c161d3cf704927711b453d593a3f1eb0f2e0838c3136907935151",
   "uvr/mdx_model_data.json": "1aca8f9bcc57233bc714029663a9ec2345d9c7721f91e5e08f46392a879c6a9a",
@@ -49,7 +49,10 @@
   "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/trees/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf.json": "7d08abef5876605d66d3fc4f95b3bb53a0a73aca8b03faa15c57a9282275e988"
  },
  "conditions": [
+  "上一次錄製（PID 55240：perf/baseline.py 3679a02 --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json）沒有正常結束，接手錄製鎖",
+  "開始前匯出資料夾：清掉上一次留下的 55240-1796232653679468900（建立它的行程確定已結束）",
   "測試計畫 refactor（refactor.json）：每首 3 次；真實歌曲 2 首",
+  "開始前清掉上一次留下的 leihu-numeric-8u0jjt6i（建立它的行程確定已結束）",
   "顯示卡子程式裡裝了 child_hook（記錄實際裝置）：ONNX session 的 run() 多包一層、每次呼叫後讀一次 get_providers()，在計時範圍內；參數與回傳值不變",
   "pipeline.search_lyrics_later：不搜尋線上歌詞（要連網，和推論無關）",
   "pipeline._running_apps：直播軟體偵測固定回傳沒有",
@@ -71,7 +74,7 @@
  "quality": "auto",
  "units": {
   "*_mb": "MiB（2^20 位元組）",
-  "gpu_mem_mb": "MiB（nvidia-smi）",
+  "gpu_mem_mb": "MiB（pdh）",
   "gpu_util": "%",
   "seconds": "秒"
  },
@@ -94,55 +97,55 @@
        "seconds": 3.0,
        "ok": true,
        "samples": 11,
-       "main_ws_mb": 53,
-       "main_private_mb": 780,
+       "main_ws_mb": 52,
+       "main_private_mb": 778,
        "children_ws_mb": 0,
        "children_private_mb": 0,
-       "total_ws_mb": 53,
-       "total_private_mb": 780,
+       "total_ws_mb": 52,
+       "total_private_mb": 778,
        "procs": [],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "import": {
-       "seconds": 1.74,
+       "seconds": 1.59,
        "ok": true,
        "samples": 6,
-       "main_ws_mb": 388,
+       "main_ws_mb": 421,
        "main_private_mb": 1938,
        "children_ws_mb": 0,
        "children_private_mb": 0,
-       "total_ws_mb": 388,
+       "total_ws_mb": 421,
        "total_private_mb": 1938,
        "procs": [],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "separate": {
-       "seconds": 84.74,
+       "seconds": 84.12,
        "ok": true,
-       "samples": 303,
+       "samples": 300,
        "main_ws_mb": 411,
-       "main_private_mb": 1868,
-       "children_ws_mb": 3437,
-       "children_private_mb": 6765,
-       "total_ws_mb": 3556,
-       "total_private_mb": 8340,
+       "main_private_mb": 1867,
+       "children_ws_mb": 3441,
+       "children_private_mb": 6764,
+       "total_ws_mb": 3560,
+       "total_private_mb": 8339,
        "procs": [
         "conhost.exe",
         "ffmpeg.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "pitch": {
-       "seconds": 7.29,
+       "seconds": 7.38,
        "ok": true,
        "samples": 27,
-       "main_ws_mb": 138,
+       "main_ws_mb": 180,
        "main_private_mb": 1648,
-       "children_ws_mb": 813,
+       "children_ws_mb": 812,
        "children_private_mb": 2347,
        "total_ws_mb": 945,
        "total_private_mb": 3935,
@@ -150,276 +153,102 @@
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "lyrics": {
-       "seconds": 14.86,
+       "seconds": 15.26,
        "ok": true,
-       "samples": 55,
-       "main_ws_mb": 183,
+       "samples": 56,
+       "main_ws_mb": 169,
        "main_private_mb": 1650,
-       "children_ws_mb": 4168,
+       "children_ws_mb": 4147,
        "children_private_mb": 5739,
-       "total_ws_mb": 4302,
+       "total_ws_mb": 4281,
        "total_private_mb": 7329,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "variant": {
-       "seconds": 7.71,
+       "seconds": 7.8,
        "ok": true,
-       "samples": 27,
-       "main_ws_mb": 1156,
-       "main_private_mb": 3555,
-       "children_ws_mb": 859,
+       "samples": 28,
+       "main_ws_mb": 1159,
+       "main_private_mb": 3582,
+       "children_ws_mb": 858,
        "children_private_mb": 2419,
-       "total_ws_mb": 2015,
-       "total_private_mb": 5974,
+       "total_ws_mb": 2017,
+       "total_private_mb": 6001,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "score": {
-       "seconds": 13.56,
+       "seconds": 13.71,
        "ok": true,
        "samples": 50,
-       "main_ws_mb": 286,
-       "main_private_mb": 1750,
-       "children_ws_mb": 887,
+       "main_ws_mb": 329,
+       "main_private_mb": 1788,
+       "children_ws_mb": 885,
        "children_private_mb": 2449,
-       "total_ws_mb": 1150,
-       "total_private_mb": 4176,
+       "total_ws_mb": 1192,
+       "total_private_mb": 4214,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "export": {
-       "seconds": 1.29,
+       "seconds": 1.32,
        "ok": true,
        "samples": 5,
-       "main_ws_mb": 787,
-       "main_private_mb": 2362,
-       "children_ws_mb": 864,
+       "main_ws_mb": 670,
+       "main_private_mb": 2215,
+       "children_ws_mb": 863,
        "children_private_mb": 2426,
-       "total_ws_mb": 1651,
-       "total_private_mb": 4788,
+       "total_ws_mb": 1533,
+       "total_private_mb": 4641,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "idle_after": {
        "seconds": 5.0,
        "ok": true,
        "samples": 19,
-       "main_ws_mb": 214,
-       "main_private_mb": 1668,
+       "main_ws_mb": 209,
+       "main_private_mb": 1667,
        "children_ws_mb": 0,
        "children_private_mb": 0,
-       "total_ws_mb": 214,
-       "total_private_mb": 1668,
+       "total_ws_mb": 209,
+       "total_private_mb": 1667,
        "procs": [],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       }
      },
      "gpu_tasks": [
       "probe 1.2",
-      "separate 49.2",
-      "separate 31.5",
-      "pitch 7.0",
-      "whisper 14.6",
-      "pitch 13.2"
-     ],
-     "startup": {
-      "import_pipeline_share": 0.18,
-      "import_app": 0.25
-     },
-     "song": {
-      "duration": 217.0,
-      "separation": "uvr",
-      "vocal_model": "mdx",
-      "karaoke": "UVR_MDXNET_KARA_2.onnx",
-      "lyrics_unreliable": true
-     }
-    },
-    {
-     "ok": true,
-     "rc": 0,
-     "incomplete": false,
-     "problems": [],
-     "invalid": [],
-     "alerts": [],
-     "phases": {
-      "idle_before": {
-       "seconds": 3.0,
-       "ok": true,
-       "samples": 12,
-       "main_ws_mb": 53,
-       "main_private_mb": 780,
-       "children_ws_mb": 0,
-       "children_private_mb": 0,
-       "total_ws_mb": 53,
-       "total_private_mb": 780,
-       "procs": [],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "import": {
-       "seconds": 1.62,
-       "ok": true,
-       "samples": 6,
-       "main_ws_mb": 556,
-       "main_private_mb": 2085,
-       "children_ws_mb": 0,
-       "children_private_mb": 0,
-       "total_ws_mb": 556,
-       "total_private_mb": 2085,
-       "procs": [],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "separate": {
-       "seconds": 84.46,
-       "ok": true,
-       "samples": 301,
-       "main_ws_mb": 411,
-       "main_private_mb": 1867,
-       "children_ws_mb": 3471,
-       "children_private_mb": 6778,
-       "total_ws_mb": 3590,
-       "total_private_mb": 8353,
-       "procs": [
-        "conhost.exe",
-        "ffmpeg.exe",
-        "python.exe"
-       ],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "pitch": {
-       "seconds": 7.36,
-       "ok": true,
-       "samples": 27,
-       "main_ws_mb": 179,
-       "main_private_mb": 1648,
-       "children_ws_mb": 812,
-       "children_private_mb": 2347,
-       "total_ws_mb": 944,
-       "total_private_mb": 3935,
-       "procs": [
-        "conhost.exe",
-        "python.exe"
-       ],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "lyrics": {
-       "seconds": 15.58,
-       "ok": true,
-       "samples": 57,
-       "main_ws_mb": 158,
-       "main_private_mb": 1650,
-       "children_ws_mb": 4251,
-       "children_private_mb": 5819,
-       "total_ws_mb": 4385,
-       "total_private_mb": 7409,
-       "procs": [
-        "conhost.exe",
-        "python.exe"
-       ],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "variant": {
-       "seconds": 8.13,
-       "ok": true,
-       "samples": 29,
-       "main_ws_mb": 1158,
-       "main_private_mb": 3573,
-       "children_ws_mb": 859,
-       "children_private_mb": 2420,
-       "total_ws_mb": 2017,
-       "total_private_mb": 5993,
-       "procs": [
-        "conhost.exe",
-        "python.exe"
-       ],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "score": {
-       "seconds": 13.65,
-       "ok": true,
-       "samples": 50,
-       "main_ws_mb": 268,
-       "main_private_mb": 1750,
-       "children_ws_mb": 886,
-       "children_private_mb": 2450,
-       "total_ws_mb": 1132,
-       "total_private_mb": 4176,
-       "procs": [
-        "conhost.exe",
-        "python.exe"
-       ],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "export": {
-       "seconds": 1.24,
-       "ok": true,
-       "samples": 5,
-       "main_ws_mb": 804,
-       "main_private_mb": 2362,
-       "children_ws_mb": 864,
-       "children_private_mb": 2426,
-       "total_ws_mb": 1668,
-       "total_private_mb": 4788,
-       "procs": [
-        "conhost.exe",
-        "python.exe"
-       ],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      },
-      "idle_after": {
-       "seconds": 5.0,
-       "ok": true,
-       "samples": 19,
-       "main_ws_mb": 212,
-       "main_private_mb": 1668,
-       "children_ws_mb": 0,
-       "children_private_mb": 0,
-       "total_ws_mb": 212,
-       "total_private_mb": 1668,
-       "procs": [],
-       "gpu_mem_mb": null,
-       "gpu_util": null
-      }
-     },
-     "gpu_tasks": [
-      "probe 1.1",
-      "separate 48.9",
-      "separate 31.5",
+      "separate 48.8",
+      "separate 31.2",
       "pitch 7.1",
-      "whisper 15.3",
+      "whisper 15.0",
       "pitch 13.3"
      ],
      "startup": {
-      "import_pipeline_share": 0.16,
+      "import_pipeline_share": 0.15,
       "import_app": 0.22
      },
      "song": {
@@ -442,159 +271,333 @@
        "seconds": 3.0,
        "ok": true,
        "samples": 12,
-       "main_ws_mb": 53,
-       "main_private_mb": 780,
+       "main_ws_mb": 52,
+       "main_private_mb": 779,
        "children_ws_mb": 0,
        "children_private_mb": 0,
-       "total_ws_mb": 53,
-       "total_private_mb": 780,
+       "total_ws_mb": 52,
+       "total_private_mb": 779,
        "procs": [],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "import": {
-       "seconds": 1.58,
+       "seconds": 1.86,
        "ok": true,
        "samples": 6,
-       "main_ws_mb": 589,
-       "main_private_mb": 2085,
+       "main_ws_mb": 376,
+       "main_private_mb": 1938,
        "children_ws_mb": 0,
        "children_private_mb": 0,
-       "total_ws_mb": 589,
-       "total_private_mb": 2085,
+       "total_ws_mb": 376,
+       "total_private_mb": 1938,
        "procs": [],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "separate": {
-       "seconds": 83.42,
+       "seconds": 85.18,
        "ok": true,
-       "samples": 300,
-       "main_ws_mb": 410,
-       "main_private_mb": 1866,
-       "children_ws_mb": 3506,
-       "children_private_mb": 6830,
-       "total_ws_mb": 3624,
-       "total_private_mb": 8404,
+       "samples": 302,
+       "main_ws_mb": 411,
+       "main_private_mb": 1939,
+       "children_ws_mb": 3437,
+       "children_private_mb": 6764,
+       "total_ws_mb": 3556,
+       "total_private_mb": 8339,
        "procs": [
         "conhost.exe",
         "ffmpeg.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "pitch": {
-       "seconds": 7.38,
+       "seconds": 7.32,
        "ok": true,
-       "samples": 28,
-       "main_ws_mb": 132,
-       "main_private_mb": 1647,
-       "children_ws_mb": 811,
+       "samples": 26,
+       "main_ws_mb": 182,
+       "main_private_mb": 1638,
+       "children_ws_mb": 812,
        "children_private_mb": 2347,
-       "total_ws_mb": 943,
-       "total_private_mb": 3934,
+       "total_ws_mb": 945,
+       "total_private_mb": 3935,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "lyrics": {
-       "seconds": 15.13,
+       "seconds": 15.17,
        "ok": true,
-       "samples": 55,
-       "main_ws_mb": 133,
-       "main_private_mb": 1589,
-       "children_ws_mb": 4247,
-       "children_private_mb": 5818,
-       "total_ws_mb": 4380,
-       "total_private_mb": 7407,
+       "samples": 56,
+       "main_ws_mb": 134,
+       "main_private_mb": 1650,
+       "children_ws_mb": 4175,
+       "children_private_mb": 5739,
+       "total_ws_mb": 4309,
+       "total_private_mb": 7329,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "variant": {
-       "seconds": 8.34,
+       "seconds": 7.89,
        "ok": true,
-       "samples": 30,
-       "main_ws_mb": 1155,
-       "main_private_mb": 3569,
-       "children_ws_mb": 856,
-       "children_private_mb": 2419,
-       "total_ws_mb": 2011,
-       "total_private_mb": 5988,
+       "samples": 28,
+       "main_ws_mb": 1159,
+       "main_private_mb": 3566,
+       "children_ws_mb": 858,
+       "children_private_mb": 2420,
+       "total_ws_mb": 2017,
+       "total_private_mb": 5986,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "score": {
-       "seconds": 13.58,
+       "seconds": 13.66,
        "ok": true,
        "samples": 50,
-       "main_ws_mb": 289,
-       "main_private_mb": 1757,
+       "main_ws_mb": 326,
+       "main_private_mb": 1784,
        "children_ws_mb": 884,
-       "children_private_mb": 2449,
-       "total_ws_mb": 1150,
-       "total_private_mb": 4182,
+       "children_private_mb": 2448,
+       "total_ws_mb": 1188,
+       "total_private_mb": 4209,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "export": {
-       "seconds": 1.54,
+       "seconds": 1.22,
        "ok": true,
-       "samples": 6,
-       "main_ws_mb": 726,
-       "main_private_mb": 2222,
-       "children_ws_mb": 861,
+       "samples": 4,
+       "main_ws_mb": 732,
+       "main_private_mb": 2212,
+       "children_ws_mb": 862,
        "children_private_mb": 2425,
-       "total_ws_mb": 1587,
-       "total_private_mb": 4647,
+       "total_ws_mb": 1594,
+       "total_private_mb": 4637,
        "procs": [
         "conhost.exe",
         "python.exe"
        ],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       },
       "idle_after": {
        "seconds": 5.0,
        "ok": true,
        "samples": 19,
-       "main_ws_mb": 212,
-       "main_private_mb": 1674,
+       "main_ws_mb": 206,
+       "main_private_mb": 1663,
        "children_ws_mb": 0,
        "children_private_mb": 0,
-       "total_ws_mb": 212,
-       "total_private_mb": 1674,
+       "total_ws_mb": 206,
+       "total_private_mb": 1663,
        "procs": [],
-       "gpu_mem_mb": null,
+       "gpu_mem_mb": 0,
        "gpu_util": null
       }
      },
      "gpu_tasks": [
       "probe 1.1",
-      "separate 47.9",
-      "separate 31.4",
+      "separate 49.8",
+      "separate 31.3",
       "pitch 7.1",
       "whisper 14.9",
-      "pitch 13.1"
+      "pitch 13.3"
      ],
      "startup": {
       "import_pipeline_share": 0.15,
-      "import_app": 0.2
+      "import_app": 0.22
+     },
+     "song": {
+      "duration": 217.0,
+      "separation": "uvr",
+      "vocal_model": "mdx",
+      "karaoke": "UVR_MDXNET_KARA_2.onnx",
+      "lyrics_unreliable": true
+     }
+    },
+    {
+     "ok": true,
+     "rc": 0,
+     "incomplete": false,
+     "problems": [],
+     "invalid": [],
+     "alerts": [],
+     "phases": {
+      "idle_before": {
+       "seconds": 3.0,
+       "ok": true,
+       "samples": 12,
+       "main_ws_mb": 52,
+       "main_private_mb": 778,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 52,
+       "total_private_mb": 778,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "import": {
+       "seconds": 1.63,
+       "ok": true,
+       "samples": 6,
+       "main_ws_mb": 600,
+       "main_private_mb": 2085,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 600,
+       "total_private_mb": 2085,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "separate": {
+       "seconds": 84.13,
+       "ok": true,
+       "samples": 300,
+       "main_ws_mb": 411,
+       "main_private_mb": 1868,
+       "children_ws_mb": 3533,
+       "children_private_mb": 6904,
+       "total_ws_mb": 3652,
+       "total_private_mb": 8479,
+       "procs": [
+        "conhost.exe",
+        "ffmpeg.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "pitch": {
+       "seconds": 7.34,
+       "ok": true,
+       "samples": 26,
+       "main_ws_mb": 133,
+       "main_private_mb": 1588,
+       "children_ws_mb": 811,
+       "children_private_mb": 2346,
+       "total_ws_mb": 944,
+       "total_private_mb": 3934,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "lyrics": {
+       "seconds": 15.04,
+       "ok": true,
+       "samples": 55,
+       "main_ws_mb": 139,
+       "main_private_mb": 1650,
+       "children_ws_mb": 4249,
+       "children_private_mb": 5819,
+       "total_ws_mb": 4383,
+       "total_private_mb": 7409,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "variant": {
+       "seconds": 7.72,
+       "ok": true,
+       "samples": 28,
+       "main_ws_mb": 1155,
+       "main_private_mb": 3567,
+       "children_ws_mb": 857,
+       "children_private_mb": 2420,
+       "total_ws_mb": 2012,
+       "total_private_mb": 5987,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "score": {
+       "seconds": 13.75,
+       "ok": true,
+       "samples": 50,
+       "main_ws_mb": 269,
+       "main_private_mb": 1751,
+       "children_ws_mb": 883,
+       "children_private_mb": 2449,
+       "total_ws_mb": 1130,
+       "total_private_mb": 4176,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "export": {
+       "seconds": 1.23,
+       "ok": true,
+       "samples": 5,
+       "main_ws_mb": 649,
+       "main_private_mb": 2216,
+       "children_ws_mb": 861,
+       "children_private_mb": 2425,
+       "total_ws_mb": 1510,
+       "total_private_mb": 4641,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "idle_after": {
+       "seconds": 5.0,
+       "ok": true,
+       "samples": 19,
+       "main_ws_mb": 213,
+       "main_private_mb": 1668,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 213,
+       "total_private_mb": 1668,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      }
+     },
+     "gpu_tasks": [
+      "probe 1.2",
+      "separate 48.8",
+      "separate 31.2",
+      "pitch 7.1",
+      "whisper 14.8",
+      "pitch 13.4"
+     ],
+     "startup": {
+      "import_pipeline_share": 0.16,
+      "import_app": 0.24
      },
      "song": {
       "duration": 217.0,
