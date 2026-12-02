@@ -10,6 +10,8 @@ requires-python = "==3.11.*"
 # ctranslate2、torchcrepe、onnx2torch-py313）和視窗（pywebview、pythonnet）的套件
 test = [
     "pytest>=8",
+    "hypothesis>=6",   # 只在開發、CI 用，不放 requirements-win.txt，所以不釘版本
+    "coverage>=7",
     "flask==3.1.3",
     "numpy==2.4.6",
     "scipy==1.17.1",
@@ -42,6 +44,16 @@ markers = ["models: 需要模型（torch、onnxruntime 與模型檔），用 uv 
 # tests/private 放本機資料（匯出的基準版程式碼含它自己的測試）；
 # test_contract_snapshot：快照是用有推論套件的內嵌 Python 錄的，uv 環境比不起來；改用 tests/contract/check_snapshot.py
 addopts = "-m 'not models' --ignore=tests/private --deselect tests/contract/test_contract.py::test_contract_snapshot"
+
+# 覆蓋率（只看報告，不設門檻）：uv run coverage run -m pytest，再 uv run coverage report 或 uv run coverage html
+# 子程式（gpu_worker 等）跑的程式不會算進去
+[tool.coverage.run]
+source = ["."]
+omit = ["tests/*", "models/*", "logs/*"]
+
+[tool.coverage.report]
+skip_empty = true
+sort = "Cover"
 
 # 靜態檢查與格式化：uvx ruff check . / uvx ruff format .
 [tool.ruff]
