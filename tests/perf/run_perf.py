@@ -10,7 +10,7 @@
 階段：idle_before（啟動後閒置 3 秒）、import、separate、pitch、lyrics（process_song 裡的三個步驟，各自計時）、
 variant（移調 +2）、score、export（wav）、idle_after（等顯示卡子程式閒置結束後再量 5 秒）。
 
-用法：<python> tests/perf/run_perf.py <程式碼資料夾> <歌曲檔> <模型資料夾> <輸出資料夾> [--quality=auto|standard]
+用法：<python> tests/perf/run_perf.py <程式碼資料夾> <歌曲檔> <模型資料夾> <輸出資料夾> [--quality=auto|standard] [--low-memory]
 """
 
 from __future__ import annotations
@@ -66,6 +66,9 @@ BOX.cond("歌詞用語音辨識（auto_recognize_lyrics＝True）；平常預設
 if quality != "auto":
     CFG.update(vocal_quality=quality, karaoke_quality=quality)
     BOX.cond(f"分離品質固定為 {quality}（平常預設 auto）")
+if "--low-memory" in sys.argv[1:]:
+    CFG["low_memory"] = True
+    BOX.cond("省記憶體模式打開（low_memory＝True；平常預設關）")
 for ready, what in (("hqv_ready", "高品質人聲分離模型（BS-Roformer）"), ("hq_ready", "高品質主唱分離模型（Roformer karaoke）")):
     if hasattr(P, ready) and not getattr(P, ready)():
         BOX.cond(f"{what}不在模型資料夾：要用高品質時會改用標準模型（平常會在背景下載）")

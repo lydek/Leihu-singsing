@@ -128,6 +128,11 @@ RULES: list[tuple[str, str, object]] = [
             r"~ (/body(\[\d+\])?|/files/DATA/~library/songnew001/meta\.json)/key: (2 -> 0|0 -> 2)", d
         ) is not None,
     ),
+    (
+        "M1",
+        "fork：省記憶體模式（low_memory，預設關）：GET／POST /api/config 的回應和存下的 config.json 多這一個設定鍵",
+        lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/low_memory=false", d) is not None,
+    ),
 ]
 
 # 刻意不移植的上游名稱 → 原因（refactor 從 v2.3.2 開始，目前沒有）
@@ -362,6 +367,11 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"\+    SH\.bufs\.vocal = vocal;", 1),
     ("static/app.js", r'-\$\("#sh-close"\)\.onclick = \(\) => \{ shStop\(\); SH\.req\+\+; \$\("#share"\)\.hidden = true; \};', 1),
     ("static/app.js", r'\+\$\("#sh-close"\)\.onclick = \(\) => \{ shStop\(\); SH\.req\+\+; SH\.bufs = \{\}; \$\("#share"\)\.hidden = true; \};   // 放掉試聽音訊', 1),
+    # 省記憶體模式（low_memory）：設定頁的開關，讀取、儲存各一行；逐行原字比對、限次數
+    ("static/app.js", r'\+  \$\("#cfg-lowmem"\)\.checked = !!cfg\.low_memory;   // fork：省記憶體模式', 1),
+    ("static/app.js", r'\+      low_memory: \$\("#cfg-lowmem"\)\.checked,   // fork：省記憶體模式', 1),
+    ("static/index.html", r'\+      <label class="row"><input id="cfg-lowmem" type="checkbox"> 省記憶體模式（電腦記憶體不夠時打開）：分離稍慢；'
+                          r'沒有 NVIDIA 顯示卡時歌詞辨識比較快，但難唱的歌可能漏幾句</label>', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

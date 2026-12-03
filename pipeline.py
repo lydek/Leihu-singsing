@@ -126,6 +126,7 @@ DEFAULT_CONFIG = {
     "vocal_quality": "auto",   # 人聲／伴奏分離：auto：有顯示卡用高品質（BS-Roformer，乾淨很多但慢一倍）；standard；high
     "pause_while_streaming": True,   # 偵測到直播軟體（OBS、VTube Studio…）或直播模式開著時，暫停背景的分離、辨識
     "parallel_separation": False,
+    "low_memory": False,   # fork：省記憶體模式：分離時 ONNX Runtime 不留記憶體池；沒有 NVIDIA 時歌詞辨識用 int8
     "yt_enabled": False,     # 2.3.1：YouTube 下載與歌單批次匯入預設隱藏；點左上標題五下開啟後一直保持開啟（更新也不會關）
     "queue_paused": False,   # 2.1.1：使用者按了「全部暫停」（重開程式後仍維持暫停）   # 2.1.1：沒在直播時兩首同時分離（顯示卡記憶體 10 GB 以上建議）
     "streaming_apps": ["obs64.exe", "obs32.exe", "VTube Studio.exe", "Streamlabs OBS.exe", "XSplit.Core.exe", "vMix64.exe"],
@@ -1335,24 +1336,29 @@ def _whisper_model(cfg, raise_oom: bool = False):
     from faster_whisper import WhisperModel
     root = str(MODELS / "whisper")
     name = cfg.get("whisper_model") or "large-v3-turbo"
-    try:
-        model = WhisperModel(name, device="auto", compute_type="default", download_root=root)
-        if model.model.device != "cuda":
-            return model
+    lean = False
+    if cfg.get("low_memory"):   # fork：省記憶體模式：沒有 NVIDIA 時直接用 int8（峰值少約 1.6 GB、快約四成，難唱的歌可能漏幾句）
+        import ctranslate2
+        lean = not ctranslate2.get_cuda_device_count()
+    if not lean:   # fork：省記憶體模式直接走下面的 CPU int8，失敗時不必重試一次一樣的載入
         try:
-            # 有 NVIDIA 顯示卡時 device="auto" 一定選顯示卡，但裝的是 CPU 版 PyTorch 時沒有 cublas64_12.dll。
-            # 這時第一次運算會出錯，之後的 transcribe 卻會一直卡住、按停止也沒用，所以先試算一小段確認
-            model.detect_language(np.zeros(16000, dtype=np.float32), vad_filter=False)
-            return model
-        except RuntimeError as e:
+            model = WhisperModel(name, device="auto", compute_type="default", download_root=root)
+            if model.model.device != "cuda":
+                return model
+            try:
+                # 有 NVIDIA 顯示卡時 device="auto" 一定選顯示卡，但裝的是 CPU 版 PyTorch 時沒有 cublas64_12.dll。
+                # 這時第一次運算會出錯，之後的 transcribe 卻會一直卡住、按停止也沒用，所以先試算一小段確認
+                model.detect_language(np.zeros(16000, dtype=np.float32), vad_filter=False)
+                return model
+            except RuntimeError as e:
+                if raise_oom and "out of memory" in str(e).lower():
+                    raise
+                print(f"[lyrics] 顯示卡無法執行語音辨識，改用 CPU（比較慢）：{e}", flush=True)
+                del model
+        except Exception as e:
             if raise_oom and "out of memory" in str(e).lower():
                 raise
-            print(f"[lyrics] 顯示卡無法執行語音辨識，改用 CPU（比較慢）：{e}", flush=True)
-            del model
-    except Exception as e:
-        if raise_oom and "out of memory" in str(e).lower():
-            raise
-        traceback.print_exc()
+            traceback.print_exc()
     try:
         return WhisperModel(name, device="cpu", compute_type="int8", download_root=root)
     except Exception as e:

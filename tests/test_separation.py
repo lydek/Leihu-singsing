@@ -41,7 +41,7 @@ def fake_sep(monkeypatch, app_module):
 
     calls, rules = [], {}
 
-    def _separate(model, inp, tmp, overlap, autocast, label, report, start, span, cpu=False):
+    def _separate(model, inp, tmp, overlap, autocast, label, report, start, span, cpu=False, lean=False):
         calls.append((model, autocast))
         e = rules.get("fail", lambda m, a: None)(model, autocast)
         if e:
