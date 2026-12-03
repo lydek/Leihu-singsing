@@ -275,6 +275,9 @@ def song(sid):
         meta = P.read_meta(d)
         if w and time.time() - (meta.get("last_opened") or 0) > 3600:   # 記下最近開過的時間（大量重新處理時常唱的先做）
             meta = P.update_meta(d, last_opened=time.time())
+        if w and any(P.is_info_note(x) for x in meta.get("notes", [])):   # 2.4.1：打開練唱後，「已自動…」的說明就收掉
+            P.dismiss_notes(d, info_only=True)
+            meta = P.read_meta(d)
         if w and "acapella" not in meta and P.stem_path(d, "inst").exists() and P.stem_path(d, "lead").exists():
             meta = P.update_meta(d, acapella=P.is_acapella(d))   # 舊歌曲補上清唱判斷
         if w and meta.get("lufs") is None and meta.get("steps", {}).get("import"):
@@ -286,6 +289,26 @@ def song(sid):
     meta["norm_range"] = [P.NORM_MIN_DB, P.NORM_MAX_DB]
     meta["takes"] = P.list_takes(d, lambda tid: jobs.find("take", sid, tid))
     return jsonify(meta)
+
+
+@bp.post("/api/songs/<sid>/notes/dismiss")
+def dismiss_note(sid):
+    """2.4.1：歌曲下方的說明按 ✕ 收掉。"""
+    body = request.get_json(force=True) or {}
+    n = P.dismiss_notes(P.song_dir(sid), texts=body.get("texts"))
+    return jsonify(ok=True, removed=n)
+
+
+@bp.post("/api/notes/dismiss-all")
+def dismiss_all_notes():
+    """2.4.1：歌曲庫「⋯ › 清除所有歌曲的說明」：全部歌曲的說明一次收掉。"""
+    n = 0
+    for s in P.list_songs():
+        try:
+            n += P.dismiss_notes(P.song_dir(s["id"]))
+        except Exception as e:
+            P.log_error("dismiss_all_notes", e)
+    return jsonify(ok=True, removed=n)
 
 
 @bp.patch("/api/songs/<sid>")
