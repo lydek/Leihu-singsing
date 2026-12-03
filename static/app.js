@@ -4098,6 +4098,7 @@ async function openSettings(focusUsage) {
     ? (st.vram ? `這台電腦的顯示卡記憶體是 ${(st.vram / 1073741824).toFixed(0)} GB，不到 10 GB，同時分離反而比較慢，所以不啟用。` : "需要 10 GB 以上記憶體的顯示卡才能啟用。") : "";
   $("#cfg-kov").value = String(cfg.karaoke_overlap === 4 ? 4 : 2);
   $("#cfg-autofine").checked = cfg.auto_fine !== false;
+  $("#cfg-lowmem").checked = !!cfg.low_memory;   // fork：省記憶體模式
   $("#cfg-pitch").value = cfg.pitch_model;
   const m = st.modules;
   const items = [["uvr", "AI 人聲分離"], ["crepe", "CREPE 音高"], ["whisper", "Whisper 歌詞辨識"], ["pedalboard", "高品質移調"], ["opencc", "台灣繁體轉換"], ["anthropic", "Claude 連線"], ["kana", "日文假名標音"], ["cuda", "顯示卡加速"]];
@@ -4128,6 +4129,7 @@ async function saveSettings(extra = {}) {
       whisper_model: $("#cfg-whisper").value, lyrics_language: $("#cfg-lang").value,
       convert_to_taiwan: $("#cfg-tw").checked, auto_recognize_lyrics: $("#cfg-autorec").checked, global_hotkeys: $("#cfg-hotkeys").checked, font: $("#cfg-font").value, audio_out: $("#cfg-out").value, monitor_out: $("#cfg-mon").value, separation_model: $("#cfg-sep").value.trim(),
       karaoke_model: $("#cfg-kara").value.trim(), karaoke_quality: $("#cfg-kq").value, vocal_quality: $("#cfg-vq").value, pause_while_streaming: $("#cfg-pause-live").checked, parallel_separation: $("#cfg-parallel").checked, karaoke_overlap: +$("#cfg-kov").value, auto_fine: $("#cfg-autofine").checked, pitch_model: $("#cfg-pitch").value,
+      low_memory: $("#cfg-lowmem").checked,   // fork：省記憶體模式
       balance_usd: $("#cfg-balance").value.trim().replace(/^US\$|^\$/, ""), ...extra,
     } });
     applyFont($("#cfg-font").value);

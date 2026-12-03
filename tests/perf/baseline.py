@@ -16,7 +16,8 @@ GPU Process Memory 計數器，只算被測程式行程樹的專用記憶體，�
 
 用法（repo 根目錄，用已安裝版本的內嵌 Python）：
   <python> tests/perf/baseline.py [git 參照，預設 v2.3.2] [--label=<這台電腦的名稱>] [--plan=<測試計畫 JSON>] [--quality=auto|standard]
-  [--timeout=<每次執行的秒數上限，預設 7200>] [--device=auto|cpu]
+  [--timeout=<每次執行的秒數上限，預設 7200>] [--device=auto|cpu] [--low-memory]
+--low-memory：打開省記憶體模式（設定 low_memory；平常預設關），--label 要另外取名，不和預設的摘要混在一起。
 有異常時結束代碼是 1。
 """
 
@@ -227,13 +228,14 @@ def ok_run(r: dict) -> bool:
             and not r.get("alerts"))
 
 
-def run_one(code: Path, song: Path, out: Path, quality: str, timeout: float, device: str = "auto") -> tuple[int | None, list[dict], list[dict], str]:
+def run_one(code: Path, song: Path, out: Path, quality: str, timeout: float, device: str = "auto",
+            low_memory: bool = False) -> tuple[int | None, list[dict], list[dict], str]:
     """跑一次 run_perf.py 並取樣；超過 timeout 秒就結束整個行程樹，結束代碼回傳 None。"""
     log = out.with_suffix(".log")
     with open(log, "w", encoding="utf-8") as f:
         p = subprocess.Popen(
             [sys.executable, "-I", str(HERE / "run_perf.py"), str(code), str(song), str(MODELS), str(out),
-             f"--quality={quality}", f"--device={device}"],
+             f"--quality={quality}", f"--device={device}"] + (["--low-memory"] if low_memory else []),
             stdout=f, stderr=subprocess.STDOUT, env=dict(os.environ, PYTHONUTF8="1", PYTHONDONTWRITEBYTECODE="1"),
         )
         mems: list[dict] = []
@@ -347,7 +349,7 @@ def main() -> int:  # noqa: C901
                 shutil.rmtree(out)
             print(f"{sid} 第 {i} 次 → {out}", flush=True)
             rc, mems, gpus, log = run_one(code, song, out, quality, float(opt.get("timeout", TIMEOUT)),
-                                          opt.get("device", "auto"))
+                                          opt.get("device", "auto"), "low-memory" in opt)
             gpu_srcs |= {g["src"] for g in gpus}
             if rc is None:
                 from sandbox import clean_stale, mark_keep

@@ -864,10 +864,11 @@ def _dl_report(report, label: str, frac: float):
 
 
 def _separate(model: str, inp: Path, tmp: Path, overlap: int, autocast: bool,
-              label: str, report, start: float, span: float, cpu: bool = False) -> list[Path]:
-    """用一個分離模型分一次（2.1.1：在顯示卡子程式裡跑，主程式不載入 CUDA）。"""
+              label: str, report, start: float, span: float, cpu: bool = False, lean: bool = False) -> list[Path]:
+    """用一個分離模型分一次（2.1.1：在顯示卡子程式裡跑，主程式不載入 CUDA）。lean：省記憶體模式（fork）。"""
     import gpu_worker as G
-    outs = G.call("separate", model, str(inp), str(tmp), overlap, autocast, label, start, span, progress=report, cpu=cpu)
+    outs = G.call("separate", model, str(inp), str(tmp), overlap, autocast, label, start, span, progress=report, cpu=cpu,
+                  lean=lean)
     return [Path(p) for p in outs]
 
 
@@ -879,6 +880,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     (MODELS / "uvr").mkdir(parents=True, exist_ok=True)
     overlap = 4 if cfg.get("karaoke_overlap") == 4 else 2
     cpu = bool(cfg.get("_cpu"))   # 直播中：只用 CPU
+    lean = bool(cfg.get("low_memory"))   # fork：省記憶體模式
     autocast = False if cpu else _autocast_ok()
 
     report("準備人聲分離模型", 0.07)
@@ -890,14 +892,14 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     report(vlabel, 0.08)
     try:
         try:
-            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu)
+            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
         except JobCancelled:
             raise
         except Exception as e:
             if not (vhq and autocast) or "out of memory" in str(e).lower() or "GpuStalled" in type(e).__name__ or _no_worker(e):
                 raise
             log_error("autocast vocal separation", e)
-            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, False, vlabel, report, 0.08, 0.26, cpu)
+            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, False, vlabel, report, 0.08, 0.26, cpu, lean)
             # fork（22）：一般精度重試成功才算混合精度的問題（兩種都失敗交給下面退回標準模型）；
             # 之後（含這首的第二段）都改用一般精度
             _AUTOCAST["bad"] = True
@@ -921,7 +923,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
         ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir()
-        outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu)
+        outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
     vname = "bs_roformer" if vhq else "mdx"   # 之後可以找出還沒用新模型處理的歌（fork：三軌換好才寫進 meta）
     voc = tmp / "vocals_only.wav"
     _pick(outs, "vocals").replace(voc)
@@ -937,7 +939,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     report(label, 0.35)
 
     def run_kara(kara, label, ac):
-        outs = _separate(kara, voc, tmp, overlap, ac, label, report, 0.35, 0.18, cpu)
+        outs = _separate(kara, voc, tmp, overlap, ac, label, report, 0.35, 0.18, cpu, lean)
         return [p for p in outs if p != voc and p != inst_p]
     try:
         try:
