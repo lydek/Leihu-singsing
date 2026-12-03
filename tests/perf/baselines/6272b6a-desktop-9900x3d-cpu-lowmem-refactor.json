@@ -1,0 +1,616 @@
+{
+ "version": "6272b6a",
+ "label": "desktop-9900x3d-cpu-lowmem",
+ "tool_commit": "138a4e6",
+ "machine": {
+  "os": "Windows-10-10.0.26200-SP0",
+  "cpu": "AMD Ryzen 9 9900X3D 12-Core Processor",
+  "gpus": "AMD Radeon(TM) Graphics、AMD Radeon RX 9070 XT",
+  "ram_gb": "31",
+  "logical_cpus": 24,
+  "nvidia_smi": "沒有 nvidia-smi（FileNotFoundError）"
+ },
+ "environment": {
+  "python": "3.11.9",
+  "torch": "2.11.0+cpu",
+  "onnxruntime": "1.22.0",
+  "audio-separator": "0.47.0",
+  "faster-whisper": "1.2.1",
+  "ctranslate2": "4.8.2",
+  "torchcrepe": "0.0.24",
+  "onnx_providers": [
+   "AzureExecutionProvider",
+   "CPUExecutionProvider"
+  ],
+  "gpu_probe": {
+   "ok": false,
+   "note": "",
+   "cc": null,
+   "name": "",
+   "torch": "2.11.0+cpu"
+  }
+ },
+ "commit": "6272b6a22113457f145f85a307a2a0841ae0a829",
+ "models": {
+  "uvr/download_checks.json": "d3622e1fa19c161d3cf704927711b453d593a3f1eb0f2e0838c3136907935151",
+  "uvr/mdx_model_data.json": "1aca8f9bcc57233bc714029663a9ec2345d9c7721f91e5e08f46392a879c6a9a",
+  "uvr/model_bs_roformer_ep_317_sdr_12.9755.ckpt": "5b84f37e8d444c8cb30c79d77f613a41c05868ff9c9ac6c7049c00aefae115aa",
+  "uvr/model_bs_roformer_ep_317_sdr_12.9755.yaml": "2bfdd16c656bd9519aba757cc4f8834b7ede675eb1e00ec4772d74ae1c41af7f",
+  "uvr/UVR-MDX-NET-Inst_HQ_3.onnx": "317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc",
+  "uvr/UVR_MDXNET_KARA_2.onnx": "bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4",
+  "uvr/vr_model_data.json": "6a2021b9aa355c10f845b68c73944d47bd9e1fdf37b8a584b14ce8f88b09bb2f",
+  "whisper/CACHEDIR.TAG": "e8893e2dcb3f4545ef67a0a5b7b769113d38eef1aa61c7c7ba14659b02af955f",
+  "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/refs/main": "a51a4d3dbd7708ff138ea428d7018c9295bd8f05a2e35d5866df2548c5ada64b",
+  "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/snapshots/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/config.json": "b0253ea6c0d3bea6b1e19e91a02acfd3b53f4467362efcb5a3e6b16c9b3a9b7e",
+  "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/snapshots/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/model.bin": "e76620f83d5f5b69efd3d87e3dc180c1bd21df9fbebacfd4335e5e1efcc018da",
+  "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/snapshots/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/preprocessor_config.json": "7ccc62c6f2765af1f3b46c00c9b5894426835a05021c8b9c01eecb6dfb542711",
+  "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/snapshots/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/tokenizer.json": "297b13372ac43916285644fb9687add3cc62ee2a1adb60da3dc25cc94c1871fd",
+  "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/snapshots/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf/vocabulary.json": "c69260f2ab26d659b7c398f9a2b2b48ed0df16c3b47d7326782fd9cba71690c1",
+  "whisper/models--mobiuslabsgmbh--faster-whisper-large-v3-turbo/trees/0a363e9161cbc7ed1431c9597a8ceaf0c4f78fcf.json": "7d08abef5876605d66d3fc4f95b3bb53a0a73aca8b03faa15c57a9282275e988"
+ },
+ "conditions": [
+  "測試計畫 refactor（refactor.json）：每首 3 次；真實歌曲 2 首",
+  "顯示卡子程式裡裝了 child_hook（記錄實際裝置）：ONNX session 的 run() 多包一層、每次呼叫後讀一次 get_providers()，在計時範圍內；參數與回傳值不變",
+  "pipeline.search_lyrics_later：不搜尋線上歌詞（要連網，和推論無關）",
+  "pipeline._running_apps：直播軟體偵測固定回傳沒有",
+  "pipeline._sample_gpu_load：不跑 nvidia-smi（顯示卡被其他程式佔用時結果會不同）",
+  "pipeline.start_hq_download：不下載模型、不裝套件",
+  "pipeline.start_hqv_download：不下載模型、不裝套件",
+  "pipeline.start_kana_install：不下載模型、不裝套件",
+  "pipeline._upgrade_ytdlp：不下載模型、不裝套件",
+  "計時前已經把模型檔完整讀過一遍（算 sha256），模型載入的時間是檔案在系統快取裡的情況，不是冷啟動",
+  "歌詞用語音辨識（auto_recognize_lyrics＝True）；平常預設是上網搜尋",
+  "省記憶體模式打開（low_memory＝True；平常預設關）",
+  "高品質主唱分離模型（Roformer karaoke）不在模型資料夾：要用高品質時會改用標準模型（平常會在背景下載）",
+  "評分用的錄音是這首歌分出來的主唱"
+ ],
+ "plan": {
+  "name": "refactor",
+  "runs": 3,
+  "songs": []
+ },
+ "quality": "auto",
+ "units": {
+  "*_mb": "MiB（2^20 位元組）",
+  "gpu_mem_mb": "MiB（pdh）",
+  "gpu_util": "%",
+  "seconds": "秒"
+ },
+ "runs_per_song": 3,
+ "problems": [],
+ "songs": {
+  "synth": {
+   "sha256": "c41bc5b70abac0382ef242e1a4e7699e8bef7cb28323e93ec7e093ebaf784c06",
+   "source": "合成（sing.flac × 7）",
+   "runs": [
+    {
+     "ok": true,
+     "rc": 0,
+     "incomplete": false,
+     "problems": [],
+     "invalid": [],
+     "alerts": [],
+     "phases": {
+      "idle_before": {
+       "seconds": 3.0,
+       "ok": true,
+       "samples": 11,
+       "main_ws_mb": 52,
+       "main_private_mb": 779,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 52,
+       "total_private_mb": 779,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "import": {
+       "seconds": 2.41,
+       "ok": true,
+       "samples": 9,
+       "main_ws_mb": 597,
+       "main_private_mb": 2085,
+       "children_ws_mb": 2,
+       "children_private_mb": 2,
+       "total_ws_mb": 597,
+       "total_private_mb": 2085,
+       "procs": [
+        "cmd.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "separate": {
+       "seconds": 112.72,
+       "ok": true,
+       "samples": 385,
+       "main_ws_mb": 340,
+       "main_private_mb": 1797,
+       "children_ws_mb": 2203,
+       "children_private_mb": 3626,
+       "total_ws_mb": 2322,
+       "total_private_mb": 5201,
+       "procs": [
+        "conhost.exe",
+        "ffmpeg.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "pitch": {
+       "seconds": 7.88,
+       "ok": true,
+       "samples": 29,
+       "main_ws_mb": 148,
+       "main_private_mb": 1648,
+       "children_ws_mb": 812,
+       "children_private_mb": 2347,
+       "total_ws_mb": 945,
+       "total_private_mb": 3936,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "lyrics": {
+       "seconds": 12.93,
+       "ok": true,
+       "samples": 46,
+       "main_ws_mb": 231,
+       "main_private_mb": 1687,
+       "children_ws_mb": 2409,
+       "children_private_mb": 4171,
+       "total_ws_mb": 2543,
+       "total_private_mb": 5762,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "variant": {
+       "seconds": 8.11,
+       "ok": true,
+       "samples": 27,
+       "main_ws_mb": 1032,
+       "main_private_mb": 3460,
+       "children_ws_mb": 845,
+       "children_private_mb": 2408,
+       "total_ws_mb": 1877,
+       "total_private_mb": 5868,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "score": {
+       "seconds": 13.73,
+       "ok": true,
+       "samples": 49,
+       "main_ws_mb": 327,
+       "main_private_mb": 1782,
+       "children_ws_mb": 973,
+       "children_private_mb": 2546,
+       "total_ws_mb": 1188,
+       "total_private_mb": 4217,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "export": {
+       "seconds": 1.47,
+       "ok": true,
+       "samples": 6,
+       "main_ws_mb": 687,
+       "main_private_mb": 2174,
+       "children_ws_mb": 854,
+       "children_private_mb": 2426,
+       "total_ws_mb": 1541,
+       "total_private_mb": 4600,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "idle_after": {
+       "seconds": 5.0,
+       "ok": true,
+       "samples": 19,
+       "main_ws_mb": 208,
+       "main_private_mb": 1662,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 208,
+       "total_private_mb": 1662,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      }
+     },
+     "gpu_tasks": [
+      "probe 2.2",
+      "separate 67.2",
+      "separate 39.7",
+      "pitch 7.5",
+      "whisper 12.6",
+      "pitch 13.3"
+     ],
+     "startup": {
+      "import_pipeline_share": 0.17,
+      "import_app": 0.24
+     },
+     "song": {
+      "duration": 217.0,
+      "separation": "uvr",
+      "vocal_model": "mdx",
+      "karaoke": "UVR_MDXNET_KARA_2.onnx",
+      "lyrics_unreliable": true
+     }
+    },
+    {
+     "ok": true,
+     "rc": 0,
+     "incomplete": false,
+     "problems": [],
+     "invalid": [],
+     "alerts": [],
+     "phases": {
+      "idle_before": {
+       "seconds": 3.0,
+       "ok": true,
+       "samples": 11,
+       "main_ws_mb": 53,
+       "main_private_mb": 780,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 53,
+       "total_private_mb": 780,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "import": {
+       "seconds": 2.06,
+       "ok": true,
+       "samples": 8,
+       "main_ws_mb": 618,
+       "main_private_mb": 2085,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 618,
+       "total_private_mb": 2085,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "separate": {
+       "seconds": 100.86,
+       "ok": true,
+       "samples": 352,
+       "main_ws_mb": 339,
+       "main_private_mb": 1796,
+       "children_ws_mb": 2203,
+       "children_private_mb": 3626,
+       "total_ws_mb": 2321,
+       "total_private_mb": 5200,
+       "procs": [
+        "conhost.exe",
+        "ffmpeg.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "pitch": {
+       "seconds": 7.65,
+       "ok": true,
+       "samples": 27,
+       "main_ws_mb": 228,
+       "main_private_mb": 1684,
+       "children_ws_mb": 910,
+       "children_private_mb": 2445,
+       "total_ws_mb": 1042,
+       "total_private_mb": 4033,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "lyrics": {
+       "seconds": 11.72,
+       "ok": true,
+       "samples": 42,
+       "main_ws_mb": 136,
+       "main_private_mb": 1650,
+       "children_ws_mb": 2285,
+       "children_private_mb": 3917,
+       "total_ws_mb": 2419,
+       "total_private_mb": 5507,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "variant": {
+       "seconds": 7.19,
+       "ok": true,
+       "samples": 24,
+       "main_ws_mb": 1020,
+       "main_private_mb": 3417,
+       "children_ws_mb": 845,
+       "children_private_mb": 2409,
+       "total_ws_mb": 1865,
+       "total_private_mb": 5826,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "score": {
+       "seconds": 12.27,
+       "ok": true,
+       "samples": 45,
+       "main_ws_mb": 261,
+       "main_private_mb": 1750,
+       "children_ws_mb": 876,
+       "children_private_mb": 2451,
+       "total_ws_mb": 1115,
+       "total_private_mb": 4177,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "export": {
+       "seconds": 1.5,
+       "ok": true,
+       "samples": 6,
+       "main_ws_mb": 603,
+       "main_private_mb": 2178,
+       "children_ws_mb": 854,
+       "children_private_mb": 2427,
+       "total_ws_mb": 1457,
+       "total_private_mb": 4605,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "idle_after": {
+       "seconds": 5.0,
+       "ok": true,
+       "samples": 18,
+       "main_ws_mb": 210,
+       "main_private_mb": 1666,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 210,
+       "total_private_mb": 1666,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      }
+     },
+     "gpu_tasks": [
+      "probe 1.4",
+      "separate 58.5",
+      "separate 37.5",
+      "pitch 7.3",
+      "whisper 11.5",
+      "pitch 11.9"
+     ],
+     "startup": {
+      "import_pipeline_share": 0.18,
+      "import_app": 0.24
+     },
+     "song": {
+      "duration": 217.0,
+      "separation": "uvr",
+      "vocal_model": "mdx",
+      "karaoke": "UVR_MDXNET_KARA_2.onnx",
+      "lyrics_unreliable": true
+     }
+    },
+    {
+     "ok": true,
+     "rc": 0,
+     "incomplete": false,
+     "problems": [],
+     "invalid": [],
+     "alerts": [],
+     "phases": {
+      "idle_before": {
+       "seconds": 3.0,
+       "ok": true,
+       "samples": 12,
+       "main_ws_mb": 53,
+       "main_private_mb": 780,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 53,
+       "total_private_mb": 780,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "import": {
+       "seconds": 1.88,
+       "ok": true,
+       "samples": 6,
+       "main_ws_mb": 353,
+       "main_private_mb": 1938,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 353,
+       "total_private_mb": 1938,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "separate": {
+       "seconds": 99.47,
+       "ok": true,
+       "samples": 347,
+       "main_ws_mb": 626,
+       "main_private_mb": 2085,
+       "children_ws_mb": 2154,
+       "children_private_mb": 3625,
+       "total_ws_mb": 2273,
+       "total_private_mb": 5200,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "pitch": {
+       "seconds": 7.65,
+       "ok": true,
+       "samples": 28,
+       "main_ws_mb": 161,
+       "main_private_mb": 1648,
+       "children_ws_mb": 811,
+       "children_private_mb": 2347,
+       "total_ws_mb": 943,
+       "total_private_mb": 3935,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "lyrics": {
+       "seconds": 11.56,
+       "ok": true,
+       "samples": 42,
+       "main_ws_mb": 195,
+       "main_private_mb": 1687,
+       "children_ws_mb": 2329,
+       "children_private_mb": 3877,
+       "total_ws_mb": 2463,
+       "total_private_mb": 5467,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "variant": {
+       "seconds": 7.41,
+       "ok": true,
+       "samples": 25,
+       "main_ws_mb": 1040,
+       "main_private_mb": 3460,
+       "children_ws_mb": 845,
+       "children_private_mb": 2407,
+       "total_ws_mb": 1885,
+       "total_private_mb": 5867,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "score": {
+       "seconds": 13.71,
+       "ok": true,
+       "samples": 49,
+       "main_ws_mb": 233,
+       "main_private_mb": 1745,
+       "children_ws_mb": 876,
+       "children_private_mb": 2448,
+       "total_ws_mb": 1091,
+       "total_private_mb": 4170,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "export": {
+       "seconds": 1.5,
+       "ok": true,
+       "samples": 6,
+       "main_ws_mb": 523,
+       "main_private_mb": 2027,
+       "children_ws_mb": 853,
+       "children_private_mb": 2425,
+       "total_ws_mb": 1376,
+       "total_private_mb": 4452,
+       "procs": [
+        "conhost.exe",
+        "python.exe"
+       ],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      },
+      "idle_after": {
+       "seconds": 5.0,
+       "ok": true,
+       "samples": 19,
+       "main_ws_mb": 206,
+       "main_private_mb": 1661,
+       "children_ws_mb": 0,
+       "children_private_mb": 0,
+       "total_ws_mb": 206,
+       "total_private_mb": 1661,
+       "procs": [],
+       "gpu_mem_mb": 0,
+       "gpu_util": null
+      }
+     },
+     "gpu_tasks": [
+      "probe 1.2",
+      "separate 57.8",
+      "separate 37.0",
+      "pitch 7.3",
+      "whisper 11.3",
+      "pitch 13.3"
+     ],
+     "startup": {
+      "import_pipeline_share": 0.16,
+      "import_app": 0.22
+     },
+     "song": {
+      "duration": 217.0,
+      "separation": "uvr",
+      "vocal_model": "mdx",
+      "karaoke": "UVR_MDXNET_KARA_2.onnx",
+      "lyrics_unreliable": true
+     }
+    }
+   ]
+  }
+ },
+ "real_songs": {
+  "count": 2,
+  "full": "tests/private/baselines/"
+ }
+}
