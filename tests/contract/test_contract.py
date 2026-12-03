@@ -92,6 +92,8 @@ CASES = [
     ("song_patch_key_float", "PATCH", S, {"json": {"key": 1.5}}),
     ("song_patch_key_bool", "PATCH", S, {"json": {"key": True}}),
     ("song_patch_lyrics_flag", "PATCH", S, {"json": {"lyrics_flag": True}}),  # 2.1.0
+    ("notes_dismiss", "POST", S + "/notes/dismiss", {"json": {"texts": ["沒有這則說明"]}}),  # 2.4.1
+    ("notes_dismiss_all", "POST", "/api/notes/dismiss-all", {"json": {}}),  # 2.4.1
     ("remote_open", "POST", "/api/remote/open", {"json": {"id": "{new}", "key": 2}}),
     ("remote_open_key_text", "POST", "/api/remote/open", {"json": {"id": "{new}", "key": "x"}}),
     ("remote_open_key_range", "POST", "/api/remote/open", {"json": {"id": "{new}", "key": 9}}),
@@ -601,7 +603,8 @@ def uncovered_routes(app_module) -> tuple[set[str], int]:
     """沒有案例的路由（endpoint＋方法）和路由總數。test_contract_snapshot、check_snapshot.py 共用。"""
     # 2.1.0 加了 /api/live/override、/api/upgrade-separation；2.2.0 加了 /api/jobs/pause-all、/api/jobs/<jid>/top、
     # /api/songs/<sid>/prioritize；2.3.0 加了 /api/storage/location、move、adopt、delete-old，/api/setlist/history，
-    # /api/export/setlist、songlist，/api/setlist/remove、delete；2.3.1 加了 /api/yt-unlock；2.3.4 加了 /api/ui-prefs 的 GET、POST（共 94 條）
+    # /api/export/setlist、songlist，/api/setlist/remove、delete；2.3.1 加了 /api/yt-unlock；2.3.4 加了 /api/ui-prefs 的 GET、POST；
+    # 2.4.1 加了 /api/songs/<sid>/notes/dismiss、/api/notes/dismiss-all（共 96 條）
     adapter = app_module.app.url_map.bind(f"127.0.0.1:{app_module.PORT}")
     ids = {
         "new": F.NEW,
@@ -632,7 +635,7 @@ def test_contract_snapshot(tmp_path, app_module):
 
     missing, n = uncovered_routes(app_module)
     assert not missing, f"沒有案例的路由：{sorted(missing)}"
-    assert n == 94
+    assert n == 96
 
     compare_snapshot(result, SNAPSHOT)
 

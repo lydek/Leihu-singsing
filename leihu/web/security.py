@@ -74,6 +74,7 @@ def _library_writer_done(_exc):
 YT_GATED = ("/api/youtube", "/api/youtube/resolve", "/api/youtube/batch", "/api/youtube/sheet", "/api/sheet-template")
 
 
-MOVE_BLOCK = ("/api/songs", "/api/youtube", "/api/batch", "/api/upgrade", "/api/categories", "/api/sheet")
+MOVE_BLOCK = ("/api/songs", "/api/youtube", "/api/batch", "/api/upgrade", "/api/categories", "/api/sheet",
+              "/api/notes")   # fork（2.4.2 同步）：上游 2.4.1 的「清除所有說明」會改每首歌的 meta
 # fork：解析網址、讀歌單（不寫歌曲庫）、Claude 對時與練唱建議（等回覆 10–60 秒，handler 寫回時自己登記）
 LONG_READS = ("/api/youtube/resolve", "/api/youtube/sheet", "/claude/align", "/claude/coach")
