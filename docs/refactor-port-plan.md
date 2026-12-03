@@ -589,6 +589,15 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 審查（Codex CLI 一輪、另開 session 驗證）：沒有漏搬；上游這次帶進來的邏輯有 7 項問題，都修了（fork 修正 commit）：背景修正歌詞會蓋掉連網期間存的歌詞（P1，寫回時 `_META_LOCK` 裡重讀）、網路暫時失敗也記完成（P2，上游也是）、`fix_hui_library` 先跑把「迴圈」「遞迴」改壞讓 twp 修不回來（P2，上游的錯誤，`_HUI_KEEP` 加兩個詞）、`resume` 沒進佇列保存、直播中優先處理 `resume` 仍暫停、記號檔沒進 `.gitignore`／conftest、測試假通過（P3）。
 - 驗證：上游 v2.3.6 `app.py`、`pipeline.py` 的 496 個最上層定義都找得到；上游這次改的定義 20 個和上游逐字相同，其餘是 fork 的調整或版號。漏移檢查（`--since=v2.3.5`）0 項；契約比對 144 個案例 119 個相同、25 個已登記，`check_snapshot.py` 兩次相同、94 條路由都有案例，快照不用重錄。CPU 數值基準（測試計畫 refactor，真實歌曲 4 首）：`d86a51e` 和 `v2.3.6` 38／38 相同，異常「無」（修正 commit 只改背景工作、佇列、優先處理，不影響輸出）。`uv run pytest` 574 passed。
 - 沒有驗證：顯示卡上的數值基準、效能基準；twp 實際連 lrclib、網易、酷狗（測試用假的抓取）；直播偵測與安裝的實機測試。
+
+**v2.4.0 同步（2026-12-04）**：上游 5 個 commit 各一個同步 commit（`defmerge.py v2.3.6 v2.4.0 --next`），版號 2.4.0.1。
+- 介面精簡、歌曲庫按鈕、歌詞待修位置：只改前端，照上游。上游把歌曲卡的刪除改成 `delSong`（DELETE 失敗時顯示錯誤、不清掉畫面），fork 原本在刪除按鈕上的同樣修正拿掉。
+- 分離品質自動（`load_config` 固定 `auto`、`NO_GPU_NOTE`、`separate_uvr` 沒有顯示卡時寫說明）：和上游相同。開了實驗的 DirectML（`LEIHU_DIRECTML=1`）時 `cuda_ok()` 是 False，也會顯示「沒有偵測到顯示卡」；文字寫「高品質模式需要 NVIDIA 顯示卡」，照上游不改。
+- 只開一個練唱台（`desktop.app_title`、`already_running`）：和上游逐字相同。互斥鎖用程式資料夾當名字，和 fork 的 `find_instance`（3.18）並存：鎖先擋第二份，第一份照舊找已在跑的伺服器埠。`run_dev.py` 從 worktree 啟動，鎖的名字和安裝版不同，不會互相擋。
+- 自動合唱模式（`_split_text`、`_split_note`、`auto_group_old`，在 `leihu/core/separation.py`）：和上游相同。fork 的調整：`lead_fix_job` 合併上游的 `group_auto_pending` 和 fork 的 `stems_done`、`pitch_stale`（69）。`_lead_fix_scan` 的「舊歌改用合唱模式」照 fork 的掃描結構：旋律要補做的歌先走補做；等直播、搬移後歌曲庫換了就結束這一輪；用 `_busy` 判斷任何標籤（上游列標籤）；改 meta、排工作放在新的 `_submit_auto_group`，和 `_submit_leadfix` 一樣登記成寫入者。上游在掃描裡讀分軌、切合唱模式後排旋律的那段，fork 本來就在 `_lead_gap`，切換時在那裡排。測試：`tests/test_upstream_240.py`（4 個）。
+- `search_lyrics_later` 兩個 commit 都衝突：保留 fork 的 `library_writer` 和搬移後的新位置，只換上游的提示文字。
+- 驗證：上游 v2.4.0 `app.py`、`pipeline.py` 的 499 個最上層定義都找得到；上游新增的程式行只有 10 行和現在不同，都是上面的 fork 調整或版號（用暫時的比對腳本）。漏移檢查（`compare_upstream.py v2.4.0 --leak`）0 項。契約（內嵌 Python）144 個案例 111 個相同、33 個已登記、未預期 0、異常 0；`check_snapshot.py` 兩次相同、94 條路由都有案例，快照不用重錄。`uv run pytest` 666 passed，`-m upstream` 13 passed，`ruff`（CI 的兩條）通過。
+- 沒有驗證：數值基準、效能基準（這個 worktree 沒有接 `Leihu-singsing-private`；自動合唱模式、分離品質固定 `auto` 會改變部分歌曲的旋律與分離模型，和上游相同）；`already_running` 的實機測試（第二次開啟的訊息框、把視窗帶到最前面）；前端改版的畫面。
 ## 4. 要先決定的事
 - 舊分支要留著（唯讀）還是封存成 tag，`claude/original-refactor-behavior-comparison-d469de` 也一樣。在搬完之前不要刪。
 - 測試歌曲的清單和授權（3.8）。
