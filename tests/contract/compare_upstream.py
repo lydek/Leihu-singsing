@@ -372,6 +372,15 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\+      low_memory: \$\("#cfg-lowmem"\)\.checked,   // fork：省記憶體模式', 1),
     ("static/index.html", r'\+      <label class="row"><input id="cfg-lowmem" type="checkbox"> 省記憶體模式（電腦記憶體不夠時打開）：分離稍慢；'
                           r'沒有 NVIDIA 顯示卡時歌詞辨識比較快，但難唱的歌可能漏幾句</label>', 1),
+    # 2.4.0 同步後審查：選單的 Esc 改掛在 document（點按鈕打開後焦點在按鈕上）；暫停時佇列列不藏，才能展開排隊清單
+    ("static/app.js", r'-  \$\(pop\)\.addEventListener\("keydown", e => \{ if \(e\.key === "Escape"\) \{ closePops\(\); \$\(btn\)\.focus\(\); \} \}\);', 1),
+    ("static/app.js", r"\+// fork（2\.4\.0 審查）：點按鈕打開後焦點還在按鈕上，Esc 掛在選單上收不到；改掛在 document", 1),
+    ("static/app.js", r'\+document\.addEventListener\("keydown", e => \{', 1),
+    ("static/app.js", r'\+  const open = e\.key === "Escape" && POPS\.find\(\(\[, pop\]\) => !\$\(pop\)\.hidden\);', 1),
+    ("static/app.js", r"\+  if \(open\) \{ closePops\(\); \$\(open\[0\]\)\.focus\(\); \}", 1),
+    ("static/app.js", r"\+\}\);", 1),
+    ("static/app.js", r'-  \$\("#jobs-bar"\)\.hidden = paused \|\| !proc\.length;', 1),
+    ("static/app.js", r'\+  \$\("#jobs-bar"\)\.hidden = !proc\.length;   // fork（2\.4\.0 審查）：暫停時也留著，才能展開、整理排隊清單；「全部暫停」在顯示卡備援那段藏', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
