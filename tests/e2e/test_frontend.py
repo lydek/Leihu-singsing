@@ -1,0 +1,104 @@
+"""前端煙霧測試：只測高價值路徑（開頁、切頁、選單、暫停列、分享視窗）。每個測試結束時都檢查沒有 console 錯誤、頁面例外
+（conftest.py 的 page fixture）。static/ 照上游同步，fork 修的前端問題在這裡留回歸測試。"""
+
+from __future__ import annotations
+
+import json
+
+import pytest
+
+pytestmark = pytest.mark.e2e
+
+SONGS = {"e2esong01": "測試歌一", "e2esong02": "測試歌二"}   # conftest.py 放進歌曲庫的兩首
+SID1, SID2 = SONGS
+
+
+def _expect():
+    from playwright.sync_api import expect
+
+    return expect
+
+
+def _open_song(page, sid: str) -> None:
+    page.evaluate("id => openSong(id)", sid)
+    _expect()(page.locator("#view-practice")).to_be_visible()
+
+
+def test_home_loads(page):
+    page.goto("/")
+    expect = _expect()
+    expect(page.locator("#view-lib")).to_be_visible()
+    for title in SONGS.values():
+        expect(page.get_by_text(title).first).to_be_visible()
+    page.wait_for_timeout(500)  # 讓第一輪 /api/status 輪詢跑完，錯誤才收得到
+
+
+def test_settings_and_help_round_trip(page, server):
+    page.goto("/")
+    expect = _expect()
+    page.click("#btn-settings")
+    expect(page.locator("#settings")).to_be_visible()
+    for tab in page.locator("#settings [role=tab]").all():
+        tab.click()
+    page.click("#cfg-close")
+    expect(page.locator("#settings")).to_be_hidden()
+    page.click("#nav-help")
+    page.wait_for_url("**/static/help.html")
+    page.click("#back")
+    page.wait_for_url(f"{server}/")
+    expect(page.locator("#view-lib")).to_be_visible()
+
+
+@pytest.mark.parametrize(("btn", "pop", "song"), [
+    ("#disp-btn", "#disp-pop", True),
+    ("#more-btn", "#more-pop", True),
+    ("#lib-more-btn", "#lib-more-pop", False),
+])
+def test_menu_escape_closes_and_refocuses(page, btn, pop, song):
+    """fork 17fd88a：點按鈕打開選單後焦點在按鈕上，Esc 也要關掉選單、焦點回按鈕（上游把 Esc 掛在選單上）。"""
+    page.goto("/")
+    expect = _expect()
+    if song:
+        _open_song(page, SID1)
+    page.click(btn)
+    expect(page.locator(pop)).to_be_visible()
+    expect(page.locator(btn)).to_have_attribute("aria-expanded", "true")
+    page.keyboard.press("Escape")
+    expect(page.locator(pop)).to_be_hidden()
+    expect(page.locator(btn)).to_have_attribute("aria-expanded", "false")
+    expect(page.locator(btn)).to_be_focused()
+
+
+def test_paused_keeps_queue_toggle(page):
+    """fork 17fd88a：全部暫停時佇列列不藏，「展開排隊清單」看得到；「全部暫停」藏起來，改用「繼續處理」。"""
+
+    def fake_status(route):
+        st = route.fetch().json()
+        st["live"] = {**(st.get("live") or {}), "paused": True}
+        st["jobs"] = [
+            {"id": "e2ejob1", "kind": "process", "status": "running", "song": SID1, "label": SONGS[SID1],
+             "step": "分離人聲", "progress": 0.3, "created": 2, "order": 0},
+            {"id": "e2ejob2", "kind": "process", "status": "queued", "song": SID2, "label": SONGS[SID2],
+             "step": "", "progress": 0, "created": 1, "order": 1},
+        ]
+        route.fulfill(content_type="application/json", body=json.dumps(st))
+
+    page.route("**/api/status*", fake_status)
+    page.goto("/")
+    expect = _expect()
+    expect(page.locator("#jobs-paused")).to_be_visible()
+    expect(page.locator("#jobs-resume")).to_be_visible()
+    expect(page.locator("#jobs-toggle")).to_be_visible()
+    expect(page.locator("#jobs-toggle")).to_contain_text("1 首")
+    expect(page.locator("#jobs-pause")).to_be_hidden()
+
+
+def test_switching_song_closes_share(page):
+    """換歌時（遠端、快捷鍵、待唱清單）分享視窗開著也要關掉：分享的是上一首的錄音。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    page.evaluate("document.querySelector('#share').hidden = false")
+    _expect()(page.locator("#share")).to_be_visible()
+    _open_song(page, SID2)
+    _expect()(page.locator("#share")).to_be_hidden()
+    _expect()(page.locator("#p-title")).to_contain_text(SONGS[SID2])
