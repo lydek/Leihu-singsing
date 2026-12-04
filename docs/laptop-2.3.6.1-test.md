@@ -49,6 +49,25 @@
 | app.log | `laptop_release_2.3.5.2.ps1 -Phase collect`（版號參數改 2.3.6.1） | 沒有 Traceback、交給 CPU 處理程式、評分沒有完成；`[lyrics]` 的背景修正沒有錯誤 |
 | 解除安裝「一併刪除」 | 解除安裝，問要不要刪歌曲庫選「是」 | 程式、歌曲庫、設定、`.hui_fixed`、`.twp_fixed.json` 都刪掉；資料夾裡自己放的檔案還在（所以資料夾留著） |
 
+## 實測結果（2026-12-04，桌機）
+
+在桌機做（Ryzen 9 9900X3D、Radeon RX 9070 XT、沒有 NVIDIA）。安裝檔用 CI run `47163308458` 建的測試版，對應 `e0101bb`；PR #49 只改文件，不另建安裝檔。sha256 `a0ce5c43…e433a3`，和 CI 附的 `.sha256` 相同。
+
+| 項目 | 結果 |
+|---|---|
+| 覆蓋安裝「更新」 | 通過。偵測到已安裝 2.3.5.2（cpu），照更新流程走；裝完版本 2.3.6.1；安裝資料夾裡自己放的 `my.txt`、`my-folder` 都在 |
+| ONNX Runtime | 通過。`install_ort` 先移除 `onnxruntime 1.22.0`，再裝 `onnxruntime-directml==1.22.0`；「檢查」段落「人聲分離：1.22.0 DmlExecutionProvider」；分離時 audio-separator 記 ONNX Runtime DirectML package、用 CPU（開關沒打開） |
+| 匯入、錄音評分 | 通過。關掉 OBS、重開程式後匯入一首，兩次分離（67.1、35.0 秒）、旋律都完成；錄一段（`POST …/takes` 200）評分出來 |
+| app.log | 2.3.6.1 啟動之後 734 行，Traceback 0 |
+| 省記憶體模式 | 部分。勾選、存檔（`POST /api/config`）後匯入一首，分離、旋律都完成，最後取消勾選（`config.json` 的 `low_memory` 是 `false`）。但當時 OBS 開著，走的是直播中的 CPU 輕量處理：輕量處理不辨識歌詞，所以 Whisper 那部分沒跑到；log 裡也沒有勾選後重開程式的紀錄。存設定有 `tests/test_low_memory.py`，這台的效能基準也用省記憶體模式跑過分離和歌詞辨識（`6272b6a-desktop-9900x3d-cpu-lowmem`），所以不重測 |
+| 解除安裝「一併刪除」 | 通過。程式、`library`、`setlists`、設定檔、`.hui_fixed`、`.twp_fixed.json`、測試版的登錄項都刪掉；`my.txt`、`my-folder` 留著（所以資料夾留著）；正式版 `LeihuLiantai`（2.1.0）沒受影響 |
+
+另外發現：
+- 開程式時 OBS（`obs64.exe`）在執行，「直播中暫停背景處理」又是預設開著，所以匯入的歌照設計走「直播中：CPU 輕量處理」。這是預期行為，不是這版造成的。不過標籤寫「下播後自動補做高品質」，在沒有 NVIDIA 的電腦上只能用標準模型，這句會讓人誤會；這是上游的文字，這版沒改。
+- `lyrics.log` 有一筆 `lead_fix_sweep: UserError: 找不到這首歌`：刪掉一首歌時，背景的主唱補回剛好處理到它。只記錯誤，沒有中斷處理。
+
+沒測：NVIDIA 顯示卡上的完整流程（這版沒改高品質模型路徑）、DirectML 開關打開（第 8 批在這台錄過數值、效能基準）、覆蓋安裝「全新重裝」（安裝檔的這段這版沒改）。
+
 ## 三、發版
 
 1. 這份文件和 `docs/release-notes-2.3.6.1.md` 合併、實測通過後，在 `refactor` 上打 `v2.3.6.1` tag 並推送（要你同意）。CI 會建 draft release。
