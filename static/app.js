@@ -309,8 +309,12 @@ for (const [btn, pop] of POPS) {
     $(pop).hidden = !open; $(btn).setAttribute("aria-expanded", String(open));
   };
   $(pop).addEventListener("click", e => e.stopPropagation());
-  $(pop).addEventListener("keydown", e => { if (e.key === "Escape") { closePops(); $(btn).focus(); } });
 }
+// fork（2.4.0 審查）：點按鈕打開後焦點還在按鈕上，Esc 掛在選單上收不到；改掛在 document
+document.addEventListener("keydown", e => {
+  const open = e.key === "Escape" && POPS.find(([, pop]) => !$(pop).hidden);
+  if (open) { closePops(); $(open[0]).focus(); }
+});
 document.addEventListener("click", () => closePops());
 $("#more-pop").addEventListener("click", e => { if (e.target.closest("button") && !e.target.closest("#lyr-flag")) closePops(); });
 $("#lib-more-pop").addEventListener("click", e => { if (e.target.closest("button")) closePops(); });
@@ -1300,7 +1304,7 @@ function syncPauseBar(st) {
   pausedNow = paused;
   const proc = st.jobs.filter(j => j.kind === "process" && (j.status === "queued" || j.status === "running"));
   $("#jobs-paused").hidden = !paused;
-  $("#jobs-bar").hidden = paused || !proc.length;
+  $("#jobs-bar").hidden = !proc.length;   // fork（2.4.0 審查）：暫停時也留著，才能展開、整理排隊清單；「全部暫停」在顯示卡備援那段藏
   const run = proc.filter(j => j.status === "running").length;
   $("#jobs-sum").textContent = proc.length ? `處理中 ${run} 首、排隊 ${proc.length - run} 首` : "";
   const q = proc.length - run;
@@ -1313,7 +1317,7 @@ function syncGpuFallback(fb) {
   const fbSum = $("#jobs-sum"), fbBar = $("#jobs-bar");
   const fbOnly = !!fb && fbBar.hidden && !pausedNow;   // 沒有處理中的歌也看得到（Agy 審查 3）；這時不顯示「全部暫停」
   if (fbOnly) fbBar.hidden = false;
-  $("#jobs-pause").hidden = fbOnly;
+  $("#jobs-pause").hidden = fbOnly || pausedNow;   // 暫停中改用下面的「繼續處理」
   fbSum.title = fb ? `原因：${fb.why}` : "";
   if (fb) fbSum.textContent += (fbSum.textContent ? "；" : "") + "顯示卡處理程式無法啟動，暫時改用 CPU";
   if (fb && !gpuFbWas) toast(`顯示卡處理程式無法啟動，接下來 10 分鐘改用 CPU 處理：${fb.why}`, 8000);
