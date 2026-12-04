@@ -1198,8 +1198,6 @@ _PITCH_LOCK = threading.Lock()
 def step_pitch(d: Path, cfg: dict, report) -> None:
     report("分析主唱旋律" if read_meta(d).get("vocal_mode") != "all" else "分析旋律（合唱模式：主唱＋合音）", 0.55)
     y16 = analysis_vocal(d)
-    if read_meta(d).get("group_auto_pending"):
-        update_meta(d, group_auto_pending=None)
     with _PITCH_LOCK:   # 重疊處理時一次只分析一首的旋律（模型共用、也比較省顯示卡記憶體）
         midi = track_pitch(y16, cfg)
     notes = segment_notes(midi)
@@ -1215,6 +1213,7 @@ def step_pitch(d: Path, cfg: dict, report) -> None:
         meta["steps"]["pitch"] = True
         meta["pitch_algo"] = PITCH_ALGO
         meta.pop("pitch_stale", None)   # fork（69、70）：分軌改過之後的旋律已經重新分析
+        meta.pop("group_auto_pending", None)   # fork（2.4.0 審查 A）：旋律寫好才清，分析失敗時下次仍用合唱模式重做
         write_meta(d, meta)
 
 

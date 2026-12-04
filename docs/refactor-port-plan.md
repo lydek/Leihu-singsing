@@ -597,7 +597,15 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 自動合唱模式（`_split_text`、`_split_note`、`auto_group_old`，在 `leihu/core/separation.py`）：和上游相同。fork 的調整：`lead_fix_job` 合併上游的 `group_auto_pending` 和 fork 的 `stems_done`、`pitch_stale`（69）。`_lead_fix_scan` 的「舊歌改用合唱模式」照 fork 的掃描結構：旋律要補做的歌先走補做；等直播、搬移後歌曲庫換了就結束這一輪；用 `_busy` 判斷任何標籤（上游列標籤）；改 meta、排工作放在新的 `_submit_auto_group`，和 `_submit_leadfix` 一樣登記成寫入者。上游在掃描裡讀分軌、切合唱模式後排旋律的那段，fork 本來就在 `_lead_gap`，切換時在那裡排。測試：`tests/test_upstream_240.py`（4 個）。
 - `search_lyrics_later` 兩個 commit 都衝突：保留 fork 的 `library_writer` 和搬移後的新位置，只換上游的提示文字。
 - 驗證：上游 v2.4.0 `app.py`、`pipeline.py` 的 499 個最上層定義都找得到；上游新增的程式行只有 10 行和現在不同，都是上面的 fork 調整或版號（用暫時的比對腳本）。漏移檢查（`compare_upstream.py v2.4.0 --leak`）0 項。契約（內嵌 Python）144 個案例 111 個相同、33 個已登記、未預期 0、異常 0；`check_snapshot.py` 兩次相同、94 條路由都有案例，快照不用重錄。`uv run pytest` 666 passed，`-m upstream` 13 passed，`ruff`（CI 的兩條）通過。
-- 沒有驗證：數值基準、效能基準（這個 worktree 沒有接 `Leihu-singsing-private`；自動合唱模式、分離品質固定 `auto` 會改變部分歌曲的旋律與分離模型，和上游相同）；`already_running` 的實機測試（第二次開啟的訊息框、把視窗帶到最前面）；前端改版的畫面。
+- 審查（Codex CLI 一輪、另一個 Opus 審查者一輪）：沒有漏移，fork 的寫入者登記、`_busy`、`pitch_stale`、`P.DATA` 沒有被蓋掉。修了 5 項（fork 修正 commit）：
+  - A（P2，上游的錯誤）：自動切成合唱模式後，「要重新分析旋律」只靠 `group_auto_pending` 和不進佇列保存的 `leadfix`，`step_pitch` 又在分析前就清掉標記：關程式、分析失敗或讓位重做後，meta 是合唱模式、旋律卻還是只用主唱，之後不會補。改成切換時已經有旋律就標 `pitch_stale`（走 fork 的補做旋律），`group_auto_pending` 和 `pitch_stale` 一樣在旋律寫好之後才清。
+  - B（P2，上游的錯誤）：2.3.x 按過「改回只用主唱」的歌只留下 `"vocal_mode": null`、沒有 `vocal_mode_user`，升級後會被 `auto_group_old` 改成合唱模式。新增 `user_vocal_mode(meta)`：有 `vocal_mode` 這個 key、又不是自動切換的也算使用者選過；`_split_note` 和掃描的預篩都用它。
+  - C（P2，和 fork 22 衝突）：上游 `load_config` 把分離品質固定成 `auto`，fork 22「選高品質照用」的出口跟著沒了；上游前端的選單也只剩 `auto`（`high` 存著也會在下次儲存設定時被洗掉），所以照上游一律 `auto`。顯示卡記憶體不到 `HQ_MIN_VRAM`（6 GB）改用標準模型時，進度加 `LOW_VRAM_NOTE`、歌曲下方寫原因（含「分離」，重新分離時會清掉）；「用高品質人聲模型重做全部歌曲」的錯誤訊息一起改。設定頁的說明沒改（要加 `OWN_CHANGES`）。
+  - D（P2，fork 測試）：`test_upstream_240.py` 改成記下事件順序，斷言改 meta、排工作時在寫入者登記裡；補拿不到登記、等待中歌曲庫換了的案例。
+  - E（P3，上游也有）：等直播的期間歌被刪了，`P.song_dir` 丟 `UserError` 讓整輪掃描中斷；`_submit_auto_group` 接住、跳過這首。另外把條件式換回括號斷行（同步時手動解衝突把 `\` 續行弄掉了）。
+  - 記下沒改的（上游的前端與細節）：全部暫停時佇列的展開按鈕跟著隱藏（Codex）；「顯示」「⋯」選單打開後焦點在按鈕上，Escape 關不掉（Codex）；說明頁還寫著已移除的「用最高品質人聲分離重新辨識」「合唱模式」；自動切成合唱後重新分離、不再判定主唱太小時，提醒被拿掉但仍是合唱模式；正式版和測試版同時開著時，視窗標題相同，`already_running` 可能把測試版的視窗帶到最前面（fork 特有）。
+  - 修正後：`uv run pytest` 671 passed（`test_upstream_240.py` 9 個；拿掉程式修正時 5 個失敗），`-m upstream` 13 passed，漏移 0 項，契約未預期 0、異常 0、快照兩次相同。
+- 沒有驗證：數值基準、效能基準（這個 worktree 沒有接 `Leihu-singsing-private`；自動合唱模式、分離品質固定 `auto` 會改變部分歌曲的旋律與分離模型，和上游相同）；`already_running` 的實機測試（第二次開啟的訊息框、把視窗帶到最前面）；前端改版的畫面；6 GB 門檻的說明在真的顯示卡上的樣子。
 ## 4. 要先決定的事
 - 舊分支要留著（唯讀）還是封存成 tag，`claude/original-refactor-behavior-comparison-d469de` 也一樣。在搬完之前不要刪。
 - 測試歌曲的清單和授權（3.8）。

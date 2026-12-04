@@ -450,6 +450,9 @@ NO_GPU_NOTE = "（沒有偵測到顯示卡，這首用標準模式）"
 HQ_MIN_VRAM = 6e9   # fork（22）：auto 模式下顯示卡記憶體不到這個就用標準模型（BS-Roformer 放不下）；暫定，未實測
 
 
+LOW_VRAM_NOTE = f"（顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，這首用標準模式）"   # fork（2.4.0 審查 C）
+
+
 def hq_vram_ok() -> bool:
     """顯示卡記憶體夠不夠用高品質模型。還不知道記憶體大小時照舊（不擋）；不會為了問而開顯示卡處理程式。"""
     vram = (gpu_info(block=False) or {}).get("vram")
@@ -626,6 +629,12 @@ def _split_text(weak: int, auto: bool) -> str:
             "可以試「重新分離… → 高品質分離」；多人輪流唱的歌可以選「合唱歌分離」")
 
 
+def user_vocal_mode(meta: dict) -> bool:
+    """使用者自己選過一般歌／合唱歌。fork（2.4.0 審查 B）：2.3.x 以前選的只留下 vocal_mode 這個 key（值是 "all" 或 null，
+    沒有 vocal_mode_user），也算；自動切換的有 vocal_mode_auto，不算。"""
+    return bool(meta.get("vocal_mode_user")) or ("vocal_mode" in meta and not meta.get("vocal_mode_auto"))
+
+
 def _split_note(d: Path, stats: dict) -> bool:
     """很多句「主唱比合音小很多」：2.3.7 起直接改用合唱模式（主唱＋合音一起分析旋律），不用使用者自己去按。
     使用者自己選過一般歌／合唱歌的不動。回傳這次有沒有自動切到合唱模式（有的話要重新分析旋律）。"""
@@ -634,10 +643,14 @@ def _split_note(d: Path, stats: dict) -> bool:
         meta = read_meta(d)
         notes = [x for x in meta.get("notes", []) if SPLIT_NOTE not in x]
         if stats["lines"] >= 6 and stats["weak"] >= max(3, 0.25 * stats["lines"]):
-            if not meta.get("vocal_mode_user") and meta.get("vocal_mode") != "all":
+            if not user_vocal_mode(meta) and meta.get("vocal_mode") != "all":
                 meta["vocal_mode"] = "all"
                 meta["vocal_mode_auto"] = True
                 meta["group_auto_pending"] = True   # 下一次分析旋律時用合唱模式（step_pitch 清掉）
+                if (meta.get("steps") or {}).get("pitch"):
+                    # fork（2.4.0 審查 A）：旋律要用合唱模式重新分析。標 pitch_stale，工作沒跑完就關程式或失敗時，
+                    # 背景掃描的補做旋律會接續（leadfix 不進佇列保存）
+                    meta["pitch_stale"] = True
                 switched = True
             notes.append(_split_text(stats["weak"], bool(meta.get("vocal_mode_auto"))))
         meta["notes"] = notes
@@ -918,12 +931,15 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     vhq = vmodel == HQ_VOCAL
     missed = not vhq and _uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] >= 2   # 要高品質、但這次執行已停用
     ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
-    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
+    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
     report(vlabel, 0.08)
-    if not vhq and not cpu and not cuda_ok():   # 2.3.7：沒有顯示卡自動用標準，歌曲下方也寫出原因
+    # 2.3.7：沒有顯示卡自動用標準，歌曲下方也寫出原因。fork（2.4.0 審查 C）：分離品質一律自動之後，
+    # 顯示卡記憶體不到門檻（22）也改用標準，同樣寫出原因
+    if not vhq and not cpu and (not cuda_ok() or not hq_vram_ok()):
         with _META_LOCK:
             meta = read_meta(d)
-            msg = "沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）"
+            msg = ("沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）" if not cuda_ok() else
+                   f"顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，這首用標準模式分離（高品質模型放不下）")
             if msg not in meta.get("notes", []):
                 meta["notes"] = meta.get("notes", []) + [msg]
                 write_meta(d, meta)
@@ -970,7 +986,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     hq = kara == HQ_KARAOKE
     missed = missed or (not hq and _uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] >= 2)
     waiting = not hq and HQ_DL["state"] == "downloading"
-    label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
+    label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
     if not hq:
         ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
     report(label, 0.35)

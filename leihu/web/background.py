@@ -266,7 +266,13 @@ def _submit_leadfix(sid: str, lib0) -> bool:
 def _submit_auto_group(sid: str, lib0) -> bool:
     """2.3.7 舊歌改用合唱模式、排重新分析旋律。fork：和 _submit_leadfix 一樣登記成寫入者再改 meta.json、排工作（69、2.3.6 審查）。"""
     with P.library_write_slot() as w:
-        if not w or P.LIB.resolve() != lib0 or not P.auto_group_old(P.song_dir(sid)):
+        if not w or P.LIB.resolve() != lib0:
+            return False
+        try:
+            d = P.song_dir(sid)
+        except P.UserError:
+            return False   # fork（2.4.0 審查 E）：等直播的期間歌被刪了：跳過這首，不中斷整輪掃描
+        if not P.auto_group_old(d):
             return False
         jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
         return True
@@ -284,7 +290,8 @@ def _lead_fix_scan() -> None:
                 continue   # 這次開程式已經補做過一次（失敗了）：不再走下面的一般檢查一直重排
             stale = s.get("pitch_stale") and (s.get("steps") or {}).get("separate")   # 沒分離完的新歌不用補旋律
             # 2.3.7：以前只留「可以開合唱模式」提醒的歌，直接改用合唱模式重新分析旋律（背景、直播中暫停）
-            if not stale and (s.get("split_suspect") or 0) >= 3 and s.get("vocal_mode") != "all" and not s.get("vocal_mode_user")                     and s.get("steps", {}).get("pitch") and not P.lead_fix_needed(s):
+            if (not stale and (s.get("split_suspect") or 0) >= 3 and s.get("vocal_mode") != "all" and not P.user_vocal_mode(s)
+                    and s.get("steps", {}).get("pitch") and not P.lead_fix_needed(s)):
                 while P.live_status()["hold"] or P.STORAGE.get("moving"):
                     time.sleep(30)
                 if P.LIB.resolve() != lib0:
