@@ -96,5 +96,6 @@ def page(browser, server):
     pg.on("console", lambda m: m.type == "error" and pg.errors.append(f"console: {m.text}"))
     pg.on("pageerror", lambda e: pg.errors.append(f"pageerror: {e}"))
     yield pg
+    pg.unroute_all(behavior="ignoreErrors")   # 攔截中的請求在關掉時才回來：不要把錯誤算到下一個測試的 setup
     ctx.close()
     assert not pg.errors, pg.errors

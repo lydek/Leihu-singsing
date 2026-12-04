@@ -54,8 +54,10 @@ def test_settings_and_help_round_trip(page, server):
     ("#more-btn", "#more-pop", True),
     ("#lib-more-btn", "#lib-more-pop", False),
 ])
-def test_menu_escape_closes_and_refocuses(page, btn, pop, song):
-    """fork 17fd88a：點按鈕打開選單後焦點在按鈕上，Esc 也要關掉選單、焦點回按鈕（上游把 Esc 掛在選單上）。"""
+@pytest.mark.parametrize("inside", [False, True], ids=["focus-on-button", "focus-in-menu"])
+def test_menu_escape_closes_and_refocuses(page, btn, pop, song, inside):
+    """fork 09911c2：點按鈕打開選單後焦點在按鈕上，Esc 也要關掉選單（上游把 Esc 掛在選單上）；
+    焦點移進選單裡時按 Esc，焦點要回到按鈕（不然會停在已經藏起來的選單裡）。"""
     page.goto("/")
     expect = _expect()
     if song:
@@ -63,6 +65,9 @@ def test_menu_escape_closes_and_refocuses(page, btn, pop, song):
     page.click(btn)
     expect(page.locator(pop)).to_be_visible()
     expect(page.locator(btn)).to_have_attribute("aria-expanded", "true")
+    if inside:
+        page.locator(f"{pop} button").first.focus()
+        expect(page.locator(btn)).not_to_be_focused()
     page.keyboard.press("Escape")
     expect(page.locator(pop)).to_be_hidden()
     expect(page.locator(btn)).to_have_attribute("aria-expanded", "false")
@@ -70,7 +75,7 @@ def test_menu_escape_closes_and_refocuses(page, btn, pop, song):
 
 
 def test_paused_keeps_queue_toggle(page):
-    """fork 17fd88a：全部暫停時佇列列不藏，「展開排隊清單」看得到；「全部暫停」藏起來，改用「繼續處理」。"""
+    """fork 09911c2：全部暫停時佇列列不藏，「展開排隊清單」看得到；「全部暫停」藏起來，改用「繼續處理」。"""
 
     def fake_status(route):
         st = route.fetch().json()
