@@ -450,7 +450,7 @@ NO_GPU_NOTE = "（沒有偵測到顯示卡，這首用標準模式）"
 HQ_MIN_VRAM = 6e9   # fork（22）：auto 模式下顯示卡記憶體不到這個就用標準模型（BS-Roformer 放不下）；暫定，未實測
 
 
-LOW_VRAM_NOTE = f"（顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，這首用標準模式）"   # fork（2.4.0 審查 C）
+LOW_VRAM_NOTE = f"（顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，用標準模型）"   # fork（2.4.0 審查 C）；每段各自標，「高品質分離」只改主唱那段
 
 
 def hq_vram_ok() -> bool:
@@ -939,7 +939,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
         with _META_LOCK:
             meta = read_meta(d)
             msg = ("沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）" if not cuda_ok() else
-                   f"顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，這首用標準模式分離（高品質模型放不下）")
+                   f"顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，人聲與伴奏用標準模式分離（高品質模型放不下）")
             if msg not in meta.get("notes", []):
                 meta["notes"] = meta.get("notes", []) + [msg]
                 write_meta(d, meta)
