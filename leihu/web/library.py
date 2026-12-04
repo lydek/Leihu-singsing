@@ -506,7 +506,7 @@ def upgrade_separation():
         P.start_hqv_download()
         raise P.UserError("高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次")
     if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
-        raise P.UserError("目前「人聲分離品質」設定不會用高品質模型（標準，或沒有顯示卡），升級不會有差別")
+        raise P.UserError("目前不會用高品質模型（沒有顯示卡，或顯示卡記憶體不到 6 GB），升級不會有差別")
     n = 0
     with _SETLIST_LOCK:
         sl = {i.get("id") for i in _setlist_read()["items"]}
