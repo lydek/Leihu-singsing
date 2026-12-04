@@ -30,6 +30,11 @@ test = [
     "sudachipy==0.7.0",
     "sudachidict_small==20261015",
 ]
+# 前端煙霧測試（tests/e2e/）：只在開發、CI 用。第一次先 uv run --group e2e playwright install chromium，
+# 之後 uv run --group e2e pytest -m e2e
+e2e = [
+    "playwright>=1.50",
+]
 
 [tool.uv]
 package = false
@@ -43,10 +48,11 @@ testpaths = ["tests"]
 markers = [
     "models: 需要模型（torch、onnxruntime 與模型檔），用 uv run pytest -m models 手動跑",
     "upstream: 和上游 tag 的差分測試（需要 git tag），用 uv run pytest -m upstream 手動跑",
+    "e2e: 前端煙霧測試（Playwright＋Chromium，dependency group e2e），用 uv run pytest -m e2e 跑",
 ]
 # tests/private 放本機資料（匯出的基準版程式碼含它自己的測試）；
 # test_contract_snapshot：快照是用有推論套件的內嵌 Python 錄的，uv 環境比不起來；改用 tests/contract/check_snapshot.py
-addopts = "-m 'not models and not upstream' --ignore=tests/private --deselect tests/contract/test_contract.py::test_contract_snapshot"
+addopts = "-m 'not models and not upstream and not e2e' --ignore=tests/private --deselect tests/contract/test_contract.py::test_contract_snapshot"
 
 # 覆蓋率（只看報告，不設門檻）：uv run coverage run -m pytest，再 uv run coverage report 或 uv run coverage html
 # 子程式（gpu_worker 等）跑的程式不會算進去
