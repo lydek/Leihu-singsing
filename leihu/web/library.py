@@ -506,7 +506,11 @@ def upgrade_separation():
         P.start_hqv_download()
         raise P.UserError("高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次")
     if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
-        raise P.UserError("目前不會用高品質模型（沒有顯示卡，或顯示卡記憶體不到 6 GB），升級不會有差別")
+        # fork（2.4.0 審查）：說出實際的原因；模型已經下載好，剩下的原因只有這三個（vocal_model）
+        why = ("沒有偵測到顯示卡" if not P.cuda_ok() else
+               f"顯示卡記憶體不到 {P.HQ_MIN_VRAM / 1e9:.0f} GB" if not P.hq_vram_ok() else
+               "高品質人聲模型這次開程式已經連續失敗，先停用；重開程式會再試")
+        raise P.UserError(f"目前不會用高品質模型（{why}），升級不會有差別")
     n = 0
     with _SETLIST_LOCK:
         sl = {i.get("id") for i in _setlist_read()["items"]}

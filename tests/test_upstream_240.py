@@ -196,5 +196,25 @@ def test_low_vram_standard_separation_says_why(song, fake_sep, monkeypatch):  # 
     monkeypatch.setattr(P, "hq_vram_ok", lambda: False)
     _overlapping(monkeypatch, False)
     P.separate_uvr(song, dict(CFG), lambda msg, frac=None: labels.append(msg))
-    assert any(P.LOW_VRAM_NOTE in x for x in labels) and not any(P.NO_GPU_NOTE in x for x in labels)
-    assert any("顯示卡記憶體不到 6 GB" in x for x in P.read_meta(song)["notes"])
+    for stage in ("分離人聲與伴奏", "把人聲分成主唱與合音"):   # 2.4.0 審查：兩段各自標，拿掉任一段都要抓到
+        assert any(x.startswith(stage) and P.LOW_VRAM_NOTE in x for x in labels), stage
+    assert not any(P.NO_GPU_NOTE in x for x in labels)
+    # 「高品質分離」只把主唱那段改成高品質：說明只講人聲與伴奏，不說整首用標準
+    assert any("顯示卡記憶體不到 6 GB，人聲與伴奏用標準模式分離" in x for x in P.read_meta(song)["notes"])
+
+
+@pytest.mark.parametrize(("cuda", "vram", "why"), [
+    (False, True, "沒有偵測到顯示卡"),
+    (True, False, "顯示卡記憶體不到 6 GB"),
+    (True, True, "這次開程式已經連續失敗"),
+])
+def test_upgrade_separation_says_actual_reason(app_module, monkeypatch, cuda, vram, why):
+    """2.4.0 審查：「用高品質人聲模型重做全部歌曲」不會用高品質時，錯誤訊息說出實際的原因（原本一律說沒有顯示卡或記憶體不夠）。"""
+    import pipeline as P
+
+    monkeypatch.setattr(P, "hqv_ready", lambda: True)
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: "std_vocal.onnx")
+    monkeypatch.setattr(P, "cuda_ok", lambda: cuda)
+    monkeypatch.setattr(P, "hq_vram_ok", lambda: vram)
+    r = app_module.app.test_client().post("/api/upgrade-separation")
+    assert r.status_code == 400 and why in r.get_json()["error"], r.get_json()
