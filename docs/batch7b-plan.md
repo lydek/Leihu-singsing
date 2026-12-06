@@ -1,4 +1,4 @@
-# 第 7 批 7b：效能調整計畫（2026-11-28，未實作）
+# 第 7 批 7b：效能調整計畫（2026-11-28；7b-1 已實作，7b-2 不做，2026-12-07 決定）
 
 `next-version-plan.md` 第 2 節第 7 批列了 6 項。7a（`_local` 改成交給 `CPU_POOL`）已經在 2.3.5.1 發佈。這份文件對照 `refactor`（`9bb170e`）現在的程式，重新判斷剩下 5 項要不要做、怎麼做，並列出開工前要錄的基準。
 
@@ -9,8 +9,8 @@
 | R2：`/api/status` 不 import torch | 舊分支 `7ee7791` | 主程式本來就不載入 torch：`module_status()` 的 `cuda` 在主程式走 `gpu_info(block=False)`，讀 `models/gpu_probe.json`，沒有紀錄時在背景開顯示卡子程式檢查。7a 拿掉 `_local` 之後，主程式也不會再因為備援載入 torch（`tests/test_cpu_fallback.py` 有檢查） | **不用做**，上游已經解決 |
 | R3：`OPENBLAS_NUM_THREADS` | 舊分支 `7ee7791` | 沒有設。實測見第 2 節 | **做**（7b-1）。一度因為效能基準的歌詞、評分變慢決定不做，重新量過確認變慢和它無關（第 6 節開工前的結果） |
 | 伺服器不載入 librosa／numba | 3.19、舊分支 `c84046a` | 伺服器行程只剩 `read_audio` 會載入 librosa（連帶 numba、llvmlite）。旋律分析的 `librosa.feature.rms` 已經在子程式裡跑（`track_pitch` 交給 `gpu_worker`）。沒有 torchcrepe 時的 `pyin`、沒有 pedalboard 時的移調、聲像分離是備援路徑，已安裝版本平常走不到 | **做**（7b-1），逐值相同 |
-| 伺服器不載入 scipy | 同上 | `_block_power`（響度的 K 加權，`scipy.signal.lfilter`）、`share._resample`（`resample_poly`）、`share.peak_limit`（`minimum_filter1d`、`uniform_filter1d`） | **待決，建議先不做**（第 4 節）：可以分成 `scipy.signal`（響度、重新取樣）和 `scipy.ndimage`（限幅）兩半各自評估，但哪一半都會改變輸出 |
-| 38：濾波分段 | 舊分支 `73590fd` | 舊分支是把 scipy 的濾波換成 numpy 寫法之後，再分段算來壓低記憶體尖峰。現在用的是 scipy 的濾波，本來就沒有那份整首大小的暫存 | 只有做 scipy 那一半才需要，跟著第 4 節一起決定 |
+| 伺服器不載入 scipy | 同上 | `_block_power`（響度的 K 加權，`scipy.signal.lfilter`）、`share._resample`（`resample_poly`）、`share.peak_limit`（`minimum_filter1d`、`uniform_filter1d`） | **不做**（2026-12-07 決定，第 4 節）：可以分成 `scipy.signal`（響度、重新取樣）和 `scipy.ndimage`（限幅）兩半各自評估，但哪一半都會改變輸出 |
+| 38：濾波分段 | 舊分支 `73590fd` | 舊分支是把 scipy 的濾波換成 numpy 寫法之後，再分段算來壓低記憶體尖峰。現在用的是 scipy 的濾波，本來就沒有那份整首大小的暫存 | 只有做 scipy 那一半才需要；第 4 節不做，這項也不做 |
 | S31：`SetErrorMode`、`ffmpeg_path()` 從 import 搬到 `init_runtime()` | 舊分支 `a142c98` | `pipeline.py` import 時就執行（`SetErrorMode` 在檔案前段，`ffmpeg_path()` 在 `_load_part("process")` 後面） | **建議不做**（第 5 節）：不是效能問題 |
 
 ## 2. 量測（2026-11-28）
@@ -69,7 +69,7 @@
 - 伺服器其他會變大的地方（日文讀音的 sudachipy 字典、匯出影片的 Pillow）只有特定功能會用到，這次不量。
 - 顯示卡子程式、CPU 處理程式裡的記憶體：7b 不動。
 
-## 4. 7b-2：伺服器不載入 scipy（待決，建議先不做）
+## 4. 7b-2：伺服器不載入 scipy（不做，2026-12-07 決定）
 
 做法照舊分支 `c84046a`、`73590fd`：
 - `_block_power` 的 K 加權：先算出前 1 秒的脈衝響應，再用 numpy FFT 分段重疊相加。和 `lfilter` 的相對誤差約 1e-13，響度相同。
@@ -83,6 +83,13 @@
 | 同步成本 | `share.py`、`pipeline.py` 多約 120 行 fork 的程式，取代上游的寫法 |
 
 可以分兩半看（第 2 節）：只換 `_block_power`、`_resample`（不載入 `scipy.signal`）省 working set 約 44 MB、0.4 秒，匯出的取樣值會變；只換 `peak_limit`（不載入 `scipy.ndimage`）在 signal 也不載入時才省得到那 17 MB、private 112 MB。不管哪一半，都會改變輸出、都要相似度基準。建議 7b-1 做完、看過效能基準後再決定。到時候伺服器處理完歌曲的閒置 working set 如果還明顯比剛啟動時高，再做。
+
+**決定（2026-12-07）：不做。** 7b-1 的效能基準（第 6 節）出來之後再看：
+- 7b-1 已經拿到大部分的效益：處理完閒置的主程式 private 比沒設 `OPENBLAS_NUM_THREADS` 少約 1.33 GB，working set 降到 209～250 MB。
+- 7b-2 最多再省 working set 約 62 MB、第一次算響度 0.6 秒（只發生一次）、private 約 151 MB。
+- 代價不變：匯出的取樣值會變，要先錄相似度基準才能判斷；數值基準和上游逐檔相同的保證也沒了。另外 `share.py`、`pipeline.py` 要多約 120 行取代上游寫法的 fork 程式，每次同步都要合併。
+- 記憶體真的不夠的電腦，現在有設定頁的「省記憶體模式」可以開。
+- 之後有其他會改變輸出的調整、本來就要錄相似度基準時，再一起重新評估。38 的濾波分段跟著這項，也不做。
 
 ## 5. S31：建議不做
 
@@ -195,7 +202,7 @@
 ## 7. 要你決定的
 
 1. R3 的值用 4（舊分支的值），還是依核心數算（例如 `min(4, os.cpu_count())`）。建議 4：核心數少於 4 時 OpenBLAS 本來就不會開更多執行緒。**已決定（2026-11-29）：用 4。**一度決定不做，重新量過之後改回要做（第 6 節開工前的結果）。
-2. 7b-2（scipy）先不做，等 7b-1 的效能基準出來再決定。
+2. 7b-2（scipy）先不做，等 7b-1 的效能基準出來再決定。**已決定（2026-12-07）：不做**，理由見第 4 節最後。
 3. S31 不做。
 4. soxr 寫進 `requirements-win.txt`（上游的檔案），還是只寫在 `pyproject.toml`、`requirements.txt`。建議三個都寫：已安裝的環境本來就有，寫明之後 librosa 哪天不再依賴 soxr 也不會壞。
 
