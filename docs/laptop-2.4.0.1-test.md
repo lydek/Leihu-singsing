@@ -16,9 +16,9 @@
 
 比照 2.3.6.1 在桌機（AMD 顯示卡、沒有 NVIDIA）用 CI 的測試版做。這次的改動大多在畫面和背景工作，和顯示卡無關；「沒有偵測到顯示卡」的說明正好走桌機這條路。
 
-## 一、CPU 數值基準（還沒錄）
+## 一、CPU 數值基準（2026-12-07 錄完）
 
-先確認沒有其他 session 在錄基準（`Leihu-singsing-private` 是共用的，同時間只能錄一份），也確認這個 worktree 的 `tests/private/*` 已經用 junction 指到 `D:\code\lydek\Leihu-singsing-private`。
+錄之前確認沒有其他 `baseline.py` 在跑（`Leihu-singsing-private` 是共用的，同時間只能錄一份）。這個 worktree 原本沒有接私有素材，錄之前把 `tests/private` 的 `baselines`、`models`、`numeric`、`plans`、`songs` 用 junction 指到 `D:\code\lydek\Leihu-singsing-private`。
 
 ```
 <內嵌 python> tests/numeric/baseline.py v2.4.0 --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json
@@ -27,14 +27,16 @@
 
 `<內嵌 python>` 是 `%LOCALAPPDATA%\LeihuLiantai\python\python.exe`。
 
-| 這次 | 和誰比 | 要看到的 | 涵蓋的改動 |
+| 這次 | 和誰比 | 結果 | 涵蓋的改動 |
 |---|---|---|---|
-| `v2.4.0` | （不比） | 錄完、異常「無」 | 上游 2.4.0 |
-| `ce62bd5` | `v2.4.0` | 38／38 相同、異常「無」 | 同步審查 5 項、前端 2 項、P3 6 項 |
+| `v2.4.0` | （不比） | 錄完 | 上游 2.4.0 |
+| `ce62bd5` | `v2.4.0` | 32／38 相同；6 個 `meta.json` 只差 `notes` 的一句，是預期的差異（見下面） | fork 和上游 2.4.0 的所有差異（含同步審查 5 項、前端 2 項、P3 6 項） |
 
 說明：
+- 分軌、`pitch.json`、`lyrics_auto.lrc`、匯出、評分全部逐位元相同。
+- 不同的 6 個是 real01、real02、real04、real09、songsing01、songspeech01 的 `meta.json`。`ce62bd5` 的 `notes` 多了「沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）」，`v2.4.0` 的是空的。另外 `combo_lufs_sig` 也不同，它是用檔案 mtime 組成的快取簽章，比對時本來就不算。
+- 差異的原因是上游的錯誤：2.4.0 在分離途中寫這句說明，但 `separate_uvr` 做完時用 `"分離" not in x` 清掉上一次分離的說明，剛寫的這句也含「分離」，所以跟著被清掉，歌曲下方看不到原因。fork 早就把清理改到分離開始時（`3fe9542`，2.3.5 同步時 Codex r2-4、r5-2 的修正），這句才留得住。2026-12-04 另一個 session 錄的 `8810054` 對 `v2.4.0` 也是同樣這 6 個檔案。
 - 不和 2.3.6.1 比：上游 2.4.0 的分離品質固定 `auto`、自動合唱模式，本來就會改變部分歌曲的旋律與分離模型。
-- fork 的修正只改三件事：背景補做的標記（`pitch_stale`）、判斷使用者選過沒有、說明文字，預期不會改變數值輸出。不相同時先看是哪個檔案，再對照修正。
 
 ## 二、安裝檔實測（桌機，CI 的測試版）
 
