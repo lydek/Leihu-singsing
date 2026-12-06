@@ -124,7 +124,7 @@ fork 用每次同步前的 commit，`--expect` 用手動同步後的 commit：
 ## 7. 下一步
 
 1. ~~補單元測試~~（2026-11-24 完成，`tests/test_defmerge.py`）。
-2. ~~補功能：版號規則、放置位置對照、import、其他檔案整個三方合併~~（2026-11-24 完成，第 4 節）。還沒做：把結果直接寫回工作目錄（目前寫到 `--out`，要自己複製）、commit 沿用上游作者與日期（3.21 步驟 3）。
+2. ~~補功能：版號規則、放置位置對照、import、其他檔案整個三方合併~~（2026-11-24 完成，第 4 節）。寫回工作目錄、commit 沿用上游作者與日期也做了（2026-11-28，`9bb170e` 的 `--next`：直接寫回工作目錄、換行照原樣，印出 `git commit -c <sha> --trailer "Upstream-commit: <sha>"`；`refactor-port-plan.md` 3.21 步驟 1、3）。`--out` 模式照舊只寫到資料夾，給驗證和演練用。
 3. ~~把 3.21 改成用 `defmerge.py`~~（2026-11-24 決定現在就改，不等下一次同步；下一次同步時 `upstream_map.py` 照樣跑一次比較結果）。
 4. ~~修改 3.4／3.19／`next-version-plan.md` 第 1 節的原則，規劃 `pipeline.py` 怎麼拆~~（2026-11-24 完成，`pipeline-split-plan.md`）。拆檔的步驟 0 要先讓 `defmerge.py` 支援和 `pipeline.py` 共用命名空間的檔案。
 
