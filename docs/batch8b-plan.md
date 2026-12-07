@@ -1,4 +1,4 @@
-# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07，未實作）
+# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07；P0、P2 已量，結果見第 5 節；未實作）
 
 第 8 批（`batch8-plan.md`）讓標準分軌的兩個 ONNX 模型在 AMD 顯示卡上走 ONNX Runtime DirectML（實驗開關 `LEIHU_DIRECTML=1`），第 6 節把其他三項列為範圍外。這份文件評估那三項：高品質分軌（BS-RoFormer、MelBand RoFormer）、旋律（torchcrepe）、歌詞辨識（faster-whisper／CTranslate2）。
 
@@ -86,7 +86,60 @@
 
 ## 5. 量測結果
 
-（還沒量）
+環境：開發機（Ryzen 9 9900X3D、RX 9070 XT 16 GB，驅動 32.0.32029.2010）。兩份暫存環境都是已安裝版本的內嵌 Python 3.11.9 複製來的：`D:\tmp\leihu-cpu`（原樣，torch 2.11.0+cpu）、`D:\tmp\leihu-dml`（第 8 批換成 `onnxruntime-directml` 1.22.0）。腳本在 `D:\tmp\amd2\scripts`，輸出在 `D:\tmp\amd2\p0`、`p2`（不進 git）。只讀 `Leihu-singsing-private` 的歌曲和模型，沒有寫入。
+
+### 5.1 P2：CREPE 的網路換成 ONNX（2026-12-07，已完成）
+
+做法（`p2_crepe.py`）：用已安裝的 torchcrepe 0.0.24 權重匯出 `full`、`tiny` 的 ONNX（`torch.onnx.export`，opset 17、`dynamo=False`、batch 維度可變），把 `torchcrepe.core.infer` 換成跑 ONNX Runtime 的函式，其餘照舊：直接呼叫 worktree 的 `pipeline._track_pitch_local`（切窗、`viterbi` 解碼、`median` 濾波、有聲判斷、`bridge_gaps`、`fix_octaves` 都是現在的程式）。輸入是 `8810054` 數值基準的 real01、real02、real04、real09 主唱軌，用 `read_audio(sr=16000, mono=True)` 讀，和 `analysis_vocal` 相同。torch 12 個執行緒。
+
+比較時關掉 torchcrepe 的隨機 dither（`torchcrepe.convert.dither`，同 `tests/numeric/sandbox.py`）。第一次沒關：同一個 DirectML 跑兩次中位數也差約 8 cents、最多約 37 cents，全是 dither（每次把音高加上 ±10 cents 內的亂數），不是 ONNX 造成的。平常使用時 dither 是開著的，所以 app 的旋律本來就每次略有不同。
+
+**輸出：** 關掉 dither 後，四首歌的最終音高（`_track_pitch_local` 的輸出）在下面每一組比較都**逐位元相同**，有聲幀數也完全相同：
+
+| 比較 | `full` | `tiny` |
+|---|---|---|
+| ONNX（CPU）vs torchcrepe（CPU） | 4／4 首相同 | 4／4 首相同 |
+| ONNX（DirectML）vs torchcrepe（CPU） | 4／4 首相同 | 4／4 首相同 |
+| DirectML 第 1 次 vs 第 2 次 | 4／4 首相同 | 4／4 首相同 |
+
+網路輸出的機率值在浮點尾數上應該有差（卷積實作不同），但 `viterbi` 選的音高格、有聲判斷的門檻都沒有被改變，所以最終結果相同。只看過這四首；數值基準開關打開時的「逐檔相同」要正式錄過才算。
+
+**現在 AMD 用的 `tiny` 和 `full` 差多少**（torchcrepe CPU，關掉 dither）：有聲判斷一致率 92.0～96.9%；兩邊都有聲的幀中，2.0～9.8% 差超過 50 cents，最大 680～1970 cents（八度、半音級的錯）。real09 的 p95 是 1180 cents。
+
+**耗時**（秒，一首一次；DirectML 跑兩次）：
+
+| 歌（長度） | torchcrepe `full`（CPU） | ONNX `full`（CPU） | ONNX `full`（DirectML） | torchcrepe `tiny`（CPU，現在 AMD 用的） | ONNX `tiny`（DirectML） |
+|---|---|---|---|---|---|
+| real01（263 秒） | 117.7 | 59.2 | 16.3／16.5 | 8.4 | 4.4／4.2 |
+| real02（359 秒） | 145.6 | 78.4 | 24.3／24.2 | 12.3 | 5.5／5.6 |
+| real04（221 秒） | 124.8 | 67.8 | 16.2／15.7 | 7.5 | 3.5／3.7 |
+| real09（254 秒） | 114.9 | 55.4 | 17.1／16.9 | 8.6 | 3.9／4.1 |
+
+- DirectML 跑 `full` 比 CPU 上的 torchcrepe `full` 快約 6～7.7 倍，比現在 AMD 用的 `tiny` 多 8～12 秒。
+- 只換成 ONNX、留在 CPU 上，`full` 也快約一倍（ONNX Runtime 的卷積比 PyTorch CPU 快），`tiny` 快約 15%。
+- 第一次（沒關 dither）那輪的時間和這輪接近，範圍重疊。
+
+**錄音評分的短音檔**（`strict=True`，`full`，從 real01 第 60 秒起切 5 秒、12 秒、30.3 秒；30.3 秒那段的幀數不是 512 的倍數，最後一批比較小）：三段都和 torchcrepe 逐位元相同，沒有錯誤。同一個 DirectML session 連跑 3 次：5 秒 0.43／0.34／0.34 秒、12 秒 0.84／0.81／0.81 秒、30.3 秒 2.04／2.03／2.03 秒。第一次只多約 0.09 秒，換 batch 大小沒有看到重新編譯的延遲。torchcrepe `full`（CPU）同三段是 2.5、5.6、13.7 秒。
+
+**顯示卡記憶體**（`gpu_watch.ps1`，每 0.5 秒讀 `GPU Process Memory`，整個行程的峰值）：專用 1990 MB、共用 8 MB，引擎使用率峰值 60%。這個行程依序建了很多個 DirectML session（四首 × `full`、`tiny` × 兩次，加短音檔），舊的沒有明確釋放，所以是上限；單一 session 的用量沒有分開量。
+
+### 5.2 P0：高品質分軌在 CPU 上（2026-12-07，已完成）
+
+做法（`p0_sep.py`）：`D:\tmp\leihu-cpu`（torch 2.11.0+cpu），參數照 `gpu_worker.t_separate`（WAV、44100 Hz、`segment_size` 256、`overlap` 2、autocast 關）。先用 BS-RoFormer 分混音，再拿它的人聲用 MelBand karaoke 分主唱／合音，和 app 的流程相同。MelBand karaoke 模型（913,096,801 位元組）和設定檔從 `MODEL_FILES` 的第一個來源下載到 `D:\tmp\amd2\models\uvr`，大小和 sha256 都和程式釘的值相同；BS-RoFormer 從私有素材複製過去。
+
+| 歌（長度） | BS-RoFormer 人聲 | MelBand karaoke | 合計 | 標準模型（CPU，第 8 批效能基準的分離階段） |
+|---|---|---|---|---|
+| real01（4 分 23 秒） | 957.6 秒 | 392.6 秒 | 約 22.5 分鐘 | 100.5 秒 |
+| real02（約 6 分鐘） | 1530.5 秒 | 588.8 秒 | 約 35.3 分鐘 | 135.4 秒 |
+
+- 比標準模型慢約 13.5～15.5 倍，一首 20～35 分鐘。沒有顯示卡時開放高品質不可行（第 4 節那一列不成立），AMD 要用高品質只能靠顯示卡（P1 或 P4）。
+- 只跑 1 次。分好的檔案留在 `D:\tmp\amd2\p0`，P1、P4 拿來比 SNR。
+
+### 5.3 量完的判斷
+
+- **旋律（P2）可以直接做**：DirectML 跑 `full` 和現在 CPU 的 torchcrepe `full` 結果逐位元相同（關掉 dither），每首 16～24 秒，不用換 PyTorch、不用更新驅動、不用另外下載模型（ONNX 由已安裝的權重匯出）。這是第 4 節「P1 不能跑，P2 可以」那一列的做法，但不用等 P1：P2 自己就成立。另外寫實作計畫（匯出的 ONNX 怎麼產生與核對、放在哪、開關、`_track_pitch_local` 裡換掉 `infer` 的位置、`tiny`／`full` 怎麼選、DirectML 失敗時退回）。
+- **高品質分軌**：CPU 不可行，要等 P1（或 P4）。
+- **歌詞辨識**：還沒量（P3）。
 
 ## 6. 風險
 
