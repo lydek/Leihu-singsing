@@ -133,6 +133,14 @@ RULES: list[tuple[str, str, object]] = [
         "fork：省記憶體模式（low_memory，預設關）：GET／POST /api/config 的回應和存下的 config.json 多這一個設定鍵",
         lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/low_memory=false", d) is not None,
     ),
+    (
+        "F2",
+        "fork（2.4.0.1 審查）：「用高品質人聲模型重做全部歌曲」先看顯示卡再下載模型；沙盒固定沒有顯示卡，"
+        "所以不再開始下載約 640 MB 的模型、回「還在下載」，改回不會用高品質的原因（狀態碼同樣是 400）",
+        lambda c, d: c == "upgrade_separation_not_ready" and d == (
+            '~ /body/error: "高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次" -> '
+            '"目前不會用高品質模型（沒有偵測到顯示卡），升級不會有差別"'),
+    ),
 ]
 
 # 刻意不移植的上游名稱 → 原因（refactor 從 v2.3.2 開始，目前沒有）

@@ -243,6 +243,8 @@ def library_songs(app_module, monkeypatch):
         monkeypatch.setattr(q, "running", {})
     monkeypatch.setattr(P, "hqv_ready", lambda: True)
     monkeypatch.setattr(P, "vocal_model", lambda cfg: P.HQ_VOCAL)
+    monkeypatch.setattr(P, "cuda_ok", lambda: True)   # fork（2.4.0.1 審查）：重做全部歌曲先看顯示卡再看模型
+    monkeypatch.setattr(P, "hq_vram_ok", lambda: True)
     songs = [{"id": f"unfin0000{i}", "steps": {"import": True}, "created": i} for i in (1, 2)]
     monkeypatch.setattr(P, "list_songs", lambda: songs)
     for s in songs:
