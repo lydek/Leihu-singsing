@@ -276,7 +276,7 @@ CASES = [
     ),
     ("song_delete_uploaded", "DELETE", "/api/songs/{uploaded}", {}),
     ("song_delete_youtube", "DELETE", "/api/songs/{yt_song}", {}),
-    ("upgrade_separation_not_ready", "POST", "/api/upgrade-separation", {}),  # 2.1.0：測試環境沒有模型
+    ("upgrade_separation_not_ready", "POST", "/api/upgrade-separation", {}),  # 2.1.0：測試環境沒有模型；2.4.0.1 起沒有顯示卡先擋（F2）
     ("status_end", "GET", "/api/status", {}),
     ("songs_end", "GET", "/api/songs", {}),
     # 2.1.0 直播：會改變之後的 live 狀態（直播模式 20 秒、照常處理一小時），放在最後

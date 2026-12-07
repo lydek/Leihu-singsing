@@ -218,3 +218,35 @@ def test_upgrade_separation_says_actual_reason(app_module, monkeypatch, cuda, vr
     monkeypatch.setattr(P, "hq_vram_ok", lambda: vram)
     r = app_module.app.test_client().post("/api/upgrade-separation")
     assert r.status_code == 400 and why in r.get_json()["error"], r.get_json()
+
+
+@pytest.mark.parametrize(("cuda", "vram", "why"), [
+    (False, True, "沒有偵測到顯示卡"),
+    (True, False, "顯示卡記憶體不到 6 GB"),
+])
+def test_upgrade_separation_no_download_without_gpu(app_module, monkeypatch, cuda, vram, why):
+    """2.4.0.1 審查：沒有顯示卡或記憶體不夠時永遠不會用高品質，不能先下載約 640 MB 的模型才擋。"""
+    import pipeline as P
+
+    started = []
+    monkeypatch.setattr(P, "hqv_ready", lambda: False)
+    monkeypatch.setattr(P, "start_hqv_download", lambda: started.append(1))
+    monkeypatch.setattr(P, "cuda_ok", lambda: cuda)
+    monkeypatch.setattr(P, "hq_vram_ok", lambda: vram)
+    r = app_module.app.test_client().post("/api/upgrade-separation")
+    assert r.status_code == 400 and why in r.get_json()["error"], r.get_json()
+    assert not started
+
+
+def test_upgrade_separation_downloads_when_gpu_ok(app_module, monkeypatch):
+    """顯示卡夠、模型還沒下載：照舊開始下載，請使用者下載完再按一次。"""
+    import pipeline as P
+
+    started = []
+    monkeypatch.setattr(P, "hqv_ready", lambda: False)
+    monkeypatch.setattr(P, "start_hqv_download", lambda: started.append(1))
+    monkeypatch.setattr(P, "cuda_ok", lambda: True)
+    monkeypatch.setattr(P, "hq_vram_ok", lambda: True)
+    r = app_module.app.test_client().post("/api/upgrade-separation")
+    assert r.status_code == 400 and "還在下載" in r.get_json()["error"], r.get_json()
+    assert started

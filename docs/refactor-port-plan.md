@@ -609,6 +609,7 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 合併後再審（另一個 Opus 審查者，範圍 `b2f04aa..8810054`）：沒有 P1、P2；修了 6 項 P3：
   - 測試沒守住：e2e 的 Esc 測試「焦點回按鈕」沒作用（點按鈕後焦點本來就在按鈕上），加「焦點在選單裡」的案例；低記憶體測試分不出是哪一段進度，改成兩段分別斷言；e2e 測試失敗時攔截中的 `/api/status` 在關分頁時才回來，錯誤算到下一個測試的 setup，`page` fixture 關掉前先 `unroute_all`；e2e 測試說明的 commit 改成合併後的 `09911c2`。
   - 訊息不準：「高品質分離」只把主唱那段改成高品質，低記憶體說明原本寫「這首用標準模式」，改成「人聲與伴奏用標準模式」（`LOW_VRAM_NOTE` 改成「用標準模型」，兩段各自標）；「用高品質人聲模型重做全部歌曲」依實際原因回錯誤（沒有顯示卡、記憶體不到 `HQ_MIN_VRAM`、這次開程式連續失敗先停用）。
+- 2.4.0.1 發版後（發版前 Codex 審查發現，`laptop-2.4.0.1-test.md` 寫「不要按」）：「用高品質人聲模型重做全部歌曲」（`upgrade_separation`）原本先看 `hqv_ready()`、沒下載就開始下載約 640 MB 的模型，之後才看顯示卡；沒有 NVIDIA 或記憶體不到 `HQ_MIN_VRAM` 的電腦永遠不會用高品質，是白下載（上游從 2.1.0 就是這個順序）。改成先看 `cuda_ok()`、`hq_vram_ok()`，不符合直接回原因、不下載；`load_config` 固定 `auto`，`_uses_hq` 只看這兩項，判斷和 `vocal_model` 一致。回歸測試 `test_upgrade_separation_no_download_without_gpu`（拿掉修正時 2 個失敗）；`test_upstream_235.py` 重做全部歌曲的 fixture 補上有顯示卡。契約案例 `upgrade_separation_not_ready` 在沙盒（沒有顯示卡）改回「沒有偵測到顯示卡」，`RULES` 登記 F2，以 `compare_upstream.py <工作樹的 git stash create> --record --base=v2.4.0` 重錄（相同 110、有差異 34，未預期 0、異常 0，快照只改這一行），`check_snapshot.py` 兩次相同、94 條路由都有案例。
 - 沒有驗證：數值基準、效能基準（這個 worktree 沒有接 `Leihu-singsing-private`；自動合唱模式、分離品質固定 `auto` 會改變部分歌曲的旋律與分離模型，和上游相同）；`already_running` 的實機測試（第二次開啟的訊息框、把視窗帶到最前面）；前端改版的畫面；6 GB 門檻的說明在真的顯示卡上的樣子。
 ## 4. 要先決定的事
 - 舊分支要留著（唯讀）還是封存成 tag，`claude/original-refactor-behavior-comparison-d469de` 也一樣。在搬完之前不要刪。

@@ -502,14 +502,18 @@ def edit_categories():
 def upgrade_separation():
     """2.1.0：把還沒用新的人聲模型（BS-Roformer）處理過的歌，排進佇列重新分離＋分析旋律（歌詞、錄音不動）。
     排在佇列最後、直播中會暫停，所以可以放著慢慢跑。"""
-    if not P.hqv_ready():
-        P.start_hqv_download()
-        raise P.UserError("高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次")
-    if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
-        # fork（2.4.0 審查）：說出實際的原因；模型已經下載好，剩下的原因只有這三個（vocal_model）
-        why = ("沒有偵測到顯示卡" if not P.cuda_ok() else
-               f"顯示卡記憶體不到 {P.HQ_MIN_VRAM / 1e9:.0f} GB" if not P.hq_vram_ok() else
-               "高品質人聲模型這次開程式已經連續失敗，先停用；重開程式會再試")
+    # fork（2.4.0.1 審查）：先看顯示卡再下載；沒有顯示卡或記憶體不夠時 vocal_model 永遠不會選高品質，
+    # 上游先下載約 640 MB 的模型才擋，是白下載（load_config 一律是 auto，_uses_hq 只看這兩項）
+    why = ("沒有偵測到顯示卡" if not P.cuda_ok() else
+           f"顯示卡記憶體不到 {P.HQ_MIN_VRAM / 1e9:.0f} GB" if not P.hq_vram_ok() else "")
+    if not why:
+        if not P.hqv_ready():
+            P.start_hqv_download()
+            raise P.UserError("高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次")
+        if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
+            # fork（2.4.0 審查）：模型已經下載好、顯示卡也夠，剩下的原因只有連續失敗先停用（vocal_model）
+            why = "高品質人聲模型這次開程式已經連續失敗，先停用；重開程式會再試"
+    if why:
         raise P.UserError(f"目前不會用高品質模型（{why}），升級不會有差別")
     n = 0
     with _SETLIST_LOCK:

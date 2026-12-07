@@ -3908,7 +3908,7 @@
  },
  "upgrade_separation_not_ready": {
   "body": {
-   "error": "高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次"
+   "error": "目前不會用高品質模型（沒有偵測到顯示卡），升級不會有差別"
   },
   "content_type": "application/json",
   "files": {},
