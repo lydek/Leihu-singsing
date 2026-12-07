@@ -34,9 +34,14 @@
 
 對這個專案的影響：
 - **torch 版本分家**：NVIDIA、CPU 使用者是 torch 2.11.0（`installer.TORCH`），AMD 會是 2.15.0、torchaudio 2.11.1。audio-separator 0.47.0、torchcrepe 0.0.24 在 2.15 上能不能跑，要量。
-- **`cuda_ok()` 會變成 True**：程式裡所有「有顯示卡」的分支都會打開，包括高品質模型、`full` 旋律模型、OOM 判斷（字串是「out of memory」）、Whisper 的 `device="auto"`。混合精度由 `_autocast_ok()` 依 `torch.cuda.get_device_capability(0)[0] >= 7` 判斷，ROCm 回報的是 gfx 架構的主版號（gfx1201 預期是 12），所以也會打開。好處是幾乎不用改程式就能用；壞處是每個分支都要確認在 ROCm 上行為正確。
+- **`cuda_ok()` 會變成 True**：程式裡所有「有顯示卡」的分支都會打開，包括高品質模型、`full` 旋律模型、OOM 判斷（字串是「out of memory」）。Whisper 不受影響：`_whisper_model` 看的是 CTranslate2 自己的偵測，不看 `cuda_ok()`。混合精度由 `_autocast_ok()` 依 `torch.cuda.get_device_capability(0)[0] >= 7` 判斷，ROCm 回報的是 gfx 架構的主版號（gfx1201 預期是 12），所以也會打開。好處是幾乎不用改程式就能用；壞處是每個分支都要確認在 ROCm 上行為正確。
 - **顯示卡資訊**：記憶體總量來自顯示卡子程式的 `torch.cuda.get_device_properties(0).total_memory`（`t_probe`），ROCm 預期讀得到，`HQ_MIN_VRAM` 門檻照常作用。顯示卡忙碌判斷（`leihu/core/jobs.py` 的 `_sample_gpu_load`）靠 `nvidia-smi`，AMD 上讀不到，會記「讀不到顯示卡用量，不依顯示卡用量暫停」，忙碌判斷永遠不成立。
 - **安裝程式**：要能判斷顯示卡是哪個 gfx 架構，才知道裝哪個 `device-gfx*`，也要處理只支援 RDNA3 以後的卡。
+- **兩首同時分離**：`parallel_ok()`（`leihu/core/jobs.py`）看 `gpu_info` 的 `ok` 和記憶體至少 10 GB。RX 9070 XT 有 16 GB，`cuda_ok()` 變成 True 之後，設定勾了「閒置時兩首同時分離」就會兩個子程式同時用顯示卡。ROCm 上兩個行程同時跑行不行、會不會互搶到更慢，要量或先關掉。
+- **標準 `.onnx` 模型（直播輕量處理、高品質失敗退回）**：`torch.cuda.is_available()` 是 True 時，audio-separator 0.47.0 的 `setup_torch_device` 走 `configure_cuda`：torch 裝置改成 `cuda`（MDX 的 STFT 會在顯示卡上算），而 `onnxruntime-directml` 沒有 `CUDAExecutionProvider`，所以 `onnx_execution_provider` 不會被設定，停在 `None`。後果有兩個：
+  - fork 的 `leihu/directml.py` 的 `providers()` 只在 audio-separator 選的是 `["CPUExecutionProvider"]` 時才換成 DirectML，`None` 時照原本的，`LEIHU_DIRECTML` 會默默失效。
+  - `providers=None` 傳給 `ort.InferenceSession` 時，裝了不只一個 provider 的 ONNX Runtime（DirectML 版就是）可能直接丟 `ValueError`（要求明確指定 providers）。要在 P1 實際確認，必要時 fork 在 `t_separate` 補上 provider 清單。
+- **強制只用 CPU**：直播中的輕量處理、顯示卡卡住後的重做走 `CPU_POOL`（`gpu_worker.py` 的子程式環境設 `CUDA_VISIBLE_DEVICES=-1`），數值基準的 `--device=cpu`（`tests/numeric/sandbox.py`）也一樣。ROCm 版 torch 不一定認 `CUDA_VISIBLE_DEVICES`（HIP 用 `HIP_VISIBLE_DEVICES`、`ROCR_VISIBLE_DEVICES`）；不認的話直播中會佔用顯示卡，`--device=cpu` 的基準也不準。
 - 這條路不用改歌詞辨識：CTranslate2 不經過 PyTorch，見 2.3。
 
 ### 2.2 ONNX Runtime DirectML（逐個元件換成 ONNX）
@@ -58,12 +63,12 @@
 | 步驟 | 內容 | 要下載的 | 看什麼 |
 |---|---|---|---|
 | P0：CPU 參考 | 現在的 torch 2.11.0 CPU，照 `t_separate` 的參數用 BS-RoFormer、MelBand RoFormer 分 real01、real02；torchcrepe `full` 在 CPU 上分析同兩首的人聲 | BS-RoFormer 已在 `tests/private/models/uvr`。MelBand RoFormer karaoke（913 MB）和它的設定檔沒有，要用練唱台自己的下載來源（`leihu/core/separation.py` 的 `MODEL_FILES`，核對 sha256）下載到暫存環境 | 高品質分軌、`full` 旋律在 CPU 上要多久：如果只是慢幾倍、還能接受，CPU 也可以用高品質，就不一定要顯示卡 |
-| P1：PyTorch ROCm | 暫存環境換成 torch 2.15.0+rocm10.2.0（`device-gfx1201`），同 P0 再跑一次，混合精度（`t_separate` 的 `autocast` 參數）開、關各一次 | AMD 官方 index 的 torch、torchvision、torchaudio 和顯示卡套件（大小先記下來） | `torch.cuda.is_available()`、`cuda_ok()` 的小運算；audio-separator 0.47.0 能不能載入 `.ckpt`；耗時、顯示卡記憶體峰值（`GPU Process Memory` 計數器，第 8 批的工具）；和 P0 的輸出比 SNR；同一版跑兩次是否逐位元相同；torchcrepe `full` 的音高和 P0 的差距 |
-| P2：CREPE ONNX | 用已安裝的 torchcrepe 權重匯出 `full`、`tiny` 的 ONNX，在 `onnxruntime-directml` 1.22.0（第 8 批的版本）上跑，前後處理照舊 | 不用 | 和 torchcrepe（CPU）逐幀比音高、有聲判斷；DirectML 的耗時；`tiny` 換成 ONNX 後在 CPU 上的輸出是否和現在逐位元相同（若相同，CPU 使用者也能換） |
+| P1：PyTorch ROCm | 暫存環境換成 torch 2.15.0+rocm10.2.0（`device-gfx1201`），同 P0 再跑一次，混合精度（`t_separate` 的 `autocast` 參數）開、關各一次。另外確認：`CUDA_VISIBLE_DEVICES=-1`（不行再試 `HIP_VISIBLE_DEVICES=-1`、`ROCR_VISIBLE_DEVICES=-1`）時 `torch.cuda.is_available()` 是 False；裝著 `onnxruntime-directml` 時，用 `t_separate` 跑兩個標準 `.onnx` 模型不會出錯，`LEIHU_DIRECTML=1` 時實際的 provider 是什麼（第 2.1 節） | AMD 官方 index 的 torch、torchvision、torchaudio 和顯示卡套件（大小先記下來） | `torch.cuda.is_available()`、`cuda_ok()` 的小運算；audio-separator 0.47.0 能不能載入 `.ckpt`；耗時、顯示卡記憶體峰值（`GPU Process Memory` 計數器，第 8 批的工具）；和 P0 的輸出比 SNR；同一版跑兩次是否逐位元相同；torchcrepe `full` 的音高和 P0 的差距 |
+| P2：CREPE ONNX | 用已安裝的 torchcrepe 權重匯出 `full`、`tiny` 的 ONNX，在 `onnxruntime-directml` 1.22.0（第 8 批的版本）上跑，前後處理照舊 | 不用 | 和 torchcrepe（CPU）逐幀比音高、有聲判斷；DirectML 的耗時；`tiny` 換成 ONNX 在 CPU 上跑，和現在的 torchcrepe 比差距。判斷用音高差距（有聲幀的 cents 誤差）和有聲判斷的一致率，不要求逐位元相同（PyTorch 和 ONNX Runtime 的卷積實作不同，浮點尾數本來就會差，`viterbi` 偶爾差一幀） |
 | P3：CTranslate2 ROCm | 下載官方 v4.9.2 的 Windows ROCm zip，先看有沒有 cp311；有的話裝進暫存環境，用 faster-whisper 1.2.1 辨識 real01、real02 | 官方 release 的 zip（約 185 MB） | 能不能載入、要不要另外裝 HIP SDK；耗時；和 CPU 的辨識結果比字和時間 |
 | P4：RoFormer ONNX（P1 不行才做） | 用 `MSS_ONNX_TensorRT` 匯出我們自己的兩個 `.ckpt`，在 DirectML 上跑，主程式算 STFT | 匯出工具的原始碼 | 能不能匯出、DirectML 的耗時和記憶體、和 P0 的 SNR |
 
-順序：P0 → P1 → P2 → P3，P4 只在 P1 失敗時做。P2 不用下載，P0 只要下載練唱台本來就會下載的 MelBand 模型，可以先做。
+順序：P2 → P0 → P1 → P3，P4 只在 P1 失敗時做。P2 不用下載、幾分鐘就有結果，先做；P0 只要下載練唱台本來就會下載的 MelBand 模型，接著做。P1 要等驅動版本確認（第 7 節第 3 項）。
 
 每一步記在這份文件的第 5 節：環境（驅動版本、套件版本）、耗時、顯示卡記憶體、和 CPU 的差距、遇到的錯誤。
 
@@ -93,6 +98,6 @@
 
 ## 7. 要你決定的
 
-1. **P0、P2 先做**（建議）：只用已安裝的套件；P0 另外要下載 MelBand RoFormer karaoke（913 MB，練唱台有 NVIDIA 時本來就會從同樣的來源下載，核對 sha256）。量完就知道 CPU 跑高品質要多久、CREPE ONNX 可不可行。
+1. **P2、P0 先做**（建議，P2 先）：只用已安裝的套件；P0 另外要下載 MelBand RoFormer karaoke（913 MB，練唱台有 NVIDIA 時本來就會從同樣的來源下載，核對 sha256）。量完就知道 CPU 跑高品質要多久、CREPE ONNX 可不可行。
 2. **P1、P3 的下載**：P1 要從 AMD 官方的 `stable.repo.amd.com` 下載 ROCm 版 PyTorch，P3 要從 OpenNMT 官方 GitHub release 下載約 185 MB 的 zip。做到那一步時，我會先列出檔名、來源、大小再問你。
 3. **驅動**：P1 可能要先把 Adrenalin 更新到 26.11.2 以上（開發機現在的驅動是 32.0.32029.2010，對應的 Adrenalin 版本要在 AMD Software 裡看）。要不要為了實驗更新驅動，由你決定。
