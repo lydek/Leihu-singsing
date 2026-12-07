@@ -1,4 +1,4 @@
-# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07；P0、P2 已量，結果見第 5 節；未實作）
+# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07；P0、P1、P2 已量，結果見第 5 節；未實作）
 
 第 8 批（`batch8-plan.md`）讓標準分軌的兩個 ONNX 模型在 AMD 顯示卡上走 ONNX Runtime DirectML（實驗開關 `LEIHU_DIRECTML=1`），第 6 節把其他三項列為範圍外。這份文件評估那三項：高品質分軌（BS-RoFormer、MelBand RoFormer）、旋律（torchcrepe）、歌詞辨識（faster-whisper／CTranslate2）。
 
@@ -86,7 +86,7 @@
 
 ## 5. 量測結果
 
-環境：開發機（Ryzen 9 9900X3D、RX 9070 XT 16 GB，驅動 32.0.32029.2010）。兩份暫存環境都是已安裝版本的內嵌 Python 3.11.9 複製來的：`D:\tmp\leihu-cpu`（原樣，torch 2.11.0+cpu）、`D:\tmp\leihu-dml`（第 8 批換成 `onnxruntime-directml` 1.22.0）。腳本在 `D:\tmp\amd2\scripts`，輸出在 `D:\tmp\amd2\p0`、`p2`（不進 git）。只讀 `Leihu-singsing-private` 的歌曲和模型，沒有寫入。
+環境：開發機（Ryzen 9 9900X3D、RX 9070 XT 16 GB，驅動 32.0.32029.2010）。兩份暫存環境都是已安裝版本的內嵌 Python 3.11.9 複製來的：`D:\tmp\leihu-cpu`（原樣，torch 2.11.0+cpu）、`D:\tmp\leihu-dml`（第 8 批換成 `onnxruntime-directml` 1.22.0）。P1 另外複製一份 `D:\tmp\leihu-dml` 到 `D:\tmp\amd2\py-rocm`，換成 ROCm 版 torch。腳本在 `D:\tmp\amd2\scripts`，輸出在 `D:\tmp\amd2\p0`、`p1`、`p2`（不進 git）。只讀 `Leihu-singsing-private` 的歌曲和模型，沒有寫入。
 
 ### 5.1 P2：CREPE 的網路換成 ONNX（2026-12-07，已完成）
 
@@ -135,22 +135,111 @@
 - 比標準模型慢約 13.5～15.5 倍，一首 20～35 分鐘。沒有顯示卡時開放高品質不可行（第 4 節那一列不成立），AMD 要用高品質只能靠顯示卡（P1 或 P4）。
 - 只跑 1 次。分好的檔案留在 `D:\tmp\amd2\p0`，P1、P4 拿來比 SNR。
 
-### 5.3 量完的判斷
+### 5.3 P1：PyTorch ROCm（2026-12-08，已完成）
 
-- **旋律（P2）可以直接做**：DirectML 跑 `full` 和現在 CPU 的 torchcrepe `full` 結果逐位元相同（關掉 dither），每首 16～24 秒，不用換 PyTorch、不用更新驅動、不用另外下載模型（ONNX 由已安裝的權重匯出）。這是第 4 節「P1 不能跑，P2 可以」那一列的做法，但不用等 P1：P2 自己就成立。另外寫實作計畫（匯出的 ONNX 怎麼產生與核對、放在哪、開關、`_track_pitch_local` 裡換掉 `infer` 的位置、`tiny`／`full` 怎麼選、DirectML 失敗時退回）。
-  - 要不要現在就寫：P1 如果能跑，ROCm 版 torch 會讓 torchcrepe 直接在顯示卡上跑 `full`，P2 的 ONNX 路線只剩給 ROCm 不支援的卡（RDNA2 以前、Intel 內顯）用。審查建議先量完 P1 再決定，避免多維護一條推論路徑（2026-12-08）。
-  - 實作計畫要涵蓋（2026-12-08 審查）：
-    - session 釋放：`gpu_worker._cleanup()` 現在只清 `torchcrepe.infer.model`，要一併刪掉 ONNX Runtime 的 session；量測時沒清，整個行程的專用記憶體峰值到 1990 MB。
-    - 匯出檔：放在 `MODELS` 底下時要加鎖、先寫暫存檔再改名（兩首同時分析旋律時不會互寫壞檔）；檔名或旁邊的紀錄帶 torchcrepe 版本與權重的 sha256，升級後不會沿用舊檔。也可以考慮不在使用者電腦上匯出，改成隨安裝檔附上匯出好的檔案並核對 sha256。
-    - 相依套件：`torch.onnx.export(..., dynamo=False)` 在 `D:	mp\leihu-dml` 可以跑；要確認乾淨的安裝環境（`requirements-win.txt`）不需要額外的套件（例如 `onnx`）。
-- **高品質分軌**：CPU 不可行，要等 P1（或 P4）。
+**環境**：驅動 Adrenalin 26.11.2。`D:\tmp\amd2\py-rocm`（內嵌 Python 3.11.9，從 `D:\tmp\leihu-dml` 複製，所以裝著 `onnxruntime-directml` 1.22.0）換成 torch 2.15.0+rocm10.2.0、torchvision 0.29.2+rocm10.2.0、torchaudio 2.11.1+rocm10.2.0（HIP 7.17.26434）；audio-separator 0.47.0、torchcrepe 0.0.24 不變。
+
+**下載與安裝**：先用 `pip download --index-url https://stable.repo.amd.com/rocm/whl-next/` 下載到空資料夾（`rocm` 只有 sdist，要另外允許），再用 `--no-index --find-links` 從那個資料夾裝。
+- 下載了 22 個檔案，共 1,651,079,265 位元組。實際裝上的是其中 11 個，共 1,620,445,131 位元組：
+  - `rocm_sdk_core-10.2.0`（829,862,637）
+  - `rocm_sdk_device_gfx1201-10.2.0`（322,351,969）
+  - `amd_torch_device_gfx12_0`（171,974,544）
+  - `rocm_sdk_libraries-10.2.0`（124,764,403）
+  - `torch`（117,599,396）
+  - `amd_torch_device_gfx1201`（50,744,361）
+  - `torchaudio`（2,097,480）
+  - `torchvision`（860,424）
+  - `amd_torchvision_device_gfx1201`（129,969）
+  - `rocm_bootstrap-0.3.0`（30,532）
+  - `rocm-10.2.0.tar.gz`（29,416）
+- 另外 11 個是 AMD 索引自己鏡像的一般相依套件：filelock、fsspec、jinja2、markupsafe、mpmath、networkx、numpy 2.2.6、pillow、setuptools、sympy、typing_extensions。環境裡本來就有，沒有換掉。
+- `site-packages` 從 1,707,765,321 變成 5,798,425,130 位元組，多約 4.09 GB（已扣掉移除的 CPU 版 torch 2.11.0）。
+- numpy 2.2.6 的來源：AMD 索引的 numpy 鏡像最新只到 2.2.6，torchvision 只寫 `numpy`、沒有版本上限。裝好的仍是 2.4.6，`pip check` 沒有衝突；唯一的訊息是 faster-whisper 要 `onnxruntime`，第 8 批換成 directml 版後本來就有。看不出 ABI 綁定。正式安裝時如果直接用 AMD 索引解析相依套件，一般套件會從 AMD 的鏡像下載。所以 ROCm 套件要用 `--no-deps` 裝，或另外釘版本。
+
+**基本檢查**：
+- `torch.cuda.is_available()` 是 True。`device_count()` 是 2：device 0 是 RX 9070 XT（gfx1201），1 是 CPU 內顯。這台的 device 0 剛好是獨顯，別台的順序沒有驗證。
+- capability (12, 0)，`total_memory` 17,095,983,104。`torch.stft`、fp16 運算都正常。`import torch` 2.03 秒。
+- `gpu_worker.t_probe`：`ok` True、`cc` 12、`vram` 17.1 GB。`cuda_ok()`、`_autocast_ok()` 都是 True。
+- 遮掉顯示卡：`CUDA_VISIBLE_DEVICES=-1` 時 `is_available()` False、`device_count()` 0；`HIP_VISIBLE_DEVICES=-1` 也一樣；`ROCR_VISIBLE_DEVICES=-1` 沒效果（仍是 True、2）。`CPU_POOL`、數值基準的 `--device=cpu` 用的是 `CUDA_VISIBLE_DEVICES`，不用改。
+- 每次分軌都會印 `WARNING: onnxruntime-directml is not built with CUDA 12.x support. Please install a version that supports CUDA 12.x, or call preload_dlls with cuda=False and cudnn=False.`，輸出不受影響。
+
+**高品質分軌**（`p1_sep.py`）：用 worktree 的 `gpu_worker.t_separate`，`P.IN_WORKER = True`，流程和 P0 相同（BS-RoFormer 人聲，再用它的人聲跑 MelBand karaoke）。每一步都重新建 `Separator`，所以時間含模型載入。
+
+| 歌 | autocast 關 | autocast 開 | autocast 開第二次 | P0（CPU） | 標準模型（CPU） |
+|---|---|---|---|---|---|
+| real01（4 分 23 秒） | 76.9＋32.6＝109.5 秒 | 30.5＋15.3＝45.8 秒 | 29.9＋15.5＝45.4 秒 | 1350.2 秒 | 100.5 秒 |
+| real02（約 6 分鐘） | 89.3＋43.9＝133.2 秒 | 39.7＋20.3＝60.0 秒 | 40.4＋21.1＝61.5 秒 | 2119.3 秒 | 135.4 秒 |
+
+- autocast 開比 CPU 高品質快約 29～35 倍，也比 CPU 標準模型快一倍以上。autocast 開的兩次，8 個檔案**逐位元相同**。
+- 和 P0 比 SNR（dB；人聲＝BS-RoFormer 的人聲／伴奏，karaoke＝MelBand 的主唱／合音）：
+
+| | real01 人聲 | real01 karaoke | real02 人聲 | real02 karaoke |
+|---|---|---|---|---|
+| autocast 關 | 74.9／75.4 | 51.5／43.2 | 95.9／99.5 | 50.9／57.6 |
+| autocast 開 | 69.6／69.7 | 49.2／40.9 | 63.3／67.1 | 26.2／32.9 |
+
+- real02 karaoke 在 autocast 開時偏低，主唱軌只有 26.2 dB；autocast 關 vs 開也是 26.6 dB，所以是 fp16 造成的。逐秒看（`p1_kara.py`，autocast 關 vs 開）：
+  - 誤差集中在 135～144 秒，這 10 秒佔誤差能量的 94%。第 137 秒的局部 SNR 約 7 dB：主唱 -29 dBFS，差 -36 dBFS。主唱和合音的差大小相同、方向相反，代表那幾秒有一部分聲音在主唱和合音之間分錯邊。
+  - 其他時間正常：-40 dBFS 以上的秒，局部 SNR 中位數 64 dB。real02 的主唱整首只有 -30 dBFS，偏小聲，所以整首的 SNR 被這一段拉低。
+  - real01 沒有這種情形：誤差最大的 10 秒只佔 66%，主唱沒有任何一秒低於 20 dB。
+  - 對旋律的影響：兩邊的主唱軌各跑一次 `_track_pitch_local`（`full`、CPU、關 dither），有聲幀 12,746 vs 12,798，一致率 99.76%。兩邊都有聲的幀，差超過 50 cents 的只有 0.01%，最大 60 cents。
+  - 試聽檔（132～147 秒，16 位元）：`D:\tmp\amd2\p1\clip-real02-{lead,back}-{ac0,ac1}-132s.wav`。
+  - 只看了兩首。NVIDIA 上同樣開著 autocast，有沒有同樣的情形沒辦法在這台驗證。
+
+**標準 `.onnx`**（`UVR-MDX-NET-Inst_HQ_3.onnx`，real01）：audio-separator 傳給 `ort.InferenceSession` 的 providers 是 `None`。沒有丟 `ValueError`，ONNX Runtime 用了 `CPUExecutionProvider`（69.9 秒）。`LEIHU_DIRECTML=1` 時一樣是 `None`、CPU（58.0 秒）。也就是第 2.1 節預測的情形：`leihu/directml.py` 的 `providers()` 只在收到 `["CPUExecutionProvider"]` 時換成 DirectML，收到 `None` 就照原本的，開關默默失效。走 ROCm 時要讓它也認 `None`。
+
+**旋律**（`p1_crepe.py`，torchcrepe `full`，關 dither，同 P2 的四首。同一行程依序跑 CPU、顯示卡、顯示卡）：
+
+| 歌 | CPU | 顯示卡第 1 次 | 顯示卡第 2 次 |
+|---|---|---|---|
+| real01 | 111.8 秒 | 82.0 秒 | 18.8 秒 |
+| real02 | 153.6 秒 | 30.0 秒 | 25.4 秒 |
+| real04 | 90.5 秒 | 19.9 秒 | 15.5 秒 |
+| real09 | 107.0 秒 | 32.4 秒 | 17.9 秒 |
+
+- 顯示卡 vs CPU：不是逐位元相同，但兩邊都有聲的幀最大只差 0.00076 cents。real01、real02、real04 的有聲判斷完全相同；real09 差 24 幀（約 0.13%，只有 CPU 有聲 16 幀、只有顯示卡有聲 8 幀）。顯示卡兩次之間逐位元相同。
+- 暖機到熱之後 15.5～25.4 秒，和 P2 的 DirectML ONNX（15.7～24.3 秒）差不多。
+- 暖機：這個環境第一次用顯示卡跑 crepe 的 real01 要 82.0 秒。之後換新行程再跑，第一次 47.2 秒、第二次 20.7 秒。MIOpen 的快取（`%USERPROFILE%\.miopen\cache\3.6.2.8faffed0f\gfx1201_32.ukdb`，301 KB）只省掉一部分，每個新行程第一次仍多約 27 秒；設 `MIOPEN_FIND_MODE=FAST` 沒有差別（46.7／20.7 秒）。四首的「第 1 次」都比第 2 次慢，可能是每首最後一批的大小不同，換了新的卷積形狀。原因沒有再查。
+- `torch.cuda.max_memory_reserved()`：1,644～1,740 MB。
+
+**兩首同時分離**（`p1_par.py`，兩個行程同時開始，各跑一首高品質分軌、autocast 開）：
+
+| 歌 | 同時跑 | 單獨跑（上表） |
+|---|---|---|
+| real01 | 67.9＋26.4＝94.3 秒 | 45.8 秒 |
+| real02 | 83.3＋24.6＝107.9 秒 | 60.0 秒 |
+
+- 沒有 OOM，輸出和單獨跑的 8 個檔案逐位元相同。每個行程 `max_memory_reserved` 2,796 MB。
+- 兩首都做完要 107.9 秒，依序跑是 105.8 秒：同時跑沒有變快，每首各慢約一倍，和 2.3.1 在 8 GB 卡上看到的一樣。
+
+**顯示卡計數器不準**：`gpu_watch.ps1` 讀到的 `GPU Process Memory` 專用記憶體峰值：
+- 分軌那個行程 1,515 MB，引擎使用率峰值 7%；同時分離時每個行程 1,683～1,722 MB、19～20%。可是同時分離時 torch 自己記的保留量是 2,796 MB。
+- crepe 的行程是 2,043 MB、90%。
+
+看起來 Windows 的計數器沒有完整算到 HIP 的配置與運算，ROCm 的記憶體以 torch 的統計為準。
+
+### 5.4 量完的判斷
+
+- **高品質分軌（P1）可行**：第 4 節「P1 全部能跑」那一列成立。ROCm 版 torch 不用改程式就走進高品質分支，autocast 開一首 45～62 秒，同一版跑兩次逐位元相同，`CUDA_VISIBLE_DEVICES=-1` 遮得掉顯示卡。下一步是寫實作計畫（實驗開關，偵測到支援的 AMD 顯示卡才裝 ROCm 版 torch）。量到的事項要涵蓋：
+  - `leihu/directml.py` 的 `providers()` 要認 `None`（不然 ROCm 下標準 `.onnx` 一律 CPU）。
+  - `parallel_ok()`：ROCm 上兩首同時分離沒有變快，建議 ROCm 時不開，或維持預設不勾。
+  - autocast：real02 的 karaoke 有一段 fp16 分錯邊，對旋律的影響很小（見上）。可以照 NVIDIA 一樣開著；也可以只在 ROCm 的 karaoke 那一步關掉，一首多約 17～24 秒。要先試聽再決定（第 7 節第 4 項）。
+  - 安裝程式：判斷 gfx 架構、選 `device-gfx*`。AMD 索引沒有 sha256，要 fork 自己釘（O13）。ROCm 套件用 `--no-deps`，避免從 AMD 的鏡像拉一般套件。下載約 1.62 GB，安裝後多約 4.1 GB。
+  - 暖機：每個顯示卡子程式第一次跑 crepe 多約 27 秒（分軌有沒有同樣的暖機沒有分開量）。
+  - 每次分軌都會出現 `preload_dlls` 警告，要決定要不要壓掉。
+  - 顯示卡忙碌判斷靠 `nvidia-smi`，AMD 上讀不到（第 2.1 節），要決定要不要補。
+- **旋律**：ROCm 版 torch 直接讓 torchcrepe `full` 在顯示卡上跑，和 CPU 的差距可以忽略，熱的時候和 P2 一樣快。所以 P2 的 ONNX 路線先不做，留給 ROCm 不支援的卡（RDNA2 以前、Intel 內顯）再評估。當初 P2 的判斷：DirectML 跑 `full` 和 CPU 的 torchcrepe `full` 逐位元相同（關掉 dither），每首 16～24 秒，不用換 PyTorch、不用另外下載模型。如果之後要做，實作計畫要涵蓋：
+  - session 釋放：`gpu_worker._cleanup()` 現在只清 `torchcrepe.infer.model`，要一併刪掉 ONNX Runtime 的 session；量測時沒清，整個行程的專用記憶體峰值到 1990 MB。
+  - 匯出檔：放在 `MODELS` 底下時要加鎖、先寫暫存檔再改名（兩首同時分析旋律時不會互寫壞檔）；檔名或旁邊的紀錄帶 torchcrepe 版本與權重的 sha256，升級後不會沿用舊檔。也可以考慮不在使用者電腦上匯出，改成隨安裝檔附上匯出好的檔案並核對 sha256。
+  - 相依套件：`torch.onnx.export(..., dynamo=False)` 在 `D:\tmp\leihu-dml` 可以跑；要確認乾淨的安裝環境（`requirements-win.txt`）不需要額外的套件（例如 `onnx`）。
+- **P4**（RoFormer ONNX）：P1 可行，不做。
 - **歌詞辨識**：還沒量（P3）。
 
 ## 6. 風險
 
 - **只有一張卡**：只能在 RX 9070 XT（gfx1201）上量。RDNA3、RDNA2 的卡、其他驅動版本沒辦法驗證；ROCm 的支援清單本來就不含 RDNA2 以前的卡。
 - **頻道還很新**：PyTorch ROCm 用的是 `whl-next`，版本變得快、驅動要求高（Adrenalin 26.11.2）。使用者的驅動舊一點就可能不能用，安裝程式要能退回現在的做法。
-- **安裝大小與時間**：ROCm 版 torch 加顯示卡套件的總大小還不知道（P1 記下來）。CUDA 版本來就很大，可能差不多，但要確認。
+- **安裝大小與時間**：P1 量到 gfx1201 要下載約 1.62 GB，裝完 `site-packages` 多約 4.1 GB（第 5.3 節），和 CUDA 版同一個量級。其他 gfx 架構的顯示卡套件大小沒有量。
 - **同步成本**：`gpu_worker.py`、`installer.py`、`pipeline.py` 都是上游的檔案。改動盡量放在 fork 自己的檔案（`leihu/core/separation.py` 等），上游檔只留一行呼叫。
 - **DirectML 前景**：DirectML 進入維護模式。P2、P4 走的 DirectML 之後可能要換成 Windows ML，第 8 批的開關也一樣。
 
@@ -158,6 +247,8 @@
 
 1. **P2、P0 先做**（建議，P2 先）：只用已安裝的套件；P0 另外要下載 MelBand RoFormer karaoke（913 MB，練唱台有 NVIDIA 時本來就會從同樣的來源下載，核對 sha256）。量完就知道 CPU 跑高品質要多久、CREPE ONNX 可不可行。
 2. **P1、P3 的下載**：P1 要從 AMD 官方的 `stable.repo.amd.com` 下載 ROCm 版 PyTorch，P3 要從 OpenNMT 官方 GitHub release 下載約 185 MB 的 zip。做到那一步時，我會先列出檔名、來源、大小再問你。
-   - P1 的檔案（2026-12-08 讀 `https://stable.repo.amd.com/rocm/whl-next/` 的索引與 HEAD，沒有下載）：`torch-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（117,599,396 位元組）、`torchvision-0.29.2+rocm10.2.0-py3-none-win_amd64.whl`（860,424）、`torchaudio-2.11.1+rocm10.2.0-py3-none-win_amd64.whl`（2,097,480）、`amd_torch_device_gfx1201-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（50,744,361）、`amd_torch_device_gfx12_0-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（171,974,544），合計約 343 MB；pip 解析時可能再拉 ROCm 執行環境的套件（索引沒有提供套件的中繼資料，要裝的時候才知道）。
+   - P1 的檔案（2026-12-08 讀 `https://stable.repo.amd.com/rocm/whl-next/` 的索引與 HEAD，沒有下載）：`torch-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（117,599,396 位元組）、`torchvision-0.29.2+rocm10.2.0-py3-none-win_amd64.whl`（860,424）、`torchaudio-2.11.1+rocm10.2.0-py3-none-win_amd64.whl`（2,097,480）、`amd_torch_device_gfx1201-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（50,744,361）、`amd_torch_device_gfx12_0-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（171,974,544），合計約 343 MB；pip 解析時可能再拉 ROCm 執行環境的套件（索引沒有提供套件的中繼資料，要裝的時候才知道）。實際下載（2026-12-08，使用者同意後）：連同 `rocm_sdk_*` 等共 22 個檔案、1,651,079,265 位元組，清單見第 5.3 節。
    - **索引沒有檢查碼**：連結後面沒有 `#sha256=`。安裝程式現在規定 PyTorch 的 wheel 一定要有檢查碼才裝（O13，`installer.py` 的 `NoChecksum`），所以就算 P1 可行，正式安裝也要另外想辦法核對（例如 fork 自己釘 sha256）。實驗用的暫存環境不受影響。
 3. **驅動**：~~P1 可能要先更新 Adrenalin~~ 不用：開發機是 Adrenalin 26.11.2（登錄檔 `HKLM\SOFTWARE\ATI Technologies\Install` 的 `ExternalReleaseVersion`，2026-12-08 查），正好是 ROCm 10.2.0 相容表列的版本。
+4. **ROCm 的 karaoke 要不要開 autocast**：real02 在 autocast 開時有約 10 秒的聲音在主唱和合音之間分錯邊（第 5.3 節），旋律幾乎不受影響。先聽 `D:\tmp\amd2\p1\clip-real02-lead-ac0-132s.wav`（autocast 關）和 `clip-real02-lead-ac1-132s.wav`（開），聽不出差別就照 NVIDIA 一樣開著；聽得出來就只在 ROCm 的 karaoke 那一步關掉（一首多約 17～24 秒）。
+5. **下一步**：寫 PyTorch ROCm 的實作計畫（第 5.4 節），或先做 P3（CTranslate2 ROCm，要下載約 185 MB）。
