@@ -295,7 +295,13 @@
 - **歌詞辨識（P3）可行**：ROCm 版 CTranslate2 4.9.2 配 P1 的環境，在顯示卡上快約 7.5～8 倍，跑兩次逐位元相同，和 CPU 只差幾個詞。它和 P1 綁在一起：要靠 ROCm 版 torch 提供 HIP 的 DLL，也一樣有 OpenMP 衝突。所以第 4 節「P3 可以，單獨做成開關」那一列不成立，改成和 P1 一起做。實作計畫要涵蓋：
   - ROCm 時 `CT2_CUDA_ALLOCATOR` 不能設 `cuda_malloc_async`。
   - 載入 `ctranslate2`／`faster_whisper` 前一定要先 `import torch`，包括 `installer.py` 第 681 行的模型檢查。
-  - 安裝：wheel 不在 PyPI，要從 GitHub release 的 zip 取出 cp311 那個。fork 釘 zip 或 wheel 的 sha256（O13）；zip 194 MB，wheel 只有 21.9 MB，可以考慮 fork 自己轉存 wheel。`ctranslate2` 從 4.8.2 換成 4.9.2，faster-whisper 1.2.1 在這兩首上沒有問題。
+  - 安裝：wheel 不在 PyPI，要從 GitHub release 的 zip 取出 cp311 那個。fork 釘 zip 或 wheel 的 sha256（O13）；zip 194 MB，wheel 只有 21.9 MB，可以考慮 fork 自己轉存 wheel。ROCm 版 4.9.2 裝在另外的資料夾，`site-packages` 留 4.8.2（第 5.5 節第一項）；faster-whisper 1.2.1 配 4.9.2 在這兩首上沒有問題。
+  - 同一個行程裡的 CPU 退回：顯示卡辨識失敗時，現在會在**同一個行程**裡直接改用 `WhisperModel(..., device="cpu")`，ROCm 的顯示卡子程式已經載過 torch，這樣退回一樣會撞 OMP #15。這樣的地方有三處：
+    - `_whisper_model` 試算失敗、載入失敗後的 `device="cpu", compute_type="int8"`（`pipeline.py` 第 1367 行）。
+    - `t_whisper` 辨識時 `RuntimeError` 的重跑（`gpu_worker.py` 第 305 行）。
+    - 省記憶體模式的 CPU int8：`get_cuda_device_count()` 在 ROCm 版是 2，平常不會走到；ROCm 版沒有載入時就會走到。
+
+    ROCm 時這些都要改成丟錯回主程式，由主程式改派給不載 torch 的 CPU 辨識子程式（2026-12-08 審查）。
   - 顯示卡記憶體要另外找方法量（例如 `hipMemGetInfo`），才能判斷和分軌、旋律同時用顯示卡時夠不夠。
 
 ## 6. 風險
