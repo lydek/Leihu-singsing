@@ -253,14 +253,27 @@
 - **只換 ROCm 版 torch、不做 P3 時，現在 AMD 走 CPU 的歌詞辨識會全部失敗**（`py-rocm` 加原本的 4.8.2：real01 一樣 exit 3）。做 P3 之後，顯示卡跑不了而改用 CPU 的退回路徑也一樣會當掉。顯示卡處理程式當掉後改交給 CPU 處理程式（`CPU_POOL`），也是同一套環境、同樣會先載 torch。
 - 設 `KMP_DUPLICATE_LIB_OK=TRUE` 可以跑：`py-rocm` 加 4.8.2 在 CPU 上辨識 real01、real02，結果和 `D:\tmp\leihu-dml` 的現在的 CPU **逐位元相同**（68.0、37.2 秒）。不過 Intel 的訊息自己說這是「不安全、不受支援」的做法，可能當掉或默默算錯。只驗了這兩首。
 
+**不載 torch 的行程**（2026-12-08，審查建議先驗）：
+- `libomp140.x86_64.dll` 只在 `torch\lib`；`rocm_sdk` 的 DLL 在 `_rocm_sdk_core\bin`（`amdhip64_7.dll`）和 `_rocm_sdk_libraries\bin`（`hipblas.dll`、`rocblas.dll`），那兩處沒有 OpenMP。
+- 不 `import torch`、只用 `os.add_dll_directory` 加這兩個資料夾，ROCm 版 4.9.2 就載得起來（`p3_notorch.py`，real01 第 60～90 秒）。CPU、顯示卡、`CUDA_VISIBLE_DEVICES=-1` 的 CPU 三種都跑完，沒有 OMP #15，辨識出的字三者相同。
+- 用 `EnumProcessModules` 看行程載入的 DLL：只有 `libiomp5md.dll`，沒有 `libomp140`，也沒有 torch 的 DLL。
+- 用 app 的流程驗整首（`p3_whisper.py` 加 `P3_NOTORCH=1`：擋掉 `import torch`，`_whisper_model` 的 `try` 會略過，再自己加上面兩個 DLL 資料夾，並設 `CUDA_VISIBLE_DEVICES=-1`）：
+  - 字和現在的 4.8.2 CPU 完全相同，時間最多差 0.02 秒。
+  - 但 ROCm 版走 CPU 很慢：real02 連續量兩輪，4.8.2 是 40.1／39.8 秒，ROCm 版 4.9.2 是 182.1／169.9 秒，慢約 4 倍。原因沒有查（可能是 ROCm 版建置時沒有用 MKL）。
+  - 前一輪 real01、real02 是 114.7、54.3 秒，CPU 計時起伏很大。
+- 不載 torch 的行程裡，現在的 4.8.2 可以正常跑（`p3_omp.py` 的 `none`）。
+- 量 P3 時發現另一個 MCP 伺服器的 python 行程從 2026-12-06 起一直佔滿一個 CPU 核心（不是量測開的，沒有動它）。P0～P3 的 CPU 計時都是在這個情況下量的。
+
 ### 5.5 量完的判斷
 
-- **ROCm 版 torch 有一個必須先解決的問題：OpenMP 衝突**（第 5.4 節）。不解決的話，換成 ROCm 版 torch 後歌詞辨識只要走 CPU 就會讓處理程式當掉。可能的做法：
-  - 處理程式設 `KMP_DUPLICATE_LIB_OK=TRUE`：最簡單，兩首結果和現在相同，但不受支援。
-  - CPU 的歌詞辨識改在不載 torch 的行程裡做。
-  - 做 P3，讓歌詞辨識平常走顯示卡，但顯示卡失敗時的 CPU 退回還是要靠前兩種做法之一。
+- **ROCm 版 torch 有一個必須先解決的問題：OpenMP 衝突**（第 5.4 節）。不解決的話，換成 ROCm 版 torch 後歌詞辨識只要走 CPU 就會讓處理程式當掉。建議的做法（2026-12-08 審查與驗證）：
+  - 平常走 P3：歌詞辨識在顯示卡子程式（已經載了 torch）裡用 ROCm 版 CTranslate2。
+  - 要用 CPU 辨識時（顯示卡失敗的退回、`CPU_POOL`、數值基準的 `--device=cpu`），改送到**不載 torch 的專用子程式**，用一般的 CTranslate2 4.8.2。這個子程式不會載 `libomp140`，也就沒有衝突；用 4.8.2 是因為 ROCm 版走 CPU 慢約 4 倍。
+  - 所以 ROCm 版 CTranslate2 要裝在另外的資料夾（同量測時的 `--target`），只有顯示卡子程式把它放到 `sys.path` 前面；`site-packages` 裡留 4.8.2。
+  - `CPU_POOL` 啟動時會 `import torch`，而且同一個行程也跑分軌、旋律，所以不能直接在 `CPU_POOL` 裡辨識。
+  - 備案：`KMP_DUPLICATE_LIB_OK=TRUE`（兩首結果和現在相同，但不受支援），只在專用子程式做不出來時才用。
 
-  實作計畫要先選定一種，並把「ROCm 環境裡 CPU 歌詞辨識」列進驗收。
+  實作計畫要把「ROCm 環境裡 CPU 歌詞辨識」列進驗收。
 - **高品質分軌（P1）可行**：第 4 節「P1 全部能跑」那一列成立。ROCm 版 torch 不用改程式就走進高品質分支，autocast 開一首 45～62 秒，同一版跑兩次逐位元相同，`CUDA_VISIBLE_DEVICES=-1` 遮得掉顯示卡。下一步是寫實作計畫（實驗開關，偵測到支援的 AMD 顯示卡才裝 ROCm 版 torch）。量到的事項要涵蓋：
   - `leihu/directml.py` 的 `providers()` 要認 `None`（不然 ROCm 下標準 `.onnx` 一律 CPU）。
   - `parallel_ok()`：ROCm 上兩首同時分離沒有變快，建議 ROCm 時不開，或維持預設不勾。
@@ -301,4 +314,4 @@
    - **索引沒有檢查碼**：連結後面沒有 `#sha256=`。安裝程式現在規定 PyTorch 的 wheel 一定要有檢查碼才裝（O13，`installer.py` 的 `NoChecksum`），所以就算 P1 可行，正式安裝也要另外想辦法核對（例如 fork 自己釘 sha256）。實驗用的暫存環境不受影響。
 3. **驅動**：~~P1 可能要先更新 Adrenalin~~ 不用：開發機是 Adrenalin 26.11.2（登錄檔 `HKLM\SOFTWARE\ATI Technologies\Install` 的 `ExternalReleaseVersion`，2026-12-08 查），正好是 ROCm 10.2.0 相容表列的版本。
 4. **ROCm 的 karaoke 要不要開 autocast**：real02 在 autocast 開時有約 10 秒的聲音在主唱和合音之間分錯邊（第 5.3 節），旋律幾乎不受影響。先聽 `D:\tmp\amd2\p1\clip-real02-lead-ac0-132s.wav`（autocast 關）和 `clip-real02-lead-ac1-132s.wav`（開），聽不出差別就照 NVIDIA 一樣開著；聽得出來就只在 ROCm 的 karaoke 那一步關掉（一首多約 17～24 秒）。
-5. **下一步**：P0～P3 都量完了（P3 的 zip 2026-12-08 經使用者同意下載）。下一步是寫 PyTorch ROCm＋CTranslate2 ROCm 的實作計畫（第 5.5 節），先決定 OpenMP 衝突用哪種做法。
+5. **下一步**：P0～P3 都量完了（P3 的 zip 2026-12-08 經使用者同意下載）。下一步是寫 PyTorch ROCm＋CTranslate2 ROCm 的實作計畫（第 5.5 節），OpenMP 衝突照第 5.5 節的做法（CPU 辨識改在不載 torch 的子程式）。
