@@ -138,6 +138,11 @@
 ### 5.3 量完的判斷
 
 - **旋律（P2）可以直接做**：DirectML 跑 `full` 和現在 CPU 的 torchcrepe `full` 結果逐位元相同（關掉 dither），每首 16～24 秒，不用換 PyTorch、不用更新驅動、不用另外下載模型（ONNX 由已安裝的權重匯出）。這是第 4 節「P1 不能跑，P2 可以」那一列的做法，但不用等 P1：P2 自己就成立。另外寫實作計畫（匯出的 ONNX 怎麼產生與核對、放在哪、開關、`_track_pitch_local` 裡換掉 `infer` 的位置、`tiny`／`full` 怎麼選、DirectML 失敗時退回）。
+  - 要不要現在就寫：P1 如果能跑，ROCm 版 torch 會讓 torchcrepe 直接在顯示卡上跑 `full`，P2 的 ONNX 路線只剩給 ROCm 不支援的卡（RDNA2 以前、Intel 內顯）用。審查建議先量完 P1 再決定，避免多維護一條推論路徑（2026-12-08）。
+  - 實作計畫要涵蓋（2026-12-08 審查）：
+    - session 釋放：`gpu_worker._cleanup()` 現在只清 `torchcrepe.infer.model`，要一併刪掉 ONNX Runtime 的 session；量測時沒清，整個行程的專用記憶體峰值到 1990 MB。
+    - 匯出檔：放在 `MODELS` 底下時要加鎖、先寫暫存檔再改名（兩首同時分析旋律時不會互寫壞檔）；檔名或旁邊的紀錄帶 torchcrepe 版本與權重的 sha256，升級後不會沿用舊檔。也可以考慮不在使用者電腦上匯出，改成隨安裝檔附上匯出好的檔案並核對 sha256。
+    - 相依套件：`torch.onnx.export(..., dynamo=False)` 在 `D:	mp\leihu-dml` 可以跑；要確認乾淨的安裝環境（`requirements-win.txt`）不需要額外的套件（例如 `onnx`）。
 - **高品質分軌**：CPU 不可行，要等 P1（或 P4）。
 - **歌詞辨識**：還沒量（P3）。
 
@@ -153,4 +158,6 @@
 
 1. **P2、P0 先做**（建議，P2 先）：只用已安裝的套件；P0 另外要下載 MelBand RoFormer karaoke（913 MB，練唱台有 NVIDIA 時本來就會從同樣的來源下載，核對 sha256）。量完就知道 CPU 跑高品質要多久、CREPE ONNX 可不可行。
 2. **P1、P3 的下載**：P1 要從 AMD 官方的 `stable.repo.amd.com` 下載 ROCm 版 PyTorch，P3 要從 OpenNMT 官方 GitHub release 下載約 185 MB 的 zip。做到那一步時，我會先列出檔名、來源、大小再問你。
-3. **驅動**：P1 可能要先把 Adrenalin 更新到 26.11.2 以上（開發機現在的驅動是 32.0.32029.2010，對應的 Adrenalin 版本要在 AMD Software 裡看）。要不要為了實驗更新驅動，由你決定。
+   - P1 的檔案（2026-12-08 讀 `https://stable.repo.amd.com/rocm/whl-next/` 的索引與 HEAD，沒有下載）：`torch-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（117,599,396 位元組）、`torchvision-0.29.2+rocm10.2.0-py3-none-win_amd64.whl`（860,424）、`torchaudio-2.11.1+rocm10.2.0-py3-none-win_amd64.whl`（2,097,480）、`amd_torch_device_gfx1201-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（50,744,361）、`amd_torch_device_gfx12_0-2.15.0+rocm10.2.0-cp311-cp311-win_amd64.whl`（171,974,544），合計約 343 MB；pip 解析時可能再拉 ROCm 執行環境的套件（索引沒有提供套件的中繼資料，要裝的時候才知道）。
+   - **索引沒有檢查碼**：連結後面沒有 `#sha256=`。安裝程式現在規定 PyTorch 的 wheel 一定要有檢查碼才裝（O13，`installer.py` 的 `NoChecksum`），所以就算 P1 可行，正式安裝也要另外想辦法核對（例如 fork 自己釘 sha256）。實驗用的暫存環境不受影響。
+3. **驅動**：~~P1 可能要先更新 Adrenalin~~ 不用：開發機是 Adrenalin 26.11.2（登錄檔 `HKLM\SOFTWARE\ATI Technologies\Install` 的 `ExternalReleaseVersion`，2026-12-08 查），正好是 ROCm 10.2.0 相容表列的版本。
