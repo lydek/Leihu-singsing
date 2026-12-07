@@ -225,7 +225,12 @@
   - `parallel_ok()`：ROCm 上兩首同時分離沒有變快，建議 ROCm 時不開，或維持預設不勾。
   - autocast：real02 的 karaoke 有一段 fp16 分錯邊，對旋律的影響很小（見上）。可以照 NVIDIA 一樣開著；也可以只在 ROCm 的 karaoke 那一步關掉，一首多約 17～24 秒。要先試聽再決定（第 7 節第 4 項）。
   - 安裝程式：判斷 gfx 架構、選 `device-gfx*`。AMD 索引沒有 sha256，要 fork 自己釘（O13）。ROCm 套件用 `--no-deps`，避免從 AMD 的鏡像拉一般套件。下載約 1.62 GB，安裝後多約 4.1 GB。
-  - 暖機：每個顯示卡子程式第一次跑 crepe 多約 27 秒（分軌有沒有同樣的暖機沒有分開量）。
+  - 暖機：每個顯示卡子程式第一次跑 crepe 多約 27 秒（分軌有沒有同樣的暖機沒有分開量）。子程式閒置 30 秒就結束（`gpu_worker.IDLE_EXIT`），錄音評分也是送給顯示卡子程式（`track_pitch(..., strict=True)` → `G.call("pitch", ...)`）。所以唱完一首再評分，很可能每次都開新子程式、多等這段暖機。要評估的做法：
+    - 延長閒置時間。
+    - 把最後一批補到固定大小，避免換卷積形狀；量測時每首的第 1 次都比較慢，原因沒有查證。
+    - 短錄音改走 CPU 或 DirectML。
+    - 評分前先叫子程式暖機。
+  - 多張顯示卡：`t_probe`、`cuda_ok()` 的小運算、旋律分析的裝置都寫死 device 0（`get_device_*(0)`、`cuda:0`）。這台的 device 0 剛好是 RX 9070 XT，內顯是 1；別台的 device 0 可能是內顯。要決定怎麼選卡（例如在顯示卡子程式設 `HIP_VISIBLE_DEVICES`），並列進確認清單。
   - 每次分軌都會出現 `preload_dlls` 警告，要決定要不要壓掉。
   - 顯示卡忙碌判斷靠 `nvidia-smi`，AMD 上讀不到（第 2.1 節），要決定要不要補。
 - **旋律**：ROCm 版 torch 直接讓 torchcrepe `full` 在顯示卡上跑，和 CPU 的差距可以忽略，熱的時候和 P2 一樣快。所以 P2 的 ONNX 路線先不做，留給 ROCm 不支援的卡（RDNA2 以前、Intel 內顯）再評估。當初 P2 的判斷：DirectML 跑 `full` 和 CPU 的 torchcrepe `full` 逐位元相同（關掉 dither），每首 16～24 秒，不用換 PyTorch、不用另外下載模型。如果之後要做，實作計畫要涵蓋：
