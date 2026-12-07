@@ -1,4 +1,4 @@
-# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07；P0、P1、P2 已量，結果見第 5 節；未實作）
+# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07；P0～P3 已量，結果見第 5 節；未實作）
 
 第 8 批（`batch8-plan.md`）讓標準分軌的兩個 ONNX 模型在 AMD 顯示卡上走 ONNX Runtime DirectML（實驗開關 `LEIHU_DIRECTML=1`），第 6 節把其他三項列為範圍外。這份文件評估那三項：高品質分軌（BS-RoFormer、MelBand RoFormer）、旋律（torchcrepe）、歌詞辨識（faster-whisper／CTranslate2）。
 
@@ -86,7 +86,7 @@
 
 ## 5. 量測結果
 
-環境：開發機（Ryzen 9 9900X3D、RX 9070 XT 16 GB，驅動 32.0.32029.2010）。兩份暫存環境都是已安裝版本的內嵌 Python 3.11.9 複製來的：`D:\tmp\leihu-cpu`（原樣，torch 2.11.0+cpu）、`D:\tmp\leihu-dml`（第 8 批換成 `onnxruntime-directml` 1.22.0）。P1 另外複製一份 `D:\tmp\leihu-dml` 到 `D:\tmp\amd2\py-rocm`，換成 ROCm 版 torch。腳本在 `D:\tmp\amd2\scripts`，輸出在 `D:\tmp\amd2\p0`、`p1`、`p2`（不進 git）。只讀 `Leihu-singsing-private` 的歌曲和模型，沒有寫入。
+環境：開發機（Ryzen 9 9900X3D、RX 9070 XT 16 GB，驅動 32.0.32029.2010）。兩份暫存環境都是已安裝版本的內嵌 Python 3.11.9 複製來的：`D:\tmp\leihu-cpu`（原樣，torch 2.11.0+cpu）、`D:\tmp\leihu-dml`（第 8 批換成 `onnxruntime-directml` 1.22.0）。P1 另外複製一份 `D:\tmp\leihu-dml` 到 `D:\tmp\amd2\py-rocm`，換成 ROCm 版 torch。腳本在 `D:\tmp\amd2\scripts`，輸出在 `D:\tmp\amd2\p0`、`p1`、`p2`、`p3`（不進 git）。只讀 `Leihu-singsing-private` 的歌曲和模型，沒有寫入。
 
 ### 5.1 P2：CREPE 的網路換成 ONNX（2026-12-07，已完成）
 
@@ -218,8 +218,49 @@
 
 看起來 Windows 的計數器沒有完整算到 HIP 的配置與運算，ROCm 的記憶體以 torch 的統計為準。
 
-### 5.4 量完的判斷
+### 5.4 P3：CTranslate2 ROCm（2026-12-08，已完成）
 
+**下載與安裝**：`rocm-python-wheels-Windows.zip`（OpenNMT/CTranslate2 v4.9.2 release，193,976,433 位元組）下載到 `D:\tmp\amd2\dl-ct2`。sha256 `7fcd6710…cd46b7c` 和 GitHub 列的相同。
+- zip 裡是 cp39～cp315（含 cp314t、cp315t）的 `ctranslate2-4.9.2` wheel。cp311 那個是 21,887,133 位元組，裝完 118 MB。
+- wheel 只附 `ctranslate2.dll` 和 `libiomp5md.dll`，HIP 和 hipBLAS 用環境裡的。它是用 ROCm 10.0.0 建的（`prepare_build_environment_windows_rocm.sh`），配 P1 的 ROCm 10.2.0 可以載入，沒有遇到 issue #2016 的 `hipblas.dll` 問題。
+- 用 `pip install --no-deps --target D:\tmp\amd2\ct2-rocm` 裝在另外的資料夾，`py-rocm` 原本的 4.8.2 不動，量測腳本用 `sys.path.insert` 指過去。嵌入式 Python 的 `._pth` 不認 `PYTHONPATH`，第一次試的時候載到的還是 4.8.2。
+
+**載入**：
+- 先 `import torch` 再載 `ctranslate2`：`get_cuda_device_count()` 是 2，支援的 compute type 有 float16、bfloat16、int8 系列。
+- 沒有先載 torch：`FileNotFoundError: Could not find module '...\ctranslate2.dll' (or one of its dependencies)`。HIP 的 DLL 要靠 torch 的 `rocm_sdk` 放進搜尋路徑，和 `_whisper_model` 先 `import torch` 的順序相同。
+- `installer.py` 第 681 行的模型檢查只 import `faster_whisper.utils`、沒有先載 torch，換成 ROCm 版後會失敗。
+
+**`CT2_CUDA_ALLOCATOR=cuda_malloc_async`**（`gpu_worker.serve` 會設）：ROCm 版載入模型時丟 `RuntimeError: The asynchronous CUDA allocator requires CUDA >= 11.2`。`_whisper_model` 接著改用 CPU，而改用 CPU 時整個行程當掉（見下面的 OpenMP）。ROCm 時要改設 `cub_caching`（CTranslate2 的預設）或不設。下面的顯示卡數字都是 `cub_caching`。
+
+**辨識**（`p3_whisper.py`：用 worktree 的 `gpu_worker.t_whisper`，參數同 app，語言自動。輸入是 `8810054` 數值基準的主唱軌，16 kHz 單聲道）：
+
+| 歌 | 現在的 CPU（4.8.2，`D:\tmp\leihu-dml`） | ROCm 顯示卡第 1 次 | 第 2 次 |
+|---|---|---|---|
+| real01（中文） | 69.2 秒（偵測語言 5.9 秒） | 9.3 秒 | 7.1 秒 |
+| real02（英文） | 37.7 秒（5.7 秒） | 4.8 秒 | 4.7 秒 |
+
+- 快約 7.5～8 倍。同一個行程跑兩次，字和時間逐位元相同。
+- 和 CPU 比：
+  - real01：366 個字裡有 2 個詞不同（`无话`→`捂唤`、`实陷`→`设想`），時間最多差 1.06 秒，超過 0.1 秒的有 5 個字。
+  - real02：151 個字裡有 1 個不同（`silhouette`→`silhouetto`），時間最多差 0.12 秒。
+  - 不是一邊比較準：兩首的差異都落在本來就容易辨識錯的地方。
+- 顯示卡記憶體沒有量：CTranslate2 沒有 torch 的統計，Windows 的計數器也不準（第 5.3 節）。
+
+**OpenMP 衝突（P1 本身就會撞到）**：
+- ROCm 版 torch 帶 `torch\lib\libomp140.x86_64.dll`（LLVM 的 OpenMP）。CTranslate2 的 wheel（現在的 4.8.2 和 ROCm 版 4.9.2 都是）帶 `libiomp5md.dll`（Intel 的 OpenMP）。
+- 同一個行程載過 torch 之後，CTranslate2 只要走 CPU，就會在初始化時中止整個行程（exit 3）：`OMP: Error #15: Initializing libiomp5md.dll, but found libomp140.x86_64.dll already initialized.`
+- 觸發條件：只要 `import torch` 就會，不用跑任何 torch 運算；不載 torch 就可以跑（`p3_omp.py`，real01 第 60～90 秒）。
+- **只換 ROCm 版 torch、不做 P3 時，現在 AMD 走 CPU 的歌詞辨識會全部失敗**（`py-rocm` 加原本的 4.8.2：real01 一樣 exit 3）。做 P3 之後，顯示卡跑不了而改用 CPU 的退回路徑也一樣會當掉。顯示卡處理程式當掉後改交給 CPU 處理程式（`CPU_POOL`），也是同一套環境、同樣會先載 torch。
+- 設 `KMP_DUPLICATE_LIB_OK=TRUE` 可以跑：`py-rocm` 加 4.8.2 在 CPU 上辨識 real01、real02，結果和 `D:\tmp\leihu-dml` 的現在的 CPU **逐位元相同**（68.0、37.2 秒）。不過 Intel 的訊息自己說這是「不安全、不受支援」的做法，可能當掉或默默算錯。只驗了這兩首。
+
+### 5.5 量完的判斷
+
+- **ROCm 版 torch 有一個必須先解決的問題：OpenMP 衝突**（第 5.4 節）。不解決的話，換成 ROCm 版 torch 後歌詞辨識只要走 CPU 就會讓處理程式當掉。可能的做法：
+  - 處理程式設 `KMP_DUPLICATE_LIB_OK=TRUE`：最簡單，兩首結果和現在相同，但不受支援。
+  - CPU 的歌詞辨識改在不載 torch 的行程裡做。
+  - 做 P3，讓歌詞辨識平常走顯示卡，但顯示卡失敗時的 CPU 退回還是要靠前兩種做法之一。
+
+  實作計畫要先選定一種，並把「ROCm 環境裡 CPU 歌詞辨識」列進驗收。
 - **高品質分軌（P1）可行**：第 4 節「P1 全部能跑」那一列成立。ROCm 版 torch 不用改程式就走進高品質分支，autocast 開一首 45～62 秒，同一版跑兩次逐位元相同，`CUDA_VISIBLE_DEVICES=-1` 遮得掉顯示卡。下一步是寫實作計畫（實驗開關，偵測到支援的 AMD 顯示卡才裝 ROCm 版 torch）。量到的事項要涵蓋：
   - `leihu/directml.py` 的 `providers()` 要認 `None`（不然 ROCm 下標準 `.onnx` 一律 CPU）。
   - `parallel_ok()`：ROCm 上兩首同時分離沒有變快，建議 ROCm 時不開，或維持預設不勾。
@@ -238,7 +279,11 @@
   - 匯出檔：放在 `MODELS` 底下時要加鎖、先寫暫存檔再改名（兩首同時分析旋律時不會互寫壞檔）；檔名或旁邊的紀錄帶 torchcrepe 版本與權重的 sha256，升級後不會沿用舊檔。也可以考慮不在使用者電腦上匯出，改成隨安裝檔附上匯出好的檔案並核對 sha256。
   - 相依套件：`torch.onnx.export(..., dynamo=False)` 在 `D:\tmp\leihu-dml` 可以跑；要確認乾淨的安裝環境（`requirements-win.txt`）不需要額外的套件（例如 `onnx`）。
 - **P4**（RoFormer ONNX）：P1 可行，不做。
-- **歌詞辨識**：還沒量（P3）。
+- **歌詞辨識（P3）可行**：ROCm 版 CTranslate2 4.9.2 配 P1 的環境，在顯示卡上快約 7.5～8 倍，跑兩次逐位元相同，和 CPU 只差幾個詞。它和 P1 綁在一起：要靠 ROCm 版 torch 提供 HIP 的 DLL，也一樣有 OpenMP 衝突。所以第 4 節「P3 可以，單獨做成開關」那一列不成立，改成和 P1 一起做。實作計畫要涵蓋：
+  - ROCm 時 `CT2_CUDA_ALLOCATOR` 不能設 `cuda_malloc_async`。
+  - 載入 `ctranslate2`／`faster_whisper` 前一定要先 `import torch`，包括 `installer.py` 第 681 行的模型檢查。
+  - 安裝：wheel 不在 PyPI，要從 GitHub release 的 zip 取出 cp311 那個。fork 釘 zip 或 wheel 的 sha256（O13）；zip 194 MB，wheel 只有 21.9 MB，可以考慮 fork 自己轉存 wheel。`ctranslate2` 從 4.8.2 換成 4.9.2，faster-whisper 1.2.1 在這兩首上沒有問題。
+  - 顯示卡記憶體要另外找方法量（例如 `hipMemGetInfo`），才能判斷和分軌、旋律同時用顯示卡時夠不夠。
 
 ## 6. 風險
 
@@ -256,4 +301,4 @@
    - **索引沒有檢查碼**：連結後面沒有 `#sha256=`。安裝程式現在規定 PyTorch 的 wheel 一定要有檢查碼才裝（O13，`installer.py` 的 `NoChecksum`），所以就算 P1 可行，正式安裝也要另外想辦法核對（例如 fork 自己釘 sha256）。實驗用的暫存環境不受影響。
 3. **驅動**：~~P1 可能要先更新 Adrenalin~~ 不用：開發機是 Adrenalin 26.11.2（登錄檔 `HKLM\SOFTWARE\ATI Technologies\Install` 的 `ExternalReleaseVersion`，2026-12-08 查），正好是 ROCm 10.2.0 相容表列的版本。
 4. **ROCm 的 karaoke 要不要開 autocast**：real02 在 autocast 開時有約 10 秒的聲音在主唱和合音之間分錯邊（第 5.3 節），旋律幾乎不受影響。先聽 `D:\tmp\amd2\p1\clip-real02-lead-ac0-132s.wav`（autocast 關）和 `clip-real02-lead-ac1-132s.wav`（開），聽不出差別就照 NVIDIA 一樣開著；聽得出來就只在 ROCm 的 karaoke 那一步關掉（一首多約 17～24 秒）。
-5. **下一步**：寫 PyTorch ROCm 的實作計畫（第 5.4 節），或先做 P3（CTranslate2 ROCm，要下載約 185 MB）。
+5. **下一步**：P0～P3 都量完了（P3 的 zip 2026-12-08 經使用者同意下載）。下一步是寫 PyTorch ROCm＋CTranslate2 ROCm 的實作計畫（第 5.5 節），先決定 OpenMP 衝突用哪種做法。
