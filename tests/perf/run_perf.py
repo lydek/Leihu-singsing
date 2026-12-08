@@ -76,7 +76,7 @@ BOX.cond("評分用的錄音是這首歌分出來的主唱")
 try:   # 8c 決定 5：ROCm 平常閒置 10 分鐘才結束；這裡照原本的 30 秒，才量得到閒置後的記憶體、和之前的結果可比
     from leihu import rocm as _rocm
 
-    if _rocm.active():
+    if _rocm.active() and hasattr(_rocm, "IDLE_EXIT"):   # 決定 5 之前的版本（例如 0b1bb5b）沒有 IDLE_EXIT
         import gpu_worker as _G
 
         _was, _rocm.IDLE_EXIT = _rocm.IDLE_EXIT, _G.IDLE_EXIT

@@ -238,14 +238,14 @@ ROCm 環境用的是 8b 的實驗環境 `D:\tmp\amd2\py-rocm`（內嵌 Python 3.
 | ROCm 環境的 CPU | **通過**（`173be3f`）。跑完、沒有 OMP 錯誤、異常「無」；`[device]` 的歌詞辨識是 `device=cpu`、`float32`、ctranslate2 4.8.2 在 `site-packages`，log 有 6 行 `[gpu] whisper：` 的改派、沒有 traceback。和第 1 列比：歌詞、旋律逐檔相同；19 項分離的三軌最多差 1～2 個 16 位元取樣單位（6.1e-05），推定是 torch 2.15 的 CPU 前後處理（DirectML 版 onnxruntime 的 CPU 輸出在第 8 批量過和 CPU 版逐位元相同）。`b87a218` 的第一次（改派帶了 `int8`、子程式印 traceback）在 `173be3f` 修掉 |
 | 顯示卡子程式沒有 ROCm 版 CTranslate2 | **通過**。`py-rocm` 裡把 `rocm-ct2` 改名、用真的子程式跑一段 30 秒的歌詞辨識：改派到 `WHISPER_CPU_POOL`、辨識完成、沒有行程中止。實機安裝（下一列）把 `python\rocm-ct2` 移走後修復：印「ROCm 版 CTranslate2 不完整，重新安裝…」，只重裝 CTranslate2、不重裝 PyTorch，`verify` 的「歌詞辨識（顯示卡）」通過。匯入一首完整的歌沒有在實機安裝上做 |
 | 一般檢查 | **通過**。`uv run pytest` 747 passed（兩次審查修正後）；兩個 ruff 檢查通過；`check_snapshot.py` 144 個案例兩次相同、94 個路由；`compare_upstream.py v2.4.0 --leak` 0 項。`v2.4.1` 有 53 項，都是還沒同步的上游 2.4.1 前後端，和這次改動無關 |
-| 安裝 ROCm、更新沿用、換回 CPU | **通過**（`0b1bb5b`，2026-12-08）。沒有用 CI 的安裝檔：`git archive` 放到 `D:\tmp\amd2\app-rocm`，`config.json` 的 `models_dir` 指到既有的模型資料夾，用這個分支的 `setup/install.ps1 -AppDir` 安裝。依序：<br>1. 一般安裝：CPU 版，`verify` 全部通過，`python` 1,738,196,693 位元組。<br>2. `-Repair -Gpu rocm`：11 個檔案和 CTranslate2 的 zip、wheel 都核對 sha256（URL 都還在），顯示卡運算測試通過（RX 9070 XT），`verify` 全部通過，含「歌詞辨識（顯示卡）：4.9.2 顯示卡 2」。下載 1,814,421,564 位元組（PyTorch 等 1,620,445,131＋zip 193,976,433），`python` 變成 5,953,015,583 位元組（多 4.2 GB）。`-Repair` 帶的 `--launch` 開起來的練唱台探測到兩張卡（0 號 RX 9070 XT 17.1 GB、1 號內顯），閒置結束後釋放顯示卡記憶體。<br>3. 不帶 `-Gpu` 再修復（`installed.json` 剛好因為前一次中斷而不在）：沿用 `rocm`、「PyTorch 已是正確版本」、不重新下載，`verify` 通過。<br>4. `pip uninstall -y torch`、`installed.json` 改名後修復：照樣認出 `rocm`，重新下載、裝回 ROCm 版，`verify` 通過。<br>5. 移走 `rocm-ct2` 後修復：上一列。<br>6. `--gpu=cpu`：印「已移除 AMD 顯示卡實驗（ROCm）的套件」，ROCm 套件、`rocm-ct2`、`leihu-gpu.json` 都沒了，`python` 回到 1,738,196,693 位元組（和第 1 步逐位元組相同），CPU 版 `verify` 通過。<br>`-Repair` 的 `--pause` 在背景執行（沒有主控台輸入）會在最後丟 `EOFError`；直接呼叫 `installer.py` 要設 `PYTHONIOENCODING=utf-8`，不然進度列在 cp950 會 `UnicodeEncodeError`。兩者都是測試的執行方式造成的，使用者從開始選單或 PowerShell 執行不會遇到 |
+| 安裝 ROCm、更新沿用、換回 CPU | **通過**（`0b1bb5b`，2026-12-08）。沒有用 CI 的安裝檔：`git archive` 放到 `D:\tmp\amd2\app-rocm`，`config.json` 的 `models_dir` 指到既有的模型資料夾，用這個分支的 `setup/install.ps1 -AppDir` 安裝。依序：<br>1. 一般安裝：CPU 版，`verify` 全部通過，`python` 1,738,196,693 位元組。<br>2. `-Repair -Gpu rocm`：11 個檔案和 CTranslate2 的 zip、wheel 都核對 sha256（URL 都還在），顯示卡運算測試通過（RX 9070 XT），`verify` 全部通過，含「歌詞辨識（顯示卡）：4.9.2 顯示卡 2」。下載 1,814,421,564 位元組（PyTorch 等 1,620,445,131＋zip 193,976,433），`python` 變成 5,953,015,583 位元組（多 4.2 GB）。`-Repair` 帶的 `--launch` 開起來的練唱台探測到兩張卡（0 號 RX 9070 XT 17.1 GB、1 號內顯），閒置結束後釋放顯示卡記憶體。<br>3. 不帶 `-Gpu` 再修復（`installed.json` 剛好因為前一次中斷而不在）：沿用 `rocm`、「PyTorch 已是正確版本」、不重新下載，`verify` 通過。<br>4. `pip uninstall -y torch`、`installed.json` 改名後修復：照樣認出 `rocm`，重新下載、裝回 ROCm 版，`verify` 通過。<br>5. 移走 `rocm-ct2` 後修復：上一列。<br>6. `--gpu=cpu`：印「已移除 AMD 顯示卡實驗（ROCm）的套件」，ROCm 套件、`rocm-ct2`、`leihu-gpu.json` 都沒了，`python` 回到 1,738,196,693 位元組（和第 1 步逐位元組相同），CPU 版 `verify` 通過。<br>`-Repair` 的 `--pause` 在背景執行（沒有主控台輸入）會在最後丟 `EOFError`；直接呼叫 `installer.py`、輸出被導向時，進度列在 cp950 會 `UnicodeEncodeError`（`0b1bb5b` 當時；第 8 節決定 1 給的指令正是直接呼叫 `installer.py`，`9adb3d7` 修正：stdout、stderr 改成 `errors="replace"`）。`EOFError` 是測試的執行方式造成的，使用者從開始選單執行不會遇到 |
 | 高品質分軌在顯示卡、顯示卡記憶體會還 | **通過**（`9adb3d7` 的實機安裝，`--gpu=rocm`，2026-12-08）。測試資料夾的練唱台（port 8799，打開自動辨識歌詞）連續匯入 2 首（`kxs9Su_mbpU` 日文、`XIYTWH_iUqU` 中文），同一個顯示卡子程式：BS-RoFormer 43.7／28.3 秒、MelBand karaoke 14.1／15.7 秒（audio-separator「setting Torch device to CUDA」）、旋律 36.2／20.1 秒、歌詞辨識 9.3／8.2 秒（顯示卡；CPU 要幾分鐘）。沒有 traceback、OMP 錯誤、改派。可用記憶體：開始 16.9 GB → 第 1 首後 16.2 → 第 2 首後 16.2（不會一首一首減少）；閒置 30 秒子程式結束、印「顯示卡記憶體已釋放」，下一個子程式開始時回到 16.9 GB |
 | 錄音評分的暖機 | **量了**：第 2 首主唱軌切 30 秒當錄音，用 `/api/songs/<id>/takes` 送評分。子程式閒置結束後的第一次 **44.6 秒**（新開子程式，旋律 43.5 秒），緊接著第二次 **3.9 秒**（旋律 2.8 秒）。唱一首歌的時間一定超過 30 秒的閒置限制，所以唱完再評分幾乎都是冷的，每次多等約 40 秒。決定 5 改成 B：ROCm 的顯示卡處理程式閒置 10 分鐘才結束（第 8 節）。改完（`b861c0e`）重量：第一次（新子程式）24.4 秒（冷的時間會變動，這次旋律 23.5 秒），閒置 60 秒後再評分是同一個子程式、3.0 秒（改之前這時子程式已經結束） |
 | 直播中、效能 | **沒有驗**。直播要開 OBS；效能基準要先關掉一直佔滿一個核心的背景程序 |
 
 ## 8. 決定
 
-**決定（2026-12-08）：五項都照建議，A／A／A／A／A。**
+**初次決定（2026-12-08）：五項都照建議，A／A／A／A／A。目前：A／A／A／A／B**（決定 5 量完暖機後改 B，見下面）。
 
 1. **開關的形式**：
    - A（建議）：安裝時 `-Gpu rocm`，記在 `installed.json`，更新沿用，`-Gpu cpu` 換回。不改前端、安裝檔，只有自己打開的人受影響。要試的人從 PowerShell 執行：
@@ -269,9 +269,9 @@ ROCm 環境用的是 8b 的實驗環境 `D:\tmp\amd2\py-rocm`（內嵌 Python 3.
    - C：評分前先叫子程式暖機，或短錄音改走 CPU。
    - **改決定（2026-12-08，量完暖機後）：B。** 冷的評分 44.6 秒、熱的 3.9 秒（第 7.1 節）；留著子程式只多佔約 0.7 GB。做法：
      - `rocm.IDLE_EXIT = 600`（10 分鐘，涵蓋唱完一首 3～6 分鐘的歌和中間的空檔）；`rocm.idle_exit()` 只在 `active()`、而且不是直播中（`live_status()["hold"]`）時回傳它，其他照 `gpu_worker.IDLE_EXIT`（30 秒）。直播中照 30 秒，把記憶體還給直播。
-     - `gpu_worker.Pool._reaper`：顯示卡處理程式閒置超過 30 秒時才問 `idle_exit()`；CPU 處理程式（`CPU_POOL`、`WHISPER_CPU_POOL`）一律 30 秒。
+     - `gpu_worker.Pool._reaper`：顯示卡處理程式閒置超過 30 秒時才問 `idle_exit()`，而且在 pool 的鎖外面問（`live_status()` 可能要掃描程式清單好幾秒，鎖著會擋住派工和 `shutdown`，Codex 審查）；CPU 處理程式（`CPU_POOL`、`WHISPER_CPU_POOL`）一律 30 秒。
      - `idle_exit()` 用 `sys.modules.get("pipeline")`，不在回收執行緒裡 import `pipeline`。
-     - `tests/perf/run_perf.py`：ROCm 時把 `rocm.IDLE_EXIT` 設回 30 秒並記在條件，「閒置後子程式都結束了」的檢查才量得到、不用每次多等 10 分鐘，結果也和之前的可比。
+     - `tests/perf/run_perf.py`：ROCm 而且有 `rocm.IDLE_EXIT`（回測決定 5 之前的版本時沒有）時，把它設回 30 秒並記在條件，「閒置後子程式都結束了」的檢查才量得到、不用每次多等 10 分鐘，結果也和之前的可比。
      - C 不採用：改走 CPU 的旋律不是準度降（`tiny`）就是整首錄音太慢；預先暖機要多一層狀態。
 
 ## 9. 風險
