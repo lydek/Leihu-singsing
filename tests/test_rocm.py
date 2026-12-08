@@ -388,16 +388,18 @@ def test_idle_exit(monkeypatch, active, pipeline, want):
 class _IdleWorker:
     busy = False
 
-    def __init__(self, idle, obeys_exit=True):
+    def __init__(self, idle, obeys_exit=True, dead=False):
         self.last = __import__("time").time() - idle
-        self.sent, self.kills, self.ended = [], 0, False
+        self.sent, self.waits, self.kills, self.ended = [], [], 0, dead
 
-        def send(m):
-            self.sent.append(m)
-            self.ended = obeys_exit   # 收到 exit 自己結束；不理的話要被強制結束
+        def wait(t):   # 收到 exit 後在等待中自己結束；不理的話等到逾時、要被強制結束
+            self.waits.append(t)
+            if not obeys_exit:
+                raise subprocess.TimeoutExpired("worker", t)
+            self.ended = True
 
-        self.conn = types.SimpleNamespace(send=send)
-        self.proc = types.SimpleNamespace(wait=lambda t: None)
+        self.conn = types.SimpleNamespace(send=self.sent.append)
+        self.proc = types.SimpleNamespace(wait=wait)
 
     def alive(self):
         return not self.ended
@@ -449,7 +451,41 @@ def test_reaper_sends_exit_then_kills(G, monkeypatch, obeys, kills):
     pool.workers = [w]
     with pytest.raises(_Stop):
         pool._reaper()
-    assert w.sent == [("exit",)] and w.kills == kills and not w.alive()
+    assert w.sent == [("exit",)] and w.waits == [10] and w.kills == kills and not w.alive()
+
+
+def test_reaper_crossing_30s_between_checks_keeps_worker(G, monkeypatch):
+    """第一次看還沒閒置 30 秒（不查直播狀態），回鎖內時剛好超過：不能用 30 秒回收，留到下一輪照延長的期限判斷。"""
+    clock = iter(1000.0 + 0.2 * i for i in range(100))   # 每問一次時間就過 0.2 秒
+    calls = {"n": 0}
+
+    def sleep(_s):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise _Stop
+
+    monkeypatch.setattr(G, "time", types.SimpleNamespace(sleep=sleep, time=lambda: next(clock)))
+    monkeypatch.setattr(rocm, "idle_exit", lambda default: 600.0)
+    pool = G.Pool()
+    w = _IdleWorker(0)
+    w.last = 1000.0 - 29.9
+    pool.workers = [w]
+    with pytest.raises(_Stop):
+        pool._reaper()
+    assert w in pool.workers and w.alive()
+
+
+def test_reaper_drops_dead_workers_before_live_query(G, monkeypatch):
+    """死掉的子程式先移出名單再查直播狀態：查詢慢時，派工才看得到空位、開新的子程式。"""
+    _reaper_rounds(G, monkeypatch, 1)
+    seen = []
+    pool = G.Pool()
+    monkeypatch.setattr(rocm, "idle_exit", lambda default: seen.append(len(pool.workers)) or 600.0)
+    dead, idle = _IdleWorker(100, dead=True), _IdleWorker(100)
+    pool.workers = [dead, idle]
+    with pytest.raises(_Stop):
+        pool._reaper()
+    assert seen == [1] and pool.workers == [idle]
 
 
 def test_reaper_reclaims_when_live_starts(G, monkeypatch):
