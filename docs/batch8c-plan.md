@@ -1,4 +1,4 @@
-# 第 8 批 8c：AMD 顯示卡實驗，第二步實作計畫（PyTorch ROCm＋CTranslate2 ROCm）（2026-12-08，未實作）
+# 第 8 批 8c：AMD 顯示卡實驗，第二步實作計畫（PyTorch ROCm＋CTranslate2 ROCm）（2026-12-08，已實作：`b87a218`、`173be3f`；驗收結果見第 7.1 節）
 
 `batch8b-plan.md` 量完 P0～P3：AMD 顯示卡用 PyTorch ROCm 可以跑高品質分軌、`full` 旋律模型；CTranslate2 ROCm 可以讓歌詞辨識在顯示卡上跑。這份是把它做成實驗功能的計畫。量測數字、路線比較都在 8b，這裡只寫怎麼做、怎麼驗收。
 
@@ -42,13 +42,15 @@
 - `rocm.guard_cpu_whisper()`：`active()` 而且 `sys.modules.get("torch") is not None` 時丟（不能用 `"torch" in sys.modules`：`WHISPER_CPU_POOL` 擋 torch 的方式是設成 `None`，鍵還在，會把該跑的 CPU 辨識也擋掉；下面 `if not lean:` 之前的 `get_cuda_device_count() == 0` 判斷同樣用這個寫法） `CpuWhisperNeeded`（直接繼承 `Exception`，不繼承 `RuntimeError`，避免被 `except RuntimeError` 的退回吃掉），否則什麼都不做。在每個「要在這個行程裡建 CPU 的 `WhisperModel`」的地方先呼叫：
   - `pipeline._whisper_model`：`device="cpu", compute_type="int8"` 那個 `try` 之前（第 1366 行）。省記憶體模式、顯示卡試算失敗、載入失敗三條路都會走到這裡。
   - `gpu_worker.t_whisper`：辨識時 `RuntimeError` 改用 CPU 重跑、建 `WhisperModel(..., device="cpu")` 之前（第 300 行附近）。在 `except` 區塊裡丟出的例外會直接往外傳。
-  - 顯示卡子程式沒載到 ROCm 版 CTranslate2 時（資料夾不見），`get_cuda_device_count()` 是 0，`device="auto"` 選 CPU，`_whisper_model` 第一個 `WhisperModel` 就在 CPU 上建、直接回傳，之後辨識時才中止。所以 `if not lean:` 之前也要判斷：`active()`、載過 torch、`ctranslate2.get_cuda_device_count() == 0` 時丟 `CpuWhisperNeeded`。這個判斷要放在第 1348 行的 `try` 外面，不然會被那裡的 `except Exception` 吃掉，印一次 traceback 才走到上一項。
+  - 顯示卡子程式沒載到 ROCm 版 CTranslate2 時（資料夾不見），`get_cuda_device_count()` 是 0，`device="auto"` 選 CPU，`_whisper_model` 第一個 `WhisperModel` 就在 CPU 上建、直接回傳，之後辨識時才中止。所以 `if not lean:` 之前也要判斷：`active()`、載過 torch、`ctranslate2.get_cuda_device_count() == 0` 時丟 `NoGpuCt2`（`rocm.guard_gpu_ct2()`，`CpuWhisperNeeded` 的子類別）。這個判斷要放在第 1348 行的 `try` 外面，不然會被那裡的 `except Exception` 吃掉，印一次 traceback 才走到上一項。
 - 主程式的改派（只在 `name == "whisper"` 而且 `active()` 時）：
   - `_cpu_call` 和 `_cpu_fallback` 不直接用 `CPU_POOL`，改用同一個選擇：`whisper` 而且 `active()` 時是 `WHISPER_CPU_POOL`，其他是 `CPU_POOL`（它啟動時會 `import torch`）。這樣三條路都涵蓋：`cpu=True`、顯示卡處理程式開不起來的那 10 分鐘（`_BROKEN`），以及第一次開不起來、`call` 在第 909 行直接呼叫 `_cpu_fallback` 的那次。開不起來時的 `_unavailable()` 錯誤照舊。
   - 顯示卡處理程式回 `RemoteError`、種類是 `CpuWhisperNeeded`：記一行 log，交給 `_cpu_call`（也就是 `WHISPER_CPU_POOL`）重跑，多帶 `cpu_int8=True`。
     - 原因：原本在顯示卡上載入或試算失敗後，退回的是 CPU `int8`（`pipeline.py:1367`）；`WHISPER_CPU_POOL` 照一般流程走 `device="auto", compute_type="default"`，在 CPU 上峰值記憶體比 `int8` 多約 1.6 GB（`pipeline.py:1344` 的註解）。`t_whisper` 加 `cpu_int8: bool = False` 參數傳給 `_whisper_model`，為真時直接走第 1366 行的 CPU `int8`。
     - `cpu=True`、`_BROKEN`、第一次開不起來不帶 `cpu_int8`：和現在 `CPU_POOL` 的一般流程相同。
     - 接受的差異：辨識途中失敗時（第 300 行那條），原本在同一個行程用 CPU 重跑，沿用已判斷的語言，`vad_parameters`、`beam_size` 用 faster-whisper 的預設值；改派後整個 `t_whisper` 重跑，語言重新判斷（同一段音訊），參數用正常路徑的（`min_silence_duration_ms=500`、`beam_size=5`）。這條路只在 ROCm 版 CTranslate2 辨識到一半失敗時才會走到，歌詞可能和原本的退回略有不同。
+  - 種類是 `NoGpuCt2`（上一節，顯示卡子程式的 CTranslate2 看不到顯示卡）：同樣交給 `_cpu_call`，但**不帶** `cpu_int8`，照一般 CPU 流程（`device="auto"`、預設精度）。這時顯示卡從頭就沒用到，不是「顯示卡失敗後的退回」，和沒有 ROCm 的電腦選到 CPU 時相同（`173be3f`：第一版帶了 `cpu_int8`，`--device=cpu` 的基準變成 `int8_float32`）。
+  - 子程式的 `serve` 遇到 `CpuWhisperNeeded`（含 `NoGpuCt2`）不印 traceback：這是預期中的改派，主程式會記一行 log；印 traceback 的話數值基準會把它當成異常。
   - 其他錯誤照舊：`raise_oom` 的 OOM 往外丟給佇列，`GpuStalled` 照現在的處理。
 - 列出處理程式的地方都加上 `WHISPER_CPU_POOL`：
   - `leihu/web/storage.py` 的兩處 `G.POOL.shutdown(); G.CPU_POOL.shutdown()`：搬模型位置後要重開。
@@ -151,7 +153,7 @@
 
 | 檔案 | 改動 | 上游檔案 |
 |---|---|---|
-| `leihu/rocm.py`（新） | `active()`、`CT2_DIR`（`Path(sys.prefix) / "rocm-ct2"`）、`CHOICE_FILE`、`worker_setup()`（可重複呼叫，含 `LEIHU_NO_TORCH` 擋 torch）、`guard_cpu_whisper()`、`CpuWhisperNeeded`；CPU 處理程式的選擇函式 | 否 |
+| `leihu/rocm.py`（新） | `active()`、`CT2_DIR`（`Path(sys.prefix) / "rocm-ct2"`）、`CHOICE_FILE`、`worker_setup()`（可重複呼叫，含 `LEIHU_NO_TORCH` 擋 torch）、`guard_cpu_whisper()`、`guard_gpu_ct2()`、`CpuWhisperNeeded`、`NoGpuCt2`、`log_devices()` | 否 |
 | `leihu/rocm_install.py`（新） | 支援的顯示卡清單、釘好的下載清單、`install()`、`install_ct2()`、`ct2_ok()`、`leftovers()`、`uninstall()`、已安裝的判斷 | 否 |
 | `gpu_worker.py` | `serve` 呼叫 `worker_setup()`；`Pool` 的 `notorch` 參數和 `WHISPER_CPU_POOL`；`_cpu_call`、`_cpu_fallback` 選處理程式；`call` 對 `CpuWhisperNeeded` 的改派（帶 `cpu_int8=True`）；`t_whisper` 的 `cpu_int8` 參數、重跑前的 `guard_cpu_whisper()`；`t_probe` 記顯示卡清單；`_sep_diag` 記 HIP 版本。估計 15～20 行 | 是 |
 | `pipeline.py` | `_whisper_model` 的兩處判斷（第一個 `WhisperModel` 之前、CPU int8 之前），各 1～2 行；`cpu_int8` 參數直接走 CPU int8 | 是 |
@@ -214,7 +216,7 @@
 | 換回 CPU | `-Gpu cpu` | ROCm 套件和 `python\rocm-ct2` 都移除，`site-packages` 沒有 ROCm 的頂層資料夾，大小回到換之前的量級，CPU 版 `verify` 通過 |
 | ROCm 數值基準 | ROCm 環境：`baseline.py <commit> --label=desktop-9070xt-rocm --plan=tests/private/plans/refactor.json`（計畫是 1 次，不走相似度下限），再用 `--label=desktop-9070xt-rocm-2` 跑一次，`compare.py` 比兩次的 run1 | 兩次逐檔相同。`[device]` 的 `whisper 模型` 行：顯示卡子程式的 ctranslate2 是 4.9.2、路徑在 `python\rocm-ct2`。`[device]`：分離（BS-RoFormer、MelBand）、旋律（`full`）、歌詞辨識都在 `cuda`；和第 1 列的 CPU 比的差距表附在報告，超過固定門檻的逐項說明 |
 | ROCm 環境的 CPU | ROCm 環境：`baseline.py <commit> --label=desktop-9070xt-rocm-cpu --device=cpu ...` | 跑完、沒有 OMP 錯誤；歌詞辨識交給不載 torch 的處理程式（log 有改派的那一行，`[device]` 的 ctranslate2 是 `site-packages` 的 4.8.2）。和第 1 列比：歌詞預期相同；分離、旋律用的是 torch 2.15 的 CPU，差距附在報告 |
-| 顯示卡子程式沒有 ROCm 版 CTranslate2 | 暫時把 `python\rocm-ct2` 改名，匯入一首；再跑一次「修復與更新」 | 顯示卡子程式丟 `CpuWhisperNeeded`，改派給不載 torch 的處理程式（`[device]` 是 `compute_type=int8`），歌詞完成，沒有行程中止；修復時判斷沒裝好，重新解出 `rocm-ct2` |
+| 顯示卡子程式沒有 ROCm 版 CTranslate2 | 暫時把 `python\rocm-ct2` 改名，匯入一首；再跑一次「修復與更新」 | 顯示卡子程式丟 `CpuWhisperNeeded`，（`NoGpuCt2`）改派給不載 torch 的處理程式（`[device]` 是 `compute_type=float32`，一般 CPU 流程，見第 3.2 節），歌詞完成，沒有行程中止；修復時判斷沒裝好，重新解出 `rocm-ct2` |
 | 直播中 | 開著 OBS 匯入一首 | 走 CPU 輕量處理，分離完成；工作管理員看不到練唱台的處理程式用顯示卡 |
 | 錄音評分的暖機 | app 開著，唱完一首、等子程式閒置結束後評分；再連續評分第二次 | 記下兩次從送出到出分數的時間，回頭決定第 8 節決定 5 |
 | 顯示卡記憶體會還 | 連續匯入 2 首，看 `app.log` 的 `[gpu] … 記憶體可用`（`_vram` 用 `torch.cuda.mem_get_info()`，ROCm 讀得到） | 每首結束後可用記憶體回到開始時的量級，不會一首一首減少 |
@@ -222,6 +224,20 @@
 | 一般檢查 | `uv run pytest`、`uvx ruff@0.17.6 check --select E9,F .`、`uvx ruff@0.17.6 check tests`、`tests/contract/check_snapshot.py`（內嵌 Python）、`compare_upstream.py <上游版本> --leak` | 全過；漏移檢查沒有新差異 |
 
 量 CPU 時間前，先確認沒有別的行程佔著 CPU（8b 量測時有一個 MCP 伺服器一直佔滿一個核心）。
+
+### 7.1 驗收結果（2026-12-08）
+
+ROCm 環境用的是 8b 的實驗環境 `D:\tmp\amd2\py-rocm`（內嵌 Python 3.11＋ROCm 版 torch 2.15.0、`python\rocm-ct2` 從 P3 的 4.9.2 複製；`onnxruntime-directml` 1.22.0），程式是 `git archive` 出來的副本，不是安裝程式裝出來的。基準摘要在 `tests/numeric/baselines/`，報告在 `tests/private/upstream/<commit>/numeric/`。
+
+| 項目 | 結果 |
+|---|---|
+| 開關關著（CPU 使用者） | **通過**。`b87a218` 對 `ce62bd5`：38／38 逐檔相同，異常「無」。`173be3f` 只改 ROCm 的改派，沒有重跑 |
+| ROCm 數值基準 | **部分通過**。`b87a218` 跑兩次（`desktop-9070xt-rocm`、`-2`）：異常「無」，`compare.py` 兩次全部相同。`[device]`：歌詞辨識 `cuda`、`float16`、ctranslate2 4.9.2 在 `python\rocm-ct2`；旋律 torchcrepe `full` 在 `cuda:0`。**分離沒有驗到顯示卡**：`refactor` 計畫指定的是標準 `.onnx`，在 CPU 上跑，BS-RoFormer、MelBand 的顯示卡路徑沒有量（8b 第 5.3 節量過，這次沒有重量）。探測列出 RX 9070 XT；CTranslate2 看到 2 張（1 號是內顯），0 號記憶體最大，沒有印提示。和第 1 列 CPU 比：52 項超過固定門檻，都是預期中的差距：旋律是 `full` 對 CPU 的 `tiny`（有聲判斷一致率 0.92～0.97、音符有差），歌詞是 `float16` 對 CPU（real09 字元錯誤率 0.020，其他 ≤ 0.005，起點差中位數都是 0 ms），分離的三軌是 torch 2.15 對 CPU 版 torch 的前後處理 |
+| ROCm 環境的 CPU | **通過**（`173be3f`）。跑完、沒有 OMP 錯誤、異常「無」；`[device]` 的歌詞辨識是 `device=cpu`、`float32`、ctranslate2 4.8.2 在 `site-packages`，log 有 6 行 `[gpu] whisper：` 的改派、沒有 traceback。和第 1 列比：歌詞、旋律逐檔相同；19 項分離的三軌最多差 1～2 個 16 位元取樣單位（6.1e-05），推定是 torch 2.15 的 CPU 前後處理（DirectML 版 onnxruntime 的 CPU 輸出在第 8 批量過和 CPU 版逐位元相同）。`b87a218` 的第一次（改派帶了 `int8`、子程式印 traceback）在 `173be3f` 修掉 |
+| 顯示卡子程式沒有 ROCm 版 CTranslate2 | **部分通過**。`py-rocm` 裡把 `rocm-ct2` 改名、用真的子程式跑一段 30 秒的歌詞辨識：改派到 `WHISPER_CPU_POOL`、辨識完成、沒有行程中止。「修復時重新解出」沒有驗（安裝程式沒有實跑） |
+| 一般檢查 | **通過**。`uv run pytest` 737 passed；兩個 ruff 檢查通過；`check_snapshot.py` 144 個案例兩次相同、94 個路由；`compare_upstream.py v2.4.0 --leak` 0 項。`v2.4.1` 有 53 項，都是還沒同步的上游 2.4.1 前後端，和這次改動無關 |
+| 安裝 ROCm、更新沿用、換回 CPU | **沒有驗**：安裝程式只有單元測試（`tests/test_rocm.py`，假的 `pip`、下載），沒有用 `-Gpu rocm` 實跑過，下載量和安裝後的大小也還沒記 |
+| 直播中、錄音評分的暖機、顯示卡記憶體會還、效能 | **沒有驗**。決定 5 還在等暖機的量測 |
 
 ## 8. 決定
 
