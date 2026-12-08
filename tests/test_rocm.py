@@ -6,6 +6,7 @@ CPU 的歌詞辨識交給不載 torch 的 WHISPER_CPU_POOL；NVIDIA、CPU 版完
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -387,17 +388,37 @@ def test_idle_exit(monkeypatch, active, pipeline, want):
 class _IdleWorker:
     busy = False
 
-    def __init__(self, idle):
+    def __init__(self, idle, obeys_exit=True):
         self.last = __import__("time").time() - idle
-        self.conn = types.SimpleNamespace(send=lambda m: None)
+        self.sent, self.kills, self.ended = [], 0, False
+
+        def send(m):
+            self.sent.append(m)
+            self.ended = obeys_exit   # 收到 exit 自己結束；不理的話要被強制結束
+
+        self.conn = types.SimpleNamespace(send=send)
         self.proc = types.SimpleNamespace(wait=lambda t: None)
-        self.ended = False
 
     def alive(self):
         return not self.ended
 
     def kill(self):
+        self.kills += 1
         self.ended = True
+
+
+def _reaper_rounds(G, monkeypatch, n):
+    """讓 _reaper 跑 n 輪就停（time.sleep 第 n＋1 次丟 _Stop）。"""
+    import time as _time
+
+    calls = {"n": 0}
+
+    def sleep(_s):
+        calls["n"] += 1
+        if calls["n"] > n:
+            raise _Stop
+
+    monkeypatch.setattr(G, "time", types.SimpleNamespace(sleep=sleep, time=_time.time))
 
 
 @pytest.mark.parametrize("cpu, limit, idle, kept", [
@@ -408,16 +429,7 @@ class _IdleWorker:
     (False, 600.0, 10, True),
 ])
 def test_reaper_idle_limit(G, monkeypatch, cpu, limit, idle, kept):
-    import time as _time
-
-    calls = {"n": 0}
-
-    def sleep(_s):
-        calls["n"] += 1
-        if calls["n"] > 1:
-            raise _Stop
-
-    monkeypatch.setattr(G, "time", types.SimpleNamespace(sleep=sleep, time=_time.time))
+    _reaper_rounds(G, monkeypatch, 1)
     monkeypatch.setattr(rocm, "idle_exit", lambda default: limit)
     pool = G.Pool(cpu=cpu)
     w = _IdleWorker(idle)
@@ -425,6 +437,65 @@ def test_reaper_idle_limit(G, monkeypatch, cpu, limit, idle, kept):
     with pytest.raises(_Stop):
         pool._reaper()
     assert (w in pool.workers) is kept
+    assert w.alive() is kept   # 不只移出名單：子程式真的結束了
+
+
+@pytest.mark.parametrize("obeys, kills", [(True, 0), (False, 1)])
+def test_reaper_sends_exit_then_kills(G, monkeypatch, obeys, kills):
+    _reaper_rounds(G, monkeypatch, 1)
+    monkeypatch.setattr(rocm, "idle_exit", lambda default: default)
+    pool = G.Pool()
+    w = _IdleWorker(100, obeys_exit=obeys)
+    pool.workers = [w]
+    with pytest.raises(_Stop):
+        pool._reaper()
+    assert w.sent == [("exit",)] and w.kills == kills and not w.alive()
+
+
+def test_reaper_reclaims_when_live_starts(G, monkeypatch):
+    """留著的子程式（ROCm、沒有直播）在開播後的下一輪就結束，把記憶體還給直播。"""
+    _reaper_rounds(G, monkeypatch, 2)
+    limits = [600.0, 30.0]   # 第 1 輪沒有直播、第 2 輪開播
+    monkeypatch.setattr(rocm, "idle_exit", lambda default: limits.pop(0))
+    pool = G.Pool()
+    w = _IdleWorker(100)
+    pool.workers = [w]
+    with pytest.raises(_Stop):
+        pool._reaper()
+    assert not limits and w not in pool.workers and not w.alive()
+
+
+def test_reaper_live_query_does_not_block_shutdown(G, monkeypatch):
+    """查直播狀態（可能要掃描程式清單好幾秒）時不能鎖著 pool：派工、shutdown 要能進行。"""
+    import threading
+
+    _reaper_rounds(G, monkeypatch, 1)
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(default):
+        entered.set()
+        release.wait(10)
+        return 600.0
+
+    monkeypatch.setattr(rocm, "idle_exit", slow)
+    pool = G.Pool()
+    pool.workers = [_IdleWorker(100)]
+
+    def run():
+        with contextlib.suppress(_Stop):
+            pool._reaper()
+
+    t = threading.Thread(target=run, daemon=True)
+    t.start()
+    try:
+        assert entered.wait(5)
+        done = threading.Event()
+        threading.Thread(target=lambda: (pool.shutdown(), done.set()), daemon=True).start()
+        assert done.wait(2), "查直播狀態時 shutdown 被鎖住"
+        assert pool.generation == 1 and pool.count() == 0
+    finally:
+        release.set()
+        t.join(5)
 
 
 @pytest.mark.parametrize("notorch", [True, False])

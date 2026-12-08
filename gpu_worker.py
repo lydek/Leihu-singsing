@@ -686,13 +686,19 @@ class Pool:
         while True:
             time.sleep(3)
             old = []
+            # fork（8c 決定 5）：ROCm 的顯示卡處理程式閒置 10 分鐘才結束（直播中照 30 秒）。在鎖外問：
+            # live_status 可能要掃描程式清單好幾秒，鎖著會擋住派工和 shutdown
+            limit = IDLE_EXIT
+            if not self.cpu:
+                with self.cv:
+                    due = any(not w.busy and time.time() - w.last > IDLE_EXIT for w in self.workers)
+                if due:
+                    limit = max(IDLE_EXIT, rocm.idle_exit(IDLE_EXIT))
             with self.cv:
                 for w in list(self.workers):
-                    idle = time.time() - w.last
                     if not w.alive():
                         self.workers.remove(w)
-                    # fork（8c 決定 5）：ROCm 的顯示卡處理程式閒置 10 分鐘才結束（直播中照 30 秒）
-                    elif not w.busy and idle > IDLE_EXIT and (self.cpu or idle > rocm.idle_exit(IDLE_EXIT)):
+                    elif not w.busy and time.time() - w.last > limit:
                         self.workers.remove(w)
                         old.append(w)
             for w in old:
