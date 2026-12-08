@@ -269,7 +269,7 @@ ROCm 環境用的是 8b 的實驗環境 `D:\tmp\amd2\py-rocm`（內嵌 Python 3.
    - C：評分前先叫子程式暖機，或短錄音改走 CPU。
    - **改決定（2026-12-08，量完暖機後）：B。** 冷的評分 44.6 秒、熱的 3.9 秒（第 7.1 節）；留著子程式只多佔約 0.7 GB。做法：
      - `rocm.IDLE_EXIT = 600`（10 分鐘，涵蓋唱完一首 3～6 分鐘的歌和中間的空檔）；`rocm.idle_exit()` 只在 `active()`、而且不是直播中（`live_status()["hold"]`）時回傳它，其他照 `gpu_worker.IDLE_EXIT`（30 秒）。直播中照 30 秒，把記憶體還給直播。
-     - `gpu_worker.Pool._reaper`：顯示卡處理程式閒置超過 30 秒時才問 `idle_exit()`，而且在 pool 的鎖外面問（`live_status()` 可能要掃描程式清單好幾秒，鎖著會擋住派工和 `shutdown`，Codex 審查）；CPU 處理程式（`CPU_POOL`、`WHISPER_CPU_POOL`）一律 30 秒。
+     - `gpu_worker.Pool._reaper`：顯示卡處理程式閒置超過 30 秒時才問 `idle_exit()`，而且在 pool 的鎖外面問（`live_status()` 可能要掃描程式清單好幾秒，鎖著會擋住派工和 `shutdown`，Codex 審查）。問之前先把死掉的子程式移出名單（查詢慢時派工才看得到空位）；只回收第一次看就閒置超過 30 秒的那幾個，兩次之間才跨過 30 秒的留到下一輪（否則沒問直播狀態就照 30 秒收掉，Codex 第二次審查）；CPU 處理程式（`CPU_POOL`、`WHISPER_CPU_POOL`）一律 30 秒。
      - `idle_exit()` 用 `sys.modules.get("pipeline")`，不在回收執行緒裡 import `pipeline`。
      - `tests/perf/run_perf.py`：ROCm 而且有 `rocm.IDLE_EXIT`（回測決定 5 之前的版本時沒有）時，把它設回 30 秒並記在條件，「閒置後子程式都結束了」的檢查才量得到、不用每次多等 10 分鐘，結果也和之前的可比。
      - C 不採用：改走 CPU 的旋律不是準度降（`tiny`）就是整首錄音太慢；預先暖機要多一層狀態。
