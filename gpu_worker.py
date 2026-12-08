@@ -682,14 +682,17 @@ class Pool:
             self.cv.notify_all()
 
     def _reaper(self) -> None:
+        from leihu import rocm
         while True:
             time.sleep(3)
             old = []
             with self.cv:
                 for w in list(self.workers):
+                    idle = time.time() - w.last
                     if not w.alive():
                         self.workers.remove(w)
-                    elif not w.busy and time.time() - w.last > IDLE_EXIT:
+                    # fork（8c 決定 5）：ROCm 的顯示卡處理程式閒置 10 分鐘才結束（直播中照 30 秒）
+                    elif not w.busy and idle > IDLE_EXIT and (self.cpu or idle > rocm.idle_exit(IDLE_EXIT)):
                         self.workers.remove(w)
                         old.append(w)
             for w in old:

@@ -363,6 +363,70 @@ class _Stop(Exception):
     pass
 
 
+@pytest.mark.parametrize("active, pipeline, want", [
+    (False, {"hold": False}, 30.0),     # NVIDIA、CPU：照舊
+    (True, {"hold": False}, 600.0),     # ROCm：10 分鐘
+    (True, {"hold": True}, 30.0),       # ROCm 直播中：照 30 秒
+    (True, None, 30.0),                 # 主程式沒載 pipeline（不在回收執行緒裡載入它）
+    (True, RuntimeError("查不到"), 30.0),
+])
+def test_idle_exit(monkeypatch, active, pipeline, want):
+    monkeypatch.setattr(rocm, "active", lambda: active)
+    if pipeline is None:
+        monkeypatch.delitem(sys.modules, "pipeline", raising=False)
+    else:
+        def live(cfg=None):
+            if isinstance(pipeline, Exception):
+                raise pipeline
+            return pipeline
+
+        monkeypatch.setitem(sys.modules, "pipeline", types.SimpleNamespace(live_status=live))
+    assert rocm.idle_exit(30.0) == want
+
+
+class _IdleWorker:
+    busy = False
+
+    def __init__(self, idle):
+        self.last = __import__("time").time() - idle
+        self.conn = types.SimpleNamespace(send=lambda m: None)
+        self.proc = types.SimpleNamespace(wait=lambda t: None)
+        self.ended = False
+
+    def alive(self):
+        return not self.ended
+
+    def kill(self):
+        self.ended = True
+
+
+@pytest.mark.parametrize("cpu, limit, idle, kept", [
+    (False, 600.0, 100, True),    # ROCm 的顯示卡處理程式：閒置 100 秒還留著
+    (False, 600.0, 700, False),
+    (False, 30.0, 100, False),    # 不是 ROCm 或直播中：照 30 秒
+    (True, 600.0, 100, False),    # CPU 處理程式一律 30 秒
+    (False, 600.0, 10, True),
+])
+def test_reaper_idle_limit(G, monkeypatch, cpu, limit, idle, kept):
+    import time as _time
+
+    calls = {"n": 0}
+
+    def sleep(_s):
+        calls["n"] += 1
+        if calls["n"] > 1:
+            raise _Stop
+
+    monkeypatch.setattr(G, "time", types.SimpleNamespace(sleep=sleep, time=_time.time))
+    monkeypatch.setattr(rocm, "idle_exit", lambda default: limit)
+    pool = G.Pool(cpu=cpu)
+    w = _IdleWorker(idle)
+    pool.workers = [w]
+    with pytest.raises(_Stop):
+        pool._reaper()
+    assert (w in pool.workers) is kept
+
+
 @pytest.mark.parametrize("notorch", [True, False])
 def test_spawn_passes_no_torch_env(G, monkeypatch, notorch):
     """真正開子程式的那一步：只有不載 torch 的處理程式帶 LEIHU_NO_TORCH=1（數值基準的 child_det 不經過這裡）。"""
