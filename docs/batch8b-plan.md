@@ -1,4 +1,4 @@
-# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07；P0～P3 已量，結果見第 5 節；未實作）
+# 第 8 批 8b：AMD 顯示卡實驗，第二步（高品質分軌、旋律、歌詞辨識）評估計畫（2026-12-07；P0～P3 已量，結果見第 5 節；實作計畫與結果在 `batch8c-plan.md`）
 
 第 8 批（`batch8-plan.md`）讓標準分軌的兩個 ONNX 模型在 AMD 顯示卡上走 ONNX Runtime DirectML（實驗開關 `LEIHU_DIRECTML=1`），第 6 節把其他三項列為範圍外。這份文件評估那三項：高品質分軌（BS-RoFormer、MelBand RoFormer）、旋律（torchcrepe）、歌詞辨識（faster-whisper／CTranslate2）。
 
@@ -320,4 +320,4 @@
    - **索引沒有檢查碼**：連結後面沒有 `#sha256=`。安裝程式現在規定 PyTorch 的 wheel 一定要有檢查碼才裝（O13，`installer.py` 的 `NoChecksum`），所以就算 P1 可行，正式安裝也要另外想辦法核對（例如 fork 自己釘 sha256）。實驗用的暫存環境不受影響。
 3. **驅動**：~~P1 可能要先更新 Adrenalin~~ 不用：開發機是 Adrenalin 26.11.2（登錄檔 `HKLM\SOFTWARE\ATI Technologies\Install` 的 `ExternalReleaseVersion`，2026-12-08 查），正好是 ROCm 10.2.0 相容表列的版本。
 4. **ROCm 的 karaoke 要不要開 autocast**：real02 在 autocast 開時有約 10 秒的聲音在主唱和合音之間分錯邊（第 5.3 節），旋律幾乎不受影響。先聽 `D:\tmp\amd2\p1\clip-real02-lead-ac0-132s.wav`（autocast 關）和 `clip-real02-lead-ac1-132s.wav`（開），聽不出差別就照 NVIDIA 一樣開著；聽得出來就只在 ROCm 的 karaoke 那一步關掉（一首多約 17～24 秒）。**決定（2026-12-08）**：試聽聽不出差別，karaoke 照樣開 autocast。
-5. **下一步**：P0～P3 都量完了（P3 的 zip 2026-12-08 經使用者同意下載）。下一步是寫 PyTorch ROCm＋CTranslate2 ROCm 的實作計畫（第 5.5 節），OpenMP 衝突照第 5.5 節的做法（CPU 辨識改在不載 torch 的子程式）。
+5. **下一步**：P0～P3 都量完了（P3 的 zip 2026-12-08 經使用者同意下載）。下一步是寫 PyTorch ROCm＋CTranslate2 ROCm 的實作計畫（第 5.5 節），OpenMP 衝突照第 5.5 節的做法（CPU 辨識改在不載 torch 的子程式）。**已寫成 `batch8c-plan.md` 並實作**（2026-12-08，`b87a218`、`173be3f`）。
