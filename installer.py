@@ -23,6 +23,12 @@ import sys
 import time
 from pathlib import Path
 
+# fork（8c）：沒經過 install.ps1（它設 PYTHONIOENCODING=utf-8）而輸出被導向時，繁中 Windows 用 cp950，
+# 進度列的「░」會 UnicodeEncodeError 讓安裝中止；印不出來的字改成「?」
+for _s in (sys.stdout, sys.stderr):
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(errors="replace")
+
 ROOT = Path(__file__).resolve().parent
 PY = Path(sys.executable).with_name("python.exe")
 PYW = Path(sys.executable).with_name("pythonw.exe")
