@@ -372,7 +372,8 @@ def serve(address, authkey_hex: str, parent_pid: int, token: str = "") -> None:
             res = TASKS[name](P, progress, *args, **kw)
             out = ("ok", res)
         except BaseException as e:   # noqa: BLE001  任何錯誤都要回報給主程式
-            traceback.print_exc()
+            if not isinstance(e, rocm.CpuWhisperNeeded):   # fork（8c）：改派的訊號，主程式會記一行，不是錯誤
+                traceback.print_exc()
             out = ("err", type(e).__name__, str(e))
         finally:
             _cleanup()
@@ -916,12 +917,12 @@ def call(name: str, *args, progress=None, cpu: bool = False, **kw):
         with _gate(progress):
             return POOL.call(name, *args, progress=progress, low=low, **kw)
     except RemoteError as e:
-        if name != "whisper" or e.kind != "CpuWhisperNeeded":
+        if name != "whisper" or e.kind not in ("CpuWhisperNeeded", "NoGpuCt2"):
             raise
-        # fork（8c）：ROCm 的顯示卡子程式不能在 CPU 上辨識（leihu/rocm.py）：交給不載 PyTorch 的處理程式，
-        # 用 CPU int8，和原本顯示卡失敗後的退回相同
-        print(f"[gpu] {name} 改交給不載 PyTorch 的 CPU 處理程式：{e.msg}", flush=True)
-        return _cpu_call(name, args, progress, {**kw, "cpu_int8": True})
+        # fork（8c）：ROCm 的顯示卡子程式不能在 CPU 上辨識（leihu/rocm.py）：交給不載 PyTorch 的處理程式。
+        # 顯示卡失敗後的退回用 CPU int8（同原本）；看不到顯示卡（NoGpuCt2）照一般 CPU 流程
+        print(f"[gpu] {name}：{e.msg}", flush=True)
+        return _cpu_call(name, args, progress, {**kw, "cpu_int8": True} if e.kind == "CpuWhisperNeeded" else kw)
     except GpuStalled as e:
         print(f"[gpu] {e}", flush=True)
         try:

@@ -185,7 +185,7 @@ def test_whisper_model_no_rocm_ct2_in_gpu_worker(on, torch_loaded, monkeypatch, 
     import pipeline as P
 
     seen = _fake_whisper(monkeypatch, cuda=0)
-    with pytest.raises(rocm.CpuWhisperNeeded):
+    with pytest.raises(rocm.NoGpuCt2):
         P._whisper_model({})
     assert seen == []
 
@@ -308,7 +308,27 @@ def test_cpu_whisper_needed_is_rerouted_with_int8(on, G, monkeypatch, capsys):
     calls = _pools(G, monkeypatch, gpu)
     assert G.call("whisper", "y", raise_oom=False) == "whisper-cpu-result"
     assert calls == [("whisper-cpu", "whisper", True)]
-    assert "改交給不載 PyTorch" in capsys.readouterr().out
+    assert "[gpu] whisper：沒有 ROCm 版 CTranslate2" in capsys.readouterr().out
+
+
+def test_no_gpu_ct2_is_rerouted_like_plain_cpu(on, G, monkeypatch, capsys):
+    """看不到顯示卡（rocm-ct2 不見、--device=cpu 藏起來）：照一般 CPU 流程，不指定 int8（ROCm 數值基準實測抓到）。"""
+    def gpu(name, *a, **k):
+        raise G.RemoteError("NoGpuCt2", "看不到顯示卡")
+
+    calls = _pools(G, monkeypatch, gpu)
+    assert G.call("whisper", "y") == "whisper-cpu-result"
+    assert calls == [("whisper-cpu", "whisper", None)]
+
+
+def test_worker_does_not_print_traceback_for_reroute(monkeypatch):
+    """改派是訊號不是錯誤：子程式不印 traceback（數值基準會把 log 的 traceback 列為異常）。"""
+    import inspect
+
+    import gpu_worker as G
+
+    src = inspect.getsource(G.serve)
+    assert "isinstance(e, rocm.CpuWhisperNeeded)" in src and issubclass(rocm.NoGpuCt2, rocm.CpuWhisperNeeded)
 
 
 def test_other_remote_errors_unchanged(on, G, monkeypatch):
