@@ -50,22 +50,24 @@ CT2_WHEEL = ("temp-windows/ctranslate2-4.9.2-cp311-cp311-win_amd64.whl",
              21887133, "2fc7e3a5d21140a6871f19c68705eaa7b252b91c24bc2db4f57cd813e1c2e3db")
 CT2_VERSION = "4.9.2"
 # 上面用 --no-deps 裝；torch 需要的一般套件從 PyPI 裝，不經過 AMD 索引（它鏡像的 numpy 是舊版）
-TORCH_DEPS = ["filelock", "fsspec", "jinja2", "networkx", "sympy", "typing-extensions"]
+# numpy、pillow 是 torchvision 要的：少了 torch_ok() 不過，安裝中斷後重跑會重新下載整套
+TORCH_DEPS = ["filelock", "fsspec", "jinja2", "networkx", "sympy", "typing-extensions", "numpy", "pillow"]
 CARDS = re.compile(r"Radeon\s+RX\s+9070", re.I)   # gfx1201。第 8 節決定 2：只列量過的
 # site-packages 底下 ROCm 套件的頂層資料夾（py-rocm 對過）。amd-torch* 裝在 torch/、torchvision/ 底下
 TOPS = ("_rocm_sdk_core", "_rocm_sdk_libraries", "rocm_sdk", "rocm_sdk_core", "rocm_sdk_libraries", "rocm_bootstrap")
 TORCH_NAMES = ("torch", "torchvision", "torchaudio")
 
 # 顯示卡子程式能用 ROCm 版 CTranslate2：版本對、真的從那個資料夾載入（空資料夾時會默默載入 site-packages 的
-# 4.8.2）、看得到顯示卡。probe() 只看結束代碼，所以不符合就以非 0 結束。argv[2] 資料夾、argv[3] 版本
+# 4.8.2）、看得到顯示卡（argv[4] 是 1 才檢查）。probe() 只看結束代碼，所以不符合就以非 0 結束。
+# argv[2] 資料夾、argv[3] 版本。路徑用 normcase 比：Windows 不分大小寫
 CT2_CHECK = (
     "import os\nd = os.path.realpath(sys.argv[2])\nsys.path.insert(0, d)\n"
     "import torch  # noqa: F401  ROCm 版 CTranslate2 靠 torch 找 HIP 的 DLL\nimport ctranslate2 as c\n"
     "f = os.path.realpath(c.__file__)\n"
-    "if not f.startswith(d + os.sep):\n    sys.exit(f'載入的是 {f}，不是 {d}')\n"
+    "if not os.path.normcase(f).startswith(os.path.normcase(d) + os.sep):\n    sys.exit(f'載入的是 {f}，不是 {d}')\n"
     "if c.__version__ != sys.argv[3]:\n    sys.exit(f'版本是 {c.__version__}，應為 {sys.argv[3]}')\n"
     "n = c.get_cuda_device_count()\n"
-    "if n < 1:\n    sys.exit('看不到顯示卡')\n"
+    "if sys.argv[4] == '1' and n < 1:\n    sys.exit('看不到顯示卡')\n"
     "print(c.__version__, '顯示卡', n, os.path.dirname(f))\n"
 )
 
@@ -154,19 +156,21 @@ def select(I) -> tuple[str, str]:
 # ---------------------------------------------------------------- 安裝
 
 
-def ct2_check(I, d: Path | None = None) -> tuple[bool, str]:
-    return I.probe(CT2_CHECK, d or rocm.CT2_DIR, CT2_VERSION)
+def ct2_check(I, d: Path | None = None, gpu: bool = True) -> tuple[bool, str]:
+    """gpu=False：只看版本和載入位置。安裝時用：看不到顯示卡（舊驅動）要留給 check_gpu_kernels 改裝 CPU 版，
+    這裡先失敗的話 main 會直接中止，選擇檔還留著 rocm，每次修復都卡在同一步。"""
+    return I.probe(CT2_CHECK, d or rocm.CT2_DIR, CT2_VERSION, "1" if gpu else "0")
 
 
-def ct2_ok(I, d: Path | None = None) -> bool:
-    return ct2_check(I, d)[0]
+def ct2_ok(I, d: Path | None = None, gpu: bool = True) -> bool:
+    return ct2_check(I, d, gpu)[0]
 
 
 def install(I) -> bool:
     """install_torch("rocm")。下載的檔案都核對 sha256，有一個不符就停止、不安裝。"""
     have = _installed()
     if all(have.get(n) == v for n, v in _wanted().items()) and I.torch_ok():
-        if ct2_ok(I):
+        if ct2_ok(I, gpu=False):   # 看不看得到顯示卡由 check_gpu_kernels、verify 判斷
             I.say(f"  PyTorch 已是正確版本（{have['torch']}）")
             I.progress(1, "PyTorch 已安裝")
             return True
@@ -190,7 +194,7 @@ def install(I) -> bool:
     if I.pip("install", "--force-reinstall", "--no-deps", "--no-build-isolation", *map(str, files)):
         I.say("  ! PyTorch（ROCm）安裝失敗")
         return False
-    if I.pip("install", *TORCH_DEPS):
+    if I.pip("install", *I._pinned(TORCH_DEPS)):
         I.say("  ! PyTorch 需要的套件沒有裝好，稍後安裝其他套件時會再補上")
     if not install_ct2(I):
         return False
@@ -222,7 +226,7 @@ def install_ct2(I) -> bool:
         whl.unlink(missing_ok=True)
         I.say(f"  ! ROCm 版 CTranslate2 下載失敗（{e}）。請確認網路連線後重新執行")
         return False
-    if I.pip("install", "--no-deps", "--target", str(new), str(whl)) or not ct2_ok(I, new):
+    if I.pip("install", "--no-deps", "--target", str(new), str(whl)) or not ct2_ok(I, new, gpu=False):
         shutil.rmtree(new, ignore_errors=True)
         I.say("  ! ROCm 版 CTranslate2 安裝失敗（紀錄在 logs\\install.log）")
         return False

@@ -617,7 +617,7 @@ def test_every_download_is_pinned(ri):
 def test_install_only_repairs_ct2_when_rest_ok(inst, ri, monkeypatch):
     _dists(monkeypatch, ri, ri._wanted())
     monkeypatch.setattr(inst, "torch_ok", lambda: True)
-    monkeypatch.setattr(ri, "ct2_ok", lambda _i, d=None: False)
+    monkeypatch.setattr(ri, "ct2_ok", lambda _i, d=None, gpu=True: False)
     monkeypatch.setattr(ri, "install_ct2", lambda _i: "ct2-only")
     monkeypatch.setattr(inst, "download", lambda *a, **k: pytest.fail("不該重新下載 PyTorch"))
     assert ri.install(inst._SELF) == "ct2-only"
@@ -640,7 +640,7 @@ def _fake_ct2_download(inst, ri, monkeypatch, tmp_path, ok=True):
         return 0
 
     monkeypatch.setattr(inst, "pip", pip)
-    monkeypatch.setattr(ri, "ct2_ok", lambda _i, d=None: ok)
+    monkeypatch.setattr(ri, "ct2_ok", lambda _i, d=None, gpu=True: ok)
     monkeypatch.setattr(inst, "say", lambda *a: None)
     inst.DL.mkdir(parents=True, exist_ok=True)
 
@@ -670,13 +670,58 @@ def _fake_pkg(d: Path, version: str, cuda: int):
     (d / "torch.py").write_text("", "utf-8")   # 測試環境沒有 torch；檢查程式會先 import torch
 
 
-@pytest.mark.parametrize("version, cuda, ok", [("4.9.2", 1, True), ("4.8.2", 1, False), ("4.9.2", 0, False)])
-def test_ct2_check_real_probe(inst, ri, monkeypatch, tmp_path, version, cuda, ok):
+@pytest.mark.parametrize("version, cuda, gpu, ok", [
+    ("4.9.2", 1, True, True), ("4.8.2", 1, True, False), ("4.9.2", 0, True, False),
+    ("4.9.2", 0, False, True), ("4.8.2", 0, False, False),
+])
+def test_ct2_check_real_probe(inst, ri, monkeypatch, tmp_path, version, cuda, gpu, ok):
     monkeypatch.setattr(inst, "PY", Path(sys.executable))
     d = tmp_path / "ct2"
     _fake_pkg(d, version, cuda)
-    got, out = ri.ct2_check(inst._SELF, d)
+    got, out = ri.ct2_check(inst._SELF, d, gpu)
     assert got is ok, out
+
+
+def test_old_driver_rocm_install_reaches_cpu_downgrade(inst, ri, monkeypatch, tmp_path):
+    """舊驅動（CTranslate2 看不到顯示卡）：install_torch("rocm") 要成功，交給 check_gpu_kernels 改裝 CPU 版、
+    清掉選擇檔；不能在 install_ct2 就失敗、讓 main 中止（選擇檔留著 rocm，每次修復都卡住）。"""
+    import zipfile
+
+    ri.remember(True)
+    _dists(monkeypatch, ri, {})
+    shutil.copy2(ROOT / "requirements-win.txt", inst.ROOT / "requirements-win.txt")
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    z = tmp_path / "ct2.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr(ri.CT2_WHEEL[0], b"wheel")
+
+    def download(url, dest, sha, label="", part=(0, 1)):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(z, dest) if url == ri.CT2_ZIP[0] else dest.write_bytes(b"whl")
+        return dest
+
+    calls = []
+
+    def pip(*a, **k):
+        calls.append(a)
+        if "--target" in a:
+            _fake_pkg(Path(a[a.index("--target") + 1]), ri.CT2_VERSION, 0)
+        return 0
+
+    monkeypatch.setattr(inst, "download", download)
+    monkeypatch.setattr(inst, "_sha", lambda p: ri.CT2_WHEEL[2])
+    monkeypatch.setattr(inst, "pip", pip)
+    assert inst.install_torch("rocm")
+    assert (rocm.CT2_DIR / "ctranslate2").is_dir()
+    deps = next(a for a in calls if "filelock" in a)
+    assert "numpy==2.4.6" in deps and "pillow==11.3.0" in deps   # torchvision 要的，照 requirements-win.txt 釘住
+
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: (False, "no ROCm-capable device"))
+    downgraded = []
+    monkeypatch.setattr(inst, "install_torch", lambda t: downgraded.append(t) or True)
+    assert inst.check_gpu_kernels("rocm") == "cpu"
+    assert downgraded == ["cpu"] and not ri.chosen()
 
 
 def test_ct2_check_empty_dir_fails(inst, ri, monkeypatch, tmp_path):
