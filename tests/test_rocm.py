@@ -6,7 +6,6 @@ CPU 的歌詞辨識交給不載 torch 的 WHISPER_CPU_POOL；NVIDIA、CPU 版完
 
 from __future__ import annotations
 
-import contextlib
 import importlib.util
 import json
 import os
@@ -511,15 +510,21 @@ def test_reaper_live_query_does_not_block_shutdown(G, monkeypatch):
     def slow(default):
         entered.set()
         release.wait(10)
-        return 600.0
+        return 30.0   # 查完剛好開播：這個子程式到期了，但它已經被 shutdown 收走
 
     monkeypatch.setattr(rocm, "idle_exit", slow)
     pool = G.Pool()
-    pool.workers = [_IdleWorker(100)]
+    w = _IdleWorker(700)
+    pool.workers = [w]
+    errors = []
 
     def run():
-        with contextlib.suppress(_Stop):
+        try:
             pool._reaper()
+        except _Stop:
+            pass
+        except Exception as e:   # 例如對已經不在名單的子程式 list.remove() 丟 ValueError，回收執行緒就死了
+            errors.append(e)
 
     t = threading.Thread(target=run, daemon=True)
     t.start()
@@ -532,6 +537,8 @@ def test_reaper_live_query_does_not_block_shutdown(G, monkeypatch):
     finally:
         release.set()
         t.join(5)
+    assert not t.is_alive() and errors == []
+    assert w.sent == [] and w.kills == 1   # 只有 shutdown 收過一次，回收執行緒沒有再送 exit
 
 
 @pytest.mark.parametrize("notorch", [True, False])

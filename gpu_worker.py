@@ -690,7 +690,10 @@ class Pool:
             # live_status 可能要掃描程式清單好幾秒，鎖著會擋住派工和 shutdown。死掉的先移出名單（查詢時派工才看得到空位）；
             # 只回收第一次就閒置超過 30 秒的（兩次之間才跨過的留到下一輪，否則沒問過直播狀態就用 30 秒收掉）
             with self.cv:
-                self.workers = [w for w in self.workers if w.alive()]
+                alive = [w for w in self.workers if w.alive()]
+                if len(alive) < len(self.workers):
+                    self.workers = alive
+                    self.cv.notify_all()   # 等空位的派工不用等到下一次每秒重查
                 now = time.time()
                 due = [w for w in self.workers if not w.busy and now - w.last > IDLE_EXIT]
             limit = IDLE_EXIT if self.cpu or not due else max(IDLE_EXIT, rocm.idle_exit(IDLE_EXIT))
