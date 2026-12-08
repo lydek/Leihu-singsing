@@ -20,7 +20,13 @@ CHOICE_FILE = Path(sys.prefix) / "leihu-gpu.json"  # 安裝時選了 --gpu=rocm�
 
 class CpuWhisperNeeded(Exception):  # noqa: N818  名稱會當成 RemoteError 的種類傳回主程式
     """這個行程不能在 CPU 上跑 CTranslate2，要交給不載 torch 的處理程式。直接繼承 Exception：
-    不能被 t_whisper、_whisper_model 的 except RuntimeError 退回吃掉。"""
+    不能被 t_whisper、_whisper_model 的 except RuntimeError 退回吃掉。
+    主程式改派時用 CPU int8：這是顯示卡載入、運算失敗後的退回，和原本在同一個行程裡退回的精度相同。"""
+
+
+class NoGpuCt2(CpuWhisperNeeded):  # noqa: N818
+    """顯示卡子程式的 CTranslate2 看不到顯示卡（rocm-ct2 不見、顯示卡被藏起來）：改派時照一般 CPU 流程，
+    不指定 int8（沒有 ROCm 的電腦這時是 device="auto" 選到 CPU，用預設精度）。"""
 
 
 @functools.cache
@@ -64,7 +70,8 @@ def guard_gpu_ct2() -> None:
     if active() and torch_loaded():
         import ctranslate2
         if not ctranslate2.get_cuda_device_count():
-            raise CpuWhisperNeeded("顯示卡子程式沒有載到 ROCm 版 CTranslate2（rocm-ct2），改交給不載 PyTorch 的處理程式")
+            raise NoGpuCt2("顯示卡子程式的 CTranslate2 看不到顯示卡（rocm-ct2 不見，或顯示卡被藏起來），"
+                           "改交給不載 PyTorch 的處理程式")
 
 
 def log_devices(torch) -> None:
