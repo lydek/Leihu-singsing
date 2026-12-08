@@ -841,6 +841,20 @@ def test_ct2_check_empty_dir_fails(inst, ri, monkeypatch, tmp_path):
     assert ri.ct2_check(inst._SELF, d)[0] is False
 
 
+def test_installer_progress_survives_cp950_stdout(tmp_path):
+    """直接從 PowerShell 執行 installer.py、輸出被導向時是 cp950：進度列的「░」不能讓安裝中止。"""
+    shutil.copy2(ROOT / "installer.py", tmp_path / "installer.py")
+    code = ("import importlib.util, sys\n"
+            "s = importlib.util.spec_from_file_location('inst_cp950', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            "m.progress(0.5, '測試'); m.say('完成')\n")
+    env = dict(os.environ, PYTHONIOENCODING="cp950", PYTHONPATH=str(ROOT))
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "installer.py")],
+                       capture_output=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr.decode("cp950", "replace")
+    assert "完成".encode("cp950") in r.stdout
+
+
 def test_install_ort_rocm_uses_directml(inst, monkeypatch):
     calls = []
     monkeypatch.setattr(inst, "pip", lambda *a, **k: calls.append(a) or 0)
