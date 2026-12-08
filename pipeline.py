@@ -1331,20 +1331,24 @@ def fix_hui_text(text: str) -> str:
     return "".join("回" if (c == "迴" and i not in keep) else c for i, c in enumerate(text))
 
 
-def _whisper_model(cfg, raise_oom: bool = False):
-    """raise_oom（fork，Codex r2-3）：顯示卡記憶體不夠時直接丟出去，不改用 CPU（重疊處理時交給佇列）。"""
+def _whisper_model(cfg, raise_oom: bool = False, cpu_int8: bool = False):
+    """raise_oom（fork，Codex r2-3）：顯示卡記憶體不夠時直接丟出去，不改用 CPU（重疊處理時交給佇列）。
+    cpu_int8（fork，8c）：直接用 CPU int8（ROCm 的顯示卡子程式改派過來時，同原本顯示卡失敗後的退回）。"""
     try:
         import torch  # noqa: F401  Whisper 需要的 cublas64_12.dll 由 PyTorch 提供
     except Exception:
         pass
     from faster_whisper import WhisperModel
+
+    from leihu import rocm
     root = str(MODELS / "whisper")
     name = cfg.get("whisper_model") or "large-v3-turbo"
-    lean = False
-    if cfg.get("low_memory"):   # fork：省記憶體模式：沒有 NVIDIA 時直接用 int8（峰值少約 1.6 GB、快約四成，難唱的歌可能漏幾句）
+    lean = cpu_int8
+    if cfg.get("low_memory") and not lean:   # fork：省記憶體模式：沒有 NVIDIA 時直接用 int8（峰值少約 1.6 GB、快約四成，難唱的歌可能漏幾句）
         import ctranslate2
         lean = not ctranslate2.get_cuda_device_count()
     if not lean:   # fork：省記憶體模式直接走下面的 CPU int8，失敗時不必重試一次一樣的載入
+        rocm.guard_gpu_ct2()   # fork（8c）：放在 try 外面，不會被下面的 except Exception 吃掉
         try:
             model = WhisperModel(name, device="auto", compute_type="default", download_root=root)
             if model.model.device != "cuda":
@@ -1363,6 +1367,7 @@ def _whisper_model(cfg, raise_oom: bool = False):
             if raise_oom and "out of memory" in str(e).lower():
                 raise
             traceback.print_exc()
+    rocm.guard_cpu_whisper()   # fork（8c）：ROCm 時載過 torch 的行程不建 CPU 模型
     try:
         return WhisperModel(name, device="cpu", compute_type="int8", download_root=root)
     except Exception as e:

@@ -436,7 +436,7 @@ def test_whisper_worker_raises_oom_when_asked(monkeypatch):
         def transcribe(self, *a, **k):
             raise RuntimeError("CUDA failed with error out of memory")
 
-    P = types.SimpleNamespace(_whisper_model=lambda cfg, raise_oom=False: Model(),
+    P = types.SimpleNamespace(_whisper_model=lambda cfg, raise_oom=False, cpu_int8=False: Model(),
                               pick_language=lambda *a: ("ja", ""), PITCH_SR=16000)
     with pytest.raises(RuntimeError, match="out of memory"):
         G.t_whisper(P, lambda *a: None, np.zeros(16000, np.float32), {}, "", False, raise_oom=True)

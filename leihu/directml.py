@@ -14,7 +14,9 @@ def providers(current) -> list[str] | None:
     時回傳要改用的 provider；其他情況回傳 None，照原本的。"""
     if os.environ.get("LEIHU_DIRECTML") != "1" or os.environ.get("LEIHU_CPU_WORKER"):
         return None
-    if list(current or []) != ["CPUExecutionProvider"]:
+    from leihu import rocm
+    # 8c：ROCm 版 torch 時 audio-separator 找不到 CUDAExecutionProvider，傳進來的是 None，也當成 CPU
+    if list(current or []) != ["CPUExecutionProvider"] and not (current is None and rocm.active()):
         return None
     import onnxruntime as ort
     if "DmlExecutionProvider" not in ort.get_available_providers():

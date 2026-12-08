@@ -125,7 +125,9 @@ def _whisper(orig):
                 init(self, *x, **y)
                 inner = getattr(self, "model", None)
                 dev = getattr(inner, "device", "?")
-                _say(f"whisper 模型：device={dev}、compute_type={getattr(inner, 'compute_type', '?')}"
+                import ctranslate2  # 8c：顯示卡子程式（ROCm 版）和 CPU 的可能是不同版本；要排在「實際=」前面
+                _say(f"whisper 模型：device={dev}、compute_type={getattr(inner, 'compute_type', '?')}、"
+                     f"ctranslate2 {ctranslate2.__version__}（{os.path.dirname(ctranslate2.__file__)}）"
                      f"（要求 {y.get('device')}） 實際={_kind(dev)}")
 
             faster_whisper.WhisperModel.__init__ = hooked
