@@ -463,8 +463,8 @@ def _download_wheels(links: list[tuple[str, str, str]]) -> list[Path]:
 
 def install_torch(tag: str) -> bool:
     # fork（8c）：換成其他版本前先移除 ROCm 的東西（-Gpu cpu 不會經過 check_gpu_kernels；中斷的安裝可能只剩一部分）
-    if tag != "rocm" and rocm_install.leftovers(SP):
-        rocm_install.uninstall(_SELF)
+    if tag != "rocm" and rocm_install.leftovers(SP) and not rocm_install.uninstall(_SELF):
+        return False   # 沒清乾淨就不往下裝、不寫完成標記
     if tag == "rocm":
         return rocm_install.install(_SELF)
     want = {k: f"{v}+{tag}" for k, v in TORCH.items()}

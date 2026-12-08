@@ -112,14 +112,19 @@ def leftovers(sp: Path) -> list[str]:
     return [*_rocm_dists(), *(str(d) for d in (*_ct2_dirs(), *(sp / t for t in TOPS)) if d.exists())]
 
 
-def uninstall(I) -> None:
-    """換回 CPU 等其他版本前呼叫：移除 ROCm 套件、ROCm 版 CTranslate2。"""
+def uninstall(I) -> bool:
+    """換回 CPU 等其他版本前呼叫：移除 ROCm 套件、ROCm 版 CTranslate2。還有殘留（pip 失敗、檔案被鎖住）時回傳 False。"""
     names = _rocm_dists()
     if names:
         I.pip("uninstall", "-y", *names)
     for d in (*_ct2_dirs(), *(I.SP / t for t in TOPS)):
         shutil.rmtree(d, ignore_errors=True)
+    left = leftovers(I.SP)
+    if left:
+        I.say(f"  ! AMD 顯示卡實驗（ROCm）的套件沒有移除乾淨：{'、'.join(left)}。請關掉練唱台後重新執行")
+        return False
     I.say("  已移除 AMD 顯示卡實驗（ROCm）的套件")
+    return True
 
 
 # ---------------------------------------------------------------- 選擇
@@ -187,6 +192,9 @@ def install(I) -> bool:
     except Exception as e:
         I.say(f"  ! 下載失敗（{e}），沒有安裝。請確認網路連線後重新執行，已下載的部分會接著下載")
         return False
+    whl = _fetch_ct2(I)   # 也要在移除現有的 torch 之前下載、核對完：失敗時原本的環境不變
+    if whl is None:
+        return False
     I.progress(done / total, "安裝 PyTorch（ROCm）")
     I.pip("uninstall", "-y", *TORCH_NAMES, *_rocm_dists())
     # rocm 的 sdist 要現場建置：內嵌 Python 忽略 PYTHONPATH，隔離建置環境找不到 setuptools（同 proxy_tools）
@@ -196,7 +204,7 @@ def install(I) -> bool:
         return False
     if I.pip("install", *I._pinned(TORCH_DEPS)):
         I.say("  ! PyTorch 需要的套件沒有裝好，稍後安裝其他套件時會再補上")
-    if not install_ct2(I):
+    if not install_ct2(I, whl):
         return False
     for f in files:
         f.unlink(missing_ok=True)
@@ -204,15 +212,8 @@ def install(I) -> bool:
     return True
 
 
-def install_ct2(I) -> bool:
-    """ROCm 版 CTranslate2 裝到 CT2_DIR：先裝到 .new 檢查，再換掉舊的（Windows 不能改名蓋過非空的資料夾）。"""
-    d, new, old = _ct2_dirs()
-    if old.exists():   # 上次換到一半
-        if d.exists():
-            shutil.rmtree(old, ignore_errors=True)
-        else:
-            old.rename(d)
-    shutil.rmtree(new, ignore_errors=True)
+def _fetch_ct2(I) -> Path | None:
+    """下載官方 zip、解出 cp311 的 wheel，兩層都核對 sha256。失敗時回傳 None，還沒動到任何已安裝的東西。"""
     url, _, sha = CT2_ZIP
     member, _, wsha = CT2_WHEEL
     whl = I.DL / Path(member).name
@@ -224,7 +225,23 @@ def install_ct2(I) -> bool:
             raise RuntimeError(f"{whl.name} 檢查碼不符")
     except Exception as e:
         whl.unlink(missing_ok=True)
-        I.say(f"  ! ROCm 版 CTranslate2 下載失敗（{e}）。請確認網路連線後重新執行")
+        I.say(f"  ! ROCm 版 CTranslate2 下載失敗（{e}），沒有安裝。請確認網路連線後重新執行")
+        return None
+    return whl
+
+
+def install_ct2(I, whl: Path | None = None) -> bool:
+    """ROCm 版 CTranslate2 裝到 CT2_DIR：先裝到 .new 檢查，再換掉舊的（Windows 不能改名蓋過非空的資料夾）。
+    whl：install() 已經下載、核對好的 wheel；沒給就現在下載（修復）。"""
+    d, new, old = _ct2_dirs()
+    if old.exists():   # 上次換到一半
+        if d.exists():
+            shutil.rmtree(old, ignore_errors=True)
+        else:
+            old.rename(d)
+    shutil.rmtree(new, ignore_errors=True)
+    whl = whl or _fetch_ct2(I)
+    if whl is None:
         return False
     if I.pip("install", "--no-deps", "--target", str(new), str(whl)) or not ct2_ok(I, new, gpu=False):
         shutil.rmtree(new, ignore_errors=True)
@@ -234,6 +251,6 @@ def install_ct2(I) -> bool:
         d.rename(old)
     new.rename(d)
     shutil.rmtree(old, ignore_errors=True)
-    z.unlink(missing_ok=True)
+    (I.DL / _name(CT2_ZIP[0])).unlink(missing_ok=True)
     whl.unlink(missing_ok=True)
     return True

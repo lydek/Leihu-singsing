@@ -359,6 +359,56 @@ def test_no_torch_pool_env(G):
     assert p.cpu and p.notorch and not G.CPU_POOL.notorch and not G.POOL.notorch
 
 
+class _Stop(Exception):
+    pass
+
+
+@pytest.mark.parametrize("notorch", [True, False])
+def test_spawn_passes_no_torch_env(G, monkeypatch, notorch):
+    """真正開子程式的那一步：只有不載 torch 的處理程式帶 LEIHU_NO_TORCH=1（數值基準的 child_det 不經過這裡）。"""
+    seen = {}
+
+    def popen(cmd, **k):
+        seen.update(k["env"])
+        raise _Stop
+
+    monkeypatch.setattr(G.subprocess, "Popen", popen)
+    pool = G.Pool(cpu=True, notorch=notorch)
+    pool._start()
+    try:
+        with pytest.raises(_Stop):
+            pool._spawn()
+    finally:
+        pool.listener.close()
+    assert seen.get("LEIHU_CPU_WORKER") == "1"
+    assert (seen.get("LEIHU_NO_TORCH") == "1") is notorch
+
+
+def test_serve_blocks_torch_before_connecting(G, monkeypatch):
+    """serve 一開始就擋 torch（在連回主程式、收任何工作之前），不靠數值基準的 child_det 先呼叫 worker_setup。"""
+    import multiprocessing.connection as mc
+
+    monkeypatch.setenv("LEIHU_NO_TORCH", "1")
+    monkeypatch.setattr(rocm, "active", lambda: False)
+    state = {}
+
+    def client(*a, **k):
+        state["torch"] = sys.modules.get("torch", "missing")
+        raise _Stop
+
+    monkeypatch.setattr(mc, "Client", client)
+    had, old = "torch" in sys.modules, sys.modules.get("torch")
+    try:
+        with pytest.raises(_Stop):
+            G.serve(("localhost", 0), "00", os.getpid())
+    finally:
+        if had:
+            sys.modules["torch"] = old
+        else:
+            sys.modules.pop("torch", None)
+    assert state["torch"] is None
+
+
 # ---------------------------------------------------------------- 其他執行時的改動
 
 
@@ -565,7 +615,7 @@ def test_leftovers_dirs_and_clean(inst, ri, monkeypatch):
 def test_install_torch_cpu_uninstalls_rocm_first(inst, ri, monkeypatch):
     order = []
     monkeypatch.setattr(ri, "leftovers", lambda sp: ["rocm-sdk-core"])
-    monkeypatch.setattr(ri, "uninstall", lambda _i: order.append("uninstall"))
+    monkeypatch.setattr(ri, "uninstall", lambda _i: order.append("uninstall") or True)
     monkeypatch.setattr(inst, "installed_versions", lambda: order.append("check") or
                         {k: f"{v}+cpu" for k, v in inst.TORCH.items()})
     monkeypatch.setattr(inst, "torch_ok", lambda: True)
@@ -579,18 +629,73 @@ def test_install_torch_rocm_goes_to_rocm_install(inst, ri, monkeypatch):
 
 
 def test_uninstall_removes_packages_and_dirs(inst, ri, monkeypatch):
-    _dists(monkeypatch, ri, {"rocm-sdk-core": "10.2.0", "amd-torch-device-gfx1201": "2.15.0+rocm10.2.0",
-                             "torch": "2.15.0+rocm10.2.0", "numpy": "2.2.6"})
+    have = {"rocm-sdk-core": "10.2.0", "amd-torch-device-gfx1201": "2.15.0+rocm10.2.0",
+            "torch": "2.15.0+rocm10.2.0", "numpy": "2.2.6"}
+    monkeypatch.setattr(ri, "_installed", lambda: dict(have))
     calls = []
-    monkeypatch.setattr(inst, "pip", lambda *a, **k: calls.append(a) or 0)
+
+    def pip(*a, **k):
+        calls.append(a)
+        for n in a[2:]:
+            have.pop(n, None)
+        return 0
+
+    monkeypatch.setattr(inst, "pip", pip)
     for d in (rocm.CT2_DIR, rocm.CT2_DIR.with_name("rocm-ct2.new"), inst.SP / "rocm_sdk"):
         (d / "x").mkdir(parents=True)
-    ri.uninstall(inst._SELF)
+    assert ri.uninstall(inst._SELF) is True
     assert calls and calls[0][:2] == ("uninstall", "-y")
     assert {"rocm-sdk-core", "amd-torch-device-gfx1201", "torch"} <= set(calls[0][2:])
     assert "numpy" not in calls[0]
     assert not rocm.CT2_DIR.exists() and not (inst.SP / "rocm_sdk").exists()
     assert not rocm.CT2_DIR.with_name("rocm-ct2.new").exists()
+
+
+def test_uninstall_failure_stops_cpu_install(inst, ri, monkeypatch):
+    """pip 移除失敗（套件還在）：uninstall 回傳 False，install_torch("cpu") 不往下裝、不回報成功。"""
+    _dists(monkeypatch, ri, {"rocm-sdk-core": "10.2.0", "torch": f"{inst.TORCH['torch']}+cpu"})
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: 1)
+    monkeypatch.setattr(inst, "installed_versions", lambda: pytest.fail("沒清乾淨不能往下裝"))
+    msgs = []
+    monkeypatch.setattr(inst, "say", msgs.append)
+    assert ri.uninstall(inst._SELF) is False
+    assert inst.install_torch("cpu") is False
+    assert any("沒有移除乾淨" in m and "rocm-sdk-core" in m for m in msgs)
+
+
+def test_uninstall_locked_dir_is_failure(inst, ri, monkeypatch):
+    _dists(monkeypatch, ri, {})
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    (inst.SP / "rocm_sdk").mkdir()
+    monkeypatch.setattr(ri.shutil, "rmtree", lambda *a, **k: None)   # 檔案被鎖住：ignore_errors 刪不掉
+    assert ri.uninstall(inst._SELF) is False
+
+
+@pytest.mark.parametrize("fail", ["zip", "wheel_sha"])
+def test_install_ct2_fetch_failure_leaves_env_untouched(inst, ri, monkeypatch, tmp_path, fail):
+    """最後一份下載（CTranslate2 的 zip）或內層 wheel 的檢查碼不符：沒有任何 pip 安裝、移除。"""
+    import zipfile
+
+    _dists(monkeypatch, ri, {})
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    z = tmp_path / "ct2.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr(ri.CT2_WHEEL[0], b"wheel")
+
+    def download(url, dest, sha, label="", part=(0, 1)):
+        if url == ri.CT2_ZIP[0]:
+            if fail == "zip":
+                raise RuntimeError("連線中斷")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            return shutil.copy2(z, dest) and dest
+        return dest
+
+    calls = []
+    monkeypatch.setattr(inst, "download", download)
+    monkeypatch.setattr(inst, "_sha", lambda p: "0" * 64)
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: calls.append(a) or 0)
+    assert ri.install(inst._SELF) is False
+    assert calls == []
 
 
 def test_install_stops_on_checksum_mismatch(inst, ri, monkeypatch):
