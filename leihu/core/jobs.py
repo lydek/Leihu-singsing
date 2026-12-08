@@ -254,7 +254,11 @@ PARALLEL_MIN_VRAM = 10e9   # 2.3.1：顯示卡記憶體 10 GB 以上才同時分
 
 def parallel_ok() -> bool:
     """這張顯示卡適不適合兩首同時分離。8 GB 的顯示卡實測：兩首互搶運算，每首反而慢一倍以上，
-    所以記憶體不到 10 GB 就不啟用（設定勾了也一樣）。還不知道顯示卡資訊時先當作不適合。"""
+    所以記憶體不到 10 GB 就不啟用（設定勾了也一樣）。還不知道顯示卡資訊時先當作不適合。
+    8c：AMD 顯示卡（ROCm）實測兩首同時分離沒有變快，不啟用（docs/batch8b-plan.md 第 5.3 節）。"""
+    from leihu import rocm
+    if rocm.active():
+        return False
     info = gpu_info(block=False) or {}
     return bool(info.get("ok")) and (info.get("vram") or 0) >= PARALLEL_MIN_VRAM
 

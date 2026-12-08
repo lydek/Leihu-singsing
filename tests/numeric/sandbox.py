@@ -355,13 +355,13 @@ class Sandbox:
             import torchcrepe.convert
 
             torchcrepe.convert.dither = lambda cents: cents
-            nodither = "import torchcrepe.convert as _c; _c.dither = lambda cents: cents; "
+            # 子程式的兩項設定在 child_det.py：要排在 rocm.worker_setup() 之後，不載 torch 的子程式不碰 torchcrepe（8c）
+            nodither = "import child_det; "
             self.cond("torchcrepe 隨機抖動關掉（主程式與子程式）")
             # Whisper 解碼品質不夠時會改用溫度取樣重試，用到 CTranslate2 的亂數：固定種子，兩次結果才會一樣
             import ctranslate2
 
             ctranslate2.set_random_seed(0)
-            nodither += "import ctranslate2 as _ct; _ct.set_random_seed(0); "
             self.cond("CTranslate2 亂數種子固定為 0（主程式與子程式；Whisper 溫度取樣重試時才會用到）")
         t0 = time.time()
         import pipeline as P
@@ -479,6 +479,9 @@ class Sandbox:
             env["onnx_providers"] = onnxruntime.get_available_providers()
         except Exception as e:
             env["onnx_providers"] = f"讀不到：{e}"
+        torch = sys.modules.get("torch")   # 已經載入才讀（不為了這個在主程式載入 torch）
+        if torch is not None and getattr(torch.version, "hip", None):   # 8c：ROCm 版才記，CPU 環境的 environment 不變
+            env["torch_hip"] = torch.version.hip
         probe = self.root / "models" / "gpu_probe.json"
         env["gpu_probe"] = json.loads(probe.read_text("utf-8")) if probe.exists() else None
         return env
@@ -486,7 +489,7 @@ class Sandbox:
     def cleanup(self) -> None:
         """先拿掉 junction（只刪連結），再刪暫存資料夾，不會動到模型資料夾。"""
         G = sys.modules.get("gpu_worker")
-        for pool in (getattr(G, "POOL", None), getattr(G, "CPU_POOL", None)):
+        for pool in (getattr(G, "POOL", None), getattr(G, "CPU_POOL", None), getattr(G, "WHISPER_CPU_POOL", None)):
             try:
                 pool and pool.shutdown()
             except Exception as e:

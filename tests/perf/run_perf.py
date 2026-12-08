@@ -120,7 +120,7 @@ def main() -> None:
     wait = getattr(G, "IDLE_EXIT", 30.0) + 8
     print(f"[perf] 等 {wait:.0f} 秒讓顯示卡子程式閒置結束", flush=True)
     time.sleep(wait)
-    if G.POOL.count() or G.CPU_POOL.count():
+    if G.POOL.count() or G.CPU_POOL.count() or getattr(G, "WHISPER_CPU_POOL", G.POOL).count():
         problems.append("顯示卡子程式閒置後沒有結束，idle_after 的記憶體包含子程式")
     with phase("idle_after"):
         time.sleep(5)

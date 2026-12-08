@@ -100,7 +100,7 @@ def _submit_move(target: str, what: list[str]):
                 out = P.move_storage(target, what, report)
             try:
                 import gpu_worker as G
-                G.POOL.shutdown(); G.CPU_POOL.shutdown()   # 顯示卡處理程式重開，才會用新的模型位置
+                G.POOL.shutdown(); G.CPU_POOL.shutdown(); G.WHISPER_CPU_POOL.shutdown()   # 顯示卡處理程式重開，才會用新的模型位置
             except Exception:
                 pass
             print(f"[storage] 搬移完成：{out}", flush=True)
@@ -163,7 +163,7 @@ def _adopt():
         jobs.freeze(False)
     try:
         import gpu_worker as G
-        G.POOL.shutdown(); G.CPU_POOL.shutdown()
+        G.POOL.shutdown(); G.CPU_POOL.shutdown(); G.WHISPER_CPU_POOL.shutdown()
     except Exception:
         pass
     return jsonify(out)

@@ -145,7 +145,8 @@ def _sep_diag(P, model: str) -> None:
         from importlib.metadata import PackageNotFoundError, version
 
         import torch
-        vers = [f"torch {torch.__version__}（CUDA {torch.version.cuda}）"]
+        hip = getattr(torch.version, "hip", None)   # fork（8c）：ROCm 版
+        vers = [f"torch {torch.__version__}（CUDA {torch.version.cuda}{f'、HIP {hip}' if hip else ''}）"]
         for n in ("audio-separator", "onnxruntime-gpu", "onnxruntime", "onnxruntime-directml"):
             with contextlib.suppress(PackageNotFoundError):
                 vers.append(f"{n} {version(n)}")
@@ -186,6 +187,8 @@ def t_probe(P, progress):
             info["cc"] = torch.cuda.get_device_capability(0)[0]
             info["name"] = torch.cuda.get_device_name(0)
             info["vram"] = int(torch.cuda.get_device_properties(0).total_memory)   # 顯示卡記憶體總量（位元組）
+            from leihu import rocm
+            rocm.log_devices(torch)   # fork（8c）：ROCm 時列出所有顯示卡
         except Exception:
             pass
     return info
@@ -276,11 +279,13 @@ def t_pitch(P, progress, y16, cfg: dict, strict: bool):
     return P._track_pitch_local(y16, cfg, strict)
 
 
-def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom: bool = False) -> dict:
+def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom: bool = False,
+              cpu_int8: bool = False) -> dict:
     """raise_oom（fork，Codex r2-3）：主程式正和別首重疊處理時為真：顯示卡記憶體不夠直接丟出去，交給佇列一次一首重做，
-    不在這裡改用 CPU 重跑（佇列才知道要降低同時處理的數量）。其他 CUDA 錯誤照舊改用 CPU。"""
+    不在這裡改用 CPU 重跑（佇列才知道要降低同時處理的數量）。其他 CUDA 錯誤照舊改用 CPU。
+    cpu_int8（fork，8c）：ROCm 的顯示卡子程式丟 CpuWhisperNeeded、改派過來時直接用 CPU int8（同原本的退回）。"""
     progress("載入語音辨識模型（第一次會下載）", 0.7)
-    model = P._whisper_model(cfg, raise_oom=raise_oom)
+    model = P._whisper_model(cfg, raise_oom=raise_oom, cpu_int8=cpu_int8)
     try:
         progress("判斷歌詞語言", 0.74)
         lang, lang_note = P.pick_language(model, y16, want, per_song)
@@ -297,6 +302,8 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom:
                 raise
             # 例如有顯示卡但缺 CUDA 函式庫：改用 CPU 重跑
             traceback.print_exc()
+            from leihu import rocm
+            rocm.guard_cpu_whisper()   # fork（8c）：ROCm 時不在載過 torch 的行程裡用 CPU，丟出去由主程式改派
             from faster_whisper import WhisperModel
             try:
                 model.model.unload_model()
@@ -325,6 +332,8 @@ TASKS = {"probe": t_probe, "separate": t_separate, "pitch": t_pitch, "whisper": 
 
 def serve(address, authkey_hex: str, parent_pid: int, token: str = "") -> None:
     """子程式進入點。"""
+    from leihu import rocm
+    rocm.worker_setup()   # fork（8c）：ROCm 的 CTranslate2 設定、不載 torch 的子程式擋掉 torch；要在下一行之前
     # CTranslate2 預設會把用過的顯示卡記憶體留著重複用；改成用完就還（要在載入 ctranslate2 之前設定）
     os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cuda_malloc_async")
     from multiprocessing.connection import Client
@@ -495,8 +504,11 @@ def _win_kill(pid: int) -> None:
 
 
 class Pool:
-    def __init__(self, cpu: bool = False):
+    notorch = False   # 類別預設值：測試用 Pool.__new__ 建的也有
+
+    def __init__(self, cpu: bool = False, notorch: bool = False):
         self.cpu = cpu   # True：只用 CPU 的處理程式（直播中用，完全不碰顯示卡）
+        self.notorch = notorch   # fork（8c）：子程式不載 torch（ROCm 時 CPU 的歌詞辨識，見 leihu/rocm.py）
         self.label = "CPU 處理程式" if cpu else "顯示卡處理程式"   # fork（第 7 批）：log、錯誤訊息分得出是哪一種
         self.cv = threading.Condition()
         self.workers: list[_Worker] = []
@@ -560,6 +572,8 @@ class Pool:
         if self.cpu:   # 看不到顯示卡：PyTorch、ONNX 都改用 CPU；只用一半的核心，留給直播軟體
             half = str(max(1, (os.cpu_count() or 2) // 2))
             env.update(CUDA_VISIBLE_DEVICES="-1", OMP_NUM_THREADS=half, MKL_NUM_THREADS=half, LEIHU_CPU_WORKER="1")
+        if self.notorch:
+            env["LEIHU_NO_TORCH"] = "1"
         out = None
         try:
             sys.stdout.flush()
@@ -791,6 +805,12 @@ def _is_child(pid: int, parent: int) -> bool:
 
 POOL = Pool()
 CPU_POOL = Pool(cpu=True)   # 2.3.2：直播中用的 CPU 處理程式
+WHISPER_CPU_POOL = Pool(cpu=True, notorch=True)   # fork（8c）：ROCm 時 CPU 的歌詞辨識（不載 torch，避開 OpenMP 衝突）
+
+
+def _cpu_pool(name: str) -> Pool:
+    from leihu import rocm
+    return WHISPER_CPU_POOL if name == "whisper" and rocm.active() else CPU_POOL
 
 
 _BROKEN = {"until": 0.0, "why": ""}
@@ -842,7 +862,7 @@ def _cpu_fallback(name: str, args: tuple, progress, kw: dict, why: str):
     why 由呼叫端傳入（fork，2.3.6 審查：在這裡重讀 _BROKEN，10 分鐘到期那一刻別的執行緒剛好清掉，會讀到空的）。"""
     print(f"[gpu] {name} 交給 CPU 處理程式（顯示卡處理程式無法啟動：{why}）", flush=True)
     try:
-        res = CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
+        res = _cpu_pool(name).call(name, *args, progress=progress, low=True, **kw)
     except GpuStalled:
         raise   # CPU 處理程式開起來了、只是沒有回應：照一般的卡住處理
     except WorkerFailed as e:
@@ -856,7 +876,7 @@ def _cpu_call(name: str, args: tuple, progress, kw: dict):
     """直播中直接用 CPU 處理程式（call 的 cpu=True）。開不起來也是處理程式開不起來的錯誤（第 7 批），這首直接失敗、
     顯示原因；開起來但沒有回應照一般的卡住處理。"""
     try:
-        return CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
+        return _cpu_pool(name).call(name, *args, progress=progress, low=True, **kw)
     except GpuStalled:
         raise
     except WorkerFailed as e:
@@ -895,6 +915,13 @@ def call(name: str, *args, progress=None, cpu: bool = False, **kw):
     try:
         with _gate(progress):
             return POOL.call(name, *args, progress=progress, low=low, **kw)
+    except RemoteError as e:
+        if name != "whisper" or e.kind != "CpuWhisperNeeded":
+            raise
+        # fork（8c）：ROCm 的顯示卡子程式不能在 CPU 上辨識（leihu/rocm.py）：交給不載 PyTorch 的處理程式，
+        # 用 CPU int8，和原本顯示卡失敗後的退回相同
+        print(f"[gpu] {name} 改交給不載 PyTorch 的 CPU 處理程式：{e.msg}", flush=True)
+        return _cpu_call(name, args, progress, {**kw, "cpu_int8": True})
     except GpuStalled as e:
         print(f"[gpu] {e}", flush=True)
         try:
