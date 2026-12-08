@@ -16,6 +16,9 @@ from pathlib import Path
 # setup/install.ps1 重建 python 資料夾時和 ROCm 版 torch 一起消失、一起重裝
 CT2_DIR = Path(sys.prefix) / "rocm-ct2"            # ROCm 版 CTranslate2 4.9.2（顯示卡子程式用）
 CHOICE_FILE = Path(sys.prefix) / "leihu-gpu.json"  # 安裝時選了 --gpu=rocm（installed.json 安裝中會刪掉，不能靠它）
+# 第 8 節決定 5：顯示卡處理程式閒置多久才結束。新的子程式第一次跑旋律多約 40 秒（評分冷 44.6 秒、熱 3.9 秒），
+# 唱一首歌一定超過原本的 30 秒；留著子程式只多佔約 0.7 GB 顯示卡記憶體
+IDLE_EXIT = 600.0
 
 
 class CpuWhisperNeeded(Exception):  # noqa: N818  名稱會當成 RemoteError 的種類傳回主程式
@@ -57,6 +60,19 @@ def worker_setup() -> None:
     # CPU 處理程式用 site-packages 的 4.8.2；ROCm 版 CTranslate2 靠先 import 的 torch 找 HIP 的 DLL
     if not os.environ.get("LEIHU_CPU_WORKER") and CT2_DIR.is_dir() and str(CT2_DIR) not in sys.path:
         sys.path.insert(0, str(CT2_DIR))
+
+
+def idle_exit(default: float) -> float:
+    """顯示卡處理程式（主程式的 gpu_worker.POOL）閒置多久結束。不是 ROCm、直播中都照 default：直播時把記憶體還回去。"""
+    if not active():
+        return default
+    P = sys.modules.get("pipeline")   # 主程式一定載過；不在這裡 import（回收執行緒裡載入整個 pipeline）
+    try:
+        if P is None or P.live_status()["hold"]:
+            return default
+    except Exception:
+        return default
+    return IDLE_EXIT
 
 
 def guard_cpu_whisper() -> None:

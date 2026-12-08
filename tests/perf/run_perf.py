@@ -73,6 +73,16 @@ for ready, what in (("hqv_ready", "高品質人聲分離模型（BS-Roformer）"
     if hasattr(P, ready) and not getattr(P, ready)():
         BOX.cond(f"{what}不在模型資料夾：要用高品質時會改用標準模型（平常會在背景下載）")
 BOX.cond("評分用的錄音是這首歌分出來的主唱")
+try:   # 8c 決定 5：ROCm 平常閒置 10 分鐘才結束；這裡照原本的 30 秒，才量得到閒置後的記憶體、和之前的結果可比
+    from leihu import rocm as _rocm
+
+    if _rocm.active():
+        import gpu_worker as _G
+
+        _was, _rocm.IDLE_EXIT = _rocm.IDLE_EXIT, _G.IDLE_EXIT
+        BOX.cond(f"ROCm 顯示卡處理程式閒置 {_G.IDLE_EXIT:.0f} 秒就結束（平常 {_was:.0f} 秒）")
+except ImportError:   # 上游版本沒有 leihu.rocm
+    pass
 def _timed(name, f, *a, **k):
     with phase(name):
         return f(*a, **k)
