@@ -22,9 +22,11 @@
 
 ### 3.1 顯示卡子程式
 
-- `gpu_worker.serve` 一開始呼叫 `rocm.worker_setup()`，放在現有的 `os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cuda_malloc_async")` 之前。`active()` 時：
+- `gpu_worker.serve` 一開始呼叫 `rocm.worker_setup()`，放在現有的 `os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cuda_malloc_async")` 之前。`worker_setup()` 可以重複呼叫，第二次什麼都不改（數值基準的沙盒會在 `serve` 之前先呼叫一次，第 5 節）。`active()` 時：
   - 先設 `CT2_CUDA_ALLOCATOR=cub_caching`（CTranslate2 的預設），後面那行 `setdefault` 就不會改成 `cuda_malloc_async`。ROCm 版遇到 `cuda_malloc_async` 會丟 `RuntimeError: The asynchronous CUDA allocator requires CUDA >= 11.2`（8b 第 5.4 節）。
-  - 不是 CPU 處理程式時，ROCm 版 CTranslate2 的資料夾（`ROOT / "rocm-ct2"`，第 4.3 節）存在就放到 `sys.path` 最前面。CPU 處理程式（`LEIHU_CPU_WORKER`）不放，用 `site-packages` 的 4.8.2。
+  - 不是 CPU 處理程式時，ROCm 版 CTranslate2 的資料夾（`rocm.CT2_DIR`，第 4.3 節）存在就放到 `sys.path` 最前面。CPU 處理程式（`LEIHU_CPU_WORKER`）不放，用 `site-packages` 的 4.8.2。
+  - `LEIHU_NO_TORCH=1` 時擋掉 torch（第 3.2 節）。
+- `CT2_DIR` 是 `Path(sys.prefix) / "rocm-ct2"`，放在內嵌 Python 的資料夾裡，不放在 `ROOT`：數值、效能基準的沙盒只把程式碼複製到暫存的 `app/` 當 `ROOT`（`tests/numeric/sandbox.py` 第 314 行），`ROOT / "rocm-ct2"` 在沙盒裡不存在，歌詞辨識會全部改派到 CPU。放在 `sys.prefix` 底下，和 `Lib/site-packages` 裡的 ROCm 版 torch 跟著同一個 Python；`setup/install.ps1` 重建 `python` 資料夾時（第 84 行）兩者一起消失，安裝程式會一起重裝。
 - 載入順序不用改：`_whisper_model` 本來就先 `import torch` 再載 `faster_whisper`，ROCm 版 CTranslate2 靠 torch 的 `rocm_sdk` 把 HIP 的 DLL 放進搜尋路徑。
 - `_sep_diag` 的版本行加上 `torch.version.hip`（有的話）。
 
@@ -33,7 +35,7 @@
 規則：**ROCm 環境裡，載過 torch 的行程不在 CPU 上跑 CTranslate2**。載過 torch 之後 CTranslate2 一用 CPU 運算，整個行程就被 `OMP: Error #15` 中止（8b 第 5.4 節）。
 
 - 新的處理程式：`gpu_worker.Pool` 加 `notorch` 參數，`WHISPER_CPU_POOL = Pool(cpu=True, notorch=True)`。開子程式時多設 `LEIHU_NO_TORCH=1`。
-  - `serve` 看到它就在 import `pipeline` 之前設 `sys.modules["torch"] = None`，並跳過 CPU 處理程式的 `torch.set_num_threads`。這樣意外的 `import torch` 會變成 `ImportError`，不會等到運算時才中止整個行程。
+  - `worker_setup()` 看到它就設 `sys.modules["torch"] = None`（`serve` 一開始，在 import `pipeline` 之前；`gpu_worker` 模組本身不 import torch），`serve` 跳過 CPU 處理程式的 `torch.set_num_threads`。這樣意外的 `import torch` 會變成 `ImportError`，不會等到運算時才中止整個行程。
   - 已確認在 `py-rocm` 裡擋掉 torch 時，`pipeline`、`gpu_worker`、`faster_whisper` 都能 import；`_whisper_model` 的 `import torch` 包在 `try` 裡，會略過。
   - `CUDA_VISIBLE_DEVICES=-1` 照 CPU 處理程式設，所以 `device="auto"` 一定選 CPU；用 `site-packages` 的 4.8.2，結果和現在的 CPU 相同（8b 第 5.4 節：字相同、時間最多差 0.02 秒）。
 - 只有 `active()` 時才用到這個處理程式，其他情況不會開。
@@ -41,12 +43,14 @@
   - `pipeline._whisper_model`：`device="cpu", compute_type="int8"` 那個 `try` 之前（第 1366 行）。省記憶體模式、顯示卡試算失敗、載入失敗三條路都會走到這裡。
   - `gpu_worker.t_whisper`：辨識時 `RuntimeError` 改用 CPU 重跑、建 `WhisperModel(..., device="cpu")` 之前（第 300 行附近）。在 `except` 區塊裡丟出的例外會直接往外傳。
   - 顯示卡子程式沒載到 ROCm 版 CTranslate2 時（資料夾不見），`get_cuda_device_count()` 是 0，`device="auto"` 選 CPU，`_whisper_model` 第一個 `WhisperModel` 就在 CPU 上建、直接回傳，之後辨識時才中止。所以 `if not lean:` 之前也要判斷：`active()`、載過 torch、`ctranslate2.get_cuda_device_count() == 0` 時丟 `CpuWhisperNeeded`。這個判斷要放在第 1348 行的 `try` 外面，不然會被那裡的 `except Exception` 吃掉，印一次 traceback 才走到上一項。
-- 主程式的改派（`gpu_worker.call`，只在 `name == "whisper"` 而且 `active()` 時）：
-  - `cpu=True`，或顯示卡處理程式開不起來的那 10 分鐘（`_BROKEN`）：直接交給 `WHISPER_CPU_POOL`，不交給 `CPU_POOL`（它啟動時會 `import torch`）。
-  - 顯示卡處理程式回 `RemoteError`、種類是 `CpuWhisperNeeded`：記一行 log，交給 `WHISPER_CPU_POOL` 重跑。
+- 主程式的改派（只在 `name == "whisper"` 而且 `active()` 時）：
+  - `_cpu_call` 和 `_cpu_fallback` 不直接用 `CPU_POOL`，改用同一個選擇：`whisper` 而且 `active()` 時是 `WHISPER_CPU_POOL`，其他是 `CPU_POOL`（它啟動時會 `import torch`）。這樣三條路都涵蓋：`cpu=True`、顯示卡處理程式開不起來的那 10 分鐘（`_BROKEN`），以及第一次開不起來、`call` 在第 909 行直接呼叫 `_cpu_fallback` 的那次。開不起來時的 `_unavailable()` 錯誤照舊。
+  - 顯示卡處理程式回 `RemoteError`、種類是 `CpuWhisperNeeded`：記一行 log，交給 `_cpu_call`（也就是 `WHISPER_CPU_POOL`）重跑。
   - 其他錯誤照舊：`raise_oom` 的 OOM 往外丟給佇列，`GpuStalled` 照現在的處理。
-  - `WHISPER_CPU_POOL` 開不起來時，用 `_unavailable()` 統一錯誤，和 `_cpu_call` 一樣。
-- `leihu/web/storage.py` 的兩處 `G.POOL.shutdown(); G.CPU_POOL.shutdown()` 加上 `G.WHISPER_CPU_POOL.shutdown()`：搬模型位置後要重開。
+- 列出處理程式的地方都加上 `WHISPER_CPU_POOL`：
+  - `leihu/web/storage.py` 的兩處 `G.POOL.shutdown(); G.CPU_POOL.shutdown()`：搬模型位置後要重開。
+  - `tests/numeric/sandbox.py` 的 `cleanup()`（第 489 行）：沒關掉的話，Windows 上活著的子程式會鎖住沙盒暫存資料夾，刪不掉。用 `getattr(G, "WHISPER_CPU_POOL", None)`，上游版本沒有這個名稱。
+  - `tests/perf/run_perf.py` 第 123 行「閒置後子程式都結束了」的檢查：沒加的話，它沒結束也不會報，`idle_after` 的記憶體會包含它。同樣用 `getattr`。
 
 ### 3.3 其他
 
@@ -58,13 +62,30 @@
   - 每次分軌的 `onnxruntime-directml is not built with CUDA 12.x support` 警告：audio-separator 的 `configure_cuda` 呼叫 `ort.preload_dlls()` 印的，不影響結果。
   - OOM 判斷字串「out of memory」：torch 在 ROCm 上的訊息預期是「HIP out of memory」，沒有實測過（第 7 節）。
 
+### 3.4 數值基準的沙盒
+
+`tests/numeric/sandbox.py` 用 `--deterministic` 時，在每個子程式的 `-c` 前面加一段 `nodither`（第 353～364 行），比 `gpu_worker.serve()` 早執行：`import torchcrepe.convert`（會連帶 `import torch`）、`import ctranslate2` 設亂數種子。ROCm 環境裡這會壞兩處：
+
+- `WHISPER_CPU_POOL` 的子程式在 `LEIHU_NO_TORCH` 生效前就載了 torch，`--device=cpu` 的驗收一樣會撞 `OMP: Error #15`。
+- 顯示卡子程式在 `worker_setup()` 把 `CT2_DIR` 放進 `sys.path` 之前，就從 `site-packages` 載了 4.8.2，之後再放已經太晚，歌詞辨識不會用顯示卡。
+
+改法：`nodither` 改成 `import child_det; `，新的 `tests/numeric/child_det.py`（和 `child_hook.py` 同資料夾，已在子程式的 `sys.path` 裡）依序做：
+
+1. `leihu.rocm` 存在就呼叫 `worker_setup()`（上游、舊版本沒有就略過）：設好 allocator、`sys.path`，`LEIHU_NO_TORCH` 時擋掉 torch。
+2. `LEIHU_NO_TORCH` 不是 `1` 才 `import torchcrepe.convert` 關抖動。這也讓 torch 比 ROCm 版 ctranslate2 先載入（它靠 torch 的 `rocm_sdk` 找 HIP 的 DLL）。
+3. 最後 `import ctranslate2`、`set_random_seed(0)`。
+
+主程式那段（第 355～363 行）不改：主程式不跑 CTranslate2 的運算，用哪一版都不影響結果。
+
 ## 4. 安裝程式
 
 ### 4.1 選擇 ROCm
 
 - `detect_gpu()`：
   - `--gpu=rocm` 時檢查顯示卡（第 4.2 節），通過就回傳 `"rocm"`。
-  - 沒有 `--gpu=` 時：上次 `installed.json` 的 `torch` 是 `"rocm"`，就照樣走 `rocm`（一樣檢查顯示卡）。不然維持現在的偵測。
+  - 沒有 `--gpu=` 時：上次是 `rocm`，就照樣走 `rocm`（一樣檢查顯示卡）。不然維持現在的偵測。
+  - 「上次」不能在 `detect_gpu()` 裡讀 `installed.json`：`main` 在第 707 行先刪掉它，第 712 行才呼叫 `detect_gpu()`。改成 `detect_gpu(prev_torch=prev.get("torch"))`，用第 700 行已經讀出來的值。
+  - `prev_torch` 是空的（上次修復中途被關掉，`installed.json` 沒寫回）時，看已安裝的 torch：`"+rocm" in installed_versions().get("torch", "")` 也當成上次是 `rocm`，不會默默換回 CPU。明確帶 `--gpu=cpu` 時不沿用。
   - 顯示卡檢查不通過時，說明原因，回傳 `"cpu"`。
 - `install.ps1` 的 `-Gpu` 已經會原樣傳成 `--gpu=`，不用改。開始選單不加捷徑（第 8 節決定 1）。
 
@@ -98,32 +119,37 @@
   2. `pip uninstall -y torch torchvision torchaudio` 和其他版本留下的 ROCm 套件。
   3. 先 `pip install setuptools wheel`，再 `pip install --force-reinstall --no-deps --no-build-isolation <檔案>`。`rocm` 的 sdist 要現場建置；內嵌 Python 會忽略 `PYTHONPATH`，所以要 `--no-build-isolation`，同 `install_packages` 對 `proxy_tools` 的處理。
   4. 補裝 torch 需要的一般套件時，不能照現在第 483 行 `pip install torch==2.15.0+rocm10.2.0 ...`：PyPI 沒有這個版本。改成從 PyPI 裝 `filelock fsspec jinja2 networkx sympy typing-extensions`，不經過 AMD 索引，避免用到它鏡像的舊 numpy（8b 第 5.3 節）。
-  5. 從 wheel 解出 CTranslate2 到 `ROOT / "rocm-ct2"`：用 `pip install --no-deps --target`，先裝到暫存資料夾、成功後再改名，中斷時不留半套。
+  5. 從 wheel 解出 CTranslate2 到 `rocm.CT2_DIR`（`Path(sys.prefix) / "rocm-ct2"`，第 3.1 節）：用 `pip install --no-deps --target`，先裝到暫存資料夾、成功後再改名，中斷時不留半套。
   6. 刪掉下載的檔案。
+- 已安裝的判斷：`rocm` 時要 torch 等套件的版本都對、`torch_ok()`，**而且 `CT2_DIR` 裡載得到 ctranslate2**，才算裝好、跳過下載。只看版本的話，`rocm-ct2` 不見時「修復與更新」會誤判已裝好。
 - `install_packages`：約束檔照現在從已安裝的版本產生，會是 `torch==2.15.0+rocm10.2.0` 等，不用改。`requirements-win.txt` 的 `ctranslate2==4.8.2` 照裝，給 CPU 用。
-- `check_gpu_kernels`：`GPU_TEST` 在 ROCm 上可以用（`device='cuda'`）。`rocm` 失敗時的下一步本來就是 `cpu`；改成 CPU 前先呼叫 `rocm_install.uninstall()`。
+- `check_gpu_kernels`：`GPU_TEST` 在 ROCm 上可以用（`device='cuda'`）。`rocm` 失敗時的下一步本來就是 `cpu`；移除 ROCm 套件由 `install_torch("cpu")` 一開始處理（見下面「換回 CPU」），`check_gpu_kernels` 不用改。
 - `install_ort`：選套件那行現在是 `tag != "cpu"` 就裝 `onnxruntime-gpu`，`rocm` 要改成 `onnxruntime-directml`。
 - `verify`：
   - 「人聲分離使用」那段只在 `cu128`、`cu126` 檢查 `CUDAExecutionProvider`。
-  - `rocm` 時多一項「歌詞辨識（顯示卡）」：`import torch` 之後，把 `rocm-ct2` 放到 `sys.path` 前面、載入 ctranslate2，印版本和 `get_cuda_device_count()`。
+  - `rocm` 時多一項「歌詞辨識（顯示卡）」：`import torch` 之後，把 `CT2_DIR` 放到 `sys.path` 前面、載入 ctranslate2，印版本和 `get_cuda_device_count()`。
   - 已確認 `import torch, ctranslate2`（4.8.2）只 import、不跑 CPU 運算時不會觸發 OpenMP 的錯誤，所以現在的「歌詞辨識」檢查和模型下載（第 681 行，沒有載 torch）都不用改。
-- 換回 CPU（`-Gpu cpu`，或顯示卡運算測試失敗）：`rocm_install.uninstall()` 移除 `rocm`、`rocm-bootstrap`、`rocm-sdk-*`、`amd-torch*`、`amd-torchvision*`，刪掉 `rocm-ct2`，再照現在的流程裝 CPU 版。`clean_stale` 現在只清 `torch`、`torchvision`、`torchaudio`、`onnxruntime`、`nvidia` 底下的殘留檔案；`_rocm_sdk_*` 底下的殘留也要一起清。
+- 換回 CPU（`-Gpu cpu`，或顯示卡運算測試失敗）：`rocm_install.uninstall()` 移除 `rocm`、`rocm-bootstrap`、`rocm-sdk-*`、`amd-torch*`、`amd-torchvision*`，刪掉 `rocm-ct2`，再照現在的流程裝 CPU 版。
+  - 呼叫的位置放在 `install_torch()` 一開始：目標 `tag != "rocm"`，而且還有任何 ROCm 的東西（torch 版本有 `+rocm`、裝著 `rocm-sdk-core`，或 `CT2_DIR` 存在），就先 `uninstall()`。`-Gpu cpu` 換回時不會經過 `check_gpu_kernels`，只放在那裡會漏；`check_gpu_kernels` 換成 CPU 時先移除 torch 再呼叫 `install_torch("cpu")`，所以不能只看 torch 的版本。
+  - `clean_stale` 現在只清 `torch`、`torchvision`、`torchaudio`、`onnxruntime`、`nvidia` 底下的殘留檔案，而且除了 `nvidia`，資料夾裡沒有任何已安裝套件的檔案時會跳過（第 549 行）。ROCm 的頂層資料夾（`_rocm_sdk_core`、`_rocm_sdk_libraries`、`rocm_sdk`、`rocm_sdk_core`、`rocm_sdk_libraries`、`rocm_bootstrap`，在 `py-rocm` 的 `site-packages` 對過）換回 CPU 後就沒有套件擁有，要和 `nvidia` 一樣照清。`amd-torch*` 的檔案裝在 `torch/`、`torchvision/` 底下，原本的規則就會清。
 - 進度條：`install_torch` 的「約 2.8 GB／約 200 MB」說明，`rocm` 是「約 1.7 GB」。
 
 ## 5. 要改的檔案
 
 | 檔案 | 改動 | 上游檔案 |
 |---|---|---|
-| `leihu/rocm.py`（新） | `active()`、`CT2_DIR`、`worker_setup()`、`guard_cpu_whisper()`、`CpuWhisperNeeded`；主程式改派的判斷函式 | 否 |
-| `leihu/rocm_install.py`（新） | 支援的顯示卡清單、釘好的下載清單、`install()`、`uninstall()` | 否 |
-| `gpu_worker.py` | `serve` 呼叫 `worker_setup()`、`LEIHU_NO_TORCH` 擋 torch；`Pool` 的 `notorch` 參數和 `WHISPER_CPU_POOL`；`call` 對 whisper 的改派；`t_whisper` 重跑前的 `guard_cpu_whisper()`；`t_probe` 記顯示卡清單；`_sep_diag` 記 HIP 版本。估計 15～20 行 | 是 |
+| `leihu/rocm.py`（新） | `active()`、`CT2_DIR`（`Path(sys.prefix) / "rocm-ct2"`）、`worker_setup()`（可重複呼叫，含 `LEIHU_NO_TORCH` 擋 torch）、`guard_cpu_whisper()`、`CpuWhisperNeeded`；CPU 處理程式的選擇函式 | 否 |
+| `leihu/rocm_install.py`（新） | 支援的顯示卡清單、釘好的下載清單、`install()`、`uninstall()`、已安裝的判斷 | 否 |
+| `gpu_worker.py` | `serve` 呼叫 `worker_setup()`；`Pool` 的 `notorch` 參數和 `WHISPER_CPU_POOL`；`_cpu_call`、`_cpu_fallback` 選處理程式；`call` 對 `CpuWhisperNeeded` 的改派；`t_whisper` 重跑前的 `guard_cpu_whisper()`；`t_probe` 記顯示卡清單；`_sep_diag` 記 HIP 版本。估計 15～20 行 | 是 |
 | `pipeline.py` | `_whisper_model` 的兩處判斷（第一個 `WhisperModel` 之前、CPU int8 之前），各 1～2 行 | 是 |
-| `installer.py` | `detect_gpu` 認 `rocm`、沿用上次的 tag；`install_torch` 交給 `rocm_install`；`check_gpu_kernels` 換回 CPU 前移除；`install_ort` 選套件；`verify` 的兩處；`clean_stale` 加 `_rocm_sdk_*` | 是（不在 `--leak` 的 `FRONT` 清單裡） |
+| `installer.py` | `detect_gpu(prev_torch=...)` 認 `rocm`、沿用上次的 tag（`installed.json` 沒寫回時看已安裝的 torch）；`install_torch` 一開始移除 ROCm、`rocm` 交給 `rocm_install`；`install_ort` 選套件；`verify` 的兩處；`clean_stale` 的 ROCm 頂層資料夾 | 是（不在 `--leak` 的 `FRONT` 清單裡） |
 | `leihu/directml.py` | `providers()` 在 `active()` 時認 `None` | 否 |
 | `leihu/core/jobs.py` | `parallel_ok()` 在 `active()` 時回傳 False | 否 |
 | `leihu/web/storage.py` | 兩處 shutdown 加 `WHISPER_CPU_POOL` | 否 |
 | `tests/test_rocm.py`（新） | 見第 6 節 | — |
-| `tests/numeric/sandbox.py` | `environment()` 記 `torch.version.hip`、ctranslate2 載入的路徑（顯示卡子程式和 CPU 的可能不同版本）。CPU 環境沒有這些就不記，`--against` 比的 `environment` 不變 | — |
+| `tests/numeric/sandbox.py` | 子程式的 `nodither` 改成 `import child_det`（第 3.4 節）；`cleanup()` 關 `WHISPER_CPU_POOL`；`environment()` 記 `torch.version.hip`、ctranslate2 載入的路徑（顯示卡子程式和 CPU 的可能不同版本）。CPU 環境沒有這些就不記，`--against` 比的 `environment` 不變 | — |
+| `tests/numeric/child_det.py`（新） | 子程式的固定亂數設定，第 3.4 節 | — |
+| `tests/perf/run_perf.py` | 閒置檢查加 `WHISPER_CPU_POOL` | — |
 | `docs/next-version-plan.md`、`docs/batch8b-plan.md` | 第 8 批 8b、8c 的連結和結果 | — |
 
 前端（`static/*`）、`setup/install.ps1`、`installer/leihu.nsi`、`requirements-win.txt` 都不改。
@@ -133,10 +159,12 @@
 先寫 `tests/test_rocm.py`，確認失敗後再改程式。照 `tests/test_properties.py` 的做法，能用 Hypothesis 的用性質測試，原本想到的案例留成 `@example`。
 
 - `active()`：torch 版本字串各種形式（`2.15.0+rocm10.2.0`、`2.11.0+cu128`、`2.11.0+cpu`、沒裝 torch）。
-- `worker_setup()`：`active()` 時 `CT2_CUDA_ALLOCATOR` 是 `cub_caching`、之後 `serve` 的 `setdefault` 不改；不是 CPU 處理程式而且資料夾存在才放進 `sys.path`；不是 `active()` 時什麼都不改。
+- `worker_setup()`：`active()` 時 `CT2_CUDA_ALLOCATOR` 是 `cub_caching`、之後 `serve` 的 `setdefault` 不改；不是 CPU 處理程式而且資料夾存在才放進 `sys.path`；呼叫兩次 `sys.path` 只多一筆；不是 `active()` 時什麼都不改。
+- `CT2_DIR` 在 `sys.prefix` 底下，不在 `ROOT` 底下。
+- `child_det`：`LEIHU_NO_TORCH=1` 時不會載入 torch；`import ctranslate2` 發生在 `worker_setup()` 之後；沒有 `leihu.rocm` 時照樣設種子。
 - `guard_cpu_whisper()`：只有 `active()` 而且 torch 已載入才丟例外。
 - 主程式改派（假的 `POOL`、`CPU_POOL`、`WHISPER_CPU_POOL`）：
-  - `cpu=True`、`_BROKEN` 期間、`RemoteError("CpuWhisperNeeded", …)` 都交給 `WHISPER_CPU_POOL`。
+  - `cpu=True`、`_BROKEN` 期間、第一次 `WorkerFailed`（還沒有 `_BROKEN`）、`RemoteError("CpuWhisperNeeded", …)` 都交給 `WHISPER_CPU_POOL`。
   - OOM、`GpuStalled`、其他 `RemoteError` 照舊。
   - 不是 `active()` 時完全照舊，不會碰 `WHISPER_CPU_POOL`。
   - 非 whisper 的工作不受影響。
@@ -147,6 +175,10 @@
 - `parallel_ok()`：`active()` 時一律 False。
 - 安裝程式（假的 `pip`、`download`、WMI、`installed.json`）：
   - `--gpu=rocm`、沿用上次的 `rocm`、`--gpu=cpu` 換回。
+  - `main` 刪掉 `installed.json` 之後，`detect_gpu` 仍然沿用上次的 `rocm`；`installed.json` 不存在但裝著 `+rocm` 的 torch 時也沿用；帶 `--gpu=cpu` 時不沿用。
+  - `install_torch("cpu")` 在還有 ROCm 套件或 `CT2_DIR` 時先 `uninstall()`；torch 已經被移除、只剩 `rocm-sdk-*` 時也會。
+  - `rocm` 版本都對但 `CT2_DIR` 不見時，不算已安裝。
+  - `clean_stale` 清掉沒有套件擁有的 ROCm 頂層資料夾裡的殘留檔案。
   - 清單外的顯示卡改裝 CPU 版。
   - `install_ort` 在 `rocm` 裝 DirectML 版。
   - 下載的檔案都核對 sha256，有一個不符就停止、不安裝。
@@ -159,11 +191,11 @@
 |---|---|---|
 | 開關關著（CPU 使用者） | 已安裝版本的內嵌 Python：`tests/numeric/baseline.py <commit> --label=desktop-9900x3d-cpu --plan=tests/private/plans/refactor.json --against=<開工前的 commit>` | 38／38 逐檔相同，異常「無」 |
 | 安裝 ROCm | 桌機用 CI 的測試版安裝檔：先裝好，再從 PowerShell 執行 `install.ps1 -AppDir <安裝資料夾> -Repair -Gpu rocm` | `install.log`：每個檔案核對 sha256、顯示卡運算測試通過、`verify` 全部通過（含歌詞辨識（顯示卡））；記下實際下載量和安裝後的大小 |
-| 更新沿用 | 再跑一次「修復與更新」（不帶 `-Gpu`） | 偵測到上次是 `rocm`，不重新下載（已是正確版本），`verify` 通過 |
-| 換回 CPU | `-Gpu cpu` | ROCm 套件和 `rocm-ct2` 都移除，`site-packages` 大小回到換之前的量級，CPU 版 `verify` 通過 |
-| ROCm 數值基準 | ROCm 環境：`baseline.py <commit> --label=desktop-9070xt-rocm --plan=tests/private/plans/refactor.json`（計畫是 1 次，不走相似度下限），再用 `--label=desktop-9070xt-rocm-2` 跑一次，`compare.py` 比兩次的 run1 | 兩次逐檔相同。`[device]`：分離（BS-RoFormer、MelBand）、旋律（`full`）、歌詞辨識都在 `cuda`；和第 1 列的 CPU 比的差距表附在報告，超過固定門檻的逐項說明 |
+| 更新沿用 | 再跑一次「修復與更新」（不帶 `-Gpu`）；再把 `installed.json` 改名，模擬上次中途被關掉，跑一次 | 兩次都偵測到上次是 `rocm`，不重新下載（已是正確版本），`verify` 通過 |
+| 換回 CPU | `-Gpu cpu` | ROCm 套件和 `python\rocm-ct2` 都移除，`site-packages` 沒有 ROCm 的頂層資料夾，大小回到換之前的量級，CPU 版 `verify` 通過 |
+| ROCm 數值基準 | ROCm 環境：`baseline.py <commit> --label=desktop-9070xt-rocm --plan=tests/private/plans/refactor.json`（計畫是 1 次，不走相似度下限），再用 `--label=desktop-9070xt-rocm-2` 跑一次，`compare.py` 比兩次的 run1 | 兩次逐檔相同。`environment` 記的顯示卡子程式 ctranslate2 路徑在 `python\rocm-ct2`。`[device]`：分離（BS-RoFormer、MelBand）、旋律（`full`）、歌詞辨識都在 `cuda`；和第 1 列的 CPU 比的差距表附在報告，超過固定門檻的逐項說明 |
 | ROCm 環境的 CPU | ROCm 環境：`baseline.py <commit> --label=desktop-9070xt-rocm-cpu --device=cpu ...` | 跑完、沒有 OMP 錯誤；歌詞辨識交給不載 torch 的處理程式（log 有改派的那一行）。和第 1 列比：歌詞預期相同；分離、旋律用的是 torch 2.15 的 CPU，差距附在報告 |
-| 顯示卡子程式沒有 ROCm 版 CTranslate2 | 暫時把 `rocm-ct2` 改名，匯入一首 | 顯示卡子程式丟 `CpuWhisperNeeded`，改派給不載 torch 的處理程式，歌詞完成，沒有行程中止 |
+| 顯示卡子程式沒有 ROCm 版 CTranslate2 | 暫時把 `python\rocm-ct2` 改名，匯入一首；再跑一次「修復與更新」 | 顯示卡子程式丟 `CpuWhisperNeeded`，改派給不載 torch 的處理程式，歌詞完成，沒有行程中止；修復時判斷沒裝好，重新解出 `rocm-ct2` |
 | 直播中 | 開著 OBS 匯入一首 | 走 CPU 輕量處理，分離完成；工作管理員看不到練唱台的處理程式用顯示卡 |
 | 錄音評分的暖機 | app 開著，唱完一首、等子程式閒置結束後評分；再連續評分第二次 | 記下兩次從送出到出分數的時間，回頭決定第 8 節決定 5 |
 | 顯示卡記憶體會還 | 連續匯入 2 首，看 `app.log` 的 `[gpu] … 記憶體可用`（`_vram` 用 `torch.cuda.mem_get_info()`，ROCm 讀得到） | 每首結束後可用記憶體回到開始時的量級，不會一首一首減少 |
@@ -172,7 +204,9 @@
 
 量 CPU 時間前，先確認沒有別的行程佔著 CPU（8b 量測時有一個 MCP 伺服器一直佔滿一個核心）。
 
-## 8. 要你決定的
+## 8. 決定
+
+**決定（2026-12-08）：五項都照建議，A／A／A／A／A。**
 
 1. **開關的形式**：
    - A（建議）：安裝時 `-Gpu rocm`，記在 `installed.json`，更新沿用，`-Gpu cpu` 換回。不改前端、安裝檔，只有自己打開的人受影響。要試的人從 PowerShell 執行：
