@@ -127,13 +127,14 @@
   1. 用現有的 `download()` 逐個下載、核對 sha256（可續傳）。
   2. `pip uninstall -y torch torchvision torchaudio` 和其他版本留下的 ROCm 套件。
   3. 先 `pip install setuptools wheel`，再 `pip install --force-reinstall --no-deps --no-build-isolation <檔案>`。`rocm` 的 sdist 要現場建置；內嵌 Python 會忽略 `PYTHONPATH`，所以要 `--no-build-isolation`，同 `install_packages` 對 `proxy_tools` 的處理。
-  4. 補裝 torch 需要的一般套件時，不能照現在第 483 行 `pip install torch==2.15.0+rocm10.2.0 ...`：PyPI 沒有這個版本。改成從 PyPI 裝 `filelock fsspec jinja2 networkx sympy typing-extensions`，不經過 AMD 索引，避免用到它鏡像的舊 numpy（8b 第 5.3 節）。
+  4. 補裝 torch 需要的一般套件時，不能照現在第 483 行 `pip install torch==2.15.0+rocm10.2.0 ...`：PyPI 沒有這個版本。改成從 PyPI 裝 `filelock fsspec jinja2 networkx sympy typing-extensions numpy pillow`（numpy、pillow 是 torchvision 要的，少了 `torch_ok()` 不過，中斷後重跑會重新下載整套；版本照 `requirements-win.txt` 釘住，`_pinned()`），不經過 AMD 索引，避免用到它鏡像的舊 numpy（8b 第 5.3 節）。
   5. 從 wheel 解出 CTranslate2 到 `rocm.CT2_DIR`（`Path(sys.prefix) / "rocm-ct2"`，第 3.1 節），`rocm_install.install_ct2()`：
      1. `pip install --no-deps --target <CT2_DIR>.new`，裝完用 `ct2_ok()`（下一項）檢查新資料夾。
      2. 舊的 `CT2_DIR` 存在就改名成 `<CT2_DIR>.old`，`.new` 改名成 `CT2_DIR`，再刪 `.old`。Windows 不能把資料夾改名蓋過非空的資料夾，所以要先移開舊的。
      3. 一開始先處理上次中斷留下的：`CT2_DIR` 不在、`.old` 在就改回來；`.new` 一律刪掉重裝。
   6. 刪掉下載的檔案。
-- `ct2_ok()`：在子程序（`probe`）裡先 `import torch`，把 `CT2_DIR` 放到 `sys.path` 最前面再載入 ctranslate2，**不符合就以非 0 結束**：`__version__` 是 `4.9.2`、`__file__` 在 `CT2_DIR` 底下（資料夾是空的時候會默默載入 `site-packages` 的 4.8.2）、`get_cuda_device_count() > 0`。`probe()` 只看結束代碼，只印出來不會失敗。
+- `ct2_ok()`：在子程序（`probe`）裡先 `import torch`，把 `CT2_DIR` 放到 `sys.path` 最前面再載入 ctranslate2，**不符合就以非 0 結束**：`__version__` 是 `4.9.2`、`__file__` 在 `CT2_DIR` 底下（資料夾是空的時候會默默載入 `site-packages` 的 4.8.2）、`get_cuda_device_count() > 0`。`probe()` 只看結束代碼，只印出來不會失敗。路徑用 `os.path.normcase` 比。
+  - 顯示卡數只在 `verify` 檢查（`ct2_check(gpu=True)`）。安裝時（`install_ct2()` 檢查新資料夾、已安裝的判斷）用 `gpu=False`，只看版本和載入位置：舊驅動看不到顯示卡時，要讓 `install_torch("rocm")` 成功、交給接著的 `check_gpu_kernels` 改裝 CPU 版並刪掉選擇檔；在這裡先失敗的話 `main` 直接中止，選擇檔還是 `rocm`，每次修復都卡在同一步（審查 2026-12-08）。
 - 已安裝的判斷：`rocm` 時要 torch 等套件的版本都對、`torch_ok()`，**而且 `ct2_ok()`**，才算裝好、跳過下載。只看版本的話，`rocm-ct2` 不見時「修復與更新」會誤判已裝好；只有 `ct2_ok()` 不過時，只重跑 `install_ct2()`。
 - `install_packages`：約束檔照現在從已安裝的版本產生，會是 `torch==2.15.0+rocm10.2.0` 等，不用改。`requirements-win.txt` 的 `ctranslate2==4.8.2` 照裝，給 CPU 用。
 - `check_gpu_kernels`：`GPU_TEST` 在 ROCm 上可以用（`device='cuda'`）。`rocm` 失敗時的下一步本來就是 `cpu`；移除 ROCm 套件由 `install_torch("cpu")` 一開始處理（見下面「換回 CPU」），改裝 CPU 前刪掉選擇檔。
@@ -197,7 +198,8 @@
   - `installed.json` 不存在、JSON 壞掉、內容不是物件時，`main` 都不會出錯（一般首次安裝的路徑）。
   - `leftovers()`：只剩任何一個 ROCm 套件（`rocm-sdk-libraries`、`rocm-bootstrap`、`amd-torch*` 等）、只剩 `CT2_DIR` 或 `.new`／`.old`、只剩沒有 metadata 的頂層資料夾，都會讓 `install_torch("cpu")` 先 `uninstall()`。
   - `check_gpu_kernels`：運算測試失敗、改裝下一個版本也失敗時回傳失敗，`main` 回傳 1、不寫 `installed.json`（`cu128`、`rocm` 各一）。
-  - `ct2_ok()`：版本不是 4.9.2、`__file__` 不在 `CT2_DIR`、顯示卡數是 0，都以非 0 結束。
+  - `ct2_ok()`：版本不是 4.9.2、`__file__` 不在 `CT2_DIR`、顯示卡數是 0（`gpu=True` 時），都以非 0 結束。
+  - 舊驅動（CTranslate2 看不到顯示卡）：`install_torch("rocm")` 成功，`check_gpu_kernels("rocm")` 改裝 CPU 版、選擇檔刪掉。
   - `rocm` 版本都對但 `ct2_ok()` 不過時，不算已安裝，只重跑 `install_ct2()`。
   - `clean_stale` 清掉沒有套件擁有的 ROCm 頂層資料夾裡的殘留檔案。
   - 清單外的顯示卡改裝 CPU 版。
@@ -235,7 +237,7 @@ ROCm 環境用的是 8b 的實驗環境 `D:\tmp\amd2\py-rocm`（內嵌 Python 3.
 | ROCm 數值基準 | **部分通過**。`b87a218` 跑兩次（`desktop-9070xt-rocm`、`-2`）：異常「無」，`compare.py` 兩次全部相同。`[device]`：歌詞辨識 `cuda`、`float16`、ctranslate2 4.9.2 在 `python\rocm-ct2`；旋律 torchcrepe `full` 在 `cuda:0`。**分離沒有驗到顯示卡**：`refactor` 計畫指定的是標準 `.onnx`，在 CPU 上跑，BS-RoFormer、MelBand 的顯示卡路徑沒有量（8b 第 5.3 節量過，這次沒有重量）。探測列出 RX 9070 XT；CTranslate2 看到 2 張（1 號是內顯），0 號記憶體最大，沒有印提示。和第 1 列 CPU 比：52 項超過固定門檻，都是預期中的差距：旋律是 `full` 對 CPU 的 `tiny`（有聲判斷一致率 0.92～0.97、音符有差），歌詞是 `float16` 對 CPU（real09 字元錯誤率 0.020，其他 ≤ 0.005，起點差中位數都是 0 ms），分離的三軌是 torch 2.15 對 CPU 版 torch 的前後處理 |
 | ROCm 環境的 CPU | **通過**（`173be3f`）。跑完、沒有 OMP 錯誤、異常「無」；`[device]` 的歌詞辨識是 `device=cpu`、`float32`、ctranslate2 4.8.2 在 `site-packages`，log 有 6 行 `[gpu] whisper：` 的改派、沒有 traceback。和第 1 列比：歌詞、旋律逐檔相同；19 項分離的三軌最多差 1～2 個 16 位元取樣單位（6.1e-05），推定是 torch 2.15 的 CPU 前後處理（DirectML 版 onnxruntime 的 CPU 輸出在第 8 批量過和 CPU 版逐位元相同）。`b87a218` 的第一次（改派帶了 `int8`、子程式印 traceback）在 `173be3f` 修掉 |
 | 顯示卡子程式沒有 ROCm 版 CTranslate2 | **部分通過**。`py-rocm` 裡把 `rocm-ct2` 改名、用真的子程式跑一段 30 秒的歌詞辨識：改派到 `WHISPER_CPU_POOL`、辨識完成、沒有行程中止。「修復時重新解出」沒有驗（安裝程式沒有實跑） |
-| 一般檢查 | **通過**。`uv run pytest` 737 passed；兩個 ruff 檢查通過；`check_snapshot.py` 144 個案例兩次相同、94 個路由；`compare_upstream.py v2.4.0 --leak` 0 項。`v2.4.1` 有 53 項，都是還沒同步的上游 2.4.1 前後端，和這次改動無關 |
+| 一般檢查 | **通過**。`uv run pytest` 740 passed（審查修正後）；兩個 ruff 檢查通過；`check_snapshot.py` 144 個案例兩次相同、94 個路由；`compare_upstream.py v2.4.0 --leak` 0 項。`v2.4.1` 有 53 項，都是還沒同步的上游 2.4.1 前後端，和這次改動無關 |
 | 安裝 ROCm、更新沿用、換回 CPU | **沒有驗**：安裝程式只有單元測試（`tests/test_rocm.py`，假的 `pip`、下載），沒有用 `-Gpu rocm` 實跑過，下載量和安裝後的大小也還沒記 |
 | 直播中、錄音評分的暖機、顯示卡記憶體會還、效能 | **沒有驗**。決定 5 還在等暖機的量測 |
 
