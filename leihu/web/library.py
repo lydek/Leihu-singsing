@@ -203,7 +203,7 @@ def youtube_sheet():
     f = request.files.get("file")
     if not f:
         raise P.UserError("沒有收到檔案")
-    data = f.read()
+    data = f.read(10_000_001)   # fork：只讀到超過上限為止，不把誤選的大檔整個讀進記憶體
     if len(data) > 10_000_000:
         raise P.UserError("檔案太大")
     rows = P.read_sheet(data, f.filename or "")

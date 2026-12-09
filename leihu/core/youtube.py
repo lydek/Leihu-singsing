@@ -83,6 +83,8 @@ def _kill_tree(p) -> None:
 def step_youtube(d: Path, url: str, report) -> None:
     import importlib.util
     import subprocess
+    # fork：重開後恢復、預先下載、重新下載都直接用 meta.json 的 source_url（接用別人的歌曲庫時可能被改過）
+    url = clean_youtube_url(url)
     if importlib.util.find_spec("yt_dlp") is None:
         raise UserError("沒有安裝 yt-dlp，無法從 YouTube 下載")
     ff = ffmpeg_path()
@@ -90,12 +92,13 @@ def step_youtube(d: Path, url: str, report) -> None:
         raise UserError("找不到 ffmpeg，無法轉換 YouTube 音訊")
 
     def attempt() -> tuple[int, str, str]:
-        args = [sys.executable, "-m", "yt_dlp", url, "--no-playlist", "-f", "bestaudio/best",
+        args = [sys.executable, "-m", "yt_dlp", "--no-playlist", "-f", "bestaudio/best",
                 "-x", "--audio-format", "wav", "--ffmpeg-location", str(Path(ff).parent),
                 "-o", str(d / "original.%(ext)s"), "--force-overwrites", "--no-simulate",
                 "--newline", "--progress", "--progress-template", "download:PROG %(progress._percent_str)s",
                 "--print", "before_dl:TITLE %(title)s",
-                "--print", "before_dl:META %(track)s\t%(artist)s\t%(uploader)s", "--no-warnings"]
+                "--print", "before_dl:META %(track)s\t%(artist)s\t%(uploader)s", "--no-warnings",
+                "--", url]   # fork：網址放在 -- 後面，不會被當成選項
         flags = 0x08000000 if sys.platform == "win32" else 0   # 不要跳出黑色視窗
         # fork（S8）：stderr 併進 stdout。分開讀時 stderr 寫滿管線緩衝區，會和讀 stdout 的迴圈互相卡住
         p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

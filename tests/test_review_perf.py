@@ -213,3 +213,64 @@ def test_timing_reopen_resets_idle_count():
         "  if (calls === 8) { out.reopened = TP.owner; TP.owner = null; }\n"
         "  return { json: async () => ({ seq: calls, cmds: [], alive: calls > 5 }) };")
     assert out["reopened"]
+
+
+# ---------------------------------------------------------------- 安全小修：yt-dlp 網址、歌單上傳
+
+
+class _Spawned(Exception):
+    pass
+
+
+@pytest.fixture
+def ytdlp_args(app_module, monkeypatch):
+    """step_youtube 開 yt-dlp 時的參數（不真的執行）。"""
+    import importlib.util
+    import subprocess
+
+    import pipeline as P
+
+    seen = []
+    real_find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: object() if n == "yt_dlp" else real_find(n, *a))
+    monkeypatch.setattr(P, "ffmpeg_path", lambda: "C:/ff/ffmpeg.exe")
+
+    def popen(args, **k):
+        seen.append(args)
+        raise _Spawned()
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return seen
+
+
+def test_ytdlp_url_is_not_an_option(ytdlp_args, tmp_path):
+    """meta.json 的 source_url 被改成 yt-dlp 的選項（接用別人的歌曲庫）：不開 yt-dlp。"""
+    import pipeline as P
+
+    with pytest.raises(P.UserError):
+        P.step_youtube(tmp_path, "--exec=calc.exe", lambda *a: None)
+    assert ytdlp_args == []
+
+
+def test_ytdlp_url_comes_after_double_dash(ytdlp_args, tmp_path):
+    import pipeline as P
+
+    with pytest.raises(_Spawned):
+        P.step_youtube(tmp_path, "https://youtu.be/abcdefghijk", lambda *a: None)
+    assert ytdlp_args[0][-2:] == ["--", "https://www.youtube.com/watch?v=abcdefghijk"]
+
+
+@pytest.mark.parametrize(("size", "ok"), [(10_000_000, True), (10_000_001, False)])
+def test_sheet_upload_size_limit(app_module, monkeypatch, size, ok):
+    import io
+
+    import pipeline as P
+
+    real = P.load_config
+    monkeypatch.setattr(P, "load_config", lambda: {**real(), "yt_enabled": True})
+    got = []
+    monkeypatch.setattr(P, "read_sheet", lambda data, name: got.append(len(data)) or [])
+    r = app_module.app.test_client().post("/api/youtube/sheet", data={"file": (io.BytesIO(b"x" * size), "a.csv")},
+                                          content_type="multipart/form-data")
+    assert (r.status_code == 200) is ok, r.get_data(as_text=True)
+    assert got == ([size] if ok else [])
