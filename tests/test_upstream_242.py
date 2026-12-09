@@ -215,3 +215,12 @@ def test_repeated_chorus_aligns_to_each_occurrence(tmp_path):
     words = [(1.0, 1.2, "我愛你"), (5.0, 5.2, "下一句"), (9.0, 9.2, "我愛你")]
     out, ratio = P.align_lines_to_words(["我愛你", "下一句", "我愛你"], tmp_path, words=words)
     assert ratio == 1.0 and [round(l["t"]) for l in out] == [1, 5, 9]
+
+
+def test_line_with_few_trusted_chars_has_no_char_times(tmp_path):
+    """上游 e955944：一句裡有可信時間的字不到七成，不寫逐字時間（練唱台改照旋律分配）。"""
+    import pipeline as P
+
+    words = [(1.0, 1.2, "我愛你"), (5.0, 5.2, "完全不同的字")]
+    out, _ = P.align_lines_to_words(["我愛你", "沒有聽到這句歌詞"], tmp_path, words=words)
+    assert out[0]["chars"] and out[1]["chars"] == []
