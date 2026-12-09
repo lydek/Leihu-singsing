@@ -224,3 +224,11 @@ def test_line_with_few_trusted_chars_has_no_char_times(tmp_path):
     words = [(1.0, 1.2, "我愛你"), (5.0, 5.2, "完全不同的字")]
     out, _ = P.align_lines_to_words(["我愛你", "沒有聽到這句歌詞"], tmp_path, words=words)
     assert out[0]["chars"] and out[1]["chars"] == []
+
+
+def test_misheard_chars_next_to_matches_count_as_trusted(tmp_path):
+    """上游 7e15e06：聽錯但旁邊有對上的字也算可信時間（「不後悔」聽成「不够坏」），這句照樣寫逐字時間。"""
+    import pipeline as P
+
+    out, ratio = P.align_lines_to_words(["我不後悔"], tmp_path, words=[(1.0, 2.0, "我不够坏")])
+    assert ratio == 0.5 and len(out[0]["chars"]) == 4
