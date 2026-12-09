@@ -57,7 +57,10 @@ def _local_only():
         if request.path.startswith(MOVE_BLOCK):
             w = P.library_writer(wait=False)
             w.__enter__()   # 搬移中丟 UserError
-            g.library_writer = w
+            if request.path.endswith(LONG_READS):   # fork：只連網、最後才寫的長請求不佔整段，寫回時才登記
+                w.__exit__(None, None, None)
+            else:
+                g.library_writer = w
 
 
 @bp.teardown_app_request
@@ -72,3 +75,5 @@ YT_GATED = ("/api/youtube", "/api/youtube/resolve", "/api/youtube/batch", "/api/
 
 
 MOVE_BLOCK = ("/api/songs", "/api/youtube", "/api/batch", "/api/upgrade", "/api/categories", "/api/sheet")
+# fork：解析網址、讀歌單（不寫歌曲庫）、Claude 對時與練唱建議（等回覆 10–60 秒，handler 寫回時自己登記）
+LONG_READS = ("/api/youtube/resolve", "/api/youtube/sheet", "/claude/align", "/claude/coach")

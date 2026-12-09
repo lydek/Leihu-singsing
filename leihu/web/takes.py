@@ -287,7 +287,10 @@ def claude_coach(sid):
         "說明可能原因（例如起音偏低、高音撐不住、尾音下墜）和具體練法。不要用條列以外的格式，不要客套。"
     )
     text, usage = C.ask_text(prompt, 3000, "coach", title)
-    with P._TAKE_LOCK:
+    # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，用新的 LIB。
+    # 不用 song_dir：歌被刪了要照樣回傳建議（write_take_info 看到錄音不在就不寫）
+    with P.library_writer(), P._TAKE_LOCK:
+        j = P.LIB / sid / "takes" / f"{tid}.json"
         try:   # 等回覆期間可能重新評分過：只補建議，不用舊資料蓋掉
             t = json.loads(j.read_text("utf-8"))
         except (OSError, ValueError):

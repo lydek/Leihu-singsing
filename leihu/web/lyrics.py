@@ -204,7 +204,9 @@ def claude_align(sid):
         prev = t
     lrc = P.to_lrc([{"t": t, "text": txt} for t, txt in zip(clean, ref_lines)])
     # Claude 回應要等一陣子，不能整段鎖住；fork：寫回時鎖內重讀，只改 lyrics，不蓋掉期間背景記下的步驟
-    with P._META_LOCK:
+    # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，搬完再寫、重新取路徑
+    with P.library_writer(), P._META_LOCK:
+        d = P.song_dir(sid)
         P.atomic_write_text(d / "lyrics.lrc", lrc)
         m = P.read_meta(d)
         m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
