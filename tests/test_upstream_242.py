@@ -205,3 +205,13 @@ def test_align_job_is_not_restored_after_restart(app_module):
     from leihu.web import background
 
     assert background._restorable("align") is False
+
+
+def test_repeated_chorus_aligns_to_each_occurrence(tmp_path):
+    """上游 5dc59e9：整首一起做全域比對，副歌重複時第二次對到第二次唱的位置（以前常整段對到後面那次）。"""
+    import pipeline as P
+
+    assert P._global_align(list("你好"), list("你好")) == [(0, 0, 1), (1, 1, 1)]
+    words = [(1.0, 1.2, "我愛你"), (5.0, 5.2, "下一句"), (9.0, 9.2, "我愛你")]
+    out, ratio = P.align_lines_to_words(["我愛你", "下一句", "我愛你"], tmp_path, words=words)
+    assert ratio == 1.0 and [round(l["t"]) for l in out] == [1, 5, 9]
