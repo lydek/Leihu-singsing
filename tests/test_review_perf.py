@@ -152,6 +152,32 @@ def test_claude_align_writes_to_moved_library(song, monkeypatch, app_module, tmp
     assert not (song / "lyrics.lrc").exists()
 
 
+@pytest.mark.parametrize("kind", ["align", "coach"])
+def test_claude_reply_not_written_after_adopting_another_library(take, monkeypatch, app_module, kind):
+    """等回覆期間接用了別的歌曲庫（STORAGE["adopt_gen"] 變了）：同編號的不是這首，不寫回，結果照樣回傳。"""
+    import claude_api as C
+    import pipeline as P
+
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", P.STORAGE.get("adopt_gen", 0))
+
+    def adopted():
+        P.STORAGE["adopt_gen"] += 1
+
+    if kind == "align":
+        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (adopted(), ({"times": [1.0, 5.0]}, {}))[1])
+        r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert r.get_json()["lrc"]
+        assert not (take.parent / "lyrics.lrc").exists()
+        assert "lyrics_source" not in json.loads((take.parent / "meta.json").read_text("utf-8"))
+    else:
+        monkeypatch.setattr(C, "ask_text", lambda *a, **k: (adopted(), ("建議", {}))[1])
+        r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert r.get_json()["text"] == "建議"
+        assert "coach" not in json.loads((take / "t1.json").read_text("utf-8"))
+
+
 def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, app_module):
     """M7：等回覆期間整首歌被刪掉，建議照樣回傳（已經付費）。"""
     import claude_api as C
