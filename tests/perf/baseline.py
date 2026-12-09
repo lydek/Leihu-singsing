@@ -330,15 +330,20 @@ def main() -> int:  # noqa: C901
                      + f"{len(plan['songs'])} 首")
     base = OUT / name / "perf" / sub
     base.mkdir(parents=True, exist_ok=True)
-    songs = [("synth", synth_song(), "合成（sing.flac × 7）")]
-    songs += [(s["id"], s["path"], f"測試計畫 {plan['name']}") for s in (plan["songs"] if plan else [])]
+    # 合成歌的「人聲」是 make_inputs 產生的旋律，高品質人聲模型（BS-RoFormer）整首歸成伴奏、評分沒有歌聲（8c 實測，
+    # CPU、顯示卡結果一樣）；auto 時合成歌固定用標準品質，和沒有顯示卡時一樣，各環境才能比
+    synth_q = "standard" if quality == "auto" else quality
+    if synth_q != quality:
+        notes.append("合成歌固定用標準分離品質（高品質人聲模型認不出合成的人聲）；真實歌曲照 " + quality)
+    songs = [("synth", synth_song(), "合成（sing.flac × 7）", synth_q)]
+    songs += [(s["id"], s["path"], f"測試計畫 {plan['name']}", quality) for s in (plan["songs"] if plan else [])]
     problems: list[str] = list(EXPORT_NOTES)
     results: dict[str, dict] = {}
     first_log = ""
     first_run = None
     all_logs: dict[str, str] = {}  # 每一次的 log：實際裝置逐次列
     gpu_srcs: set[str] = set()  # 顯示卡記憶體用哪種方式量（GPU_SRC）
-    for sid, song, source in songs:
+    for sid, song, source, song_q in songs:
         sha = hashlib.sha256(song.read_bytes()).hexdigest()
         rec = {"sha256": sha, "source": source, "runs": []}
         for i in range(1, runs + 1):
@@ -348,7 +353,7 @@ def main() -> int:  # noqa: C901
 
                 shutil.rmtree(out)
             print(f"{sid} 第 {i} 次 → {out}", flush=True)
-            rc, mems, gpus, log = run_one(code, song, out, quality, float(opt.get("timeout", TIMEOUT)),
+            rc, mems, gpus, log = run_one(code, song, out, song_q, float(opt.get("timeout", TIMEOUT)),
                                           opt.get("device", "auto"), "low-memory" in opt)
             gpu_srcs |= {g["src"] for g in gpus}
             if rc is None:
