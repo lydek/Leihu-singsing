@@ -389,6 +389,15 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"\+\}\);", 1),
     ("static/app.js", r'-  \$\("#jobs-bar"\)\.hidden = paused \|\| !proc\.length;', 1),
     ("static/app.js", r'\+  \$\("#jobs-bar"\)\.hidden = !proc\.length;   // fork（2\.4\.0 審查）：暫停時也留著，才能展開、整理排隊清單；「全部暫停」在顯示卡備援那段藏', 1),
+    # b3999f7 效能審查 #4：逐句調整視窗關掉後清掉 owner，tpSync 跟著停；沒回應的次數放進 TP，重開時歸零
+    ("static/app.js", r"-const TP = \{ owner: null, seq: -1, polling: false, lines: \"\", sent: null, last: 0, busy: false \};", 1),
+    ("static/app.js", r"\+const TP = \{ owner: null, seq: -1, polling: false, lines: \"\", sent: null, last: 0, busy: false, idle: 0 \};", 1),
+    ("static/app.js", r'-  TP\.lines = ""; TP\.sent = null;', 1),
+    ("static/app.js", r'\+  TP\.lines = ""; TP\.sent = null; TP\.idle = 0;', 1),
+    ("static/app.js", r"-  let idle = 0;", 1),
+    ("static/app.js", r"-      if \(r\.alive \|\| r\.cmds\.length\) idle = 0; else if \(\+\+idle > 4\) break;   // 視窗關掉約一分鐘後停止", 1),
+    ("static/app.js", r"\+      if \(r\.alive \|\| r\.cmds\.length\) TP\.idle = 0; else if \(\+\+TP\.idle > 4\) \{ TP\.owner = null; break; \}"
+                      r"   // 視窗關掉約一分鐘後停止，tpSync 也跟著停（fork）", 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
