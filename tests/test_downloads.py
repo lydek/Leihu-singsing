@@ -66,7 +66,7 @@ def test_s8_stderr_flood_does_not_deadlock(fake_ytdlp, monkeypatch):
     import pipeline as P
 
     monkeypatch.setenv("FAKE_YTDLP_MODE", "flood")
-    t = threading.Thread(target=P.step_youtube, args=(fake_ytdlp, "https://youtu.be/x", lambda *a: None), daemon=True)
+    t = threading.Thread(target=P.step_youtube, args=(fake_ytdlp, "https://youtu.be/abcdefghijk", lambda *a: None), daemon=True)
     t.start()
     t.join(30)
     assert not t.is_alive(), "step_youtube 卡住了"
@@ -84,7 +84,7 @@ def test_s8_cancel_kills_ytdlp(fake_ytdlp, monkeypatch):
             raise P.JobCancelled()
 
     with pytest.raises(P.JobCancelled):
-        P.step_youtube(fake_ytdlp, "https://youtu.be/x", report)
+        P.step_youtube(fake_ytdlp, "https://youtu.be/abcdefghijk", report)
     assert not _beating(fake_ytdlp.parent / "beat")
 
 
@@ -96,7 +96,7 @@ def test_s8_timeout_stops_ytdlp(fake_ytdlp, monkeypatch):
     monkeypatch.setattr(P, "YT_TIMEOUT", 1)
     t0 = time.time()
     with pytest.raises(P.UserError, match="沒有完成"):
-        P.step_youtube(fake_ytdlp, "https://youtu.be/x", lambda *a: None)
+        P.step_youtube(fake_ytdlp, "https://youtu.be/abcdefghijk", lambda *a: None)
     assert time.time() - t0 < 20
     assert not _beating(fake_ytdlp.parent / "beat")
 
@@ -115,7 +115,7 @@ def test_s8_cancel_while_ytdlp_is_silent(fake_ytdlp, monkeypatch):
 
     t0 = time.time()
     with pytest.raises(P.JobCancelled):
-        P.step_youtube(fake_ytdlp, "https://youtu.be/x", report)
+        P.step_youtube(fake_ytdlp, "https://youtu.be/abcdefghijk", report)
     assert time.time() - t0 < 15
     assert not _beating(fake_ytdlp.parent / "beat")
 
