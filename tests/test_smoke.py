@@ -3,10 +3,10 @@
 from pathlib import Path
 
 
-def test_app_imports_with_97_routes(app_module):
-    # 含 /api/debug/stacks；契約快照的路由涵蓋（96 條）不含它
+def test_app_imports_with_98_routes(app_module):
+    # 含 /api/debug/stacks；契約快照的路由涵蓋（97 條）不含它
     rules = [r for r in app_module.app.url_map.iter_rules() if r.endpoint != "static"]
-    assert len(rules) == 97
+    assert len(rules) == 98
 
 
 def test_installer_check_still_works(app_module):

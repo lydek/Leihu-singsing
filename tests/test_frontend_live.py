@@ -321,10 +321,11 @@ const toast = m => out.toasts.push(m);
 def test_claude_align_result_is_applied_only_to_the_song_it_was_for(during):
     """b3999f7..54eba45 Codex 全面審查：等 Claude 對齊期間換開別首歌，或這個視窗接用了別的歌曲庫，
     回來的歌詞不能套用到現在的畫面再自動存檔（會寫進別首歌、或新歌曲庫裡同編號的歌）。"""
-    i = APP.find('$("#align").onclick = async () => {')
-    j = APP.find("\n};\n", i)
-    if i < 0 or j < 0:
-        pytest.fail('static/app.js 找不到 $("#align").onclick 這段：改名或改了格式的話，要一起改這個測試')
+    i = APP.find("function afterAlign(")   # 2.4.2：套用結果搬到 afterAlign，和按鈕的 handler 一起取出
+    k = APP.find('$("#align").onclick = async () => {')
+    j = APP.find("\n};\n", k)
+    if i < 0 or k < i or j < 0:
+        pytest.fail('static/app.js 找不到 afterAlign、$("#align").onclick 這段：改名或改了格式的話，要一起改這個測試')
     # reopened：重新開同一首（openSong 換成新的物件），照樣套用
     change = {"none": "", "song": "S.song = songB;", "adopt": "libGen++;", "reopened": 'S.song = { id: "a" };'}[during]
     code = (_ALIGN + APP[i:j + 4] + f"DURING = () => {{ {change} }};\n"
