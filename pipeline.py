@@ -275,7 +275,10 @@ def gpu_info(block: bool = True) -> dict | None:
             info = G.POOL.call("probe")
         except Exception as e:
             log_error("gpu probe", e)
-            info = {"ok": False, "note": "", "cc": None}
+            # fork：逾時、子程式掛掉不寫 gpu_probe.json，只記在這次執行；寫了之後同一版 torch 永遠不再探測
+            CUDA_NOTE = ""
+            _GPU_INFO = {"ok": False, "note": "", "cc": None, "torch": tv}
+            return _GPU_INFO
         info["torch"] = tv
         try:
             MODELS.mkdir(parents=True, exist_ok=True)
