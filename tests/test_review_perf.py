@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
+node = shutil.which("node")
 SID = "perfrev01"
 
 # ---------------------------------------------------------------- #3：顯示卡探測丟例外不寫快取
@@ -161,3 +164,52 @@ def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, a
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["text"] == "建議"
+
+
+# ---------------------------------------------------------------- #4：逐句調整視窗關掉後停止同步
+
+_TP_STUBS = """
+const S = { song: {} };
+const $ = () => ({});
+const window = { open: () => ({ focus() {} }) };
+const toast = () => {};
+const tpApply = () => {};
+let calls = 0;
+const out = {};
+"""
+
+
+def _run_tp(fetch_body: str) -> dict:
+    """從 app.js 取出 TP、openTimingPopup、tpPoll，用假的 fetch 跑，回傳 out。"""
+    import subprocess
+
+    js = (ROOT / "static" / "app.js").read_text("utf-8")
+    start = js.index("const TP = {")
+    end = js.index("\n}\n", js.index("async function tpPoll(")) + 3
+    code = (_TP_STUBS + f"async function fetch(url) {{ calls++; {fetch_body} }}\n" + js[start:end]
+            + "openTimingPopup().then(async () => {\n"
+              "  for (let i = 0; i < 200 && TP.polling; i++) await new Promise(r => setTimeout(r, 5));\n"
+              "  out.owner = TP.owner; out.polling = TP.polling; out.calls = calls;\n"
+              "  console.log(JSON.stringify(out));\n"
+              "});\n")
+    r = subprocess.run([node, "-e", code], capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+@pytest.mark.skipif(not node, reason="沒有 node")
+def test_timing_poll_stops_sync_after_window_closed():
+    """視窗關掉、連續 5 次沒有回應後，清掉 owner：tpSync 不再每幀 stringify 歌詞、每 5 秒 POST。"""
+    out = _run_tp('return { json: async () => ({ seq: calls, cmds: [], alive: false }) };')
+    assert out["polling"] is False and out["calls"] == 5
+    assert out["owner"] is None
+
+
+@pytest.mark.skipif(not node, reason="沒有 node")
+def test_timing_reopen_resets_idle_count():
+    """快關掉時又重開：舊的輪詢還在跑，重開要把沒回應的次數歸零，不能把新視窗的 owner 清掉。"""
+    out = _run_tp(
+        "if (calls === 5) openTimingPopup();   // 第 5 次長輪詢回來之前重開視窗\n"
+        "  if (calls === 8) { out.reopened = TP.owner; TP.owner = null; }\n"
+        "  return { json: async () => ({ seq: calls, cmds: [], alive: calls > 5 }) };")
+    assert out["reopened"]
