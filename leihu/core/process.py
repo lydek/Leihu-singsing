@@ -13,7 +13,9 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
         meta = read_meta(d)
         recheck = "import" not in steps and ("separate" in steps or "pitch" in steps) and (d / "lyrics.lrc").exists()
         fit_before = lyrics_timing_fit(d) if recheck else None   # 重新分離前，歌詞和舊的歌聲位置吻合度
-        if "import" in steps or not meta["steps"].get("import"):
+        # fork：讓位後佇列從頭重跑這個工作時，已經匯入完成（有 mix、原始檔在 step_import 結尾刪掉了）不再匯入
+        redo = "import" in steps and (not stem_path(d, "mix").exists() or any(d.glob("original.*")))
+        if redo or not meta["steps"].get("import"):
             step_import(d, report)
         # 2.3.2：匯入時（不自動辨識）先上網抓歌詞，和分離同時進行；分離完先套用歌詞，
         # 再用歌詞逐句檢查主唱有沒有被分到合音、搬回來，最後才分析旋律——一次做好，不用事後再補一輪。

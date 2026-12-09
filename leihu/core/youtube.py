@@ -253,8 +253,10 @@ def _cancel_requested() -> bool:
 def youtube_job(song_id: str, url: str, after=None):
     """after(song_id)：整首處理完後要做的事（例如先把預設 KEY 的移調版本做好）。"""
     process = process_song(song_id, ["import", "separate", "pitch", "lyrics"])
+    downloaded = False   # fork：這個工作下載成功過；讓位後佇列重跑同一個 run 時不再下載
 
     def run(report):
+        nonlocal downloaded
         d = song_dir(song_id)
         update_meta(d, notes=[])
         lock, locked = _dl_lock(song_id), False
@@ -266,12 +268,17 @@ def youtube_job(song_id: str, url: str, after=None):
                     report("等預先下載完成", 0.02)
                     locked = lock.acquire(timeout=0.5)
                 meta = read_meta(d)
-                if meta.get("prefetched") and any(d.glob("original.*")):
+                # 重跑時：下載好的原始檔還沒匯入，或已經匯入成 mix（原始檔已刪）
+                if downloaded and ((d / "original.wav").exists()
+                                   or (meta.get("steps", {}).get("import") and stem_path(d, "mix").exists())):
+                    report("已下載完成", 0.06)
+                elif meta.get("prefetched") and any(d.glob("original.*")):
                     report("已預先下載完成", 0.06)
                     update_meta(d, prefetched=False)
                     set_dl_state(d, None)
                 else:
                     step_youtube(d, url, report)
+                downloaded = True
             finally:
                 if locked:
                     lock.release()
