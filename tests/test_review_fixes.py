@@ -11,6 +11,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
+from test_upstream_242 import heard
 
 SID = "reviewfix001"
 
@@ -29,6 +30,7 @@ def song(app_module):
     d = P.LIB / SID
     d.mkdir(parents=True, exist_ok=True)
     (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "duration": 60, "steps": {}}), "utf-8")
+    heard(d)   # 2.4.2：Claude 對齊要有辨識結果和逐字時間
     yield d
     shutil.rmtree(d, ignore_errors=True)
 
@@ -134,7 +136,7 @@ def test_claude_align_keeps_steps_written_meanwhile(client, song, monkeypatch):
     import claude_api as C
     import pipeline as P
 
-    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"times": [1.0, 5.0]}, {}))
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"matches": [1, 2]}, {}))
 
     def other_writer():
         with P._META_LOCK:

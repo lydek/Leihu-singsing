@@ -123,6 +123,7 @@ CASES = [
     ("lyrics_search_bad_id", "GET", "/api/songs/BAD-ID/lyrics/search", {}),
     ("lyrics_search_missing", "GET", "/api/songs/zzzzzz/lyrics/search?q=x", {}),
     ("claude_align_empty", "POST", S + "/claude/align", {"json": {"text": ""}}),
+    ("align_local_empty", "POST", S + "/align/local", {"json": {"text": ""}}),  # 2.4.2：空歌詞 400，不排工作
     ("claude_coach_unscored", "POST", S + "/claude/coach", {"json": {"take": "{pending}"}}),
     ("audio_lead", "GET", S + "/audio/lead", {"file": "library/{new}/lead.flac"}),
     (
@@ -604,7 +605,7 @@ def uncovered_routes(app_module) -> tuple[set[str], int]:
     # 2.1.0 加了 /api/live/override、/api/upgrade-separation；2.2.0 加了 /api/jobs/pause-all、/api/jobs/<jid>/top、
     # /api/songs/<sid>/prioritize；2.3.0 加了 /api/storage/location、move、adopt、delete-old，/api/setlist/history，
     # /api/export/setlist、songlist，/api/setlist/remove、delete；2.3.1 加了 /api/yt-unlock；2.3.4 加了 /api/ui-prefs 的 GET、POST；
-    # 2.4.1 加了 /api/songs/<sid>/notes/dismiss、/api/notes/dismiss-all（共 96 條）
+    # 2.4.1 加了 /api/songs/<sid>/notes/dismiss、/api/notes/dismiss-all；2.4.2 加了 /api/songs/<sid>/align/local（共 97 條）
     adapter = app_module.app.url_map.bind(f"127.0.0.1:{app_module.PORT}")
     ids = {
         "new": F.NEW,
@@ -635,7 +636,7 @@ def test_contract_snapshot(tmp_path, app_module):
 
     missing, n = uncovered_routes(app_module)
     assert not missing, f"沒有案例的路由：{sorted(missing)}"
-    assert n == 96
+    assert n == 97
 
     compare_snapshot(result, SNAPSHOT)
 

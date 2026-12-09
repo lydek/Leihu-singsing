@@ -308,7 +308,10 @@ def test_library_writer_is_never_entered_while_holding_song_locks(a2_song, app_m
     monkeypatch.setattr(P, "library_writer", spy)
     client = app_module.app.test_client()
     if kind == "align":
-        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"times": [1.0, 5.0]}, {}))
+        from test_upstream_242 import heard
+
+        heard(a2_song, ("一", "二"))   # 2.4.2：Claude 對齊要有辨識結果和逐字時間
+        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"matches": [1, 2]}, {}))
         r = client.post(f"/api/songs/{a2_song.name}/claude/align", json={"text": "一\n二"})
         assert r.status_code == 200, r.get_data(as_text=True)
         assert P.read_meta(a2_song)["lyrics_source"] == "claude" and (a2_song / "lyrics.lrc").exists()

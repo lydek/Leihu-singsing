@@ -597,7 +597,7 @@ def usage_score(m: dict, setlist_ids: set | None = None) -> float:
     score += 20 * (m.get("sung") or 0) + 10 * min(20, m.get("takes") or 0)
     if m.get("key"):
         score += 30   # 設過自己的 KEY：一定是會唱的歌
-    if m.get("lyrics_source") in ("online", "import", "claude"):
+    if m.get("lyrics_source") in ("online", "import", "claude", "aligned"):
         score += 5
     if m.get("category"):
         score += 2
@@ -1633,6 +1633,7 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
         for l in lines:
             l["text"] = to_taiwan(l["text"])
 
+    save_words(d, words)   # 2.4.2：逐字時間存起來，對齊歌詞用
     lrc = to_lrc(lines)
     q = lyric_quality(stats, words, d, lines)
     print(f"[lyrics] 辨識可信度 {q}", flush=True)
@@ -1646,7 +1647,7 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
         manual = source == "manual"
         edited = manual and (current != lrc_before or MANUAL_SAVES.get(d.name, 0) != saves_before)
         kept_after_restart = manual and cfg.get("_keep_manual") and current.strip()
-        keep_user = edited or kept_after_restart or (source in ("online", "import", "claude") and current.strip())
+        keep_user = edited or kept_after_restart or (source in ("online", "import", "claude", "aligned") and current.strip())
         notes = [x for x in meta.get("notes", []) if "歌詞" not in x and "辨識" not in x]
         if lang_note:
             notes.append(lang_note + "。")
