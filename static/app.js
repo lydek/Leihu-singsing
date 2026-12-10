@@ -1144,6 +1144,21 @@ document.addEventListener("drop", e => {
 const jobSeen = {};
 let jobTimer = null;
 const jobHidden = new Set();   // 使用者按掉的失敗訊息
+// fork（F4）：工作列沿用同一個節點、只更新會變的部分；原本每秒清空重建，按到一半的點擊會被丟掉、鍵盤焦點掉回 body
+const JOBEL = new Map();   // 工作 id → 畫面上的那一列
+function syncChildren(box, els) {   // 只動有變的位置：沒變的節點留在原地
+  for (const c of [...box.children]) if (!els.includes(c)) c.remove();
+  els.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
+}
+function jobFill(el, j) {
+  const pct = Math.round(j.progress * 100) + "%";
+  $(".num", el).textContent = j.status === "error" ? "" : pct;
+  $(".meter i", el).style.width = pct;
+  const stop = $(".job-stop", el);
+  if (stop) stop.disabled = /停止中/.test(j.step || "");
+  $(".lbl", el).textContent = `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song)}：${j.status === "queued" ? "排隊中" : j.step}`;
+  if (j.error) $(".err", el).textContent = j.error;
+}
 const ST = {};                  // 伺服器狀態（高品質模型等）
 async function pollJobs() {
   clearTimeout(jobTimer);
@@ -1158,8 +1173,7 @@ async function pollJobs() {
   syncYtPause(st.yt_pause);
   if (st.version) { $("#ver").textContent = st.version; document.title = `雷虎練唱台 ${st.version}`; }
   renderUpdate(st.update, st.jobs.some(j => j.status === "queued" || j.status === "running"));
-  const box = $("#jobs");
-  box.innerHTML = "";
+  const box = $("#jobs"), els = [];   // fork（F4）：先收集，最後只動有變的位置
   let busy = false, finished = false;
   // 同一首歌後來又有新的工作（例如重試成功）時，舊的失敗訊息就不用再顯示
   const newest = {};
@@ -1179,7 +1193,11 @@ async function pollJobs() {
     if ((j.kind !== "process" && j.kind !== "storage") || j.status === "done" || j.status === "cancelled") continue;
     if (j.status === "error" && (jobHidden.has(j.id) || (newest[j.song] || 0) > (j.created || 0))) continue;
     if (j.status === "queued" && !JOBQ.open) continue;   // 2.3.7：排隊的歌平常收起來，按「展開排隊清單」才列出
+    const shape = j.status + (j.error ? ":e" : "");   // fork（F4）：狀態沒變就沿用同一列（按鈕、錯誤訊息的位置都一樣）
+    const old = JOBEL.get(j.id);
+    if (old && old.dataset.shape === shape) { jobFill(old, j); els.push(old); continue; }
     const el = document.createElement("div");
+    el.dataset.shape = shape; JOBEL.set(j.id, el);
     el.className = "job" + (j.status === "error" ? " error" : "");
     el.innerHTML = `<span class="lbl"></span><span class="num">${j.status === "error" ? "" : Math.round(j.progress * 100) + "%"}</span>
       <span class="acts">${j.status === "error" ? `<button class="ghost job-x" title="關閉這則訊息" aria-label="關閉這則訊息">✕</button>`
@@ -1199,7 +1217,6 @@ async function pollJobs() {
     if (x) x.onclick = () => { jobHidden.add(j.id); el.remove(); };
     const stop = $(".job-stop", el);
     if (stop) {
-      stop.disabled = /停止中/.test(j.step || "");
       stop.onclick = async () => {
         stop.disabled = true;
         try { await api(`/api/jobs/${j.id}/cancel`, { method: "POST" }); toast(j.status === "queued" ? "已取消" : "正在停止，目前這一小段處理完就會停下", 3000); }
@@ -1207,15 +1224,14 @@ async function pollJobs() {
         pollJobs();
       };
     }
-    $(".lbl", el).textContent = `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song)}：${j.status === "queued" ? "排隊中" : j.step}`;
-    if (j.error) $(".err", el).textContent = j.error;
-    box.appendChild(el);
+    jobFill(el, j);
+    els.push(el);
   }
   if (st.queued_total > 30 && JOBQ.open) {   // 排隊很多首時只列出前 30 首
     const more = document.createElement("div");
     more.className = "job hint";
     more.textContent = `……還有 ${st.queued_total - 30} 首排隊中（共 ${st.queued_total} 首）`;
-    box.appendChild(more);
+    els.push(more);
   }
   // 高品質模型在背景下載時，顯示下載進度（主唱／合音模型、人聲／伴奏模型）
   ST.hq = st.hq; ST.hqModel = st.hq_model;
@@ -1230,9 +1246,11 @@ async function pollJobs() {
     $(".lbl", el).textContent = dl.state === "error" ? `${name}下載失敗，下次處理歌曲時會再試`
       : `背景下載${name} ${mb(dl.got)} / ${mb(dl.total)} MB（期間的歌會先用標準模型）`;
     $(".err", el).textContent = dl.state === "error" ? dl.error : "";
-    box.appendChild(el);
+    els.push(el);
     busy = true;
   }
+  syncChildren(box, els);   // fork（F4）
+  for (const [id, el] of JOBEL) if (!els.includes(el)) JOBEL.delete(id);
   if (ST.hqvWas === "downloading" && st.hqv && st.hqv.state === "ready") toast("高品質人聲分離模型下載完成，之後匯入的歌會自動使用；舊歌可以在設定裡一鍵重做", 6000);
   ST.hqvWas = st.hqv ? st.hqv.state : null;
   if (ST.hqWas === "downloading" && st.hq && st.hq.state === "ready" && !$("#view-lib").hidden) {
@@ -3935,18 +3953,22 @@ $("#ov-preview").onclick = async () => {
 };
 
 let lastTimeText = "";
-function frame() {
-  requestAnimationFrame(frame);   // fork（F1）：先排下一幀：中間任何一步丟一次例外，畫面、A-B 循環、歌曲結束偵測、直播歌詞同步都不會停住
+// fork（F2）：歌曲結束、A-B 循環、直播歌單、預先準備下一首、直播歌詞同步不能只靠畫面更新：視窗被蓋住時畫面更新會暫停，啟動時另外每 250 ms 跑一次
+function playbackTick() {
   if (S.playing) {
     const t = cur();
     if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; JG.done.clear(); play(); if (S.rec) splitRecording(); }
     else if (t >= S.dur) { pause(); S.t = S.dur; queueAtEnd(); }
     S.dirty = true;
   }
-  micFrame();
   setlistTick(S.playing ? cur() : 0);
   if (S.playing) queuePrefetch(cur());
   overlaySync();
+}
+function frame() {
+  requestAnimationFrame(frame);   // fork（F1）：先排下一幀：中間任何一步丟一次例外，畫面、A-B 循環、歌曲結束偵測、直播歌詞同步都不會停住
+  playbackTick();
+  micFrame();
   tpSync();
   dragFollow();
   if (S.dirty && !$("#view-practice").hidden) {
@@ -4071,6 +4093,8 @@ function setLineEnds() {
 
 document.addEventListener("keydown", e => {
   if ($("#view-practice").hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if ($(".modal:not([hidden])")) return;   // fork（F3）：對話框開著時不跳歌、不播放
+  if (e.code === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放／暫停
   if (e.code === "Space") { e.preventDefault(); S.tap ? tapHit() : (S.playing || S.wantPlay ? pause() : play()); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);
@@ -4274,5 +4298,6 @@ $("#settings").addEventListener("click", e => { if (e.target.id === "settings") 
 loadSongs().catch(e => toast(e.message));
 pollJobs();
 requestAnimationFrame(frame);
+setInterval(playbackTick, 250);   // fork（F2）
 
 if (LIVE.on) setLive(true);   // 上次關掉時在直播模式，就直接進直播模式

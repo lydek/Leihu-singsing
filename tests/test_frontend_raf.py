@@ -14,6 +14,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from jsslice import js_fn
 
 ROOT = Path(__file__).resolve().parents[1]
 node = shutil.which("node")
@@ -21,8 +22,7 @@ pytestmark = pytest.mark.skipif(not node, reason="沒有 node")
 
 
 def _fn(src: str, name: str) -> str:
-    m = re.search(rf"^(async )?function {name}\(", src, re.M)
-    return src[m.start():src.index("\n}\n", m.start()) + 3]
+    return js_fn(src, name, "static/app.js" if src is APP else "static/overlay.html")
 
 
 def _run(code: str) -> dict:
@@ -54,7 +54,7 @@ def test_frame_keeps_scheduling_after_an_error(bad):
     stubs = _FRAME_STUBS + "".join(
         f"const {n} = () => {{ throw new Error('{n} 壞了'); }};\n" if n == bad else f"const {n} = noop;\n"
         for n in ("draw", "micFrame"))
-    code = (stubs + _fn(APP, "frame")
+    code = (stubs + _fn(APP, "playbackTick") + _fn(APP, "frame")
             + "try { frame(); } catch (e) { out.error = e.message; }\nconsole.log(JSON.stringify(out));\n")
     out = _run(code)
     assert out["error"] == f"{bad} 壞了"   # 錯誤照樣丟出來（看得到），只是不能斷掉
@@ -91,9 +91,15 @@ def test_overlay_render_writes_progress_only_when_it_changes():
 
 
 def test_frame_schedules_exactly_one_next_frame_per_call():
-    code = (_FRAME_STUBS + "const draw = noop, micFrame = noop;\n" + _fn(APP, "frame")
+    code = (_FRAME_STUBS + "const draw = noop, micFrame = noop;\n" + _fn(APP, "playbackTick") + _fn(APP, "frame")
             + "frame(); frame();\nconsole.log(JSON.stringify(out));\n")
     assert _run(code)["scheduled"] == 2   # 沒出錯時一次也只排一幀（排兩次迴圈會倍增）
+
+
+def test_frame_runs_playback_checks_every_frame():
+    code = (_FRAME_STUBS + "const draw = noop, micFrame = noop;\nlet ticks = 0;\nconst playbackTick = () => ticks++;\n"
+            + _fn(APP, "frame") + "frame(); frame();\nconsole.log(JSON.stringify({ ticks }));\n")
+    assert _run(code) == {"ticks": 2}   # F2：A-B 循環要準到一幀；250 ms 的計時器只是畫面停住時的備援
 
 
 def test_overlay_render_schedules_exactly_one_next_frame_per_call():

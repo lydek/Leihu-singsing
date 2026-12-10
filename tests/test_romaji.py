@@ -8,6 +8,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+from jsslice import js_span
 
 ROOT = Path(__file__).resolve().parents[1]
 node = shutil.which("node")
@@ -15,9 +16,7 @@ node = shutil.which("node")
 
 def _roma2hira(words: list[str]) -> list[str]:
     js = (ROOT / "static" / "app.js").read_text("utf-8")
-    start = js.index("const ROMA = ")
-    end = js.index("\n}\n", js.index("function roma2hira(")) + 3
-    code = js[start:end] + f"\nconsole.log(JSON.stringify({json.dumps(words)}.map(roma2hira)));\n"
+    code = js_span(js, "const ROMA = ", "roma2hira") + f"\nconsole.log(JSON.stringify({json.dumps(words)}.map(roma2hira)));\n"
     r = subprocess.run([node, "-e", code], capture_output=True, text=True, encoding="utf-8", check=True)
     return json.loads(r.stdout)
 
