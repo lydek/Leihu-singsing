@@ -47,6 +47,7 @@ def export(song, monkeypatch, app_module):
 
     monkeypatch.setattr(common.jobs, "state", {})
     monkeypatch.setattr(common.jobs, "pending", [])
+    monkeypatch.setattr(common.jobs, "_on_cancel", {})   # 排隊時登記的收尾：直接執行工作不會清掉
     client = app_module.app.test_client()
 
     def run(vol=None, query="", **body):
@@ -166,6 +167,15 @@ def test_norm_uses_combo_loudness_of_open_stems(song, export):
     assert _level(y) == pytest.approx(0.5 * 10 ** (4 / 20), abs=TOL)
     _, y, _ = export({"lead": 0.4, "back": 1, "inst": 1}, norm=True)   # 主唱 < 0.5 還是算關著
     assert _level(y) == pytest.approx((0.04 + 0.5) * 10 ** (4 / 20), abs=TOL)
+
+
+def test_norm_boost_is_capped_at_12_db(song, export):
+    import pipeline as P
+
+    _write_stems(P, song, lead=0.1, back=0.2, inst=0.01)   # 小聲到加 12 dB 也碰不到限峰值，上限才看得出來
+    _set_meta(song, lufs=-40.0)   # 差 26 dB，只加 12 dB
+    _, y, _ = export({"lead": 0, "back": 0, "inst": 1}, norm=True)
+    assert _level(y) == pytest.approx(0.01 * 10 ** (12 / 20), abs=TOL)
 
 
 def test_norm_boost_is_still_limited(song, export):

@@ -223,7 +223,8 @@ const toast = (m, ms) => { out.toasts.push(m); if (m.startsWith("錄音還沒存
 const refreshTakes = async () => { out.takes++; }, waitJob = async () => {};
 const encodeWav = () => new ArrayBuffer(8);
 const S = { song: null };
-globalThis.setTimeout = (f, ms) => { out.waits.push(ms); f(); return 0; };
+let ADOPT_IN_WAIT = false;   // 等著重傳的時候，這個視窗接用了別的歌曲庫
+globalThis.setTimeout = (f, ms) => { out.waits.push(ms); if (ADOPT_IN_WAIT) libGen++; f(); return 0; };
 const r = { pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, songId: "s" };
 const api0 = api;
 api = async (...a) => { out.pcmHeld = r.pcm !== null; return api0(...a); };   // 等著重傳時不用再留原始取樣
@@ -254,6 +255,22 @@ def test_take_upload_retries_until_the_server_answers(fail, tries, takes, waits,
     assert any(t.startswith("錄音已上傳") for t in out["toasts"]) == (takes > 0)   # 真的上傳成功才說已上傳
     if last:
         assert out["toasts"][-1] == last
+
+
+def test_take_upload_stops_retrying_after_switching_library():
+    """等著重傳時改用了別的歌曲庫：同編號的不一定是同一首，不傳過去，說清楚沒存到。"""
+    code = (_UPLOAD + js_span(APP, "const TAKE_RETRY", "uploadTake") + """
+FAIL = [503]; ADOPT_IN_WAIT = true;   // 第一次失敗、等著重傳時接用
+uploadTake(r).then(() => console.log(JSON.stringify(out)));
+""")
+    out = _run(code)
+    assert (out["tries"], out["takes"]) == (1, 0)   # 接用之後不再送
+    assert out["toasts"][-1] == "錄音沒有存到：錄音之後改用了別的歌曲庫"
+
+
+def test_adopting_a_library_marks_pending_uploads_stale():
+    block = re.search(r'\$\("#st-adopt"\)\.onclick = async \(\) => \{.*?\n\};', APP, re.S)
+    assert block and re.search(r'await api\("/api/storage/adopt".*?\n\s*libGen\+\+;', block.group(0), re.S)   # 接用成功才算
 
 
 def test_take_upload_recognises_the_servers_moving_message(app_module, monkeypatch):
@@ -477,6 +494,33 @@ const tick = () => new Promise(r => setImmediate(r));
     assert _run(code) == {"before": 0, "after": 3, "waited": []}
 
 
+def test_lyrics_save_counts_queued_saves_of_the_same_song():
+    stubs = """
+const out = { counts: [] };
+const S = { song: { id: "s" } };
+const el = { value: "" };
+const $ = () => el;
+const toast = () => {}, reloadLyrState = async () => {};
+const puts = [];
+const api = () => new Promise(r => puts.push(r));
+let saveTimer = null, savePending = null, saving = Promise.resolve();
+const tick = () => new Promise(r => setImmediate(r));
+"""
+    code = (stubs + js_span(APP, "const LYR_SAVING", "flushLyrics") + """
+(async () => {
+  savePending = { id: "s", lrc: "" }; flushLyrics();
+  savePending = { id: "s", lrc: "" }; flushLyrics();   // 第一次還沒回來又改了：排在後面
+  out.counts.push(LYR_SAVING.get("s"));
+  await tick(); puts[0](); await tick(); await tick();
+  out.counts.push(LYR_SAVING.get("s") ?? 0);
+  puts[1](); await tick(); await tick();
+  out.counts.push(LYR_SAVING.get("s") ?? 0);
+  console.log(JSON.stringify(out));
+})();
+""")
+    assert _run(code) == {"counts": [2, 1, 0]}   # 第一次存完不能把「還在存」整個清掉，重開才會等第二次
+
+
 def test_lyrics_save_gives_up_after_15_seconds_and_tracks_songs_being_saved():
     stubs = """
 const out = { toasts: [], signals: [], during: null };
@@ -582,12 +626,13 @@ const out = [];
 const dlg = (name, disabled = false) => ({ name, close: { disabled, click: () => out.push(name) } });
 let open = [];
 const $$ = () => [...open];
-const $ = (s, root) => root.close;
+const $ = (s, root) => (s === ESC_SELECTOR ? root.close : null);   // 選擇器改了、對不到按鈕，這裡就找不到
 let handler = null;
 const document = { addEventListener: (t, f) => { if (t === "keydown") handler = f; } };
 const press = (key, prevented = false, isComposing = false) => { let p = false; handler({ key, isComposing, defaultPrevented: prevented, preventDefault: () => (p = true) }); return p; };
 """
-    code = (stubs + js_listener(APP, 'document.addEventListener("keydown", e => {\n  if (e.key !== "Escape"') + """
+    code = (f"const ESC_SELECTOR = {json.dumps(ESC_SELECTOR)};\n" + stubs
+            + js_listener(APP, 'document.addEventListener("keydown", e => {\n  if (e.key !== "Escape"') + """
 const r = [];
 open = [dlg("settings"), dlg("storage")]; r.push(press("Escape"));   // 搬移位置疊在設定上面：先關上面那個
 r.push(press("Enter"));
@@ -600,6 +645,9 @@ console.log(JSON.stringify({ r, out }));
     assert _run(code) == {"r": [True, False, False, False, False, False], "out": ["storage"]}
 
 
+ESC_SELECTOR = '[id$="-close"], #ytn-ok'   # Esc 按的按鈕；app.js 改了，上下兩個測試都要跟著看
+
+
 def test_every_dialog_has_the_button_escape_clicks():
     """Esc 按的是對話框裡 id 以 -close 結尾的按鈕（說明視窗是 #ytn-ok）；對話框沒有的話 Esc 默默沒作用。"""
     html = (ROOT / "static" / "index.html").read_text("utf-8")
@@ -607,6 +655,7 @@ def test_every_dialog_has_the_button_escape_clicks():
     assert len(starts) >= 12
     for (pos, name), (end, _) in zip(starts, [*starts[1:], (len(html), "")], strict=True):
         assert re.search(r'<button[^>]*id="(?:[\w-]+-close|ytn-ok)"', html[pos:end]), name
+    assert f"$('{ESC_SELECTOR}', top)" in APP   # 上面比對的就是 app.js 用的選擇器
 
 
 _LIVE_DOM = r"""
@@ -617,7 +666,11 @@ class El {
   get innerHTML() { return this.html; }
   appendChild(c) { this.children.push(c); return c; }
   setAttribute(k, v) { this.attrs[k] = v; }
-  querySelector(s) { return (this.q[s] ||= new El("span")); }
+  querySelector(s) {   // 跟瀏覽器一樣：模板裡沒有這個 class 就回 null，不憑空生一個
+    const cls = (s.match(/\.([\w-]+)/) || [])[1];
+    if (cls && !new RegExp(`class="[^"]*\\b${cls}\\b`).test(this.html)) return null;
+    return (this.q[s] ||= new El("span"));
+  }
 }
 const document = { createElement: t => new El(t), createDocumentFragment: () => new El("frag") };
 const $ = (s, r) => r.querySelector(s);

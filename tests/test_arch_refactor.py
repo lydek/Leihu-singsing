@@ -39,8 +39,9 @@ def queues(app_module, monkeypatch):
     from leihu.web import common
 
     for q in (common.jobs, common.vjobs):
-        for name, empty in (("state", {}), ("pending", []), ("running", {})):
+        for name, empty in (("state", {}), ("pending", []), ("running", {}), ("_on_cancel", {})):
             monkeypatch.setattr(q, name, empty)
+        monkeypatch.setattr(q, "paused", q.paused)   # 搬移會改它：測完還原成原本的值，不是一律 False
     return common.jobs
 
 
@@ -64,7 +65,6 @@ def test_move_and_adopt_restart_all_workers(queues, app_module, monkeypatch, tmp
         assert client.post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
         assert calls == ["shutdown"] * 2
     finally:
-        queues.paused = False
         P.save_config(before)
 
 
