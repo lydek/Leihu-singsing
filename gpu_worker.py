@@ -330,8 +330,10 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom:
 TASKS = {"probe": t_probe, "separate": t_separate, "pitch": t_pitch, "whisper": t_whisper}
 
 
-def serve(address, authkey_hex: str, parent_pid: int, token: str = "") -> None:
-    """子程式進入點。"""
+def serve(address, authkey_hex: str | None, parent_pid: int, token: str = "") -> None:
+    """子程式進入點。authkey_hex 是 None 時從標準輸入讀第一行（fork：不放在命令列）。"""
+    if authkey_hex is None:
+        authkey_hex = sys.stdin.readline().strip()   # fork（review-refactor-dimensions.md S8）
     from leihu import rocm
     rocm.worker_setup()   # fork（8c）：ROCm 的 CTranslate2 設定、不載 torch 的子程式擋掉 torch；要在下一行之前
     # CTranslate2 預設會把用過的顯示卡記憶體留著重複用；改成用完就還（要在載入 ctranslate2 之前設定）
@@ -562,7 +564,7 @@ class Pool:
         code = ("import traceback\n"
                 "try:\n"
                 "    import gpu_worker\n"
-                f"    gpu_worker.serve({self.listener.address!r}, {self.authkey.hex()!r}, {os.getpid()}, {token!r})\n"
+                f"    gpu_worker.serve({self.listener.address!r}, None, {os.getpid()}, {token!r})\n"
                 "except BaseException as e:\n"
                 "    if not isinstance(e, SystemExit) or e.code not in (0, None):\n"
                 f"        open({str(err)!r}, 'w', encoding='utf-8').write(traceback.format_exc())\n"
@@ -589,12 +591,18 @@ class Pool:
         with self.cv:
             self.waiting.add(token)   # fork（2.3.6 審查）：開子程式之前就登記，報到得快也不會被 _hello 當成沒人要的關掉
         try:
-            proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, creationflags=flags,
+            # fork（review-refactor-dimensions.md S8）：authkey 從標準輸入傳，不放在命令列（同一使用者的其他程式讀得到命令列）
+            proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, creationflags=flags, stdin=subprocess.PIPE,
                                     stdout=out, stderr=subprocess.STDOUT if out else None)
         except BaseException:
             with self.cv:
                 self.waiting.discard(token)
             raise
+        try:
+            proc.stdin.write(self.authkey.hex().encode() + b"\n")   # 幾十個位元組，管道放得下，子程式還沒開始跑也不會卡住
+            proc.stdin.close()
+        except OSError:
+            pass   # 子程式已經結束：下面等報到時看結束代碼
         _bind_to_job(proc)
         if sys.platform == "win32":
             try:

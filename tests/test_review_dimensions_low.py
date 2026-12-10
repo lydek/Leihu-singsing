@@ -80,3 +80,36 @@ def test_kugou_lyric_download_goes_over_https(app_module, monkeypatch):
     monkeypatch.setattr(P, "_http_json", http_json)
     P.fetch_lyric_by_id({"id": "kugou:h", "duration": 200})
     assert len(seen) == 2 and all(u.startswith("https://") for u in seen), seen
+
+
+# ---- S8：子程式連回主程式用的 authkey 不放在命令列（同一使用者的其他程式讀得到命令列） ----
+
+def test_worker_authkey_is_not_on_the_command_line(app_module, monkeypatch):
+    import subprocess
+
+    import gpu_worker as G
+
+    cmds = []
+    real = subprocess.Popen
+
+    class Spy(real):
+        def __init__(self, args, *a, **k):
+            cmds.append(args)
+            super().__init__(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    pool = G.Pool(cpu=True, notorch=True)   # 不載 torch，開得快
+    pool._start()
+    try:
+        w = pool._spawn()   # 真的開一個子程式：authkey 從標準輸入傳過去，它要連得回來
+        try:
+            assert w.alive()
+        finally:
+            w.kill()
+    finally:
+        pool.listener.close()
+    spawns = [c for c in cmds if c[1:2] == ["-c"]]   # 結束子程式時還會開 taskkill
+    assert len(spawns) == 1
+    line = subprocess.list2cmdline(spawns[0])
+    assert "gpu_worker.serve(" in line   # tests/numeric/sandbox.py 靠這串字找出子程式的命令
+    assert pool.authkey.hex() not in line
