@@ -126,6 +126,7 @@ def scan(app_module, monkeypatch, tmp_path):
     monkeypatch.setattr(B.jobs, "submit", submit)
     monkeypatch.setattr(B, "_setlist_read", lambda: {"items": []})
     monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外：出錯不能白過（T9）
     return B, P, st
 
 

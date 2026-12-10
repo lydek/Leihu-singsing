@@ -203,6 +203,7 @@ def test_background_skips_stale_pitch_without_stems(song, monkeypatch, app_modul
     monkeypatch.setattr(common.jobs, "state", {})
     monkeypatch.setattr(common.jobs, "pending", [])
     monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(song)])
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外：出錯不能白過（T9）
     background._lead_fix_scan()
     assert common.jobs.state == {}
 
