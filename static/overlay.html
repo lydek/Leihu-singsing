@@ -97,7 +97,7 @@ function nowT() {
 }
 async function poll() {
   try {
-    const r = await fetch("/api/overlay" + (ST.ver != null ? "?ver=" + ST.ver : ""), { cache: "no-store", signal: AbortSignal.timeout?.(5000) });   // fork（F14）：卡住就逾時、繼續輪詢；舊版 OBS 沒有 timeout 時不設
+    const r = await fetch("/api/overlay" + (ST.ver != null ? "?ver=" + ST.ver : ""), { cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined });   // fork（F14）：卡住就逾時、繼續輪詢；舊版 OBS 沒有 timeout 時不設（不用可選串接：舊版 OBS 的瀏覽器不認得這個語法，整段程式都不會跑）
     const d = await r.json();
     if (d.lines) { ST.lines = d.lines; ST.ver = d.ver; rows.forEach(r => (r.text = null)); wrap.classList.toggle("furi", d.lines.some(l => l.r)); }
     ST.sid = d.sid; ST.color = d.color;

@@ -110,6 +110,14 @@ def test_overlay_row_redraws_after_a_failed_render():
     assert _run(code) == {"calls": 2}   # 上一幀沒畫成，這一幀重畫，不會停在舊的那句直到換句
 
 
+def test_overlay_render_redraws_a_sentence_only_when_it_changes():
+    code = (_RENDER_STUBS.replace("const fit = () => {};", "let fits = 0; const fit = () => { fits++; };")
+            + "const rubyHTML = r => r.map(x => x[0]).join('');\n" + _fn(OVERLAY, "render")
+            + "render(); const first = fits; render(); render();\n"
+              "console.log(JSON.stringify({ first, later: fits - first }));\n")
+    assert _run(code) == {"first": 2, "later": 0}   # 沒換句就不重畫（重畫要量 scrollWidth，每幀都做會一直強制排版）
+
+
 # ---------------------------------------------------------------- F14：同步請求的逾時
 
 
@@ -186,3 +194,8 @@ const nowT = () => 0;
 """
     code = stubs + _fn(OVERLAY, "poll") + "poll().then(() => console.log(JSON.stringify({ seen, sid: ST.sid })));\n"
     assert _run(code) == {"seen": [True], "sid": "s"}   # 沒有 timeout 時不設 signal、照常讀到資料
+
+
+def test_overlay_script_avoids_syntax_old_obs_cannot_parse():
+    script = OVERLAY[OVERLAY.index("<script>"):OVERLAY.index("</script>")]
+    assert not re.search(r"\?\.(?!\d)|\?\?", script)   # 舊版 OBS 的瀏覽器不認得 ?.、??：整段程式都不會跑，歌詞完全不出現
