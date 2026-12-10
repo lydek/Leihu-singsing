@@ -2232,7 +2232,7 @@ LRCLIB = "https://lrclib.net/api/search"
 
 
 
-USER_AGENT = "LeihuLiantai/2.4.1.1 (+https://github.com/lydek/Leihu-singsing)"   # HTTP 標頭只能用英文字
+USER_AGENT = "LeihuLiantai/2.4.2.1 (+https://github.com/lydek/Leihu-singsing)"   # HTTP 標頭只能用英文字
 
 
 HTTP_JSON_MAX = 8 << 20   # fork（review-refactor-dimensions.md S7）：線上歌詞、更新資訊的回應最多讀 8 MB，回超大的不會吃光記憶體

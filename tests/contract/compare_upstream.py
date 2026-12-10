@@ -151,10 +151,10 @@ FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi", "setup/instal
 # 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
 # 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
-    # fork 版號 2.4.0.x（3.15）；只升 fork 序號時不用改這裡（T13）
-    ("VERSION", r"-2\.4\.0", 1),
-    ("VERSION", r"\+2\.4\.0\.\d+", 1),
-    ("static/help.html", r"[-+].*2\.4\.0.*", 8),  # 標題、版號、安裝檔名
+    # fork 版號 2.4.2.x（3.15）；只升 fork 序號時不用改這裡（T13）
+    ("VERSION", r"-2\.4\.2", 1),
+    ("VERSION", r"\+2\.4\.2\.\d+", 1),
+    ("static/help.html", r"[-+].*2\.4\.2.*", 8),  # 標題、版號、安裝檔名
     # 第 8 批 8d：AMD 顯示卡加速轉正式（docs/batch8d-plan.md）；整行比對，改到同一行的其他內容也會報漏移
     ("static/help.html", r'\-\ \ \ \ <tr><td>硬碟空間</td><td>有\ NVIDIA\ 顯示卡約\ 7\ GB；沒有約\ 4\ GB。之後每首歌約\ 50–100\ MB</td></tr>', 1),
     ("static/help.html", r'\-\ \ \ \ <tr><td>顯示卡</td><td>選配。有\ NVIDIA\ 顯示卡（驅動程式要支援\ CUDA\ 12\.6\ 以上）時，處理速度會快很多；沒有也能用，只是比較慢</td></tr>', 1),
@@ -164,7 +164,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/help.html", r'\+\ \ <p>可以，所有功能都一樣。支援的\ AMD\ 顯示卡會用顯示卡加速（見下一題）；沒有顯示卡加速時分離和辨識比較慢：一首\ 4\ 分鐘的歌大約\ 5–15\ 分鐘（有顯示卡約\ 1\ 分鐘）。</p>', 1),
     ("static/help.html", r'\+\ \ <h3>有\ AMD\ 顯示卡可以用嗎</h3>', 1),
     ("static/help.html", r'\+\ \ <p>可以。安裝或「修復與更新」偵測到\ Radeon\ RX\ 7000、9000\ 系列等支援的\ AMD\ 獨立顯示卡時，會自動安裝\ AMD\ 顯示卡加速版（多下載約\ 1\.8\ GB，安裝資料夾多約\ 4\.2\ GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在\ RX\ 9070\ XT\ 上實測過；安裝時顯示卡測試沒有通過會自動改裝\ CPU\ 版，之後不再自動嘗試。內顯不會自動安裝；架構是\ gfx1152、gfx1153\ 的內顯就算以\ <code>\-\-gpu=rocm</code>\ 安裝，歌詞辨識也只能用\ CPU。要換回\ CPU\ 版，在\ PowerShell\ 執行\ <code>\&amp;\ "\$env:LOCALAPPDATA\\LeihuLiantai\\python\\python\.exe"\ "\$env:LOCALAPPDATA\\LeihuLiantai\\installer\.py"\ \-\-repair\ \-\-gpu=cpu</code>；要改用（或再試一次）AMD\ 顯示卡加速版，把最後的\ <code>\-\-gpu=cpu</code>\ 換成\ <code>\-\-gpu=rocm</code>。</p>', 1),
-    ("static/index.html", r"[-+].*id=\"ver\">2\.4\.0(\.\d+)?<.*", 2),
+    ("static/index.html", r"[-+].*id=\"ver\">2\.4\.2(\.\d+)?<.*", 2),
     # 更新提示改連 fork 的 release（3.15）
     ("static/index.html", r"[-+].*href=\"https://github\.com/(LeihuTW|lydek)/Leihu-singsing/releases/latest\".*", 2),
     # 安裝檔：版號與測試版開關（3.14、3.15）
