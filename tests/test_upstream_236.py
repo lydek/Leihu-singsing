@@ -211,6 +211,7 @@ def test_lead_fix_scan_rechecks_songs_moved_by_old_version(app_module, monkeypat
     monkeypatch.setattr(B, "_lead_gap", lambda sid: read.append(sid))
     monkeypatch.setattr(B, "_setlist_read", lambda: {"items": []})
     monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setitem(P.STORAGE, "moving", False)   # sleep 換掉了：別的測試留下 moving 會變成無限迴圈
     B._lead_fix_scan()
     assert sent == [("lfx0000001", "leadfix")] and read == ["lfx0000002"]
 
