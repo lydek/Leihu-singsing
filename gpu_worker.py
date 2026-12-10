@@ -819,6 +819,17 @@ CPU_POOL = Pool(cpu=True)   # 2.3.2：直播中用的 CPU 處理程式
 WHISPER_CPU_POOL = Pool(cpu=True, notorch=True)   # fork（8c）：ROCm 時 CPU 的歌詞辨識（不載 torch，避開 OpenMP 衝突）
 
 
+def shutdown_all() -> None:
+    """fork（A3）：關掉這個模組裡的每一個處理程式池；搬移歌曲庫或模型後重開，才會用新的位置。
+    新增的池只要放在模組層級就會一起關（原本每加一個池要記得改兩處）；一個池關不掉不影響其他池，原因印出來。"""
+    for name, pool in list(globals().items()):
+        if isinstance(pool, Pool):
+            try:
+                pool.shutdown()
+            except Exception as e:
+                print(f"[gpu_worker] 關閉 {name} 失敗：{e!r}", flush=True)
+
+
 def _cpu_pool(name: str) -> Pool:
     from leihu import rocm
     return WHISPER_CPU_POOL if name == "whisper" and rocm.active() else CPU_POOL
