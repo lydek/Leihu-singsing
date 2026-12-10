@@ -578,7 +578,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\+\ \ \ \ \ \ if\ \(n\)\ LYR_SAVING\.set\(p\.id,\ n\);\ else\ LYR_SAVING\.delete\(p\.id\);', 1),
     ("static/app.js", r'\+\ \ \ \ if\ \(S\.micRedo\)\ return;\ \ \ //\ fork（F12\ 審查）：開啟中換了裝置：startMic\ 會用新選的重開，不退回系統預設、不洗掉新選的', 1),
     ("static/app.js", r'\+const\ TAKE_MOVE_WAIT\ =\ 30;\ \ \ //\ fork（F5\ 審查）：搬移歌曲庫中（要幾分鐘）每\ 30\ 秒再試，搬完就收，不算次數', 1),
-    ("static/app.js", r'\+\ \ \ \ \ \ r\.pcm\ =\ null;\ \ \ //\ fork（F5\ 審查）：等著重傳時只留\ wav，不留原始取樣（5\ 分鐘約\ 60\ MB）', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ r\.pcm\ =\ null;\ \ \ //\ fork（F5\ 審查）：等著重傳時只留\ wav\ 的\ Blob，不留原始取樣（5\ 分鐘約\ 60\ MB）', 1),
     ("static/app.js", r'\+\ \ \ \ ch\ =\ null;', 1),
     ("static/app.js", r'\+\ \ \ \ for\ \(let\ i\ =\ 0;\ ;\ \)\ \{', 1),
     ("static/app.js", r'\+\ \ \ \ \ \ \ \ const\ why\ =\ e\ instanceof\ TypeError\ \?\ "連不上練唱台"\ :\ e\.message;', 1),

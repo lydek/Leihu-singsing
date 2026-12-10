@@ -3261,7 +3261,7 @@ async function uploadTake(r) {
     if (r.pcm) {   // 無損：直接把收到的原始取樣接起來
       ch = new Float32Array(r.n); sr = r.sr;
       let o = 0; for (const p of r.pcm) { ch.set(p, o); o += p.length; }
-      r.pcm = null;   // fork（F5 審查）：等著重傳時只留 wav，不留原始取樣（5 分鐘約 60 MB）
+      r.pcm = null;   // fork（F5 審查）：等著重傳時只留 wav 的 Blob，不留原始取樣（5 分鐘約 60 MB）
     } else {
       const blob = new Blob(r.chunks, { type: r.mr.mimeType });
       const buf = await ac().decodeAudioData(await blob.arrayBuffer());

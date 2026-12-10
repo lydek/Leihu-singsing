@@ -53,6 +53,7 @@ def test_http_json_rejects_oversized_response(app_module, monkeypatch):
 def test_http_json_reads_response_at_the_limit(app_module, monkeypatch):
     import pipeline as P
 
+    monkeypatch.setattr(_Resp, "read_upto", 0)   # 類別屬性：測完還原，不留給後面的測試
     body = b'"' + b"a" * (P.HTTP_JSON_MAX - 2) + b'"'
     _serve(monkeypatch, body)
     assert len(P._http_json("https://example.invalid/x")) == P.HTTP_JSON_MAX - 2
