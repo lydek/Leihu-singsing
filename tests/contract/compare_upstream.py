@@ -416,7 +416,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/overlay.html", r'\+      const pv = \(p \* 100\)\.toFixed\(1\) \+ "%";', 1),
     ("static/overlay.html", r'\+      if \(r\.p !== pv\) \{ r\.p = pv; r\.el\.style\.setProperty\("--p", pv\); \}   // fork（F13）.*', 1),
     ("static/overlay.html", r'-    const r = await fetch\("/api/overlay" \+ \(ST\.ver != null \? "\?ver=" \+ ST\.ver : ""\), \{ cache: "no-store" \}\);', 1),
-    ("static/overlay.html", r'\+    const r = await fetch\("/api/overlay" \+ \(ST\.ver != null \? "\?ver=" \+ ST\.ver : ""\), \{ cache: "no-store", signal: AbortSignal\.timeout\?\.\(5000\) \}\);   // fork（F14）.*', 1),
+    ("static/overlay.html", r'\+    const r = await fetch\("/api/overlay" \+ \(ST\.ver != null \? "\?ver=" \+ ST\.ver : ""\), \{ cache: "no-store", signal: AbortSignal\.timeout \? AbortSignal\.timeout\(5000\) : undefined \}\);   // fork（F14）.*', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
