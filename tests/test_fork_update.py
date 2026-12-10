@@ -48,7 +48,8 @@ def test_repo_urls_point_to_fork(app_module):
     # 比對 repo 名稱而不是 github.com/LeihuTW：api.github.com/repos/LeihuTW/… 也要擋（desktop.py 的 APP_ID 不含 repo 名稱）
     assert [p.relative_to(ROOT).as_posix() for p in code if "LeihuTW/Leihu-singsing" in p.read_text("utf-8")] == []
     help_lines = (ROOT / "static" / "help.html").read_text("utf-8").splitlines()
-    assert [ln for ln in help_lines if "LeihuTW/Leihu-singsing" in ln and "註明來源" not in ln] == []   # 只有授權段落
+    assert [ln for ln in help_lines if "LeihuTW/Leihu-singsing" in ln
+            and ("註明來源" not in ln or "LeihuTW/Leihu-singsing/" in ln)] == []   # 只有授權段落，而且只連 repo 首頁
 
 
 def test_ver_compares_four_parts(app_module):
