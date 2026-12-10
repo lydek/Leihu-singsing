@@ -461,10 +461,11 @@ body.live .live-queue .row { gap: 6px; align-items: center; }
 .lq-item .n { color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .lq-item .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lq-item button { padding: 0 8px; }
+.live-row { position: relative; }   /* fork（F15）：「＋」是並排的按鈕 */
 .live-song { position: relative; padding-right: 36px; }
-.live-song .add { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 6px;
+.live-row .add { padding: 0; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 6px;
   display: grid; place-items: center; color: var(--accent); border: 1px solid var(--line); background: var(--panel); font-weight: 700; }
-.live-song .add:hover { background: var(--accent); color: var(--accent-ink, #fff); }
+.live-row .add:hover { background: var(--accent); color: var(--accent-ink, #fff); }
 .lyr-count { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); z-index: 2; min-width: 1.6em; padding: 0 .3em;
   font: 800 calc(34px * var(--ls))/1.2 var(--sans); color: var(--melody); text-align: center; pointer-events: none; }
 .lyr-count.pulse { animation: cpulse .9s ease-out; }

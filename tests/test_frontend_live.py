@@ -4,6 +4,8 @@ F2：歌曲結束、A-B 循環、直播歌詞同步原本只掛在畫面更新�
 F3：Space 快捷鍵蓋掉鍵盤移到按鈕上的按鍵；對話框開著時 ←、→ 也會跳歌。
 F4：工作列每秒清空重建，按到一半的點擊被丟掉、鍵盤焦點掉回 body。
 F5：錄音上傳失敗就丟掉；F11：試聽連按跳轉一次多一條更新迴圈；F12：麥克風開啟中再按一次開第二條串流。
+F6：讀音請求進行中切歌，新歌沒有讀音；F7：存歌詞卡住時按「練唱」沒反應；F8：慢的舊歌曲清單蓋掉新的；
+F9：每幀讀 getComputedStyle；F10：音高偵測每個 lag 三個乘加；F15：「＋」鍵盤到不了、開歌失敗沒提示、對話框不能按 Esc。
 從原始碼切出程式，配上假的 DOM 用 node 跑。"""
 
 from __future__ import annotations
@@ -280,3 +282,188 @@ const tick = () => new Promise(r => setImmediate(r));
 })();
 """)
     assert _run(code) == {"both": 1, "retried": 2, "again": 3, "toasts": 2}
+
+
+# ---------------------------------------------------------------- F6
+
+
+_TIMERS = """
+const timers = new Map();
+let tid = 0;
+globalThis.setTimeout = (f, ms) => (timers.set(++tid, f), tid);
+globalThis.clearTimeout = id => timers.delete(id);
+const runTimers = () => { const fs = [...timers.values()]; timers.clear(); fs.forEach(f => f()); };
+const tick = () => new Promise(r => setImmediate(r));
+"""
+
+
+def test_furigana_request_runs_again_after_a_busy_one():
+    stubs = _TIMERS + """
+const FURI = { map: new Map(), timer: 0, busy: false, warned: false };
+const S = { furiOn: true, lines: [{ text: "歌" }] };
+const JA_RE = /./, syncFuriBtn = () => {}, resetLyrNodes = () => {}, toast = () => {};
+const calls = [];
+let answer = null;
+const api = (url, o) => { calls.push(o.json.lines); return new Promise(r => (answer = r)); };
+"""
+    code = (stubs + js_fn(APP, "requestFuri") + """
+(async () => {
+  requestFuri(); runTimers(); await tick();         // 第一首的讀音送出去了，還沒回來
+  S.lines = [{ text: "新" }];                        // 切歌
+  requestFuri(); runTimers(); await tick();
+  answer({ ruby: { "歌": [] } }); await tick(); await tick();
+  runTimers(); await tick();
+  console.log(JSON.stringify({ calls }));
+})();
+""")
+    assert _run(code) == {"calls": [["歌"], ["新"]]}   # 新歌的讀音在上一批回來後補送
+
+
+# ---------------------------------------------------------------- F7
+
+
+def test_open_song_does_not_wait_forever_for_a_stuck_lyrics_save():
+    stubs = """
+const realST = setTimeout;
+const out = { waited: [], api: 0 };
+globalThis.setTimeout = (f, ms) => { out.waited.push(ms); f(); return 0; };
+const flushLyrics = () => new Promise(() => {});    // 前一次存歌詞卡住：永遠不回
+const api = async () => { out.api++; throw new Error("停在這裡"); };
+const pause = () => {}, stopTap = () => {};
+const S = {};
+"""
+    code = (stubs + js_fn(APP, "openSong")
+            + "openSong('s').catch(() => {});\nrealST(() => console.log(JSON.stringify(out)), 50);\n")
+    assert _run(code) == {"waited": [2000], "api": 3}   # 等 2 秒就往下讀這首歌
+
+
+# ---------------------------------------------------------------- F8
+
+
+def test_slow_old_song_list_does_not_overwrite_a_newer_one():
+    stubs = """
+const LIB = { songs: [], cats: [], cur: "__all__", q: "" };
+const titles = {}, renderCats = () => {}, renderSongs = () => {}, libSearch = () => {};
+const pending = [];
+const api = url => new Promise(r => pending.push({ url, r }));
+const tick = () => new Promise(r => setImmediate(r));
+"""
+    code = (stubs + js_span(APP, "let loadSongsSeq = 0;", "loadSongs") + """
+(async () => {
+  const a = loadSongs(), b = loadSongs();            // 刪歌前送出的（舊）、刪歌後送出的（新）
+  const [oldSongs, oldCats, newSongs, newCats] = pending;
+  newSongs.r([{ id: "keep", title: "留下" }]); newCats.r([]); await b;
+  oldSongs.r([{ id: "keep", title: "留下" }, { id: "gone", title: "刪掉了" }]); oldCats.r([]); await a;
+  console.log(JSON.stringify(LIB.songs.map(s => s.id)));
+})();
+""")
+    assert _run(code) == ["keep"]
+
+
+# ---------------------------------------------------------------- F9
+
+
+def test_canvas_fonts_are_read_only_when_the_font_changes():
+    stubs = """
+let reads = 0;
+const document = { documentElement: { dataset: { font: "" } }, body: {} };
+const getComputedStyle = el => { reads++; return el === document.body ? { fontFamily: "body-" + document.documentElement.dataset.font }
+                                                                     : { getPropertyValue: () => "lyric-" + document.documentElement.dataset.font }; };
+"""
+    code = (stubs + js_span(APP, "const FONTS = {", "fonts") + """
+const a = { ...fonts() }; fonts(); fonts();
+const same = reads;
+document.documentElement.dataset.font = "sans";
+const b = { ...fonts() };
+console.log(JSON.stringify({ same, after: reads, a: [a.body, a.lyric], b: [b.body, b.lyric] }));
+""")
+    assert _run(code) == {"same": 2, "after": 4, "a": ["body-", "lyric-"], "b": ["body-sans", "lyric-sans"]}
+
+
+# ---------------------------------------------------------------- F10
+
+
+def test_pitch_detection_matches_the_direct_formula():
+    code = (js_span(APP, "const nsdf = new Float32Array(4096);", "detect") + r"""
+const sr = 48000, W = 2048;
+const wave = hz => Float32Array.from({ length: W }, (_, i) => 0.3 * Math.sin(2 * Math.PI * hz * i / sr) + 0.1 * Math.sin(4 * Math.PI * hz * i / sr));
+const midi = [110, 220, 440, 880].map(hz => Math.round(detect(wave(hz), sr) * 100) / 100);
+let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
+const buf = Float32Array.from({ length: W }, (_, i) => 0.3 * Math.sin(2 * Math.PI * 196 * i / sr) + 0.05 * rnd());
+detect(buf, sr);
+let worst = 0;
+const maxLag = Math.min(W - 2, Math.ceil(sr / 65));
+for (let t = 0; t <= maxLag + 1; t++) {   // 原本的寫法：每個 lag 直接加總 r 和 m
+  let r = 0, m = 0;
+  for (let j = 0; j < W - t; j++) { r += buf[j] * buf[j + t]; m += buf[j] * buf[j] + buf[j + t] * buf[j + t]; }
+  worst = Math.max(worst, Math.abs((m > 0 ? 2 * r / m : 0) - nsdf[t]));
+}
+console.log(JSON.stringify({ midi, silent: detect(new Float32Array(W), sr), worst: worst < 1e-6 }));
+""")
+    assert _run(code) == {"midi": [45, 57, 69, 81], "silent": None, "worst": True}
+
+
+# ---------------------------------------------------------------- F15
+
+
+def test_escape_closes_the_topmost_dialog():
+    stubs = """
+const out = [];
+const dlg = (name, disabled = false) => ({ name, close: { disabled, click: () => out.push(name) } });
+let open = [];
+const $$ = () => [...open];
+const $ = (s, root) => root.close;
+let handler = null;
+const document = { addEventListener: (t, f) => { if (t === "keydown") handler = f; } };
+const press = (key, prevented = false) => { let p = false; handler({ key, defaultPrevented: prevented, preventDefault: () => (p = true) }); return p; };
+"""
+    code = (stubs + js_listener(APP, 'document.addEventListener("keydown", e => {\n  if (e.key !== "Escape"') + """
+const r = [];
+open = [dlg("settings"), dlg("storage")]; r.push(press("Escape"));   // 搬移位置疊在設定上面：先關上面那個
+r.push(press("Enter"));
+open = []; r.push(press("Escape"));
+open = [dlg("busy", true)]; r.push(press("Escape"));
+open = [dlg("edit")]; r.push(press("Escape", true));   // 別的地方已經處理過這個 Esc
+console.log(JSON.stringify({ r, out }));
+""")
+    assert _run(code) == {"r": [True, False, False, False, False], "out": ["storage"]}
+
+
+_LIVE_DOM = r"""
+const out = { queued: [], toasts: [] };
+class El {
+  constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.html = ""; this.q = {}; this.className = ""; }
+  set innerHTML(h) { this.html = h; this.q = {}; }
+  get innerHTML() { return this.html; }
+  appendChild(c) { this.children.push(c); return c; }
+  setAttribute(k, v) { this.attrs[k] = v; }
+  querySelector(s) { return (this.q[s] ||= new El("span")); }
+}
+const document = { createElement: t => new El(t), createDocumentFragment: () => new El("frag") };
+const $ = (s, r) => r.querySelector(s);
+const LIB = { q: "", snip: {} };
+const S = { song: null };
+const libItems = l => l, lyrNeedsFix = () => false, libHead = t => new El("div");
+const queueAdd = id => out.queued.push(id);
+const openSong = async () => { throw new Error("這首開不起來"); };
+const renderSongs = () => {}, toast = m => out.toasts.push(m);
+const box = new El("div");
+box.appendChild = function (c) { this.children.push(c); };
+"""
+
+
+def test_live_list_add_is_its_own_button_and_open_errors_are_shown():
+    code = (_LIVE_DOM + js_fn(APP, "renderLiveSongs") + r"""
+renderLiveSongs(box, [{ id: "a", title: "好了", steps: { pitch: true } }, { id: "b", title: "還沒", steps: {} }]);
+const rows = box.children[0].children;
+const [song, add] = rows[0].children;
+add.onclick();
+song.onclick();
+setImmediate(() => console.log(JSON.stringify({
+  tags: rows.map(r => r.children.map(c => c.tag + "." + c.className)),
+  label: add.attrs["aria-label"], queued: out.queued, toasts: out.toasts, plusInSong: song.html.includes("add") })));
+""")
+    out = _run(code)
+    assert out["tags"] == [["button.live-song", "button.add"], ["button.live-song"]]   # 「＋」是並排的按鈕；沒處理好的歌沒有
+    assert out["label"] == "把「好了」加進待唱清單" and out["queued"] == ["a"] and not out["plusInSong"]
+    assert out["toasts"] == ["這首開不起來"]   # 開歌失敗要說
