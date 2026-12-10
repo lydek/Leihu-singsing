@@ -1,6 +1,7 @@
 """review-refactor-dimensions.md A1、A3、A4：同一件事只留一個入口，之後改的時候不會漏一處。
 
 A3：搬移、接用歌曲庫後要重開所有處理程式池；原本三個池在兩處各寫一次，外加 except Exception: pass。
+A1：等一陣子才寫回的，確認「還是同一個歌曲庫」原本 4 處各自照抄讀 STORAGE["adopt_gen"]、接用時直接改字典。
 A4：直播中暫停的背景工作標籤，重開後要排回去的名單原本另外抄一份，漏過 resume（2.3.6 同步審查）。"""
 
 from __future__ import annotations
@@ -104,3 +105,31 @@ def test_live_background_jobs_survive_restart_with_their_label(app_module, monke
         assert sent == [label], label
     for label in skipped:
         assert not B._restorable(label), label
+
+
+# ---------------------------------------------------------------- A1
+
+
+def test_library_writer_since_reports_whether_library_was_swapped(app_module, monkeypatch):
+    import pipeline as P
+
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 7)
+    gen = P.library_gen()
+    with P.library_writer_since(gen) as same:
+        assert same
+        assert P._LIB_WRITERS[0] >= 1   # 登記成寫入者之後才比，接用插不進來
+    P.new_library_gen()
+    with P.library_writer_since(gen) as same:
+        assert not same
+    with P.library_writer_since(P.library_gen()) as same:
+        assert same
+
+
+def test_only_pipeline_touches_the_library_generation():
+    """其他地方一律用 library_gen()／library_writer_since()／new_library_gen()，不直接讀寫 STORAGE 的那個鍵。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    files = [root / "app.py", root / "gpu_worker.py", *sorted((root / "leihu").rglob("*.py"))]
+    hits = [f.relative_to(root).as_posix() for f in files if "adopt_gen" in f.read_text("utf-8")]
+    assert hits == []

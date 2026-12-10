@@ -157,7 +157,7 @@ ALIGN_TOOL = {
 @bp.post("/api/songs/<sid>/claude/align")
 def claude_align(sid):
     """把使用者貼的正確歌詞，對到辨識出的時間與旋律段落上。"""
-    gen = P.STORAGE.get("adopt_gen", 0)   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
+    gen = P.library_gen()   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
     d = P.song_dir(sid)
     ref = ((request.get_json(force=True) or {}).get("text") or "").strip()
     ref_lines = [l.strip() for l in ref.splitlines() if l.strip()]
@@ -206,8 +206,8 @@ def claude_align(sid):
     lrc = P.to_lrc([{"t": t, "text": txt} for t, txt in zip(clean, ref_lines)])
     # Claude 回應要等一陣子，不能整段鎖住；fork：寫回時鎖內重讀，只改 lyrics，不蓋掉期間背景記下的步驟
     # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，搬完再寫、重新取路徑
-    with P.library_writer(), P._META_LOCK:
-        if P.STORAGE.get("adopt_gen", 0) != gen:
+    with P.library_writer_since(gen) as same, P._META_LOCK:
+        if not same:
             return jsonify(lrc=lrc, usage=usage)
         try:
             d = P.song_dir(sid)
