@@ -86,10 +86,16 @@ def _deleted_take_404(j, w):
 
 @bp.get("/api/songs/<sid>/takes/<tid>")
 def get_take(sid, tid):
-    _, j, _ = _take_paths(sid, tid)
-    if not j.exists():
-        abort(404)
-    return send_file(j, mimetype="application/json", max_age=0)
+    _, j, w = _take_paths(sid, tid)
+    try:
+        with _deleted_take_404(j, w):
+            t = json.loads(j.read_text("utf-8"))
+    except ValueError:
+        t = None
+    if not isinstance(t, dict):
+        raise P.UserError("錄音資料損壞，讀不出來")
+    t["id"] = tid   # fork（S3）：接用的歌曲庫裡 id 不可信（會被拿來拼 API 網址），用網址上的錄音編號
+    return jsonify(t)
 
 
 @bp.post("/api/songs/<sid>/takes/<tid>/rescore")
