@@ -151,9 +151,9 @@ FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi", "setup/instal
 # 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
 # 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
-    # fork 版號 2.4.0.1（3.15）
+    # fork 版號 2.4.0.x（3.15）；只升 fork 序號時不用改這裡（T13）
     ("VERSION", r"-2\.4\.0", 1),
-    ("VERSION", r"\+2\.4\.0\.1", 1),
+    ("VERSION", r"\+2\.4\.0\.\d+", 1),
     ("static/help.html", r"[-+].*2\.4\.0.*", 8),  # 標題、版號、安裝檔名
     ("static/index.html", r"[-+].*id=\"ver\">2\.4\.0(\.\d+)?<.*", 2),
     # 更新提示改連 fork 的 release（3.15）

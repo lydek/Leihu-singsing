@@ -10,7 +10,8 @@ import pytest
 ROOT = Path(__file__).resolve().parents[1]
 FORK = "https://github.com/lydek/Leihu-singsing"
 VERSION = (ROOT / "VERSION").read_text("utf-8").strip()   # 發版只改這裡和下面測試列出的地方；測試不寫死版號
-NEXT = ".".join([*VERSION.split(".")[:3], str(int(VERSION.split(".")[3]) + 1)])   # 比目前新的 fork 版號
+_M = re.fullmatch(r"(\d+\.\d+\.\d+)\.(\d+)", VERSION)
+NEXT = f"{_M[1]}.{int(_M[2]) + 1}" if _M else "99.0.0.1"   # 比目前新的 fork 版號；格式錯（例如同步上游忘了加序號）由 test_version_is_fork_version 報
 
 
 def test_version_is_fork_version():
@@ -30,6 +31,9 @@ def test_version_matches_everywhere(app_module):
         text = (ROOT / "static" / page).read_text("utf-8")
         found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
         assert len(found) >= at_least and set(found) == {VERSION}, (page, found)
+    # 更新紀錄只寫上游的 3 段版號：最上面那一節要是目前的上游版本（同步上游時漏併更新紀錄）
+    log = re.search(r"<h3>(\d+\.\d+\.\d+)</h3>", (ROOT / "static" / "help.html").read_text("utf-8"))
+    assert log and log[1] == VERSION.rsplit(".", 1)[0]
 
 
 def test_repo_urls_point_to_fork(app_module):
@@ -38,10 +42,13 @@ def test_repo_urls_point_to_fork(app_module):
     from leihu.web import update as U
 
     assert f"{FORK}/releases/latest" == common.RELEASES_URL and f"{FORK}/releases/download/" == U.ASSET_PREFIX
-    code = [ROOT / "pipeline.py", ROOT / "app.py", ROOT / "static" / "index.html",
-            *(ROOT / "leihu").rglob("*.py"), *(ROOT / "static").glob("*.js")]
-    # 原作來源只寫在授權相關的地方：LICENSE.md、installer/license.txt、說明頁的授權段落、release 說明
-    assert [p.relative_to(ROOT).as_posix() for p in code if "github.com/LeihuTW" in p.read_text("utf-8")] == []
+    code = [*ROOT.glob("*.py"), *(ROOT / "leihu").rglob("*.py"), *(ROOT / "static").glob("*.js"),
+            *(p for p in (ROOT / "static").glob("*.html") if p.name != "help.html")]
+    # 原作來源只寫在授權相關的地方：LICENSE.md、installer/license.txt、說明頁的授權段落、release 說明。
+    # 比對 repo 名稱而不是 github.com/LeihuTW：api.github.com/repos/LeihuTW/… 也要擋（desktop.py 的 APP_ID 不含 repo 名稱）
+    assert [p.relative_to(ROOT).as_posix() for p in code if "LeihuTW/Leihu-singsing" in p.read_text("utf-8")] == []
+    help_lines = (ROOT / "static" / "help.html").read_text("utf-8").splitlines()
+    assert [ln for ln in help_lines if "LeihuTW/Leihu-singsing" in ln and "註明來源" not in ln] == []   # 只有授權段落
 
 
 def test_ver_compares_four_parts(app_module):
