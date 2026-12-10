@@ -44,15 +44,18 @@ def update(app_module, monkeypatch):
     app_module._UPDATE_ASSET.update(old[1])
 
 
-def test_update_checks_fork_releases(update):
+def test_update_checks_fork_releases(update, monkeypatch):
+    from leihu.web import update as U
+
     app, release, calls = update
+    monkeypatch.setattr(U, "_installed_copy", lambda: False)
     release("v2.4.0.2", f"{FORK}/releases/download/v2.4.0.2/LeihuLiantai-2.4.0.2-Setup.exe")
     app.check_update()
     assert calls == ["https://api.github.com/repos/lydek/Leihu-singsing/releases/latest"]
     assert app.UPDATE["latest"] == "2.4.0.2"
     assert app._UPDATE_ASSET["url"].startswith(FORK + "/releases/download/")
     assert app.UPDATE["url"] == f"{FORK}/releases/latest"
-    assert app.UPDATE["can_install"] is False  # 測試跑在原始碼資料夾：不是安裝檔裝的，不能一鍵更新（會用 /D 蓋掉這個資料夾）
+    assert app.UPDATE["can_install"] is False  # 原始碼資料夾、測試版：不是安裝檔裝的，不能一鍵更新（會用 /D 蓋掉這個資料夾）
 
 
 def test_update_can_install_only_for_installed_copy(update, monkeypatch):
@@ -65,8 +68,11 @@ def test_update_can_install_only_for_installed_copy(update, monkeypatch):
     assert app.UPDATE["can_install"] is True
 
 
-def test_update_ignores_same_version_and_upstream_assets(update):
+def test_update_ignores_same_version_and_upstream_assets(update, monkeypatch):
+    from leihu.web import update as U
+
     app, release, _ = update
+    monkeypatch.setattr(U, "_installed_copy", lambda: True)   # 安裝檔裝的才看得出「不能一鍵更新」是因為安裝檔不合格
     app.UPDATE["latest"] = None
     app._UPDATE_ASSET.clear()
     release(f"v{app.VERSION}", f"{FORK}/releases/download/v{app.VERSION}/LeihuLiantai-{app.VERSION}-Setup.exe")
@@ -87,7 +93,7 @@ def test_update_ignores_same_version_and_upstream_assets(update):
 @pytest.mark.parametrize(("name", "digest"), [
     ("LeihuLiantai-99.0.0-Setup.exe", "sha1:" + "a" * 40),   # 不是 SHA-256 就沒辦法確認下載的檔案
     ("LeihuLiantai-99.0.0-Setup.exe", None),
-    ("LeihuLiantai-99.0.0.zip", "sha256:" + "a" * 64),   # 不是安裝檔
+    ("LeihuLiantai-99.0.0-Setup.exe.zip", "sha256:" + "a" * 64),   # 不是安裝檔（檔名會拿來當要執行的檔案）
 ])
 def test_update_requires_setup_exe_with_sha256(update, monkeypatch, name, digest):
     import pipeline as P
@@ -99,6 +105,20 @@ def test_update_requires_setup_exe_with_sha256(update, monkeypatch, name, digest
         "browser_download_url": f"{FORK}/releases/download/v99.0.0/{name}"}]})
     app.check_update()
     assert app.UPDATE["latest"] == "99.0.0" and "url" not in app._UPDATE_ASSET
+
+
+def test_update_picks_the_qualifying_asset(update, monkeypatch):
+    import pipeline as P
+
+    app, _, _ = update
+    app._UPDATE_ASSET.clear()
+    good = f"{FORK}/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe"
+    monkeypatch.setattr(P, "_http_json", lambda u, h: {"tag_name": "v99.0.0", "assets": [
+        {"name": "LeihuLiantai-99.0.0-Setup.exe", "size": 1, "digest": "sha256:" + "b" * 64,
+         "browser_download_url": "https://github.com/LeihuTW/Leihu-singsing/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe"},
+        {"name": "LeihuLiantai-99.0.0-Setup.exe", "size": 2, "digest": "sha256:" + "a" * 64, "browser_download_url": good}]})
+    app.check_update()
+    assert {"name": "LeihuLiantai-99.0.0-Setup.exe", "url": good, "size": 2, "digest": "sha256:" + "a" * 64} == app._UPDATE_ASSET
 
 
 # ---------------------------------------------------------------- 下載、核對、執行安裝檔（review-refactor-dimensions.md T1）
@@ -124,7 +144,7 @@ def installer_run(update, monkeypatch, tmp_path):
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不該真的開安裝檔"))
     monkeypatch.setattr(P, "log_error", lambda *a, **k: None)
 
-    def run(data: bytes | Exception, digest_of: bytes):
+    def run(data: bytes | Exception, digest_of: bytes, digest: str | None = None, size: int | None = None):
         def urlopen(req, timeout):
             opened.append(req.full_url)
             if isinstance(data, Exception):
@@ -132,9 +152,11 @@ def installer_run(update, monkeypatch, tmp_path):
             return io.BytesIO(data)
         monkeypatch.setattr(urllib.request, "urlopen", urlopen)
         app._UPDATE_ASSET.clear()
-        app._UPDATE_ASSET.update(name="LeihuLiantai-99.0.0-Setup.exe", size=0 if isinstance(data, Exception) else len(data),
+        if size is None:
+            size = 0 if isinstance(data, Exception) else len(data)
+        app._UPDATE_ASSET.update(name="LeihuLiantai-99.0.0-Setup.exe", size=size,
                                  url=f"{FORK}/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe",
-                                 digest="sha256:" + hashlib.sha256(digest_of).hexdigest())
+                                 digest=digest or "sha256:" + hashlib.sha256(digest_of).hexdigest())
         app.UPDATE.update(state="downloading", progress=0.0, error="")
         U._download_and_install()
         return tmp_path / "LeihuLiantai-update"
@@ -148,6 +170,21 @@ def test_installer_digest_mismatch_is_not_run(installer_run):
     assert opened == [f"{FORK}/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe"]
     assert app.UPDATE["state"] == "error" and "檢查碼不符" in app.UPDATE["error"]
     assert started == [] and list(folder.iterdir()) == []  # 不啟動，也不留下 .part 或安裝檔
+
+
+def test_installer_truncated_digest_is_not_run(installer_run):
+    import hashlib
+
+    app, run, started, _ = installer_run
+    data = b"x" * 1000
+    folder = run(data, data, digest="sha256:" + hashlib.sha256(data).hexdigest()[:-1])   # 完全相等才算：不能用 startswith、in
+    assert app.UPDATE["state"] == "error" and started == [] and list(folder.iterdir()) == []
+
+
+def test_installer_unknown_size_still_installs(installer_run):
+    app, run, started, _ = installer_run
+    run(b"x" * 1000, b"x" * 1000, size=0)   # GitHub 沒給大小：進度不能除以零
+    assert app.UPDATE["state"] == "installing" and len(started) == 1
 
 
 def test_installer_runs_silently_after_digest_matches(installer_run):
