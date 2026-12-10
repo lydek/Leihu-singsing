@@ -3881,7 +3881,7 @@ function tpSync() {
   if (!body.lines && p && p.playing === playing && p.rate === rate && drift < 0.15 && now - TP.last < 5000) return;
   Object.assign(body, { t, playing, rate, at: Date.now() });
   TP.sent = { t, playing, rate, at: body.at }; TP.last = now; TP.busy = true;
-  fetch("/api/timing/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })   // fork（F14）：卡住的請求不能讓 busy 永遠不清
+  fetch("/api/timing/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout?.(5000) })   // fork（F14）：卡住的請求不能讓 busy 永遠不清；沒有 timeout 的舊瀏覽器不設
     .catch(() => { TP.lines = ""; }).finally(() => { TP.busy = false; });
 }
 
@@ -3902,7 +3902,7 @@ function overlaySync() {
     if (lines !== OV.lines) { body.lines = JSON.parse(lines); OV.lines = lines; }
   } else OV.lines = "";
   OV.busy = true; OV.last = now; OV.sent = { ...st, t, at: now };
-  fetch("/api/overlay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })   // fork（F14）
+  fetch("/api/overlay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout?.(5000) })   // fork（F14）
     .catch(() => { OV.lines = ""; }).finally(() => { OV.busy = false; });
 }
 

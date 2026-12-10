@@ -140,12 +140,12 @@ function render() {
     // 還沒到第一句時，「正在唱」那行先空著，下一句顯示第一句
     const tx = l && !(r.off < 0 && i + r.off < 0) ? l.text : "";
     if (r.text !== tx) {
-      r.text = tx;
       const h = l && l.r && tx ? rubyHTML(l.r) : null;
       if (r.off === 0) { for (const c of [r.el.querySelector(".base"), r.el.querySelector(".fill")]) h ? (c.innerHTML = h) : (c.textContent = tx); }
       else if (h) r.el.innerHTML = h;
       else r.el.textContent = tx;
       fit(r.el, r.off === 0 ? SIZE : SIZE * 0.62);
+      r.text = tx;   // fork（F13）：畫好才記；rubyHTML 等丟例外時下一幀重畫，不會停在舊的那句直到換句
     }
     if (r.off === 0) {
       r.el.classList.toggle("plain", !ST.color);
