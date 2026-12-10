@@ -86,26 +86,39 @@ def _writers():
     return P._LIB_WRITERS[0]
 
 
+def _spy_writers(monkeypatch, name):
+    """包住 P.<name>：記下每次寫檔時的寫入者數。"""
+    import pipeline as P
+
+    real, seen = getattr(P, name), []
+    monkeypatch.setattr(P, name, lambda *a, **k: (seen.append(_writers()), real(*a, **k))[1])
+    return seen
+
+
 def test_claude_align_does_not_hold_library_writer(song, monkeypatch, app_module):
     """等 Claude 回覆（10–60 秒）期間不算寫入者：搬移歌曲庫不用等它、不會因此擋住所有寫入。"""
     import claude_api as C
 
-    seen = []
+    base, seen = _writers(), []
+    wrote = _spy_writers(monkeypatch, "atomic_write_text")
     monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (seen.append(_writers()), ({"times": [1.0, 5.0]}, {}))[1])
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
-    assert seen == [0]
+    assert seen == [base]
+    assert wrote and set(wrote) == {base + 1}   # 寫回時登記成寫入者：搬移複製途中不會寫進舊位置
     assert (song / "lyrics.lrc").exists()
 
 
 def test_claude_coach_does_not_hold_library_writer(take, monkeypatch, app_module):
     import claude_api as C
 
-    seen = []
+    base, seen = _writers(), []
+    wrote = _spy_writers(monkeypatch, "write_take_info")
     monkeypatch.setattr(C, "ask_text", lambda *a, **k: (seen.append(_writers()), ("建議", {}))[1])
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
     assert r.status_code == 200, r.get_data(as_text=True)
-    assert seen == [0]
+    assert seen == [base]
+    assert wrote == [base + 1]
     assert json.loads((take / "t1.json").read_text("utf-8"))["coach"] == "建議"
 
 
@@ -114,11 +127,11 @@ def test_youtube_resolve_does_not_hold_library_writer(app_module, monkeypatch):
 
     real = P.load_config
     monkeypatch.setattr(P, "load_config", lambda: {**real(), "yt_enabled": True})
-    seen = []
+    base, seen = _writers(), []
     monkeypatch.setattr(P, "resolve_lines", lambda lines, rows=None: seen.append(_writers()) or [])
     r = app_module.app.test_client().post("/api/youtube/resolve", json={"lines": ["歌手 歌名"]})
     assert r.status_code == 200, r.get_data(as_text=True)
-    assert seen == [0]
+    assert seen == [base]
 
 
 def test_long_request_is_still_blocked_while_moving(song, monkeypatch, app_module):
@@ -190,6 +203,21 @@ def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, a
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["text"] == "建議"
+
+
+def test_claude_align_reply_survives_song_deleted_meanwhile(song, monkeypatch, app_module):
+    """等回覆期間整首歌被刪掉：對好的歌詞照樣回傳（已經付費），跟練唱建議一致。"""
+    import claude_api as C
+
+    def ask_tool(*a, **k):
+        shutil.rmtree(song)
+        return {"times": [1.0, 5.0]}, {}
+
+    monkeypatch.setattr(C, "ask_tool", ask_tool)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json()["lrc"]
+    assert not song.exists()
 
 
 # ---------------------------------------------------------------- #4：逐句調整視窗關掉後停止同步
@@ -300,3 +328,22 @@ def test_sheet_upload_size_limit(app_module, monkeypatch, size, ok):
                                           content_type="multipart/form-data")
     assert (r.status_code == 200) is ok, r.get_data(as_text=True)
     assert got == ([size] if ok else [])
+
+
+def test_sheet_upload_reads_only_up_to_limit(app_module, monkeypatch):
+    """誤選大檔：只讀到超過上限的那 1 個位元組為止，不整個讀進記憶體。"""
+    import io
+
+    from werkzeug.datastructures import FileStorage
+
+    import pipeline as P
+
+    real = P.load_config
+    monkeypatch.setattr(P, "load_config", lambda: {**real(), "yt_enabled": True})
+    reads = []
+    monkeypatch.setattr(FileStorage, "read", lambda self, *a: reads.append(len(b := self.stream.read(*a))) or b,
+                        raising=False)
+    r = app_module.app.test_client().post("/api/youtube/sheet", data={"file": (io.BytesIO(b"x" * 10_000_100), "a.csv")},
+                                          content_type="multipart/form-data")
+    assert r.status_code == 400
+    assert reads and max(reads) <= 10_000_001
