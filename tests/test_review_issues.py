@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import os
 import shutil
@@ -224,6 +225,7 @@ class _Proc:
 
     def __init__(self):
         self.killed = False
+        self.stdin = io.BytesIO()   # S8：authkey 從標準輸入傳
 
     def poll(self):
         return 3 if self.killed else None

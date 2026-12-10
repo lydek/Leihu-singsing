@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -105,6 +106,7 @@ def test_r2_new_worker_never_takes_a_stale_connection(app_module, monkeypatch):
 
     class Proc:
         pid, returncode, _handle = 999999, None, 0
+        stdin = io.BytesIO()   # S8：authkey 從標準輸入傳
 
         def poll(self):
             return None
