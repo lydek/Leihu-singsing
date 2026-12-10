@@ -418,11 +418,14 @@ def read_meta(d: Path) -> dict:
         text = p.read_text("utf-8", errors="replace")
         try:
             meta = json.loads(text)
+            if not isinstance(meta, dict):   # fork（S3 審查）：[]、null 原本在清單裡丟例外，整個歌曲庫打不開
+                raise json.JSONDecodeError("meta.json 不是物件", text, 0)
         except json.JSONDecodeError as e:
             meta = _repair_meta(d, text, e)
             write_meta(d, meta)   # 修好後存回去，下次就正常了
-    if isinstance(meta, dict):
-        meta["id"] = d.name   # fork（S3）：接用的歌曲庫裡 id 不可信，會被拿來拼 API 網址、找資料夾；一律用資料夾名
+    # fork（S3）：接用的歌曲庫裡 id 不可信，會被拿來拼 API 網址、找資料夾；一律用資料夾名
+    # （小寫：手動改成大寫的資料夾，不分大小寫的檔案系統照樣開得了）
+    meta["id"] = d.name.lower()
     return meta
 
 
@@ -473,6 +476,11 @@ def update_meta(d: Path, **kw) -> dict:
 _SONG_CACHE: dict = {}   # 歌曲編號 → (檔案時間, 整理好的資料)
 
 
+def _num(v) -> float:
+    """fork（S3 審查）：排序用。接用的歌曲庫裡 created 可能是字串或 null，混著比較會丟例外，整個清單出不來。"""
+    return v if isinstance(v, (int, float)) else 0
+
+
 def _song_entry(d: Path) -> dict | None:
     """一首歌在歌曲庫清單裡的資料。資料檔、歌詞、錄音都沒變時直接用上次整理好的（幾百首歌時差很多）。"""
     def mt(p: Path) -> int:
@@ -498,7 +506,7 @@ def _song_entry(d: Path) -> dict | None:
             m["lyrics_recheck"] = None
     takes = list_takes(d)
     m["takes"] = len(takes)
-    scored = [t["acc"] for t in takes if t.get("acc") is not None]
+    scored = [t["acc"] for t in takes if isinstance(t.get("acc"), (int, float))]   # fork（S3 審查）：接用的資料可能不是數字
     m["best"] = max(scored) if scored else None
     lp = d / "lyrics.lrc"
     if lp.exists():
@@ -535,11 +543,11 @@ def list_songs() -> list[dict]:
     out = []
     for d in LIB.iterdir():
         # fork（S3）：資料夾名不是合法編號的歌本來就開不了（song_dir 擋掉），也不列出來
-        if d.is_dir() and _SONG_ID_RE.fullmatch(d.name) and (d / "meta.json").exists():
+        if d.is_dir() and _SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists():
             m = _song_entry(d)
             if m is not None:
                 out.append(m)
-    out.sort(key=lambda m: m.get("created", 0), reverse=True)
+    out.sort(key=lambda m: _num(m.get("created")), reverse=True)
     return out
 
 
@@ -1762,12 +1770,12 @@ def list_takes(d: Path, scoring=lambda tid: False) -> list[dict]:
             t.pop("pitch", None)
             # 評分中途程式被關掉：超過 5 分鐘還在「評分中」就標成失敗，讓使用者可以重新評分或刪除
             # 佇列很長時評分可能排好幾個小時，還在佇列裡的不算失敗
-            if t.get("status") == "scoring" and time.time() - t.get("created", 0) > 300 and not scoring(p.stem):
+            if t.get("status") == "scoring" and time.time() - _num(t.get("created")) > 300 and not scoring(p.stem):
                 t["status"], t["error"] = "error", "評分沒有完成（可能是程式被關掉），可以按「重新評分」"
             out.append(t)
         except Exception:
             pass
-    out.sort(key=lambda t: t.get("created", 0), reverse=True)
+    out.sort(key=lambda t: _num(t.get("created")), reverse=True)
     return out
 
 
@@ -2421,7 +2429,8 @@ def adopt_storage(path: str) -> dict:
     if not p.is_absolute() or not p.exists():
         raise UserError("找不到這個資料夾")
     lib = p / "library" if (p / "library").is_dir() else p
-    n = sum(1 for d in lib.iterdir() if (d / "meta.json").exists()) if lib.is_dir() else 0
+    # fork（S3 審查）：和 list_songs 一樣只算資料夾名是合法編號的，不然接用成功卻是空的歌曲庫
+    n = sum(1 for d in lib.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists()) if lib.is_dir() else 0
     if not n:
         raise UserError("這個資料夾裡沒有練唱台的歌曲庫（找不到任何歌曲）")
     out = {"library": str(lib), "songs": n}
