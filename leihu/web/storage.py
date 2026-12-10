@@ -98,11 +98,7 @@ def _submit_move(target: str, what: list[str]):
                 if "models" in what and (P.HQ_DL.get("state") == "downloading" or P.HQV_DL.get("state") == "downloading"):
                     raise P.UserError("模型還在下載中，下載完成後再搬移（歌曲庫沒有變動）")
                 out = P.move_storage(target, what, report)
-            try:
-                import gpu_worker as G
-                G.POOL.shutdown(); G.CPU_POOL.shutdown(); G.WHISPER_CPU_POOL.shutdown()   # 顯示卡處理程式重開，才會用新的模型位置
-            except Exception:
-                pass
+            _restart_workers()   # 顯示卡處理程式重開，才會用新的模型位置
             print(f"[storage] 搬移完成：{out}", flush=True)
         finally:
             jobs.set_paused(was_paused)
@@ -161,12 +157,17 @@ def _adopt():
                 save_queue()   # 不等背景那 3 秒：馬上關掉的話，舊工作會在新歌曲庫復活
     finally:
         jobs.freeze(False)
+    _restart_workers()
+    return jsonify(out)
+
+
+def _restart_workers():
+    """fork（A3）：關掉所有處理程式池，下次用到時重開，才會用新的歌曲庫、模型位置。失敗不影響搬移的結果，但要記下來。"""
     try:
         import gpu_worker as G
-        G.POOL.shutdown(); G.CPU_POOL.shutdown(); G.WHISPER_CPU_POOL.shutdown()
-    except Exception:
-        pass
-    return jsonify(out)
+        G.shutdown_all()
+    except Exception as e:
+        P.log_error("搬移後重開處理程式", e)
 
 
 @bp.post("/api/storage/delete-old")
