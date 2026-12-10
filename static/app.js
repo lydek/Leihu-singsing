@@ -321,7 +321,7 @@ document.addEventListener("keydown", e => {
 document.addEventListener("click", () => closePops());
 // fork（F15）：對話框按 Esc 關閉：按最上層那個對話框自己的「關閉／取消」，收尾和按按鈕一樣
 document.addEventListener("keydown", e => {
-  if (e.key !== "Escape" || e.defaultPrevented) return;
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;   // isComposing：輸入法組字中按 Esc 是取消組字
   const top = $$(".modal:not([hidden])").pop();
   const x = top && $('[id$="-close"], #ytn-ok', top);
   if (x && !x.disabled) { e.preventDefault(); x.click(); }
@@ -2900,13 +2900,23 @@ navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
 listMics();
 $("#mic-dev").onchange = async () => {
   store.set("micId", $("#mic-dev").value);
+  if (S.micStarting) { S.micRedo = true; return; }   // fork（F12 審查）：開啟中換裝置：開好之後用新的裝置重開
   if (S.mic) { stopMic(); await startMic(); }
 };
-$("#mic").onclick = () => (S.mic ? stopMic() : startMic());
+$("#mic").onclick = () => {
+  if (S.micStarting) return;   // fork（F12 審查）：開啟中再按不處理；這時關掉，開到一半的還是會把畫面設成已開啟
+  S.mic ? stopMic() : startMic();
+};
 async function startMic() {
   if (S.micStarting) return;   // fork（F12）：開啟中再按一次不開第二條串流（第一條會沒人關，麥克風指示燈一直亮）
   S.micStarting = true;
-  try { await openMic(); } finally { S.micStarting = false; }
+  try {
+    do {
+      S.micRedo = false;
+      await openMic();
+      if (S.micRedo && S.mic) stopMic();
+    } while (S.micRedo);
+  } finally { S.micStarting = false; }
 }
 async function openMic() {
   const id = $("#mic-dev").value;

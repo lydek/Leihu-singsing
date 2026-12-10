@@ -470,7 +470,6 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\+\ \ if\ \(!r\.ok\)\ throw\ Object\.assign\(new\ Error\(\(data\ \&\&\ data\.error\)\ \|\|\ `請求失敗（\$\{r\.status\}）`\),\ \{\ status:\ r\.status\ \}\);\ \ \ //\ fork（F5）：附上狀態碼，呼叫端才分得出伺服器拒絕還是暫時連不上', 1),
     ("static/app.js", r'\+\ \ if\ \(S\.micStarting\)\ return;\ \ \ //\ fork（F12）：開啟中再按一次不開第二條串流（第一條會沒人關，麥克風指示燈一直亮）', 1),
     ("static/app.js", r'\+\ \ S\.micStarting\ =\ true;', 1),
-    ("static/app.js", r'\+\ \ try\ \{\ await\ openMic\(\);\ \}\ finally\ \{\ S\.micStarting\ =\ false;\ \}', 1),
     ("static/app.js", r'\+async\ function\ openMic\(\)\ \{', 1),
     ("static/app.js", r'\-\ \ \ \ \ \ store\.set\("micId",\ ""\);\ \$\("\#mic\-dev"\)\.value\ =\ "";\ return\ startMic\(\);', 1),
     ("static/app.js", r'\+\ \ \ \ \ \ store\.set\("micId",\ ""\);\ \$\("\#mic\-dev"\)\.value\ =\ "";\ return\ openMic\(\);\ \ \ //\ fork（F12）：startMic\ 還在開啟中，直接重開', 1),
@@ -494,7 +493,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\+\ \ const\ seq\ =\ \+\+loadSongsSeq;', 1),
     ("static/app.js", r'\+\ \ if\ \(seq\ !==\ loadSongsSeq\)\ return;', 1),
     ("static/app.js", r'\+//\ fork（F15）：對話框按\ Esc\ 關閉：按最上層那個對話框自己的「關閉／取消」，收尾和按按鈕一樣', 1),
-    ("static/app.js", r'\+\ \ if\ \(e\.key\ !==\ "Escape"\ \|\|\ e\.defaultPrevented\)\ return;', 1),
+    ("static/app.js", r'\+\ \ if\ \(e\.key\ !==\ "Escape"\ \|\|\ e\.defaultPrevented\ \|\|\ e\.isComposing\)\ return;\ \ \ //\ isComposing：輸入法組字中按\ Esc\ 是取消組字', 1),
     ("static/app.js", r'\+\ \ const\ top\ =\ \$\$\("\.modal:not\(\[hidden\]\)"\)\.pop\(\);', 1),
     ("static/app.js", '\\+\\ \\ const\\ x\\ =\\ top\\ \\&\\&\\ \\$\\(\'\\[id\\$="\\-close"\\],\\ \\#ytn\\-ok\',\\ top\\);', 1),
     ("static/app.js", r'\+\ \ if\ \(x\ \&\&\ !x\.disabled\)\ \{\ e\.preventDefault\(\);\ x\.click\(\);\ \}', 1),
@@ -556,6 +555,20 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/style.css", r'\+\.live\-row\ \.add\ \{\ padding:\ 0;\ position:\ absolute;\ right:\ 6px;\ top:\ 50%;\ transform:\ translateY\(\-50%\);\ width:\ 24px;\ height:\ 24px;\ border\-radius:\ 6px;', 1),
     ("static/style.css", r'\-\.live\-song\ \.add:hover\ \{\ background:\ var\(\-\-accent\);\ color:\ var\(\-\-accent\-ink,\ \#fff\);\ \}', 1),
     ("static/style.css", r'\+\.live\-row\ \.add:hover\ \{\ background:\ var\(\-\-accent\);\ color:\ var\(\-\-accent\-ink,\ \#fff\);\ \}', 1),
+    # review-refactor-dimensions.md F12、F15 第 1 輪審查：麥克風開啟中換裝置會重開、開啟中再按不處理；輸入法組字中按 Esc 不關對話框
+    ("static/app.js", r'\+\ \ if\ \(S\.micStarting\)\ \{\ S\.micRedo\ =\ true;\ return;\ \}\ \ \ //\ fork（F12\ 審查）：開啟中換裝置：開好之後用新的裝置重開', 1),
+    ("static/app.js", r'\-\$\("\#mic"\)\.onclick\ =\ \(\)\ =>\ \(S\.mic\ \?\ stopMic\(\)\ :\ startMic\(\)\);', 1),
+    ("static/app.js", r'\+\$\("\#mic"\)\.onclick\ =\ \(\)\ =>\ \{', 1),
+    ("static/app.js", r'\+\ \ if\ \(S\.micStarting\)\ return;\ \ \ //\ fork（F12\ 審查）：開啟中再按不處理；這時關掉，開到一半的還是會把畫面設成已開啟', 1),
+    ("static/app.js", r'\+\ \ S\.mic\ \?\ stopMic\(\)\ :\ startMic\(\);', 1),
+    ("static/app.js", r'\+\};', 1),
+    ("static/app.js", r'\+\ \ try\ \{', 1),
+    ("static/app.js", r'\+\ \ \ \ do\ \{', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ S\.micRedo\ =\ false;', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ await\ openMic\(\);', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ if\ \(S\.micRedo\ \&\&\ S\.mic\)\ stopMic\(\);', 1),
+    ("static/app.js", r'\+\ \ \ \ \}\ while\ \(S\.micRedo\);', 1),
+    ("static/app.js", r'\+\ \ \}\ finally\ \{\ S\.micStarting\ =\ false;\ \}', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
