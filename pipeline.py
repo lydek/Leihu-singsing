@@ -370,8 +370,11 @@ def downloads_dir() -> Path:
     d = Path.home() / "Downloads"
     return d if d.exists() else Path.home()
 
+_SONG_ID_RE = re.compile(r"[a-z0-9]{6,16}")
+
+
 def song_dir(song_id: str) -> Path:
-    if not re.fullmatch(r"[a-z0-9]{6,16}", song_id or ""):
+    if not _SONG_ID_RE.fullmatch(song_id or ""):
         raise UserError("歌曲編號不正確")
     d = LIB / song_id
     if not d.exists():
@@ -414,11 +417,13 @@ def read_meta(d: Path) -> dict:
             return {}
         text = p.read_text("utf-8", errors="replace")
         try:
-            return json.loads(text)
+            meta = json.loads(text)
         except json.JSONDecodeError as e:
             meta = _repair_meta(d, text, e)
             write_meta(d, meta)   # 修好後存回去，下次就正常了
-            return meta
+    if isinstance(meta, dict):
+        meta["id"] = d.name   # fork（S3）：接用的歌曲庫裡 id 不可信，會被拿來拼 API 網址、找資料夾；一律用資料夾名
+    return meta
 
 
 def _repair_meta(d: Path, text: str, err: Exception) -> dict:
@@ -529,7 +534,8 @@ def list_songs() -> list[dict]:
     LIB.mkdir(exist_ok=True)
     out = []
     for d in LIB.iterdir():
-        if d.is_dir() and (d / "meta.json").exists():
+        # fork（S3）：資料夾名不是合法編號的歌本來就開不了（song_dir 擋掉），也不列出來
+        if d.is_dir() and _SONG_ID_RE.fullmatch(d.name) and (d / "meta.json").exists():
             m = _song_entry(d)
             if m is not None:
                 out.append(m)
@@ -1748,8 +1754,11 @@ def list_takes(d: Path, scoring=lambda tid: False) -> list[dict]:
         return []
     out = []
     for p in td.glob("*.json"):
+        if not all(c.isalnum() or c == "-" for c in p.stem):   # fork（S3）：和 _take_paths 一樣的規則，不合法的開不了
+            continue
         try:
             t = json.loads(p.read_text("utf-8"))
+            t["id"] = p.stem   # fork（S3）：id 會被拿來拼 API 網址，用檔名，不用 JSON 裡的
             t.pop("pitch", None)
             # 評分中途程式被關掉：超過 5 分鐘還在「評分中」就標成失敗，讓使用者可以重新評分或刪除
             # 佇列很長時評分可能排好幾個小時，還在佇列裡的不算失敗

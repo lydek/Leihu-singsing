@@ -398,6 +398,11 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"-      if \(r\.alive \|\| r\.cmds\.length\) idle = 0; else if \(\+\+idle > 4\) break;   // 視窗關掉約一分鐘後停止", 1),
     ("static/app.js", r"\+      if \(r\.alive \|\| r\.cmds\.length\) TP\.idle = 0; else if \(\+\+TP\.idle > 4\) \{ TP\.owner = null; break; \}"
                       r"   // 視窗關掉約一分鐘後停止，tpSync 也跟著停（fork）", 1),
+    # review-refactor-dimensions.md S1：接用的歌曲庫裡錄音的 key、offset 不可信，轉成數字才放進 innerHTML
+    ("static/app.js", r"-    el\.innerHTML = `<div><div class=\"sub\">\$\{when\}・KEY \$\{t\.key > 0 \? \"\+\" : \"\"\}\$\{t\.key\}・.*", 1),
+    ("static/app.js", r"\+    el\.innerHTML = `<div><div class=\"sub\">\$\{when\}・KEY \$\{t\.key > 0 \? \"\+\" : \"\"\}\$\{Number\(t\.key\)\}・.*", 1),
+    ("static/app.js", r"-  box\.innerHTML = khHtml \+ `.*已自動對齊 \$\{t\.offset > 0 \? \"\+\" : \"\"\}\$\{t\.offset\}s 的錄音延遲.*", 1),
+    ("static/app.js", r"\+  box\.innerHTML = khHtml \+ `.*已自動對齊 \$\{t\.offset > 0 \? \"\+\" : \"\"\}\$\{Number\(t\.offset\)\}s 的錄音延遲.*", 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

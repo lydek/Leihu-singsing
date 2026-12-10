@@ -3266,7 +3266,7 @@ function renderTakes(takes) {
     el.className = "take" + (S.take && S.take.id === t.id && !TK.on ? " sel" : "") + (TK.picked.has(t.id) ? " picked" : "");
     const d = new Date(t.created * 1000);
     const when = `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
-    el.innerHTML = `<div><div class="sub">${when}・KEY ${t.key > 0 ? "+" : ""}${t.key}・${Math.round(t.speed * 100)}%・${fmt(t.duration || 0, 0)}</div>
+    el.innerHTML = `<div><div class="sub">${when}・KEY ${t.key > 0 ? "+" : ""}${Number(t.key)}・${Math.round(t.speed * 100)}%・${fmt(t.duration || 0, 0)}</div>
       <div class="sub">${t.acc != null ? `平均偏差 ${t.mean > 0 ? "+" : ""}${Math.round(t.mean)}¢${t.octave ? `・${t.octave < 0 ? "低" : "高"}八度` : ""}`
         : t.status === "scoring" ? "評分中…" : t.status === "error" ? "評分失敗" : "沒有偵測到歌聲"}</div></div>
       <div class="score">${t.acc == null ? "—" : Math.round(t.acc * 100) + "%"}</div>`;
@@ -3332,7 +3332,7 @@ function renderTakeDetail() {
   const worst = (t.lines || []).slice().sort((a, b) => a.acc - b.acc).slice(0, 3);
   const kh = t.key_hint;
   const khHtml = kh && kh.shift ? `<div class="key-hint warn"><span>這次錄音大多比 KEY ${fmtKey(t.key)} ${kh.shift > 0 ? "高" : "低"} ${Math.abs(kh.shift)} 個半音（已排除八度差，佔 ${Math.round(kh.share * 100)}%），建議改成 KEY ${fmtKey(kh.suggest)}。</span><button class="primary" id="take-key">改用 KEY ${fmtKey(kh.suggest)}</button></div>` : "";
-  box.innerHTML = khHtml + `<div class="hint">命中率是落在原唱 ±50 音分內的比例（換音時早晚 0.1 秒內都算對）。已自動對齊 ${t.offset > 0 ? "+" : ""}${t.offset}s 的錄音延遲${t.octave ? "，並換算八度" : ""}。</div>
+  box.innerHTML = khHtml + `<div class="hint">命中率是落在原唱 ±50 音分內的比例（換音時早晚 0.1 秒內都算對）。已自動對齊 ${t.offset > 0 ? "+" : ""}${Number(t.offset)}s 的錄音延遲${t.octave ? "，並換算八度" : ""}。</div>
     ${worst.length ? `<b>最需要練的句子</b>` : ""}
     <div class="wl"></div>
     <div class="row"><button id="share-take" class="primary">匯出／分享這次演唱</button><button id="coach">請 Claude 給練習建議</button><button id="rescore" class="ghost">重新評分</button><button id="del-take" class="ghost danger">刪除這次錄音</button></div>
