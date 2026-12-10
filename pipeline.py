@@ -2268,6 +2268,26 @@ def library_write_slot():
         cm.__exit__(None, None, None)
 
 
+def library_gen() -> int:
+    """fork（A1）：換成另一個歌曲庫的次數。要等一陣子（連網、Claude 回覆、等搬移結束）才寫回的，等之前取一次，
+    寫回時用 library_writer_since 確認還是同一個歌曲庫：換了的話同編號的不是這首。搬移不算換，歌還是那些歌，搬完寫到新的位置。
+    背景掃描另外比對 LIB 的路徑：手上是舊位置列出的清單，搬移也要停下、下一輪重新掃。"""
+    return STORAGE.get("adopt_gen", 0)
+
+
+def new_library_gen() -> None:
+    """fork（A1）：接用了另一個歌曲庫，之前取的 library_gen() 都作廢。"""
+    STORAGE["adopt_gen"] = library_gen() + 1
+
+
+@contextlib.contextmanager
+def library_writer_since(gen: int):
+    """fork（A1）：library_writer() 加上「還是 gen 那個歌曲庫」的檢查：with library_writer_since(gen) as same，same 為 False 就不寫。
+    登記成寫入者之後才比：接用要等寫入者都結束，不會插在比完和寫入之間。"""
+    with library_writer():
+        yield library_gen() == gen
+
+
 def set_moving(on: bool) -> None:
     with _LIB_CV:
         STORAGE["moving"] = on

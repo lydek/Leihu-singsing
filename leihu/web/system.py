@@ -206,7 +206,7 @@ def job_cancel(jid):
             if w:
                 _mark_dl_cancelled(j["song"])
         if not w:   # fork（70）：搬移中，搬完再寫到新的位置（不讓這個請求等幾分鐘；不寫的話重開會自動重新下載）
-            gen = P.STORAGE.get("adopt_gen", 0)
+            gen = P.library_gen()
             threading.Thread(target=_mark_dl_cancelled_after_move, args=(j["song"], gen), daemon=True).start()
     return jsonify(ok=True)
 
@@ -221,8 +221,8 @@ def _mark_dl_cancelled(sid: str) -> None:
 
 
 def _mark_dl_cancelled_after_move(sid: str, gen: int = 0) -> None:
-    with P.library_writer():
-        if P.STORAGE.get("adopt_gen", 0) != gen:   # fork（2.3.6 審查）：等的是接用別的歌曲庫：同編號的不是這首
+    with P.library_writer_since(gen) as same:
+        if not same:   # fork（2.3.6 審查）：等的是接用別的歌曲庫：同編號的不是這首
             return
         _mark_dl_cancelled(sid)
 
