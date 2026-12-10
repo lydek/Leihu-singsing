@@ -587,6 +587,9 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\+\ \ \ \ \ \ \ \ const\ wait\ =\ moving\ \?\ TAKE_MOVE_WAIT\ :\ TAKE_RETRY\[i\+\+\];', 1),
     ("static/app.js", r'\+\ \ \ \ \ \ \ \ toast\(`錄音還沒存到，\$\{wait\}\ 秒後再傳一次（\$\{why\}）`,\ wait\ \*\ 1000\);', 1),
     ("static/app.js", r'\+\ \ \ \ \ \ \ \ await\ new\ Promise\(ok\ =>\ setTimeout\(ok,\ wait\ \*\ 1000\)\);', 1),
+    # d42ad9b..HEAD 審查第 4 輪：工作列搬動有焦點的那列後把焦點放回去
+    ("static/app.js", r'\+\ \ const\ f\ =\ document\.activeElement;\ \ \ //\ fork（F4\ 審查）：搬動的那列裡有焦點時，搬完放回去（DOM\ 搬動會讓焦點掉回\ body）', 1),
+    ("static/app.js", r'\+\ \ if\ \(f\ \&\&\ f\ !==\ document\.activeElement\ \&\&\ box\.contains\(f\)\)\ f\.focus\(\{\ preventScroll:\ true\ \}\);', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

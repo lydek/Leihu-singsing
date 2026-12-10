@@ -1165,8 +1165,10 @@ const jobHidden = new Set();   // 使用者按掉的失敗訊息
 // fork（F4）：工作列沿用同一個節點、只更新會變的部分；原本每秒清空重建，按到一半的點擊會被丟掉、鍵盤焦點掉回 body
 const JOBEL = new Map();   // 工作 id → 畫面上的那一列
 function syncChildren(box, els) {   // 只動有變的位置：沒變的節點留在原地
+  const f = document.activeElement;   // fork（F4 審查）：搬動的那列裡有焦點時，搬完放回去（DOM 搬動會讓焦點掉回 body）
   for (const c of [...box.children]) if (!els.includes(c)) c.remove();
   els.forEach((el, i) => { if (box.children[i] !== el) box.insertBefore(el, box.children[i] || null); });
+  if (f && f !== document.activeElement && box.contains(f)) f.focus({ preventScroll: true });
 }
 function jobFill(el, j) {
   const pct = Math.round(j.progress * 100) + "%";
