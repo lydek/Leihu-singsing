@@ -45,19 +45,20 @@ def search_kugou(query: str, limit: int = 5) -> list[dict]:
     """酷狗音樂：先搜尋歌曲，再用歌曲 hash 找歌詞並下載 LRC。"""
     import base64
     import urllib.parse
+    # fork（S7）：krcs、lyrics 改走 HTTPS；mobilecdn.kugou.com 的 HTTPS 憑證不是發給這個主機名稱的（2026-12 實測），只能留 http
     data = _http_json("http://mobilecdn.kugou.com/api/v3/search/song?" +
                       urllib.parse.urlencode({"format": "json", "keyword": query, "page": 1, "pagesize": limit}))
     out = []
     for song in (((data or {}).get("data") or {}).get("info") or [])[:limit]:
         try:
             dur = int(song.get("duration") or 0)
-            cands = _http_json("http://krcs.kugou.com/search?" + urllib.parse.urlencode(
+            cands = _http_json("https://krcs.kugou.com/search?" + urllib.parse.urlencode(
                 {"ver": 1, "man": "yes", "client": "mobi", "keyword": "", "duration": dur * 1000,
                  "hash": song.get("hash", "")})).get("candidates") or []
             if not cands:
                 continue
             c = cands[0]
-            lyr = _http_json("http://lyrics.kugou.com/download?" + urllib.parse.urlencode(
+            lyr = _http_json("https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
                 {"ver": 1, "client": "pc", "id": c["id"], "accesskey": c["accesskey"], "fmt": "lrc", "charset": "utf8"}))
             raw = base64.b64decode(lyr.get("content") or "").decode("utf-8", "replace")
         except Exception as e:
@@ -104,13 +105,13 @@ def fetch_lyric_by_id(cand: dict) -> str:
         return clean_lrc((lyr.get("lrc") or {}).get("lyric") or "")
     if src == "kugou":
         dur = int(float(cand.get("duration") or 0))
-        cands = (_http_json("http://krcs.kugou.com/search?" + urllib.parse.urlencode(
+        cands = (_http_json("https://krcs.kugou.com/search?" + urllib.parse.urlencode(
             {"ver": 1, "man": "yes", "client": "mobi", "keyword": "", "duration": dur * 1000, "hash": key})) or {}
         ).get("candidates") or []
         if not cands:
             return ""
         c = cands[0]
-        lyr = _http_json("http://lyrics.kugou.com/download?" + urllib.parse.urlencode(
+        lyr = _http_json("https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
             {"ver": 1, "client": "pc", "id": c["id"], "accesskey": c["accesskey"], "fmt": "lrc", "charset": "utf8"})) or {}
         raw = base64.b64decode(lyr.get("content") or "").decode("utf-8", "replace")
         return clean_lrc(raw, cand.get("track") or "", cand.get("artist") or "")
