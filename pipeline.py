@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import queue
 import re
@@ -410,10 +411,16 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _finite_or_none(s: str):
+    """fork（Codex 審查）：1e309 這種溢位的數字不經過 parse_constant，json.loads 直接變成 inf，一樣轉成 None。"""
+    v = float(s)
+    return v if math.isfinite(v) else None
+
+
 def loads_untrusted(text: str):
     """fork（S3 審查第 2 輪）：接用的歌曲庫裡的 JSON。NaN、Infinity 轉成 None：jsonify 會原樣輸出，
     前端 JSON.parse 不接受，一首歌就讓整個歌曲庫列不出來。本程式自己不會寫出這些值。"""
-    return json.loads(text, parse_constant=lambda c: None)
+    return json.loads(text, parse_constant=lambda c: None, parse_float=_finite_or_none)
 
 
 _META_NUMS = ("created", "last_opened", "last_sung", "sung", "lufs")
@@ -459,7 +466,8 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
     先試著取出第一份完整的內容；完全讀不出來時，依資料夾裡的檔案重建基本資料，歌曲和錄音都不會不見。"""
     log_error(f"meta.json 壞掉，自動修復：{d.name}", err)
     try:
-        meta, _ = json.JSONDecoder(parse_constant=lambda c: None).raw_decode(text.lstrip())   # fork：NaN 同 loads_untrusted
+        meta, _ = json.JSONDecoder(parse_constant=lambda c: None, parse_float=_finite_or_none).raw_decode(
+            text.lstrip())   # fork：NaN、溢位的數字同 loads_untrusted
         if isinstance(meta, dict) and meta.get("id"):
             return meta
     except Exception:
