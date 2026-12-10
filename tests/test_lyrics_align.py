@@ -292,7 +292,7 @@ def test_apply_synced_drops_untimed_and_empty_lines(P, song):
 def test_apply_plain_unreliable_aligns_by_voice(P, song):
     lrc, how = P.apply_candidate(song, {"plain": "甲乙丙\n\n丁戊己\n庚辛壬\n", "duration": None})
     assert "依主唱有聲音的段落" in how and len(_times(P, lrc)) == 3   # 空行不算一句
-    assert set(_times(P, lrc)) <= {round(a - 0.1, 2) for a in ONS}
+    assert _times(P, lrc) == [round(ONS[k] - 0.1, 2) for k in (0, 2, 4)]   # 三句各對到一段開口的開頭，提早 0.1 秒
 
 
 def test_apply_plain_reliable_aligns_to_recognition(P, song):
