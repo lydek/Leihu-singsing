@@ -181,12 +181,14 @@ def test_background_retries_stale_pitch_once(song, monkeypatch, app_module, chec
     monkeypatch.setattr(common.jobs, "pending", [])
     monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
     monkeypatch.setattr(background.time, "sleep", lambda s: None)
+    monkeypatch.setitem(P.STORAGE, "moving", False)   # sleep 換掉了：別的測試留下 moving 會變成無限迴圈
     monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(song)])
     monkeypatch.setattr(P, "_lead_gap_gain", lambda *a: (np.ones(10), 5.0, {"moved_lines": 1, "weak": False}))
     background._lead_fix_scan()
     assert [j["label"] for j in common.jobs.state.values()] == ["leadfix"]
     common.jobs.state.clear()
     common.jobs.pending.clear()
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外：出錯不能白過（T9）
     background._lead_fix_scan()   # 補做失敗了：pitch_stale 還在
     assert common.jobs.state == {}
 

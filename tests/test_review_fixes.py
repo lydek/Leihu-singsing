@@ -82,6 +82,7 @@ def test_prefetcher_idle_while_queue_paused(app_module, monkeypatch):
     monkeypatch.setattr(P, "prefetch_youtube", lambda sid: got.append(sid))
     monkeypatch.setitem(P.YT_PAUSE, "on", False)
     monkeypatch.setattr(jobs, "paused", True)
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # prefetcher 吞例外：出錯不能白過（T9）
     with pytest.raises(Stop):
         background.prefetcher()
     assert got == []

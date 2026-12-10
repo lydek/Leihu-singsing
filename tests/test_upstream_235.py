@@ -197,6 +197,7 @@ def _upgrade_once(monkeypatch, disabled_at_schedule: bool, disabled_at_run: bool
     monkeypatch.setattr(B, "prerender_key", lambda sid: None)
     monkeypatch.setattr(B.jobs, "find", lambda *a: None)
     monkeypatch.setattr(B.jobs, "submit", lambda kind, sid, fn, label: submitted.append(fn))
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # live_light_upgrade 吞例外：出錯不能白過（T9）
     with pytest.raises(_Stop):
         B.live_light_upgrade()
     state["disabled"] = disabled_at_run
