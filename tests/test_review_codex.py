@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import threading
 from pathlib import Path
@@ -373,6 +374,34 @@ def test_b4_switching_library_cancels_the_old_downloads_on_disk(song, queues, mo
 def test_l6_uninstaller_never_deletes_the_whole_install_folder():
     nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
     assert 'RMDir /r "$INSTDIR"' not in nsi
+    # T12：上面只擋一種寫法（不加引號、/REBOOTOK、結尾反斜線、變數、..都繞得過）。每一個遞迴刪除的目標
+    # 都要是安裝資料夾底下一層、寫死名字的子資料夾，或開始功能表裡自己的資料夾；安裝資料夾可能是手動選的、裡面有別的東西
+    assert _unsafe_rmdirs(nsi) == []
+    assert len(re.findall(r"(?im)^\s*RMDir\s", nsi)) >= 10   # 真的有解析到
+
+
+def _unsafe_rmdirs(nsi: str) -> list[str]:
+    """NSIS 的指令與旗標不分大小寫，旗標順序不固定（RMDir [/r] [/REBOOTOK] 目錄）；; 和 # 開頭是註解。"""
+    bad = []
+    for line in nsi.splitlines():
+        m = re.match(r"\s*RMDir((?:\s+/\w+)*)\s+(.+?)\s*$", line, re.I)
+        if not m or "/r" not in m.group(1).lower().split():
+            continue
+        target = m.group(2).strip('"')
+        sub = re.fullmatch(r"\$INSTDIR\\([\w.\-]+)", target)
+        if not (sub and sub.group(1).strip(".")) and target != "$SMPROGRAMS\\${APPNAME}":
+            bad.append(line.strip())
+    return bad
+
+
+@pytest.mark.parametrize("line", [
+    'RMDir /r "$INSTDIR"', "RMDir /r $INSTDIR", 'rmdir /R "$INSTDIR"', 'RMDir /REBOOTOK /r "$INSTDIR"',
+    'RMDir /r "$INSTDIR\\"', 'RMDir /r "$INSTDIR\\.."', 'RMDir /r "$INSTDIR\\library\\.."', 'RMDir /r "$0"',
+    'RMDir /r "$INSTDIR\\*"', 'RMDir /r "$DESKTOP"',
+])
+def test_l6_checker_catches_other_ways_to_delete_the_install_folder(line):
+    assert _unsafe_rmdirs(f'Section "Uninstall"\n  {line}\nSectionEnd\n') == [line]
+    assert _unsafe_rmdirs('  RMDir /r "$INSTDIR\\library"\n  RMDir "$INSTDIR"\n  ; RMDir /r "$INSTDIR"\n') == []
 
 
 def test_l7_python_is_unzipped_into_a_new_folder_with_brackets(tmp_path):
