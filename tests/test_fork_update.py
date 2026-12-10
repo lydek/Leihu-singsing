@@ -56,12 +56,89 @@ def test_update_checks_fork_releases(update):
 
 def test_update_ignores_same_version_and_upstream_assets(update):
     app, release, _ = update
-    release("v2.3.6.1", f"{FORK}/releases/download/v2.3.6.1/LeihuLiantai-2.3.6.1-Setup.exe")
+    app.UPDATE["latest"] = None
+    app._UPDATE_ASSET.clear()
+    release(f"v{app.VERSION}", f"{FORK}/releases/download/v{app.VERSION}/LeihuLiantai-{app.VERSION}-Setup.exe")
     app.check_update()
     assert app.UPDATE["latest"] is None  # 和目前一樣：不提示
-    release("v2.3.6.9", "https://github.com/LeihuTW/Leihu-singsing/releases/download/v2.3.6.9/x-Setup.exe")
+    # tag 要比目前新，才會走到安裝檔網址的檢查（review-refactor-dimensions.md T2：原本用舊版號，在比較版本時就 return）
+    for url in ("https://github.com/LeihuTW/Leihu-singsing/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe",
+                "https://github.com/lydek/Leihu-singsing.evil/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe"):
+        release("v99.0.0", url)
+        app.check_update()
+        assert app.UPDATE["latest"] == "99.0.0"  # 有提示新版，只是不能一鍵更新
+        assert "url" not in app._UPDATE_ASSET and app.UPDATE["can_install"] is False  # 不是 fork 的安裝檔
+
+
+def test_update_requires_sha256_digest(update, monkeypatch):
+    import pipeline as P
+
+    app, _, _ = update
+    app._UPDATE_ASSET.clear()
+    monkeypatch.setattr(P, "_http_json", lambda u, h: {"tag_name": "v99.0.0", "assets": [{
+        "name": "LeihuLiantai-99.0.0-Setup.exe", "size": 1, "digest": None,
+        "browser_download_url": f"{FORK}/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe"}]})
     app.check_update()
-    assert "url" not in app._UPDATE_ASSET  # 不是 fork 的安裝檔：不能一鍵更新
+    assert app.UPDATE["latest"] == "99.0.0" and "url" not in app._UPDATE_ASSET  # 沒有檢查碼就沒辦法確認下載的檔案
+
+
+# ---------------------------------------------------------------- 下載、核對、執行安裝檔（review-refactor-dimensions.md T1）
+
+
+@pytest.fixture
+def installer_run(update, monkeypatch, tmp_path):
+    """假的下載與啟動：回傳 (跑一次的函式, 記下的啟動命令)。不連網、不真的開安裝檔。"""
+    import hashlib
+    import io
+    import subprocess
+    import tempfile
+    import urllib.request
+
+    import pipeline as P
+    from leihu.web import update as U
+
+    app = update[0]
+    assert app._UPDATE_ASSET is U._UPDATE_ASSET and app.UPDATE is U.UPDATE
+    started, opened = [], []
+    monkeypatch.setattr(tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(P, "spawned", lambda kind, cmd: started.append((kind, cmd)) or True)
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不該真的開安裝檔"))
+    monkeypatch.setattr(P, "log_error", lambda *a, **k: None)
+
+    def run(data: bytes, digest_of: bytes):
+        def urlopen(req, timeout):
+            opened.append(req.full_url)
+            return io.BytesIO(data)
+        monkeypatch.setattr(urllib.request, "urlopen", urlopen)
+        app._UPDATE_ASSET.clear()
+        app._UPDATE_ASSET.update(name="LeihuLiantai-99.0.0-Setup.exe", size=len(data),
+                                 url=f"{FORK}/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe",
+                                 digest="sha256:" + hashlib.sha256(digest_of).hexdigest())
+        app.UPDATE.update(state="downloading", progress=0.0, error="")
+        U._download_and_install()
+        return tmp_path / "LeihuLiantai-update"
+
+    return app, run, started, opened
+
+
+def test_installer_digest_mismatch_is_not_run(installer_run):
+    app, run, started, opened = installer_run
+    folder = run(b"x" * 200_000, b"something else")
+    assert opened == [f"{FORK}/releases/download/v99.0.0/LeihuLiantai-99.0.0-Setup.exe"]
+    assert app.UPDATE["state"] == "error" and "檢查碼不符" in app.UPDATE["error"]
+    assert started == [] and list(folder.iterdir()) == []  # 不啟動，也不留下 .part 或安裝檔
+
+
+def test_installer_runs_silently_after_digest_matches(installer_run):
+    import pipeline as P
+
+    app, run, started, _ = installer_run
+    data = b"x" * 200_000  # 超過一次讀取的 64 KB：檢查碼要涵蓋每一段
+    folder = run(data, data)
+    exe = folder / "LeihuLiantai-99.0.0-Setup.exe"
+    assert app.UPDATE["state"] == "installing" and app.UPDATE["progress"] == 1.0
+    assert exe.read_bytes() == data and not (folder / (exe.name + ".part")).exists()
+    assert started == [("installer", f'"{exe}" /S /D={P.ROOT}')]  # /D 放最後、不加引號
 
 
 def test_open_url_whitelist_points_to_fork(app_module):
