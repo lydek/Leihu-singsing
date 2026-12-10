@@ -410,6 +410,30 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
         tmp.unlink(missing_ok=True)
 
 
+def loads_untrusted(text: str):
+    """fork（S3 審查第 2 輪）：接用的歌曲庫裡的 JSON。NaN、Infinity 轉成 None：jsonify 會原樣輸出，
+    前端 JSON.parse 不接受，一首歌就讓整個歌曲庫列不出來。本程式自己不會寫出這些值。"""
+    return json.loads(text, parse_constant=lambda c: None)
+
+
+_META_NUMS = ("created", "last_opened", "last_sung", "sung", "lufs")
+
+
+def _clean_meta(meta: dict) -> None:
+    """fork（S3 審查第 2 輪）：接用的歌曲庫裡型別不對的欄位，一首就讓清單、大量重新處理的排序或開歌丟例外；讀進來時先整理。
+    只改已經有的欄位，正常的資料不變。"""
+    for k in ("title", "artist"):
+        if meta.get(k) is not None and not isinstance(meta[k], str):
+            meta[k] = str(meta[k])
+    for k in _META_NUMS:
+        if k in meta and not isinstance(meta[k], (int, float)):
+            meta[k] = None
+    if not isinstance(meta.get("steps", {}), dict):
+        meta["steps"] = {}
+    if "notes" in meta:
+        meta["notes"] = [n for n in meta["notes"] if isinstance(n, str)] if isinstance(meta["notes"], list) else []
+
+
 def read_meta(d: Path) -> dict:
     p = d / "meta.json"
     with _META_LOCK:
@@ -417,7 +441,7 @@ def read_meta(d: Path) -> dict:
             return {}
         text = p.read_text("utf-8", errors="replace")
         try:
-            meta = json.loads(text)
+            meta = loads_untrusted(text)
             if not isinstance(meta, dict):   # fork（S3 審查）：[]、null 原本在清單裡丟例外，整個歌曲庫打不開
                 raise json.JSONDecodeError("meta.json 不是物件", text, 0)
         except json.JSONDecodeError as e:
@@ -426,6 +450,7 @@ def read_meta(d: Path) -> dict:
     # fork（S3）：接用的歌曲庫裡 id 不可信，會被拿來拼 API 網址、找資料夾；一律用資料夾名
     # （小寫：手動改成大寫的資料夾，不分大小寫的檔案系統照樣開得了）
     meta["id"] = d.name.lower()
+    _clean_meta(meta)
     return meta
 
 
@@ -434,7 +459,7 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
     先試著取出第一份完整的內容；完全讀不出來時，依資料夾裡的檔案重建基本資料，歌曲和錄音都不會不見。"""
     log_error(f"meta.json 壞掉，自動修復：{d.name}", err)
     try:
-        meta, _ = json.JSONDecoder().raw_decode(text.lstrip())
+        meta, _ = json.JSONDecoder(parse_constant=lambda c: None).raw_decode(text.lstrip())   # fork：NaN 同 loads_untrusted
         if isinstance(meta, dict) and meta.get("id"):
             return meta
     except Exception:
@@ -496,6 +521,8 @@ def _song_entry(d: Path) -> dict | None:
         m = read_meta(d)
     except Exception as e:   # 一首歌的資料讀不出來，不要讓整個歌曲庫打不開
         log_error(f"list_songs {d.name}", e)
+        return None
+    if not m:   # fork（S3 審查第 2 輪）：確認有 meta.json 之後歌剛好被刪掉，不要列出沒有編號的空白歌
         return None
     rc = m.get("lyrics_recheck")
     if isinstance(rc, dict):
@@ -875,7 +902,7 @@ def compact_library(report, busy_song=lambda sid: False) -> None:
     for i, d in enumerate(dirs):
         report(f"轉成 FLAC 節省空間 {i + 1}/{len(dirs)}（已省 {saved / 1e9:.1f} GB）", i / max(1, len(dirs)))
         try:
-            saved += compact_song(d, lambda: busy_song(d.name))
+            saved += compact_song(d, lambda: busy_song(d.name.lower()))   # fork（S3 審查第 2 輪）：佇列用小寫編號登記
         except Exception as e:
             errors += 1
             log_error(f"compact {d.name}", e)
@@ -1765,7 +1792,7 @@ def list_takes(d: Path, scoring=lambda tid: False) -> list[dict]:
         if not all(c.isalnum() or c == "-" for c in p.stem):   # fork（S3）：和 _take_paths 一樣的規則，不合法的開不了
             continue
         try:
-            t = json.loads(p.read_text("utf-8"))
+            t = loads_untrusted(p.read_text("utf-8"))
             t["id"] = p.stem   # fork（S3）：id 會被拿來拼 API 網址，用檔名，不用 JSON 裡的
             t.pop("pitch", None)
             # 評分中途程式被關掉：超過 5 分鐘還在「評分中」就標成失敗，讓使用者可以重新評分或刪除
