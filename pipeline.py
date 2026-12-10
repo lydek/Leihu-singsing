@@ -2183,11 +2183,17 @@ LRCLIB = "https://lrclib.net/api/search"
 USER_AGENT = "LeihuLiantai/2.4.0.1 (+https://github.com/lydek/Leihu-singsing)"   # HTTP 標頭只能用英文字
 
 
+HTTP_JSON_MAX = 8 << 20   # fork（review-refactor-dimensions.md S7）：線上歌詞、更新資訊的回應最多讀 8 MB，回超大的不會吃光記憶體
+
+
 def _http_json(url: str, headers: dict | None = None, timeout: int = 8):
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+        raw = r.read(HTTP_JSON_MAX + 1)   # fork（S7）
+    if len(raw) > HTTP_JSON_MAX:
+        raise ValueError(f"回應太大（超過 {HTTP_JSON_MAX >> 20} MB）")
+    return json.loads(raw.decode("utf-8", "replace"))
 
 
 def log_error(where: str, err: Exception) -> None:
