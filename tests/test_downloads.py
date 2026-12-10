@@ -208,7 +208,9 @@ def test_next_download_waits_for_stuck_thread(tmp_path, monkeypatch, app_module)
     left = P._LINGER.get(str(dst), [])
     assert left and all(t.is_alive() for t in left)
     monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"c" * (BIG - a)]))
-    threading.Timer(0.3, release.set).start()   # 下次下載開始後才放行：沒等它結束的話，下面會看到它還活著
+    for t in left:   # 下次下載等它結束時才放行，不靠計時：沒等的話它一直卡著，下面會看到它還活著
+        real_join = t.join
+        t.join = lambda *a, _j=real_join, **k: (release.set(), _j(*a, **k))[1]
     P.fetch_file(["https://example/a"], dst, BIG, conns=1)
     assert not any(t.is_alive() for t in left)
     assert dst.stat().st_size == BIG

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import re
+import threading
 from pathlib import Path
 
 import pytest
@@ -98,8 +99,13 @@ def test_worker_authkey_is_not_on_the_command_line(app_module, monkeypatch):
             super().__init__(args, *a, **k)
 
     monkeypatch.setattr(subprocess, "Popen", Spy)
+    from multiprocessing.connection import Listener
+
     pool = G.Pool(cpu=True, notorch=True)   # 不載 torch，開得快
-    pool._start()
+    # 不呼叫 pool._start()：它開的接線、回收執行緒不會結束，還會登記 atexit；這裡只接這一個子程式報到
+    pool.listener = Listener(authkey=pool.authkey)
+    accept = threading.Thread(target=lambda: pool._hello(pool.listener.accept()), daemon=True)
+    accept.start()
     try:
         w = pool._spawn()   # 真的開一個子程式：authkey 從標準輸入傳過去，它要連得回來
         try:
@@ -108,6 +114,8 @@ def test_worker_authkey_is_not_on_the_command_line(app_module, monkeypatch):
             w.kill()
     finally:
         pool.listener.close()
+    accept.join(5)
+    assert not accept.is_alive()
     spawns = [c for c in cmds if c[1:2] == ["-c"]]   # 結束子程式時還會開 taskkill
     assert len(spawns) == 1
     line = subprocess.list2cmdline(spawns[0])
