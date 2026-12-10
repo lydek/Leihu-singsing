@@ -15,7 +15,7 @@ import exporter as EX  # 2.3.0：匯出歌單、直播歌單回顧
 import hotkeys as HK  # 2.0：自訂全域快捷鍵
 import pipeline as P
 
-from .common import HOST, PORT, _locked, _safe_name
+from .common import HOST, PORT, _locked, _safe_name, num_arg
 
 bp = Blueprint("live", __name__)
 
@@ -244,7 +244,7 @@ def export_setlist():
         raise P.UserError("這一場沒有唱過的歌")
     day = time.strftime("%Y%m%d", time.localtime(d.get("started") or d["items"][0]["t"]))
     if b.get("format") == "xlsx":
-        start = float(b["start"]) if b.get("start") else None
+        start = num_arg(b["start"], float, "開始時間") if b.get("start") else None   # fork（A8）：不是數字回 400
         p = EX.save_download(f"歌單回顧_{day}.xlsx", EX.setlist_xlsx(d["items"], start))
     else:
         text = str(b.get("text") or "")[:200000]
@@ -290,7 +290,7 @@ def setlist_add():
     b = request.get_json(force=True) or {}
     now = time.time()
     item = {"t": now, "id": str(b.get("id", ""))[:20], "title": str(b.get("title", ""))[:200],
-            "artist": str(b.get("artist", ""))[:120], "key": int(b.get("key") or 0)}
+            "artist": str(b.get("artist", ""))[:120], "key": num_arg(b.get("key") or 0, int, "KEY")}   # fork（A8）
     try:   # 2.3.0：這首開始唱的時間（畫面送來的是累積播放了幾秒），給 YouTube 章節用
         item["s"] = now - max(0.0, min(600.0, float(b.get("played") or 30)))
     except (TypeError, ValueError):
@@ -408,7 +408,7 @@ def timing_state_put():
 @bp.get("/api/timing/state")
 def timing_state_get():
     owner = request.args.get("owner", "")[:20]
-    after = int(request.args.get("after", 0) or 0)
+    after = num_arg(request.args.get("after", 0) or 0, int, "after")   # fork（A8）
     with _TCOND:
         TIMING["seen"][owner] = time.time()
         _TCOND.wait_for(lambda: TIMING["state"].get(owner, {}).get("seq", 0) > after, timeout=15)
@@ -431,7 +431,7 @@ def timing_cmd_put():
 @bp.get("/api/timing/cmds")
 def timing_cmds_get():
     owner = request.args.get("owner", "")[:20]
-    after = int(request.args.get("after", -1) or 0)
+    after = num_arg(request.args.get("after", -1) or 0, int, "after")   # fork（A8）
 
     def mine():
         return [c for c in TIMING["cmds"] if c["owner"] == owner and c["seq"] > after]
