@@ -189,11 +189,11 @@ def test_next_download_waits_for_stuck_thread(tmp_path, monkeypatch, app_module)
     """取消時 5 秒內沒結束的下載執行緒（卡在 read）還開著 .partK：下次下載同一個檔案前先等它結束。"""
     import pipeline as P
 
-    stuck = threading.Event()
+    stuck, release = threading.Event(), threading.Event()
 
-    def very_slow():
+    def very_slow():   # T11：卡到測試放行為止（原本睡 6.5 秒，扣掉取消時等的 5 秒只剩 1.5 秒餘裕，CI 吃重時會不穩）
         stuck.set()
-        time.sleep(6.5)
+        release.wait(30)
         return b"b" * 1000
 
     monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"a" * 1000, very_slow]))
@@ -208,6 +208,7 @@ def test_next_download_waits_for_stuck_thread(tmp_path, monkeypatch, app_module)
     left = P._LINGER.get(str(dst), [])
     assert left and all(t.is_alive() for t in left)
     monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"c" * (BIG - a)]))
+    threading.Timer(0.3, release.set).start()   # 下次下載開始後才放行：沒等它結束的話，下面會看到它還活著
     P.fetch_file(["https://example/a"], dst, BIG, conns=1)
     assert not any(t.is_alive() for t in left)
     assert dst.stat().st_size == BIG
