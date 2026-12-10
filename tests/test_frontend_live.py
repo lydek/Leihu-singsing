@@ -284,6 +284,54 @@ const tick = () => new Promise(r => setImmediate(r));
     assert _run(code) == {"both": 1, "retried": 2, "again": 3, "toasts": 2}
 
 
+
+def _mic_flow(script: str) -> dict:
+    stubs = """
+const out = { opens: [], stops: [] };
+let finish = null;
+const sel = { value: "A" };
+const btn = {};
+const $ = s => (s === "#mic-dev" ? sel : btn);
+const store = { set() {} };
+const S = {};
+async function openMic() {   // 假的：記下用哪個裝置，等測試說開好
+  const id = sel.value; out.opens.push(id);
+  await new Promise(r => (finish = r));
+  S.mic = { id };
+}
+function stopMic() { out.stops.push(S.mic.id); S.mic = null; }
+const tick = () => new Promise(r => setImmediate(r));
+"""
+    return _run(stubs + js_span(APP, '$("#mic-dev").onchange = async () => {', "startMic") + script)
+
+
+def test_mic_device_change_while_starting_reopens_with_the_new_device():
+    r = _mic_flow("""
+(async () => {
+  startMic(); await tick();
+  sel.value = "B"; await sel.onchange();   // 還在等權限時換成 B
+  finish(); await tick(); await tick();   // A 開好：關掉、改開 B
+  finish(); await tick(); await tick();
+  console.log(JSON.stringify({ ...out, mic: S.mic && S.mic.id, starting: S.micStarting }));
+})();
+""")
+    assert r == {"opens": ["A", "B"], "stops": ["A"], "mic": "B", "starting": False}
+
+
+def test_mic_button_does_nothing_while_starting():
+    r = _mic_flow("""
+(async () => {
+  btn.onclick(); await tick();
+  S.mic = { id: "A" };   // 已經拿到串流、還在接錄音
+  btn.onclick(); btn.onclick();
+  finish(); await tick(); await tick();
+  btn.onclick();   // 開好之後再按：關掉
+  console.log(JSON.stringify({ ...out, mic: S.mic }));
+})();
+""")
+    assert r == {"opens": ["A"], "stops": ["A"], "mic": None}
+
+
 # ---------------------------------------------------------------- F6
 
 
@@ -415,7 +463,7 @@ const $$ = () => [...open];
 const $ = (s, root) => root.close;
 let handler = null;
 const document = { addEventListener: (t, f) => { if (t === "keydown") handler = f; } };
-const press = (key, prevented = false) => { let p = false; handler({ key, defaultPrevented: prevented, preventDefault: () => (p = true) }); return p; };
+const press = (key, prevented = false, isComposing = false) => { let p = false; handler({ key, isComposing, defaultPrevented: prevented, preventDefault: () => (p = true) }); return p; };
 """
     code = (stubs + js_listener(APP, 'document.addEventListener("keydown", e => {\n  if (e.key !== "Escape"') + """
 const r = [];
@@ -424,9 +472,19 @@ r.push(press("Enter"));
 open = []; r.push(press("Escape"));
 open = [dlg("busy", true)]; r.push(press("Escape"));
 open = [dlg("edit")]; r.push(press("Escape", true));   // 別的地方已經處理過這個 Esc
+r.push(press("Escape", false, true));   // 輸入法組字中：Esc 是取消組字
 console.log(JSON.stringify({ r, out }));
 """)
-    assert _run(code) == {"r": [True, False, False, False, False], "out": ["storage"]}
+    assert _run(code) == {"r": [True, False, False, False, False, False], "out": ["storage"]}
+
+
+def test_every_dialog_has_the_button_escape_clicks():
+    """Esc 按的是對話框裡 id 以 -close 結尾的按鈕（說明視窗是 #ytn-ok）；對話框沒有的話 Esc 默默沒作用。"""
+    html = (ROOT / "static" / "index.html").read_text("utf-8")
+    starts = [(m.start(), m.group(1)) for m in re.finditer(r'<div id="([\w-]+)" class="modal"', html)]
+    assert len(starts) >= 12
+    for (pos, name), (end, _) in zip(starts, [*starts[1:], (len(html), "")]):
+        assert re.search(r'<button[^>]*id="(?:[\w-]+-close|ytn-ok)"', html[pos:end]), name
 
 
 _LIVE_DOM = r"""
