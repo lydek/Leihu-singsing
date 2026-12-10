@@ -100,8 +100,9 @@ def test_cancel_song_cancels_queued_only_and_returns_callbacks(q):
 def queued(app_module, monkeypatch):
     from leihu.web import common
 
-    for name in ("state", "pending", "running"):
-        monkeypatch.setattr(common.jobs, name, {} if name != "pending" else [])
+    for jq in (common.jobs, common.vjobs):
+        for name, empty in (("state", {}), ("pending", []), ("running", {})):
+            monkeypatch.setattr(jq, name, empty)
     return common.jobs, [_add(common.jobs, s) for s in "abc"]
 
 
@@ -117,3 +118,12 @@ def test_move_and_top_routes(app_module, queued):
     r = client.post(f"/api/jobs/{run}/top")
     assert r.status_code == 400 and "無法移動" in r.get_json()["error"]
     assert client.get(f"/api/jobs/{a}").get_json()["ahead"] == 3   # 前面 c、b，加上執行中的 r
+
+
+def test_job_route_reads_variant_queue(app_module, queued):
+    from leihu.web import common
+
+    _, v = (_add(common.vjobs, s) for s in "xy")   # 換 KEY／速度的工作排在 vjobs：前端等待時輪詢這個路由
+    client = app_module.app.test_client()
+    assert client.get(f"/api/jobs/{v}").get_json()["ahead"] == 1
+    assert client.get("/api/jobs/nosuchjob").status_code == 404
