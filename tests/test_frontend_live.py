@@ -123,7 +123,18 @@ console.log(JSON.stringify({ r, sent }));
 
 # ---------------------------------------------------------------- F4
 
-_JOBS = r"""
+_HAS_SEL = r"""
+// 跟瀏覽器一樣：模板裡找不到就回 null，不憑空生一個。認「.class」和「.class 標籤」（標籤要在那個元素裡）；class 要完整比對
+function hasSel(html, s) {
+  const m = s.match(/^\.([\w-]+)(?:\s+(\w+))?$/);
+  if (!m) throw new Error("假 DOM 不認得的選擇器：" + s);
+  const open = new RegExp(`<(\\w+)[^>]*\\sclass="(?:[^"]*\\s)?${m[1]}(?:\\s[^"]*)?"[^>]*>`).exec(html);
+  if (!open || !m[2]) return !!open;
+  const from = open.index + open[0].length, to = html.indexOf(`</${open[1]}>`, from);
+  return new RegExp(`<${m[2]}[\\s>/]`).test(html.slice(from, to < 0 ? undefined : to));
+}
+"""
+_JOBS = _HAS_SEL + r"""
 const noop = () => {};
 let moves = 0;
 class El {
@@ -131,8 +142,7 @@ class El {
   set innerHTML(h) { this.html = h; this.q = {}; this.children = []; }
   get innerHTML() { return this.html; }
   querySelector(s) {
-    const cls = s.match(/\.([\w-]+)/)[1];
-    if (!new RegExp(`class="[^"]*\\b${cls}\\b`).test(this.html)) return null;
+    if (!hasSel(this.html, s)) return null;
     return (this.q[s] ||= new El());
   }
   querySelectorAll() { return []; }
@@ -658,7 +668,7 @@ def test_every_dialog_has_the_button_escape_clicks():
     assert f"$('{ESC_SELECTOR}', top)" in APP   # 上面比對的就是 app.js 用的選擇器
 
 
-_LIVE_DOM = r"""
+_LIVE_DOM = _HAS_SEL + r"""
 const out = { queued: [], toasts: [] };
 class El {
   constructor(tag) { this.tag = tag; this.children = []; this.attrs = {}; this.html = ""; this.q = {}; this.className = ""; }
@@ -666,9 +676,8 @@ class El {
   get innerHTML() { return this.html; }
   appendChild(c) { this.children.push(c); return c; }
   setAttribute(k, v) { this.attrs[k] = v; }
-  querySelector(s) {   // 跟瀏覽器一樣：模板裡沒有這個 class 就回 null，不憑空生一個
-    const cls = (s.match(/\.([\w-]+)/) || [])[1];
-    if (cls && !new RegExp(`class="[^"]*\\b${cls}\\b`).test(this.html)) return null;
+  querySelector(s) {   // 模板裡沒有就回 null（hasSel）
+    if (!hasSel(this.html, s)) return null;
     return (this.q[s] ||= new El("span"));
   }
 }
@@ -700,3 +709,18 @@ setImmediate(() => console.log(JSON.stringify({
     assert out["tags"] == [["button.live-song", "button.add"], ["button.live-song"]]   # 「＋」是並排的按鈕；沒處理好的歌沒有
     assert out["label"] == "把「好了」加進待唱清單" and out["queued"] == ["a"] and not out["plusInSong"]
     assert out["toasts"] == ["這首開不起來"]   # 開歌失敗要說
+
+
+def test_fake_dom_finds_only_what_the_template_has():
+    """Codex 審查：假 DOM 對 class 不完整比對（t-broken 也算 t）、不看後代標籤，模板改壞了測試照樣過。"""
+    cases = [
+        ('<b class="t">x</b>', ".t", True),
+        ('<b class="t-broken">x</b>', ".t", False),
+        ('<b class="x t y">x</b>', ".t", True),
+        ('<b data-x="class=\\"t\\"">x</b>', ".t", False),
+        ('<div class="meter"><i></i></div>', ".meter i", True),
+        ('<div class="meter"></div><i></i>', ".meter i", False),
+        ('<div class="meter"><b></b></div>', ".meter i", False),
+    ]
+    code = _HAS_SEL + f"console.log(JSON.stringify({json.dumps([[h, s] for h, s, _ in cases])}.map(([h, s]) => hasSel(h, s))));"
+    assert _run(code) == [want for *_, want in cases]
