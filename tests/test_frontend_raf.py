@@ -90,6 +90,26 @@ def test_overlay_render_writes_progress_only_when_it_changes():
     assert out == {"same": 1, "changed": 2}   # 同一個時間點不重寫 --p（每幀都寫會讓 OBS 一直重算樣式）
 
 
+def test_frame_schedules_exactly_one_next_frame_per_call():
+    code = (_FRAME_STUBS + "const draw = noop, micFrame = noop;\n" + _fn(APP, "frame")
+            + "frame(); frame();\nconsole.log(JSON.stringify(out));\n")
+    assert _run(code)["scheduled"] == 2   # 沒出錯時一次也只排一幀（排兩次迴圈會倍增）
+
+
+def test_overlay_render_schedules_exactly_one_next_frame_per_call():
+    code = (_RENDER_STUBS + "const rubyHTML = r => r.map(x => x[0]).join('');\n" + _fn(OVERLAY, "render")
+            + "render(); render();\nconsole.log(JSON.stringify(out));\n")
+    assert _run(code)["scheduled"] == 2
+
+
+def test_overlay_row_redraws_after_a_failed_render():
+    code = (_RENDER_STUBS + "let calls = 0;\n"
+            "const rubyHTML = r => { if (++calls === 1) throw new Error('讀音壞了'); return r.map(x => x[0]).join(''); };\n"
+            + _fn(OVERLAY, "render")
+            + "try { render(); } catch {}\nrender();\nconsole.log(JSON.stringify({ calls }));\n")
+    assert _run(code) == {"calls": 2}   # 上一幀沒畫成，這一幀重畫，不會停在舊的那句直到換句
+
+
 # ---------------------------------------------------------------- F14：同步請求的逾時
 
 
@@ -102,8 +122,7 @@ globalThis.fetch = (url, o = {}) => { sent.push(url);
 """
 
 
-def test_overlay_and_timing_sync_requests_time_out():
-    stubs = _TIMEOUT + """
+_SYNC = """
 const el = { hidden: false };
 const $ = () => el;
 const S = { song: { id: "s", title: "t", artist: "" }, playing: true, speed: 1, charColor: false, key: 0, lines: [] };
@@ -112,7 +131,10 @@ let NOW = 0; const performance = { now: () => (NOW += 10000) };
 const TP = { owner: "w", busy: false, lines: "", sent: null, last: 0 };
 const OV = { last: 0, sent: null, lines: "", busy: false };
 """
-    code = (stubs + _fn(APP, "tpSync") + _fn(APP, "overlaySync")
+
+
+def test_overlay_and_timing_sync_requests_time_out():
+    code = (_TIMEOUT + _SYNC + _fn(APP, "tpSync") + _fn(APP, "overlaySync")
             + "tpSync(); overlaySync();\n"
               "setTimeout(() => { const busy = [TP.busy, OV.busy]; tpSync(); overlaySync();\n"
               "  console.log(JSON.stringify({ timeouts, busy, sent })); }, 50);\n")
@@ -120,6 +142,19 @@ const OV = { last: 0, sent: null, lines: "", busy: false };
     assert out["timeouts"][:2] == [5000, 5000]
     assert out["busy"] == [False, False]   # 卡住的請求逾時後 busy 清掉
     assert out["sent"] == ["/api/timing/state", "/api/overlay"] * 2   # 之後照常再送
+
+
+def test_sync_requests_still_send_without_abortsignal_timeout():
+    stubs = """
+delete AbortSignal.timeout;   // 很舊的瀏覽器：沒有這個函式也不能讓 busy 卡住
+const sent = [];
+globalThis.fetch = (url, o = {}) => { sent.push([url, o.signal === undefined]); return Promise.resolve({}); };
+"""
+    code = (stubs + _SYNC + _fn(APP, "tpSync") + _fn(APP, "overlaySync")
+            + "tpSync(); overlaySync();\n"
+              "setTimeout(() => console.log(JSON.stringify({ sent, busy: [TP.busy, OV.busy] })), 10);\n")
+    out = _run(code)
+    assert out == {"sent": [["/api/timing/state", True], ["/api/overlay", True]], "busy": [False, False]}
 
 
 def test_overlay_poll_times_out_and_keeps_polling():
@@ -136,3 +171,18 @@ const nowT = () => 0;
             + "poll().then(() => console.log(JSON.stringify({ timeouts, again, sid: ST.sid })));\n")
     out = _run(code)
     assert out == {"timeouts": [5000], "again": 1, "sid": None}   # 卡住的輪詢逾時後畫面清空、繼續輪詢
+
+
+def test_overlay_poll_without_abortsignal_timeout_still_fetches():
+    stubs = """
+delete AbortSignal.timeout;   // 舊版 OBS 的瀏覽器
+const seen = [];
+globalThis.fetch = async (url, o = {}) => { seen.push(o.signal === undefined); return { json: async () => ({ sid: "s", t: 0, playing: false, rate: 1 }) }; };
+globalThis.setTimeout = () => 0;
+const ST = { ver: null, sid: null, color: true, base: { t: 0, at: 0, playing: false, rate: 1 } };
+const INFO = false, rows = [], wrap = { classList: { toggle() {} } };
+const performance = { now: () => 0 };
+const nowT = () => 0;
+"""
+    code = stubs + _fn(OVERLAY, "poll") + "poll().then(() => console.log(JSON.stringify({ seen, sid: ST.sid })));\n"
+    assert _run(code) == {"seen": [True], "sid": "s"}   # 沒有 timeout 時不設 signal、照常讀到資料
