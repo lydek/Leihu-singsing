@@ -128,8 +128,11 @@ document.addEventListener("click", e => {
 /* ------------------------------------------------------------ 歌曲庫 */
 /* 歌曲庫：分類（自訂）＋關鍵字搜尋 */
 const LIB = { songs: [], cats: [], cur: store.get("libCat", "__all__"), q: "" };
+let loadSongsSeq = 0;   // fork（F8）：慢的舊回應不能蓋掉新的（例如刪歌後被刪的歌又出現）
 async function loadSongs() {
+  const seq = ++loadSongsSeq;
   const [songs, cats] = await Promise.all([api("/api/songs"), api("/api/categories")]);
+  if (seq !== loadSongsSeq) return;
   LIB.songs = songs; LIB.cats = cats;
   if (!["__all__", "__none__", "__flag__"].includes(LIB.cur) && !cats.includes(LIB.cur)) LIB.cur = "__all__";
   songs.forEach(s => (titles[s.id] = s.title));
@@ -316,6 +319,13 @@ document.addEventListener("keydown", e => {
   if (open) { closePops(); $(open[0]).focus(); }
 });
 document.addEventListener("click", () => closePops());
+// fork（F15）：對話框按 Esc 關閉：按最上層那個對話框自己的「關閉／取消」，收尾和按按鈕一樣
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.defaultPrevented) return;
+  const top = $$(".modal:not([hidden])").pop();
+  const x = top && $('[id$="-close"], #ytn-ok', top);
+  if (x && !x.disabled) { e.preventDefault(); x.click(); }
+});
 $("#more-pop").addEventListener("click", e => { if (e.target.closest("button") && !e.target.closest("#lyr-flag")) closePops(); });
 $("#lib-more-pop").addEventListener("click", e => { if (e.target.closest("button")) closePops(); });
 /* 2.3.7：「調整歌詞」打開才出現歌詞微調列（直播模式一直顯示） */
@@ -765,7 +775,7 @@ $("#lib-draw").onclick = () => {
     setTimeout(() => {
       drawing = false; $("#lib-draw").disabled = false;
       toastTimer = setTimeout(() => (t.hidden = true), 2500);
-      openSong(pick.id);
+      openSong(pick.id).catch(e => toast(e.message));   // fork（F15）
     }, 700);
   };
   spin();
@@ -808,19 +818,26 @@ function renderLiveSongs(box, list) {
   for (const s of items) {
     if (s.head) { frag.appendChild(libHead(s.head)); continue; }
     const ok = !!(s.steps || {}).pitch;
+    const row = document.createElement("div");   // fork（F15）：「＋」改成並排的按鈕（原本是按鈕裡的 span，鍵盤到不了）
+    row.className = "live-row";
     const el = document.createElement("button");
     el.className = "live-song" + (S.song && S.song.id === s.id ? " cur" : "");
     el.disabled = !ok;
     el.title = ok ? "開始這首" : "還沒處理好";
-    el.innerHTML = `<span class="t"></span><span class="a"></span>${ok ? `<span class="add" role="button" title="加進待唱清單">＋</span>` : ""}`;
+    el.innerHTML = `<span class="t"></span><span class="a"></span>`;
     $(".t", el).textContent = (lyrNeedsFix(s) ? "⚑ " : "") + s.title;
     $(".a", el).textContent = LIB.q && LIB.snip[s.id] ? `「${LIB.snip[s.id]}」`
       : [s.artist, s.key ? `KEY ${s.key > 0 ? "+" : ""}${s.key}` : ""].filter(Boolean).join("・");
-    el.onclick = e => {
-      if (e.target.classList.contains("add")) { e.stopPropagation(); return queueAdd(s.id); }
-      openSong(s.id).then(() => renderSongs());
-    };
-    frag.appendChild(el);
+    el.onclick = () => openSong(s.id).then(() => renderSongs()).catch(e => toast(e.message));   // fork（F15）：開不起來要說
+    row.appendChild(el);
+    if (ok) {
+      const add = document.createElement("button");
+      add.className = "add"; add.title = "加進待唱清單"; add.textContent = "＋";
+      add.setAttribute("aria-label", `把「${s.title}」加進待唱清單`);
+      add.onclick = () => queueAdd(s.id);
+      row.appendChild(add);
+    }
+    frag.appendChild(row);
   }
   box.appendChild(frag);
 }
@@ -934,7 +951,7 @@ function renderSongs() {
       try { await api(`/api/songs/${s.id}`, { method: "PATCH", json: { category: sel.value || null } }); s.category = sel.value || null; renderCats(); renderSongs(); }
       catch (e) { toast(e.message); }
     };
-    $('[data-a="open"]', el).onclick = () => openSong(s.id);
+    $('[data-a="open"]', el).onclick = () => openSong(s.id).catch(e => toast(e.message));   // fork（F15）
     const hs = $('[data-a="hqsep"]', el);
     if (hs) hs.onclick = async () => {
       try { await api(`/api/songs/${s.id}/process`, { json: { steps: ["separate", "pitch"] } }); toast("已加入處理佇列"); pollJobs(); }
@@ -1448,7 +1465,7 @@ async function openSong(id) {
   pause();
   stopTap();
   const req = (S.openReq = (S.openReq || 0) + 1);   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
-  await flushLyrics();   // 還沒送出的歌詞時間先存好，下面讀到的才是新的
+  await Promise.race([flushLyrics(), new Promise(ok => setTimeout(ok, 2000))]);   // 還沒送出的歌詞時間先存好，下面讀到的才是新的；fork（F7）：存歌詞卡住時最多等 2 秒，按了不會沒反應（沒存完的在背景繼續送）
   const [song, pitch, lyr] = await Promise.all([
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
   ]);
@@ -2441,7 +2458,7 @@ function requestFuri() {
   if (!S.furiOn) return;
   clearTimeout(FURI.timer);
   FURI.timer = setTimeout(async () => {
-    if (FURI.busy) return;
+    if (FURI.busy) { FURI.again = true; return; }   // fork（F6）：上一批還沒回來：記著，做完補跑（例如讀音還沒回來就切歌）
     const need = [...new Set(S.lines.map(l => l.text))].filter(t => t && !FURI.map.has(t) && JA_RE.test(t));
     if (!need.length) return;
     FURI.busy = true;
@@ -2453,7 +2470,8 @@ function requestFuri() {
       else { if (!FURI.warned) toast("第一次使用讀音標註：正在下載日文讀音字典（約 45 MB），好了會自動顯示", 5000); FURI.warned = true; retry = true; }
     } catch { }
     FURI.busy = false;
-    if (retry) setTimeout(requestFuri, 4000);
+    if (FURI.again) { FURI.again = false; requestFuri(); }   // fork（F6）
+    else if (retry) setTimeout(requestFuri, 4000);
   }, 250);
 }
 $("#lyr-kana").onchange = e => {
@@ -2832,14 +2850,19 @@ $("#exp-show").onclick = () => exportedPath && api("/api/reveal", { json: { path
 
 /* ------------------------------------------------------------ 麥克風與即時音高 */
 const nsdf = new Float32Array(4096);
+let nsq = new Float64Array(4097);   // fork（F10）：平方的前綴和
 function detect(buf, sr) {
   const W = buf.length;
-  let e = 0; for (let i = 0; i < W; i++) e += buf[i] * buf[i];
+  // fork（F10）：m（兩段的平方和）改用前綴和直接算，每個 lag 只剩一個乘加（原本三個），結果相同
+  if (nsq.length < W + 1) nsq = new Float64Array(W + 1);
+  for (let i = 0; i < W; i++) nsq[i + 1] = nsq[i] + buf[i] * buf[i];
+  const e = nsq[W];
   if (Math.sqrt(e / W) < 0.008) return null;
   const minLag = Math.floor(sr / 1100), maxLag = Math.min(W - 2, Math.ceil(sr / 65));
   for (let t = 0; t <= maxLag + 1; t++) {
-    let r = 0, m = 0;
-    for (let j = 0, n = W - t; j < n; j++) { const a = buf[j], b = buf[j + t]; r += a * b; m += a * a + b * b; }
+    let r = 0;
+    for (let j = 0, n = W - t; j < n; j++) r += buf[j] * buf[j + t];
+    const m = nsq[W - t] + (e - nsq[t]);
     nsdf[t] = m > 0 ? (2 * r) / m : 0;
   }
   let t = 1; while (t < maxLag && nsdf[t] > 0) t++;
@@ -3715,7 +3738,7 @@ function draw() {
   // 歌詞標記
   g.fillStyle = C.panel; g.fillRect(KEYW, 0, W - KEYW, TOP);
   g.fillStyle = C.line; g.fillRect(KEYW, TOP - 1, W - KEYW, 1);
-  g.font = "12px " + getComputedStyle(document.body).fontFamily; g.textBaseline = "middle";
+  g.font = "12px " + fonts().body; g.textBaseline = "middle";
   S.lineHits = [];
   for (const l of S.lines) {
     if (l.end < G.left || l.t > t1) continue;
@@ -3737,6 +3760,16 @@ function draw() {
 
   updateHud(G.t);
 }
+// fork（F9）：字型只在切換字型時重讀；每幀讀 getComputedStyle，又緊接在改畫面之後，會強制重算樣式
+const FONTS = { key: null, body: "", lyric: "" };
+function fonts() {
+  const k = document.documentElement.dataset.font || "";
+  if (FONTS.key !== k) {
+    FONTS.key = k; FONTS.body = getComputedStyle(document.body).fontFamily;
+    FONTS.lyric = getComputedStyle(document.documentElement).getPropertyValue("--lyric");
+  }
+  return FONTS;
+}
 function noteAt(t, near = 0) {
   let best = null, bd = Infinity;
   for (const n of S.notes) {
@@ -3749,7 +3782,7 @@ function noteAt(t, near = 0) {
 function drawCharLyrics(g, G, t1) {
   const C = colors;
   const fs = Math.round(S.lyrSize || 18);
-  g.font = `${fs}px ${getComputedStyle(document.documentElement).getPropertyValue("--lyric")}`;
+  g.font = `${fs}px ${fonts().lyric}`;
   g.textBaseline = "alphabetic"; g.textAlign = "center"; g.lineJoin = "round";
   const placed = [];
   for (const l of S.lines) {
