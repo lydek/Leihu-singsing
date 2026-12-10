@@ -188,21 +188,24 @@ def test_job_rows_are_updated_in_place():
 # ---------------------------------------------------------------- F5
 
 _UPLOAD = """
-const out = { tries: 0, toasts: [], takes: 0, waits: [] };
+const out = { tries: 0, toasts: [], takes: 0, waits: [], shown: [] };
 let FAIL = [];
-const api = async () => {
+let api = async () => {
   out.tries++;
   const f = FAIL.shift();
   if (f === "net") throw new TypeError("Failed to fetch");
+  if (f === "moving") throw Object.assign(new Error("正在搬移歌曲庫，搬完才能操作歌曲（大約幾分鐘，進度在處理清單）"), { status: 400 });
   if (f) throw Object.assign(new Error("壞了"), { status: f });
   return { id: "t", job: "j" };
 };
-const toast = m => out.toasts.push(m);
+const toast = (m, ms) => { out.toasts.push(m); if (m.startsWith("錄音還沒存到")) out.shown.push(ms); };
 const refreshTakes = async () => { out.takes++; }, waitJob = async () => {};
 const encodeWav = () => new ArrayBuffer(8);
 const S = { song: null };
 globalThis.setTimeout = (f, ms) => { out.waits.push(ms); f(); return 0; };
 const r = { pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, songId: "s" };
+const api0 = api;
+api = async (...a) => { out.pcmHeld = r.pcm !== null; return api0(...a); };   // 等著重傳時不用再留原始取樣
 """
 
 
@@ -217,13 +220,17 @@ api("/x").catch(e => console.log(JSON.stringify({ status: e.status, msg: e.messa
 @pytest.mark.parametrize(("fail", "tries", "takes", "waits", "last"), [
     (["net", 503], 3, 2, [3000, 10000], None),         # 暫時連不上、伺服器出錯：等一下再傳，傳成功照常評分
     ([400], 1, 0, [], "錄音沒有存到：壞了"),             # 伺服器明確拒絕：不重試，說清楚沒存到
-    (["net"] * 5, 5, 0, [3000, 10000, 30000, 60000], "錄音沒有存到：Failed to fetch"),
+    (["net"] * 5, 5, 0, [3000, 10000, 30000, 60000], "錄音沒有存到：連不上練唱台"),
+    (["moving"] * 6 + ["net"], 8, 2, [30000] * 6 + [3000], None),   # 搬移歌曲庫中（幾分鐘）：搬完再傳，不算次數
 ])
 def test_take_upload_retries_until_the_server_answers(fail, tries, takes, waits, last):
     code = (_UPLOAD + js_span(APP, "const TAKE_RETRY", "uploadTake")
             + f"FAIL = {json.dumps(fail)};\nuploadTake(r).then(() => console.log(JSON.stringify(out)));\n")
     out = _run(code)
     assert (out["tries"], out["takes"], out["waits"]) == (tries, takes, waits)
+    assert out["pcmHeld"] is False
+    assert out["shown"] == waits   # 提示留到下一次重傳，不是 4 秒就不見
+    assert any(t.startswith("錄音已上傳") for t in out["toasts"]) == (takes > 0)   # 真的上傳成功才說已上傳
     if last:
         assert out["toasts"][-1] == last
 
@@ -305,6 +312,34 @@ const tick = () => new Promise(r => setImmediate(r));
     return _run(stubs + js_span(APP, '$("#mic-dev").onchange = async () => {', "startMic") + script)
 
 
+def test_mic_fallback_keeps_the_device_picked_while_starting():
+    stubs = """
+const out = { ids: [], stored: [], toasts: [] };
+let answer = null;
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: {
+  getUserMedia: c => { out.ids.push(c.audio.deviceId && c.audio.deviceId.exact); return new Promise((_, rej) => (answer = rej)); } } } });
+const sel = { value: "X" }, btn = {};
+const $ = s => (s === "#mic-dev" ? sel : btn);
+const store = { set: (k, v) => out.stored.push(v) };
+const toast = m => out.toasts.push(m);
+const S = {};
+const stopMic = () => {};
+const fail = name => Object.assign(new Error(name), { name });
+const tick = () => new Promise(r => setImmediate(r));
+"""
+    code = (stubs + js_span(APP, '$("#mic-dev").onchange = async () => {', "startMic") + js_fn(APP, "openMic") + """
+(async () => {
+  startMic(); await tick();                   // 上次選的 X 已經拔掉，還在等
+  sel.value = "B"; await sel.onchange();
+  answer(fail("NotFoundError")); await tick(); await tick();   // X 找不到：直接改開 B，不退回系統預設
+  answer(fail("NotAllowedError")); await tick(); await tick();
+  console.log(JSON.stringify({ ...out, sel: sel.value, starting: S.micStarting }));
+})();
+""")
+    assert _run(code) == {"ids": ["X", "B"], "stored": ["B"], "toasts": ["無法使用麥克風：請確認 Windows 設定裡允許應用程式使用麥克風"],
+                          "sel": "B", "starting": False}
+
+
 def test_mic_device_change_while_starting_reopens_with_the_new_device():
     r = _mic_flow("""
 (async () => {
@@ -379,10 +414,62 @@ const flushLyrics = () => new Promise(() => {});    // 前一次存歌詞卡住�
 const api = async () => { out.api++; throw new Error("停在這裡"); };
 const pause = () => {}, stopTap = () => {};
 const S = {};
+const LYR_SAVING = new Map([["other", 1]]);   // 卡住的是別首
 """
     code = (stubs + js_fn(APP, "openSong")
             + "openSong('s').catch(() => {});\nrealST(() => console.log(JSON.stringify(out)), 50);\n")
     assert _run(code) == {"waited": [2000], "api": 3}   # 等 2 秒就往下讀這首歌
+
+
+def test_reopening_a_song_waits_for_its_own_lyrics_save():
+    stubs = """
+const out = { waited: [], api: 0 };
+globalThis.setTimeout = (f, ms) => { out.waited.push(ms); return 0; };   // 2 秒到不了：看有沒有在等存完
+let saved = null;
+const flushLyrics = () => new Promise(r => (saved = r));
+const api = async () => { out.api++; throw new Error("停在這裡"); };
+const pause = () => {}, stopTap = () => {};
+const S = {};
+const LYR_SAVING = new Map([["s", 1]]);   // 要開的這首還在存
+const tick = () => new Promise(r => setImmediate(r));
+"""
+    code = (stubs + js_fn(APP, "openSong") + """
+(async () => {
+  openSong("s").catch(() => {}); await tick();
+  const before = out.api;
+  saved(); await tick(); await tick();
+  console.log(JSON.stringify({ before, after: out.api, waited: out.waited }));
+})();
+""")
+    assert _run(code) == {"before": 0, "after": 3, "waited": []}
+
+
+def test_lyrics_save_gives_up_after_15_seconds_and_tracks_songs_being_saved():
+    stubs = """
+const out = { toasts: [], signals: [], during: null };
+const S = { song: { id: "s" } };
+const el = { value: "[00:01.00]新的" };
+const $ = () => el;
+const toast = m => out.toasts.push(m);
+const reloadLyrState = async () => {};
+let FAIL = null;
+const api = async (url, o) => {
+  out.signals.push(o.signal instanceof AbortSignal);
+  out.during = LYR_SAVING.get("s");
+  if (FAIL) throw Object.assign(new Error("The operation was aborted due to timeout"), { name: FAIL });
+};
+let saveTimer = null, savePending = null, saving = Promise.resolve();
+"""
+    code = (stubs + js_span(APP, "const LYR_SAVING", "flushLyrics") + """
+(async () => {
+  savePending = { id: "s", lrc: "" }; await flushLyrics();
+  FAIL = "TimeoutError";
+  savePending = { id: "s", lrc: "" }; await flushLyrics();
+  console.log(JSON.stringify({ ...out, left: LYR_SAVING.size }));
+})();
+""")
+    assert _run(code) == {"toasts": ["歌詞已儲存", "歌詞存檔沒有回應，可能沒有存到"], "signals": [True, True],
+                          "during": 1, "left": 0}
 
 
 # ---------------------------------------------------------------- F8
@@ -483,7 +570,7 @@ def test_every_dialog_has_the_button_escape_clicks():
     html = (ROOT / "static" / "index.html").read_text("utf-8")
     starts = [(m.start(), m.group(1)) for m in re.finditer(r'<div id="([\w-]+)" class="modal"', html)]
     assert len(starts) >= 12
-    for (pos, name), (end, _) in zip(starts, [*starts[1:], (len(html), "")]):
+    for (pos, name), (end, _) in zip(starts, [*starts[1:], (len(html), "")], strict=True):
         assert re.search(r'<button[^>]*id="(?:[\w-]+-close|ytn-ok)"', html[pos:end]), name
 
 

@@ -319,7 +319,8 @@ document.addEventListener("keydown", e => {
   if (open) { closePops(); $(open[0]).focus(); }
 });
 document.addEventListener("click", () => closePops());
-// fork（F15）：對話框按 Esc 關閉：按最上層那個對話框自己的「關閉／取消」，收尾和按按鈕一樣
+// fork（F15）：對話框按 Esc 關閉：按最上層那個對話框自己的「關閉／取消」，收尾和按按鈕一樣。
+// 最上層看 DOM 順序：會疊在別的對話框上面的，打開時要搬到 body 最後（像 storage-dlg）
 document.addEventListener("keydown", e => {
   if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;   // isComposing：輸入法組字中按 Esc 是取消組字
   const top = $$(".modal:not([hidden])").pop();
@@ -1465,7 +1466,10 @@ async function openSong(id) {
   pause();
   stopTap();
   const req = (S.openReq = (S.openReq || 0) + 1);   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
-  await Promise.race([flushLyrics(), new Promise(ok => setTimeout(ok, 2000))]);   // 還沒送出的歌詞時間先存好，下面讀到的才是新的；fork（F7）：存歌詞卡住時最多等 2 秒，按了不會沒反應（沒存完的在背景繼續送）
+  // 還沒送出的歌詞時間先存好，下面讀到的才是新的；fork（F7）：存歌詞卡住時最多等 2 秒，按了不會沒反應（沒存完的在背景繼續送）。
+  // fork（F7 審查）：要開的就是還在存的那首時等存完（每次最多 15 秒）：不然讀到舊的，改完再存會蓋掉剛才的修改
+  const flush = flushLyrics();
+  await (LYR_SAVING.has(id) ? flush : Promise.race([flush, new Promise(ok => setTimeout(ok, 2000))]));
   const [song, pitch, lyr] = await Promise.all([
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
   ]);
@@ -2084,6 +2088,7 @@ function commitLines(save) {
 }
 /* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 */
 let saveTimer = null, savePending = null, saving = Promise.resolve();
+const LYR_SAVING = new Map();   // fork（F7 審查）：每首歌還沒存完的歌詞次數；openSong 要開的這首還在存就等它
 function saveLyricsSoon() {
   const id = S.song.id;
   if (savePending && savePending.id !== id) flushLyrics();
@@ -2097,12 +2102,18 @@ function flushLyrics() {
   if (!p) return saving;
   savePending = null;
   const lrc = S.song?.id === p.id ? $("#lrc").value : p.lrc;
+  LYR_SAVING.set(p.id, (LYR_SAVING.get(p.id) || 0) + 1);
   saving = saving.then(async () => {
     try {
-      await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: { lrc } });
+      // fork（F7 審查）：15 秒沒回應就放棄，後面排著的存檔與開歌才不會一直等
+      await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: { lrc }, signal: AbortSignal.timeout?.(15000) });
       if (S.song?.id === p.id) reloadLyrState().catch(() => {});
       toast("歌詞已儲存", 1500);
-    } catch (e) { toast(e.message); }
+    } catch (e) { toast(e.name === "TimeoutError" ? "歌詞存檔沒有回應，可能沒有存到" : e.message); }
+    finally {
+      const n = LYR_SAVING.get(p.id) - 1;
+      if (n) LYR_SAVING.set(p.id, n); else LYR_SAVING.delete(p.id);
+    }
   });
   return saving;
 }
@@ -2945,6 +2956,7 @@ async function openMic() {
     $("#mic-state").textContent = `麥克風已開啟${label ? "（" + label + "）" : ""}。藍線是你現在的音高。`;
     listMics();   // 取得權限後才看得到裝置名稱
   } catch (e) {
+    if (S.micRedo) return;   // fork（F12 審查）：開啟中換了裝置：startMic 會用新選的重開，不退回系統預設、不洗掉新選的
     if (id && e && (e.name === "OverconstrainedError" || e.name === "NotFoundError")) {
       toast("找不到上次選的麥克風，改用系統預設");
       store.set("micId", ""); $("#mic-dev").value = ""; return openMic();   // fork（F12）：startMic 還在開啟中，直接重開
@@ -3236,12 +3248,14 @@ function splitRecording() {
   beginRecorder();
 }
 const TAKE_RETRY = [3, 10, 30, 60];   // fork（F5）：上傳失敗後等幾秒再試
+const TAKE_MOVE_WAIT = 30;   // fork（F5 審查）：搬移歌曲庫中（要幾分鐘）每 30 秒再試，搬完就收，不算次數
 async function uploadTake(r) {
   try {
     let ch, sr;
     if (r.pcm) {   // 無損：直接把收到的原始取樣接起來
       ch = new Float32Array(r.n); sr = r.sr;
       let o = 0; for (const p of r.pcm) { ch.set(p, o); o += p.length; }
+      r.pcm = null;   // fork（F5 審查）：等著重傳時只留 wav，不留原始取樣（5 分鐘約 60 MB）
     } else {
       const blob = new Blob(r.chunks, { type: r.mr.mimeType });
       const buf = await ac().decodeAudioData(await blob.arrayBuffer());
@@ -3252,22 +3266,26 @@ async function uploadTake(r) {
     let pk = 0; for (let i = 0; i < ch.length; i += 4) { const a = Math.abs(ch[i]); if (a > pk) pk = a; }
     if (pk < 0.01) toast("這次錄音幾乎沒有聲音：請確認麥克風選對、唱歌時音量表有動，或按「自動調整」", 6000);
     const wav = encodeWav(ch, sr);
+    ch = null;
     const fd = new FormData();
     fd.append("file", new Blob([wav], { type: "audio/wav" }), "take.wav");
     fd.append("start", r.start.toFixed(3)); fd.append("key", r.key);
     fd.append("speed", r.speed); fd.append("duration", dur.toFixed(2));
-    toast("錄音已上傳，正在評分…");
     // 上傳到錄音當時的那首（錄音中切歌時 S.song 已經換了）
     // fork（F5）：伺服器暫時連不上或出錯時留著錄音、過一下再傳，不要唱完就沒了；伺服器明確拒絕（4xx）才放棄
     let res;
-    for (let i = 0; ; i++) {
+    for (let i = 0; ; ) {
       try { res = await api(`/api/songs/${r.songId}/takes`, { method: "POST", body: fd }); break; }
       catch (e) {
-        if (i >= TAKE_RETRY.length || (e.status && e.status < 500)) throw new Error(`錄音沒有存到：${e.message}`);
-        toast(`錄音上傳失敗，${TAKE_RETRY[i]} 秒後再試一次（${e.message}）`, 4000);
-        await new Promise(ok => setTimeout(ok, TAKE_RETRY[i] * 1000));
+        const why = e instanceof TypeError ? "連不上練唱台" : e.message;
+        const moving = e.status === 400 && e.message.startsWith("正在搬移歌曲庫");   // fork（F5 審查）：搬移中被擋，搬完就會收
+        if (!moving && (i >= TAKE_RETRY.length || (e.status && e.status < 500))) throw new Error(`錄音沒有存到：${why}`);
+        const wait = moving ? TAKE_MOVE_WAIT : TAKE_RETRY[i++];
+        toast(`錄音還沒存到，${wait} 秒後再傳一次（${why}）`, wait * 1000);
+        await new Promise(ok => setTimeout(ok, wait * 1000));
       }
     }
+    toast("錄音已上傳，正在評分…");
     await refreshTakes();
     await waitJob(res.job);
     await refreshTakes(S.song?.id === r.songId ? res.id : undefined);

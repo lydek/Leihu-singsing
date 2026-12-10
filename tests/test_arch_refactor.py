@@ -130,6 +130,7 @@ def test_only_pipeline_touches_the_library_generation():
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[1]
-    files = [root / "app.py", root / "gpu_worker.py", *sorted((root / "leihu").rglob("*.py"))]
+    files = [f for f in [*root.glob("*.py"), *(root / "leihu").rglob("*.py")] if f.name != "pipeline.py"]
+    assert len(files) > 20
     hits = [f.relative_to(root).as_posix() for f in files if "adopt_gen" in f.read_text("utf-8")]
     assert hits == []
