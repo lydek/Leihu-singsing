@@ -37,6 +37,7 @@ def test_default_identity_matches_upstream():
     assert d["REGKEY"] == r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeihuLiantai"
     assert d["OUTNAME"] == f"雷虎練唱台{(ROOT / 'VERSION').read_text('utf-8').strip()}.exe"   # 不寫死版號（T13）
     assert 'InstallDir "$LOCALAPPDATA\\${INSTNAME}"' in NSI and d["INSTNAME"] == "LeihuLiantai"
+    assert 'OutFile "out\\${OUTNAME}"' in NSI   # 上游寫死檔名（含版號）；同步時採用上游那行，測試版和正式版就同名
 
 
 def test_test_build_identity_is_separate():
