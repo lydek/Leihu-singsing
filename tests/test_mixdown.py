@@ -207,6 +207,7 @@ def test_mp3_name_and_reservation_released_after_run(song, monkeypatch, app_modu
 
     monkeypatch.setattr(common.jobs, "state", {})
     monkeypatch.setattr(common.jobs, "pending", [])
+    monkeypatch.setattr(common.jobs, "_on_cancel", {})   # 排隊時登記的收尾：直接執行工作不會清掉
     monkeypatch.setattr(share, "export_audio", lambda y, sr, out: out.write_bytes(b"x"))   # 不跑 ffmpeg
     r = app_module.app.test_client().post(f"/api/songs/{SID}/mixdown", json={})
     out = P.Path(r.get_json()["file"])
