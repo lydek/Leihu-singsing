@@ -138,3 +138,12 @@ def test_adopt_storage_library_folder_itself(storage, tmp_path):
     assert out == {"library": str(lib2), "songs": 1}
     assert "models_dir" not in json.loads(P.CONFIG_PATH.read_text("utf-8"))
     assert lib2 == P.LIB
+
+
+def test_adopt_storage_without_models(storage, tmp_path):
+    P, *_ = storage
+    root = tmp_path / "usb"   # 外接硬碟只複製了歌曲庫
+    (root / "library" / SONG_A).mkdir(parents=True)
+    (root / "library" / SONG_A / "meta.json").write_text(json.dumps({"id": SONG_A}), "utf-8")
+    assert P.adopt_storage(str(root)) == {"library": str(root / "library"), "songs": 1}
+    assert "models_dir" not in json.loads(P.CONFIG_PATH.read_text("utf-8"))   # 不能指到不存在的模型資料夾

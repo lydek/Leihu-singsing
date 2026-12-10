@@ -85,13 +85,14 @@ def test_flat_take_has_negative_mean(score):
     assert t["mean"] == -round(60 * 250 / (N - 50), 1) and t["spread"] == -t["mean"]
 
 
-@pytest.mark.parametrize(("lag", "in_tune"), [(5, True), (9, True), (12, False)])
+@pytest.mark.parametrize(("lag", "in_tune"), [(5, True), (10, True), (11, False), (-10, True), (-11, False)])
 def test_note_change_tolerance(score, lag, in_tune):
     _, run = score
     mine = _sung()
-    mine[:400] = REF[I0 - lag:I0 + 400 - lag]   # 前半段每次換音都晚 lag 格（10 ms）
+    mine[:400] = REF[I0 - lag:I0 + 400 - lag]   # 前半段每次換音都晚 lag 格（10 ms；負的＝早）
     t = run(mine)
-    assert (t["acc"] == 1.0) is in_tune   # ±0.1 秒內換音不算走音，超過就算
+    assert t["score_offset"] == OFF
+    assert (t["acc"] == 1.0) is in_tune   # ±0.1 秒（含）內換音不算走音，多 1 格就算
 
 
 def test_slowed_take_maps_frames_by_speed(score):
@@ -109,7 +110,8 @@ def test_take_starting_at_song_start(score):
     mine[GAP] = np.nan
     t = run(mine, start=0.0)
     assert (t["score_offset"], t["acc"]) == (-0.3, 1.0)   # 歌曲開始前沒有原唱：不能繞到歌曲結尾拿音高
-    assert t["frames"] == N - 50 - 20   # 前 20 格往後 0.1 秒內也還沒開始
+    # 前 20 格往後 0.1 秒內也還沒開始。拿掉 idx >= 0 時只有這行會失敗（REF[0] 和歌曲結尾剛好差一個八度，acc 照樣是 1.0）
+    assert t["frames"] == N - 50 - 20
 
 
 def test_octave_lower_still_in_tune(score):
@@ -123,6 +125,12 @@ def test_onset_alignment_places_vocal_but_not_score(score):
     t = run(_sung(), onset=0.25)
     assert t["offset"] == 0.25 and t["score_offset"] == OFF and t["pitch"]["t0"] == START + 0.25
     assert t["acc"] == 1.0
+
+
+def test_onset_exactly_zero_is_used(score):
+    _, run = score
+    t = run(_sung(), onset=0.0)   # 開口瞬間剛好對齊：0.0 也是找到了，不能當成沒找到
+    assert t["offset"] == 0.0 and t["score_offset"] == OFF
 
 
 def test_key_shift_is_applied_to_reference(score):
@@ -144,7 +152,19 @@ def test_per_line_scores(score):
     _, run = score
     mine = _sung()
     mine[750:] += 0.6
-    lines = [{"t": START + OFF - 0.005, "text": "第一句"}, {"t": START + OFF + 7.495, "text": "第二句"}]   # 落在兩格之間
+    lines = [{"t": START + OFF - 0.005, "text": "第一句"}, {"t": START + OFF + 7.495, "text": "第二句"},
+             {"t": START + OFF + 9.945, "text": "太短"}]   # 都落在兩格之間；最後一句只錄到 5 格
     t = run(mine, lines=lines)
     assert [(x["text"], x["acc"], x["mean"]) for x in t["lines"]] == [("第一句", 1.0, 0.0), ("第二句", 0.0, 60.0)]
-    assert [x["n"] for x in t["lines"]] == [700, 250]
+    assert [x["n"] for x in t["lines"]] == [700, 245]   # 不到 10 格的句子不列
+
+
+def test_suggest_key_thresholds(app_module):
+    import pipeline as P
+
+    assert P.suggest_key(np.full(149, 3.0), 0) is None   # 有效音高太少
+    assert P.suggest_key(np.full(200, 1.0), 0) == {"shift": 0, "share": 1.0, "suggest": 0}   # 差 1 個半音：音準問題
+    few = np.r_[np.full(55, 3.0), np.full(50, 0.0), np.full(50, 1.0), np.full(45, -1.0)]
+    assert P.suggest_key(few, 0) == {"shift": 0, "share": 0.28, "suggest": 0}   # 差 3 個半音的不到 3 成
+    both = np.r_[np.full(100, -6.0), np.full(100, 6.0)]
+    assert P.suggest_key(both, 0) == {"shift": 6, "share": 1.0, "suggest": -6}   # -6 和 +6 是同一個音
