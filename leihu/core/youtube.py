@@ -275,6 +275,8 @@ def youtube_job(song_id: str, url: str, after=None):
                 if downloaded and ((d / "original.wav").exists()
                                    or (meta.get("steps", {}).get("import") and stem_path(d, "mix").exists())):
                     report("已下載完成", 0.06)
+                    if meta.get("dl_state"):   # fork（Codex 審查）：上一次重跑在這裡讓位時標回了排隊下載
+                        set_dl_state(d, None)
                 elif meta.get("prefetched") and any(d.glob("original.*")):
                     report("已預先下載完成", 0.06)
                     update_meta(d, prefetched=False)

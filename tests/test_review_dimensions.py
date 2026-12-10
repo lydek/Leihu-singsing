@@ -140,6 +140,24 @@ def test_nan_values_keep_library_json_valid(app_module, odd_songs):
     assert next(m for m in c.get("/api/songs").get_json() if m["id"] == "dimtest008")["best"] == 0.5
 
 
+def test_overflowing_numbers_keep_library_json_valid(app_module, odd_songs):
+    """1e309 這種溢位的數字不會經過 parse_constant，json.loads 直接變成 inf，jsonify 照樣輸出 Infinity。"""
+    import pipeline as P
+
+    odd_songs("dimtest010", '{"title": "溢位", "created": 1e309, "lufs": -1e309}', [{"created": 2, "acc": 0.5}])
+    take = P.LIB / "dimtest010" / "takes" / "20261210-1200-0000.json"
+    take.write_text('{"created": 1, "acc": 1e999, "offset": -1e999}', "utf-8")
+    # 1.6.1 以前疊在一起的壞檔走修復那條路，也要一樣處理
+    odd_songs("dimtest011", '{"id": "x", "title": "疊在一起", "created": 1e309}{"id": "x"}')
+    c = app_module.app.test_client()
+    for url in ("/api/songs", "/api/songs/dimtest010", "/api/songs/dimtest010/takes/20261210-1200-0000",
+                "/api/songs/dimtest011"):
+        r = c.get(url)
+        assert r.status_code == 200, url
+        json.loads(r.get_data(as_text=True), parse_constant=lambda x, u=url: pytest.fail(f"{u} 輸出 {x}"))
+    assert P.read_meta(P.LIB / "dimtest011")["title"] == "疊在一起"
+
+
 def test_odd_field_types_do_not_break_library_or_batch(app_module, odd_songs):
     import pipeline as P
 

@@ -108,6 +108,29 @@ def test_youtube_rerun_after_yield_does_not_redownload(yt, monkeypatch):
     assert not meta.get("dl_state")
 
 
+def test_youtube_second_yield_after_download_is_cleared_when_done(yt, monkeypatch):
+    """Codex 審查：下載完讓位，重跑時在「已下載完成」又讓位（標回排隊下載），第三次走快取完成時要清掉。"""
+    import pipeline as P
+
+    d, downloads, step_youtube = yt
+    monkeypatch.setattr(P, "step_youtube", step_youtube)
+    _defer_first_separate(monkeypatch, P)
+    run = P.youtube_job(SID, "https://www.youtube.com/watch?v=x")
+    with pytest.raises(P.JobDeferred):
+        run(lambda *a: None)   # 下載完，分離時讓位
+
+    def report(step, p):
+        if step == "已下載完成":
+            raise P.JobDeferred("paused")
+    with pytest.raises(P.JobDeferred):
+        run(report)   # 重跑時一開始就又讓位
+    assert P.read_meta(d).get("dl_state") == "queued"
+    run(lambda *a: None)
+    meta = P.read_meta(d)
+    assert len(downloads) == 1
+    assert not meta.get("dl_state") and "排隊" not in meta["title"]
+
+
 def test_youtube_yield_between_download_and_import(yt, monkeypatch):
     """下載完、step_import 第一次回報進度就讓位（steps.import 還沒寫）：重跑時直接匯入，不再下載。"""
     import pipeline as P
