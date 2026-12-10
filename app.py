@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import sys
 import threading
-import time  # noqa: F401  測試從 app.time 替換 sleep
 import webbrowser
 
 import pipeline as P

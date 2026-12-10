@@ -61,9 +61,10 @@ def test_ver_compares_four_parts(app_module):
 @pytest.fixture
 def update(app_module, monkeypatch):
     import pipeline as P
+    from leihu.web import update as U
 
     calls = []
-    monkeypatch.setattr(app_module.time, "sleep", lambda s: None)
+    monkeypatch.setattr(U.time, "sleep", lambda s: None)   # A11：替換更新檢查自己用的 time，不靠 app.py 多 import 一次
 
     def release(tag, url):
         def http_json(u, headers):
