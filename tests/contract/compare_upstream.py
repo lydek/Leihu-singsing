@@ -403,6 +403,18 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"\+    el\.innerHTML = `<div><div class=\"sub\">\$\{when\}・KEY \$\{t\.key > 0 \? \"\+\" : \"\"\}\$\{Number\(t\.key\)\}・.*", 1),
     ("static/app.js", r"-  box\.innerHTML = khHtml \+ `.*已自動對齊 \$\{t\.offset > 0 \? \"\+\" : \"\"\}\$\{t\.offset\}s 的錄音延遲.*", 1),
     ("static/app.js", r"\+  box\.innerHTML = khHtml \+ `.*已自動對齊 \$\{t\.offset > 0 \? \"\+\" : \"\"\}\$\{Number\(t\.offset\)\}s 的錄音延遲.*", 1),
+    # review-refactor-dimensions.md F1、F13：每幀先排下一幀，一次例外不會讓畫面永遠停住；F14：同步請求 5 秒逾時
+    ("static/app.js", r"-  requestAnimationFrame\(frame\);", 1),
+    ("static/app.js", r"\+  requestAnimationFrame\(frame\);   // fork（F1）：先排下一幀.*", 1),
+    ("static/app.js", r'-  fetch\("/api/(timing/state|overlay)", \{ method: "POST", headers: \{ "Content-Type": "application/json" \}, body: JSON\.stringify\(body\) \}\)', 2),
+    ("static/app.js", r'\+  fetch\("/api/(timing/state|overlay)", \{ method: "POST", headers: \{ "Content-Type": "application/json" \}, body: JSON\.stringify\(body\), signal: AbortSignal\.timeout\(5000\) \}\)   // fork（F14）.*', 2),
+    ("static/overlay.html", r"-  requestAnimationFrame\(render\);", 1),
+    ("static/overlay.html", r"\+  requestAnimationFrame\(render\);   // fork（F13）：先排下一幀.*", 1),
+    ("static/overlay.html", r'-      r\.el\.style\.setProperty\("--p", \(p \* 100\)\.toFixed\(1\) \+ "%"\);', 1),
+    ("static/overlay.html", r'\+      const pv = \(p \* 100\)\.toFixed\(1\) \+ "%";', 1),
+    ("static/overlay.html", r'\+      if \(r\.p !== pv\) \{ r\.p = pv; r\.el\.style\.setProperty\("--p", pv\); \}   // fork（F13）.*', 1),
+    ("static/overlay.html", r'-    const r = await fetch\("/api/overlay" \+ \(ST\.ver != null \? "\?ver=" \+ ST\.ver : ""\), \{ cache: "no-store" \}\);', 1),
+    ("static/overlay.html", r'\+    const r = await fetch\("/api/overlay" \+ \(ST\.ver != null \? "\?ver=" \+ ST\.ver : ""\), \{ cache: "no-store", signal: AbortSignal\.timeout\?\.\(5000\) \}\);   // fork（F14）.*', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

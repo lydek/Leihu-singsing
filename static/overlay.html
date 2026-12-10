@@ -97,7 +97,7 @@ function nowT() {
 }
 async function poll() {
   try {
-    const r = await fetch("/api/overlay" + (ST.ver != null ? "?ver=" + ST.ver : ""), { cache: "no-store" });
+    const r = await fetch("/api/overlay" + (ST.ver != null ? "?ver=" + ST.ver : ""), { cache: "no-store", signal: AbortSignal.timeout?.(5000) });   // fork（F14）：卡住就逾時、繼續輪詢；舊版 OBS 沒有 timeout 時不設
     const d = await r.json();
     if (d.lines) { ST.lines = d.lines; ST.ver = d.ver; rows.forEach(r => (r.text = null)); wrap.classList.toggle("furi", d.lines.some(l => l.r)); }
     ST.sid = d.sid; ST.color = d.color;
@@ -130,6 +130,7 @@ function fit(el, fs) {
 }
 
 function render() {
+  requestAnimationFrame(render);   // fork（F13）：先排下一幀：rubyHTML 等丟一次例外，OBS 歌詞不會永遠凍結
   const L = ST.sid ? ST.lines : [];
   const t = nowT();
   let i = -1;
@@ -159,10 +160,10 @@ function render() {
           p = k === 0 ? 0 : Math.min(1, Math.max(0, (k - 1 + Math.min(1, Math.max(0, (t - prevT) / Math.max(0.05, nextT - prevT)))) / n));
         }
       }
-      r.el.style.setProperty("--p", (p * 100).toFixed(1) + "%");
+      const pv = (p * 100).toFixed(1) + "%";
+      if (r.p !== pv) { r.p = pv; r.el.style.setProperty("--p", pv); }   // fork（F13）：值沒變就不寫（每幀都寫會一直重算樣式）
     }
   }
-  requestAnimationFrame(render);
 }
 poll();
 requestAnimationFrame(render);
