@@ -33,6 +33,7 @@ def storage(app_module, monkeypatch, tmp_path):
     monkeypatch.setattr(P, "CONFIG_PATH", tmp_path / "config.json")
     monkeypatch.setattr(P, "LIB", lib)
     monkeypatch.setattr(P, "MODELS", models)
+    monkeypatch.setattr(P, "_SONG_CACHE", {})   # list_songs 會把這裡的假歌留在快取
     return P, lib, models, tgt
 
 
@@ -70,12 +71,27 @@ def test_move_storage_cancel_removes_partial_copy(storage):
     assert not P.CONFIG_PATH.exists() and lib == P.LIB   # 設定不變，照常用舊的
 
 
+def test_move_storage_cancel_during_second_item_removes_both(storage, monkeypatch):
+    P, lib, _models, tgt = storage
+    real = P.shutil.copystat
+
+    def copystat(s, d, **kw):
+        if (tgt / "models") in P.Path(d).parents:
+            raise Cancelled   # 小檔案不會再呼叫 report：改在搬模型的第一個檔案停
+        return real(s, d, **kw)
+    monkeypatch.setattr(P.shutil, "copystat", copystat)
+    with pytest.raises(Cancelled):
+        P.move_storage(str(tgt), ["library", "models"], lambda *a: None)
+    assert list(tgt.iterdir()) == []   # 先搬好的歌曲庫也要清
+    assert not P.CONFIG_PATH.exists() and lib == P.LIB
+
+
 def test_delete_old_storage_after_move(storage):
     P, lib, models, tgt = storage
-    P.move_storage(str(tgt), ["library"], lambda *a: None)
+    P.move_storage(str(tgt), ["library", "models"], lambda *a: None)
     P.delete_old_storage(str(lib))
     assert not lib.exists() and models.exists()
-    assert json.loads(P.CONFIG_PATH.read_text("utf-8"))["storage_old"] == []
+    assert json.loads(P.CONFIG_PATH.read_text("utf-8"))["storage_old"] == [str(models)]   # 另一個舊位置之後還能刪
 
 
 @pytest.mark.parametrize("which", ["library", "library_parent", "inside_library", "models", "models_parent", "inside_models"])
@@ -84,10 +100,10 @@ def test_delete_old_storage_refuses_location_in_use(storage, which):
     path = {"library": lib, "library_parent": lib.parent, "inside_library": lib / SONG_A,
             "models": models, "models_parent": models.parent, "inside_models": models / "uvr"}[which]
     P.save_config({"storage_old": [str(path)]})   # 設定被改過、或搬回原位：記錄裡的舊位置正是現在用的
-    before = _files(lib)
+    before, before_models = _files(lib), _files(models)
     with pytest.raises(P.UserError, match="目前正在使用"):
         P.delete_old_storage(str(path))
-    assert _files(lib) == before and models.exists()
+    assert _files(lib) == before and _files(models) == before_models
 
 
 def test_delete_old_storage_only_recorded_locations(storage, tmp_path):

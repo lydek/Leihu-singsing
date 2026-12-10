@@ -1,6 +1,6 @@
 """review-refactor-dimensions.md T4：評分核心（對齊時間、acc／mean／spread、八度、建議 KEY、每句分數）。
 
-不跑真的音高辨識：原唱是一段合成旋律（每 0.5 秒換一個音、相鄰的音差 2～5 個半音），
+不跑真的音高辨識：原唱是一段固定的旋律（每 0.5 秒換一個音、相鄰的音差 2～5 個半音），
 錄音的音高直接用原唱往後 0.3 秒的那段改出來，結果可以算得出來。"""
 
 from __future__ import annotations
@@ -16,16 +16,9 @@ START, OFF, N = 5.0, 0.3, 1000          # 錄音從歌曲 5 秒開始、慢 0.3 
 GAP = slice(400, 450)                   # 換氣：沒有音高
 
 
-def _melody() -> np.ndarray:
-    rng = np.random.default_rng(0)
-    notes = [60]
-    for _ in range(39):
-        step = int(rng.choice([2, 3, 4, 5]) * rng.choice([-1, 1]))
-        notes.append(notes[-1] + step if 52 <= notes[-1] + step <= 72 else notes[-1] - step)
-    return np.repeat(np.array(notes, dtype=np.float32), 50)   # 20 秒
-
-
-REF = _melody()
+NOTES = [60, 65, 61, 58, 56, 58, 62, 66, 71, 67, 71, 68, 64, 67, 63, 68, 63, 65, 67, 65,
+         62, 59, 57, 59, 63, 66, 61, 64, 69, 72, 67, 72, 68, 63, 67, 72, 69, 66, 70, 72]
+REF = np.repeat(np.array(NOTES, dtype=np.float32), 50)   # 20 秒
 I0 = round((START + OFF) / 0.01)
 
 
@@ -51,12 +44,12 @@ def score(app_module, monkeypatch):
     monkeypatch.setattr(P, "onset_offset", lambda *a, **k: None)
     monkeypatch.setattr(P, "lyric_lines", lambda d: [])
 
-    def run(mine, key=0, onset=None, lines=()):
+    def run(mine, key=0, onset=None, lines=(), speed=1.0, start=START):
         monkeypatch.setattr(P, "track_pitch", lambda *a, **k: mine.copy())
         monkeypatch.setattr(P, "onset_offset", lambda *a, **k: onset)
         monkeypatch.setattr(P, "lyric_lines", lambda d: list(lines))
         (td / f"{TID}.json").write_text(json.dumps({"id": TID, "status": "scoring", "key": key,
-                                                    "speed": 1.0, "start": START}), "utf-8")
+                                                    "speed": speed, "start": start}), "utf-8")
         P.score_take(d, TID, lambda *a: None)
         return json.loads((td / f"{TID}.json").read_text("utf-8"))
 
@@ -92,12 +85,31 @@ def test_flat_take_has_negative_mean(score):
     assert t["mean"] == -round(60 * 250 / (N - 50), 1) and t["spread"] == -t["mean"]
 
 
-def test_note_change_within_tolerance_is_in_tune(score):
+@pytest.mark.parametrize(("lag", "in_tune"), [(5, True), (9, True), (12, False)])
+def test_note_change_tolerance(score, lag, in_tune):
     _, run = score
     mine = _sung()
-    mine[:400] = REF[I0 - 5:I0 + 395]   # 前半段每次換音都晚 0.05 秒
+    mine[:400] = REF[I0 - lag:I0 + 400 - lag]   # 前半段每次換音都晚 lag 格（10 ms）
     t = run(mine)
-    assert t["acc"] == 1.0 and t["spread"] == 0.0   # ±0.1 秒內換音不算走音
+    assert (t["acc"] == 1.0) is in_tune   # ±0.1 秒內換音不算走音，超過就算
+
+
+def test_slowed_take_maps_frames_by_speed(score):
+    _, run = score
+    speed = 0.8   # 放慢練唱：錄音每格對到歌曲 8 ms
+    mine = REF[np.round((START + OFF + np.arange(N) * 0.01 * speed) / 0.01).astype(int)]   # 每格都落在 .0／.2／.4／.6／.8，離 .5 遠
+    mine[GAP] = np.nan
+    t = run(mine, speed=speed)
+    assert (t["acc"], t["score_offset"], t["pitch"]["hop"]) == (1.0, OFF, 0.008)
+
+
+def test_take_starting_at_song_start(score):
+    _, run = score
+    mine = np.concatenate([np.full(30, REF[0]), REF[:N - 30]])   # 從 0 秒錄、早唱 0.3 秒：前 0.3 秒對到歌曲開始之前
+    mine[GAP] = np.nan
+    t = run(mine, start=0.0)
+    assert (t["score_offset"], t["acc"]) == (-0.3, 1.0)   # 歌曲開始前沒有原唱：不能繞到歌曲結尾拿音高
+    assert t["frames"] == N - 50 - 20   # 前 20 格往後 0.1 秒內也還沒開始
 
 
 def test_octave_lower_still_in_tune(score):
