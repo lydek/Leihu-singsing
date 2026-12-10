@@ -220,13 +220,19 @@ def test_7_lead_fix_scan_stops_when_library_changed_while_waiting(app_module, mo
             monkeypatch.setattr(P, "LIB", tmp_path)
             return {"hold": True}
         return {"hold": False}
-    monkeypatch.setattr(P, "list_songs", lambda: [{"id": "lfx0000009", "pitch_stale": True, "steps": {"separate": True}}])
+    monkeypatch.setattr(P, "list_songs", lambda: [{"id": sid, "pitch_stale": True, "steps": {"separate": True}}
+                                                  for sid in ("lfx0000009", "lfx0000010")])
     monkeypatch.setattr(P, "usage_score", lambda m, sl: 0)
     monkeypatch.setattr(P, "live_status", hold)
     monkeypatch.setattr(B, "_setlist_read", lambda: {"items": []})
     monkeypatch.setattr(B.time, "sleep", lambda s: None)
     monkeypatch.setattr(B.jobs, "submit", lambda *a, **k: pytest.fail("舊的清單不能排到新的歌曲庫"))
+    # _lead_fix_scan 會吞掉所有例外再記錄：假的函式出錯時不能讓測試白過（review-refactor-dimensions.md T9）
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))
     B._lead_fix_scan()
+    # 等到直播結束（第二次不 hold）才發現換了歌曲庫，整輪停下、下一輪重掃：不會再去等第二首
+    # （_submit_leadfix 自己也會擋，只看有沒有排工作分不出掃描這一層有沒有停）
+    assert calls["n"] == 2
 
 
 def test_7_live_light_scan_waits_while_moving(app_module, monkeypatch):

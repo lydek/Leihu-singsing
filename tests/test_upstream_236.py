@@ -34,13 +34,13 @@ def test_unfinished_scan_queues_imported_but_unprocessed_songs(scan):
     assert B._unfinished_scan(tried) == 0
 
 
-def test_unfinished_scan_waits_while_library_moving(scan):
+def test_unfinished_scan_waits_while_library_moving(scan, monkeypatch):
     """fork（6b）：搬移歌曲庫中不排新工作，搬完的下一輪才排。"""
     B, P, sent = scan
-    P.STORAGE["moving"] = True
+    monkeypatch.setitem(P.STORAGE, "moving", True)   # 中途失敗也一定恢復（review-refactor-dimensions.md T10）
     tried: set = set()
     assert B._unfinished_scan(tried) == 0 and sent == [] and tried == set()
-    P.STORAGE["moving"] = False
+    monkeypatch.setitem(P.STORAGE, "moving", False)
     assert B._unfinished_scan(tried) == 2
 
 
