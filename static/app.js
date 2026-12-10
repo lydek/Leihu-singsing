@@ -3881,7 +3881,7 @@ function tpSync() {
   if (!body.lines && p && p.playing === playing && p.rate === rate && drift < 0.15 && now - TP.last < 5000) return;
   Object.assign(body, { t, playing, rate, at: Date.now() });
   TP.sent = { t, playing, rate, at: body.at }; TP.last = now; TP.busy = true;
-  fetch("/api/timing/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+  fetch("/api/timing/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })   // fork（F14）：卡住的請求不能讓 busy 永遠不清
     .catch(() => { TP.lines = ""; }).finally(() => { TP.busy = false; });
 }
 
@@ -3902,7 +3902,7 @@ function overlaySync() {
     if (lines !== OV.lines) { body.lines = JSON.parse(lines); OV.lines = lines; }
   } else OV.lines = "";
   OV.busy = true; OV.last = now; OV.sent = { ...st, t, at: now };
-  fetch("/api/overlay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+  fetch("/api/overlay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(5000) })   // fork（F14）
     .catch(() => { OV.lines = ""; }).finally(() => { OV.busy = false; });
 }
 
@@ -3936,6 +3936,7 @@ $("#ov-preview").onclick = async () => {
 
 let lastTimeText = "";
 function frame() {
+  requestAnimationFrame(frame);   // fork（F1）：先排下一幀：中間任何一步丟一次例外，畫面、A-B 循環、歌曲結束偵測、直播歌詞同步都不會停住
   if (S.playing) {
     const t = cur();
     if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; JG.done.clear(); play(); if (S.rec) splitRecording(); }
@@ -3957,7 +3958,6 @@ function frame() {
     if (tt !== lastTimeText) { $("#time").textContent = tt; lastTimeText = tt; }
     if (document.activeElement !== $("#seek")) $("#seek").value = String(t);
   }
-  requestAnimationFrame(frame);
 }
 new ResizeObserver(() => (S.dirty = true)).observe(cv);
 
