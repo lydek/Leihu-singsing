@@ -136,7 +136,13 @@ class El {
     return (this.q[s] ||= new El());
   }
   querySelectorAll() { return []; }
-  remove() { if (this.parent) { this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; moves++; } }
+  contains(x) { return x === this || Object.values(this.q).includes(x) || this.children.some(c => c.contains(x)); }
+  focus(o) { document.activeElement = this; this.focusOpts = o; }
+  remove() {
+    if (!this.parent) return;
+    if (this.contains(document.activeElement)) document.activeElement = BODY;   // 跟瀏覽器一樣：搬動、拿掉含焦點的節點，焦點掉回 body
+    this.parent.children.splice(this.parent.children.indexOf(this), 1); this.parent = null; moves++;
+  }
   insertBefore(el, ref) {
     if (el.parent) el.remove();
     const i = ref ? this.children.indexOf(ref) : -1;
@@ -144,9 +150,9 @@ class El {
     el.parent = this; moves++;
   }
 }
-const box = new El(), other = new El();
+const box = new El(), other = new El(), BODY = new El();
 other.hidden = true;
-const document = { createElement: () => new El(), querySelector: s => (s === "#jobs" ? box : other) };
+const document = { activeElement: null, createElement: () => new El(), querySelector: s => (s === "#jobs" ? box : other) };
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 let RESP = null;
@@ -183,6 +189,21 @@ def test_job_rows_are_updated_in_place():
     assert out["pct"] == ["50%", "50%", "歌a：分離"]
     assert out["newA"] and out["keptB"] and out["err"] == "壞了"   # 變成失敗：那一列換新的（按鈕不同），其他列不動
     assert out["p4"] == 1 and out["sameA"]                       # 排隊的那首不在了就拿掉
+
+
+def test_job_row_keeps_keyboard_focus_when_it_moves():
+    code = (_JOBS + js_span(APP, "const JOBEL = new Map();", "jobFill") + js_fn(APP, "pollJobs") + r"""
+(async () => {
+  const [a, b] = await poll([job("a", "queued", 0, { order: 0 }), job("b", "queued", 0, { order: 1 })]);
+  const btn = $(".job-stop", b); btn.focus();   // 鍵盤停在 b 那一列（例如剛按了往前移）
+  const p2 = await poll([job("b", "queued", 0, { order: 0 }), job("a", "queued", 0, { order: 1 })]);
+  const moved = p2[0] === b && p2[1] === a;
+  const kept = document.activeElement === btn, opts = btn.focusOpts;
+  const [c] = await poll([job("a", "queued", 0, { order: 0 })]);   // 有焦點的那列不在了：不硬塞回去
+  console.log(JSON.stringify({ moved, kept, opts, gone: document.activeElement === BODY }));
+})();
+""")
+    assert _run(code) == {"moved": True, "kept": True, "opts": {"preventScroll": True}, "gone": True}
 
 
 # ---------------------------------------------------------------- F5

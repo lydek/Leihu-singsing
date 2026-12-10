@@ -48,6 +48,7 @@ def test_move_and_adopt_restart_all_workers(queues, app_module, monkeypatch, tmp
     import pipeline as P
 
     calls = []
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", P.library_gen())   # 接用會真的遞增：測完還原，不影響後面的測試
     monkeypatch.setattr(G, "shutdown_all", lambda: calls.append("shutdown"))
     monkeypatch.setattr(P, "move_storage", lambda target, what, report: {})
     monkeypatch.setattr(P, "adopt_storage", lambda path: {})
