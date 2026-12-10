@@ -238,9 +238,9 @@ def _run_tp(fetch_body: str) -> dict:
     import subprocess
 
     js = (ROOT / "static" / "app.js").read_text("utf-8")
-    start = js.index("const TP = {")
-    end = js.index("\n}\n", js.index("async function tpPoll(")) + 3
-    code = (_TP_STUBS + f"async function fetch(url) {{ calls++; {fetch_body} }}\n" + js[start:end]
+    from jsslice import js_span
+
+    code = (_TP_STUBS + f"async function fetch(url) {{ calls++; {fetch_body} }}\n" + js_span(js, "const TP = {", "tpPoll")
             + "openTimingPopup().then(async () => {\n"
               "  for (let i = 0; i < 200 && TP.polling; i++) await new Promise(r => setTimeout(r, 5));\n"
               "  out.owner = TP.owner; out.polling = TP.polling; out.calls = calls;\n"

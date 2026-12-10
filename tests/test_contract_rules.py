@@ -80,8 +80,9 @@ def test_leak_front_l6_only_allows_listed_paths():
 
 def test_leak_front_caps_generic_lines():
     """逐行原字比對的通用行有次數上限：別的地方多出同樣的 +} 也要抓到（Codex 審查 P2）。"""
-    assert C.leak_front(_front(["+}"])) == []
-    assert C.leak_front(_front(["+}", "+}"]))
+    cap = next(c[0] for f, rx, *c in C.OWN_CHANGES if f == "static/app.js" and rx == r"\+\}")   # 上限隨登記的函式結尾增加
+    assert C.leak_front(_front(["+}"] * cap)) == []
+    assert C.leak_front(_front(["+}"] * (cap + 1)))
     assert C.leak_front(_front(["+    unregisteredChange();"]))
 
 def test_leak_front_caps_nsi_lines_too():

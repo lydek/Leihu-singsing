@@ -95,7 +95,10 @@ $("#list").addEventListener("touchmove", () => (ST.userScroll = Date.now()), { p
 $("#b-play").onclick = () => send({ a: "toggle" });
 $("#b-back").onclick = () => send({ a: "seekrel", d: -5 });
 $("#b-fwd").onclick = () => send({ a: "seekrel", d: 5 });
-document.addEventListener("keydown", e => { if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); send({ a: "toggle" }); } });
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && e.target.matches?.(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放／暫停
+  if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); send({ a: "toggle" }); }
+});
 
 function tick() {
   const t = now();

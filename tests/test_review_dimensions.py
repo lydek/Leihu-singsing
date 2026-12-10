@@ -182,8 +182,9 @@ const fmtKey = k => (k > 0 ? "+" : k < 0 ? "−" : "") + Math.abs(k);
 
 
 def _js_fn(js: str, name: str) -> str:
-    start = js.index(f"function {name}(")
-    return js[start:js.index("\n}\n", start) + 3]
+    from jsslice import js_fn
+
+    return js_fn(js, name)
 
 
 @pytest.mark.skipif(not node, reason="沒有 node")
