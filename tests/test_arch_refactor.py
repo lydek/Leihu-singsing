@@ -2,6 +2,7 @@
 
 A3：搬移、接用歌曲庫後要重開所有處理程式池；原本三個池在兩處各寫一次，外加 except Exception: pass。
 A1：等一陣子才寫回的，確認「還是同一個歌曲庫」原本 4 處各自照抄讀 STORAGE["adopt_gen"]、接用時直接改字典。
+A8：請求裡的數字不是數字時原本丟 ValueError、回 500；改成 400 並說哪個欄位格式不對。
 A4：直播中暫停的背景工作標籤，重開後要排回去的名單原本另外抄一份，漏過 resume（2.3.6 同步審查）。"""
 
 from __future__ import annotations
@@ -135,3 +136,34 @@ def test_only_pipeline_touches_the_library_generation():
     assert len(files) > 20
     hits = [f.relative_to(root).as_posix() for f in files if "adopt_gen" in f.read_text("utf-8")]
     assert hits == []
+
+
+# ---------------------------------------------------------------- A8
+
+
+def test_num_arg_turns_bad_numbers_into_user_errors(app_module):
+    import pipeline as P
+    from leihu.web.common import num_arg
+
+    assert num_arg("3", int, "KEY") == 3 and num_arg(2.5, float, "x") == 2.5
+    for bad, cast in (("abc", int), ("1.5", int), (None, float), ([], int), (float("inf"), int)):
+        with pytest.raises(P.UserError, match="KEY 格式不正確"):
+            num_arg(bad, cast, "KEY")
+
+
+@pytest.mark.parametrize(("method", "url", "body"), [
+    ("post", "/api/setlist/add", {"id": "x", "title": "t", "key": "abc"}),
+    ("get", "/api/timing/state?owner=a&after=abc", None),
+    ("get", "/api/timing/cmds?owner=a&after=x1", None),
+    ("post", "/api/export/setlist", {"format": "xlsx", "start": "abc"}),
+])
+def test_non_numeric_request_values_are_rejected_with_400(app_module, monkeypatch, tmp_path, method, url, body):
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "SETLIST_PATH", tmp_path / "setlist.json")
+    monkeypatch.setattr(live, "SETLIST_DIR", tmp_path / "setlists")
+    (tmp_path / "setlist.json").write_text('{"started": 1, "items": [{"t": 1, "id": "x", "title": "t"}]}', "utf-8")
+    client = app_module.app.test_client()
+    r = client.post(url, json=body) if method == "post" else client.get(url)
+    assert r.status_code == 400 and "格式不正確" in r.get_json()["error"]
+    assert (tmp_path / "setlist.json").read_text("utf-8").count('"id"') == 1   # 擋下來的那首沒有記進歌單

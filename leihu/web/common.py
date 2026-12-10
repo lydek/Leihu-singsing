@@ -183,6 +183,15 @@ def queue_max(sid: str) -> str:
     return jobs.submit("process", sid, run, label="max")
 
 
+def num_arg(value, cast, what: str):
+    """fork（A8）：請求裡的數字用這個轉；不是數字丟 UserError（400，說哪個欄位），不是 500。
+    不加全域的 ValueError → 400：程式自己的 ValueError 會被說成使用者輸入錯誤。"""
+    try:
+        return cast(value)
+    except (TypeError, ValueError, OverflowError):
+        raise P.UserError(f"{what} 格式不正確") from None
+
+
 # ---------------------------------------------------------------- 音訊與移調
 
 def _key_speed():
