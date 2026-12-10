@@ -3,6 +3,7 @@
 F2：歌曲結束、A-B 循環、直播歌詞同步原本只掛在畫面更新上，視窗被蓋住就停。
 F3：Space 快捷鍵蓋掉鍵盤移到按鈕上的按鍵；對話框開著時 ←、→ 也會跳歌。
 F4：工作列每秒清空重建，按到一半的點擊被丟掉、鍵盤焦點掉回 body。
+F5：錄音上傳失敗就丟掉；F11：試聽連按跳轉一次多一條更新迴圈；F12：麥克風開啟中再按一次開第二條串流。
 從原始碼切出程式，配上假的 DOM 用 node 跑。"""
 
 from __future__ import annotations
@@ -180,3 +181,102 @@ def test_job_rows_are_updated_in_place():
     assert out["pct"] == ["50%", "50%", "歌a：分離"]
     assert out["newA"] and out["keptB"] and out["err"] == "壞了"   # 變成失敗：那一列換新的（按鈕不同），其他列不動
     assert out["p4"] == 1 and out["sameA"]                       # 排隊的那首不在了就拿掉
+
+
+# ---------------------------------------------------------------- F5
+
+_UPLOAD = """
+const out = { tries: 0, toasts: [], takes: 0, waits: [] };
+let FAIL = [];
+const api = async () => {
+  out.tries++;
+  const f = FAIL.shift();
+  if (f === "net") throw new TypeError("Failed to fetch");
+  if (f) throw Object.assign(new Error("壞了"), { status: f });
+  return { id: "t", job: "j" };
+};
+const toast = m => out.toasts.push(m);
+const refreshTakes = async () => { out.takes++; }, waitJob = async () => {};
+const encodeWav = () => new ArrayBuffer(8);
+const S = { song: null };
+globalThis.setTimeout = (f, ms) => { out.waits.push(ms); f(); return 0; };
+const r = { pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, songId: "s" };
+"""
+
+
+def test_api_errors_carry_the_status_code():
+    code = (js_fn(APP, "api") + """
+globalThis.fetch = async () => ({ ok: false, status: 400, headers: { get: () => "application/json" }, json: async () => ({ error: "格式不對" }) });
+api("/x").catch(e => console.log(JSON.stringify({ status: e.status, msg: e.message })));
+""")
+    assert _run(code) == {"status": 400, "msg": "格式不對"}   # 上傳錄音靠狀態碼分辨「伺服器拒絕」和「暫時連不上」
+
+
+@pytest.mark.parametrize(("fail", "tries", "takes", "waits", "last"), [
+    (["net", 503], 3, 2, [3000, 10000], None),         # 暫時連不上、伺服器出錯：等一下再傳，傳成功照常評分
+    ([400], 1, 0, [], "錄音沒有存到：壞了"),             # 伺服器明確拒絕：不重試，說清楚沒存到
+    (["net"] * 5, 5, 0, [3000, 10000, 30000, 60000], "錄音沒有存到：Failed to fetch"),
+])
+def test_take_upload_retries_until_the_server_answers(fail, tries, takes, waits, last):
+    code = (_UPLOAD + js_span(APP, "const TAKE_RETRY", "uploadTake")
+            + f"FAIL = {json.dumps(fail)};\nuploadTake(r).then(() => console.log(JSON.stringify(out)));\n")
+    out = _run(code)
+    assert (out["tries"], out["takes"], out["waits"]) == (tries, takes, waits)
+    if last:
+        assert out["toasts"][-1] == last
+
+
+# ---------------------------------------------------------------- F11
+
+
+def test_share_preview_keeps_a_single_tick_loop():
+    stubs = """
+const node = () => ({ connect() {}, disconnect() {}, start() {}, stop() {}, gain: { value: 0 }, threshold: { value: 0 },
+                      knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 } });
+const c = { currentTime: 0, resume() {}, destination: {}, createDynamicsCompressor: node, createGain: node, createBufferSource: node };
+const ac = () => c;
+const SH = { take: null, bufs: {}, nodes: null, playing: false, t0: 0, pos: 0, start: 0, req: 0 };
+const el = { textContent: "", value: "", max: "100" };
+const $ = () => el;
+const shApplyGains = () => {}, pause = () => {}, fmt = t => String(t), clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const pending = new Map();
+let nextId = 1;
+const requestAnimationFrame = f => { pending.set(nextId, f); return nextId++; };
+const cancelAnimationFrame = id => pending.delete(id);
+"""
+    fns = "".join(js_fn(APP, n) for n in ("shPlay", "shStop", "shTime", "shSeek", "shTick"))
+    code = (stubs + fns + "const frame = () => { const run = [...pending.values()]; pending.clear(); run.forEach(f => f()); };\n"
+            "shPlay(); frame();\nfor (let i = 0; i < 20; i++) shSeek(i);\nconst afterSeeks = pending.size;\n"
+            "frame();\nconsole.log(JSON.stringify({ afterSeeks, afterFrame: pending.size }));\n")
+    assert _run(code) == {"afterSeeks": 1, "afterFrame": 1}   # 播放中連按 20 次跳轉，仍然只有一條更新迴圈
+
+
+# ---------------------------------------------------------------- F12
+
+
+def test_mic_is_opened_once_while_starting():
+    stubs = """
+const out = { calls: 0, toasts: [] };
+let answer = null;
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: {
+  getUserMedia: () => { out.calls++; return new Promise((_, rej) => (answer = rej)); } } } });
+const el = { value: "dev1" };
+const $ = () => el;
+const store = { set() {} };
+const toast = m => out.toasts.push(m);
+const S = {};
+const fail = name => Object.assign(new Error(name), { name });
+const tick = () => new Promise(r => setImmediate(r));
+"""
+    code = (stubs + js_fn(APP, "startMic") + js_fn(APP, "openMic") + """
+(async () => {
+  startMic(); startMic();                    // 連點兩下
+  const both = out.calls;
+  answer(fail("NotFoundError")); await tick();   // 上次選的麥克風不見了：改用系統預設，要真的再開一次
+  const retried = out.calls;
+  answer(fail("NotAllowedError")); await tick(); await tick();
+  startMic(); const again = out.calls;        // 失敗之後可以再按
+  console.log(JSON.stringify({ both, retried, again, toasts: out.toasts.length }));
+})();
+""")
+    assert _run(code) == {"both": 1, "retried": 2, "again": 3, "toasts": 2}
