@@ -209,7 +209,10 @@ def claude_align(sid):
     with P.library_writer(), P._META_LOCK:
         if P.STORAGE.get("adopt_gen", 0) != gen:
             return jsonify(lrc=lrc, usage=usage)
-        d = P.song_dir(sid)
+        try:
+            d = P.song_dir(sid)
+        except P.UserError:   # fork：等回覆期間歌被刪掉，照樣回傳（已經付費），跟練唱建議一致
+            return jsonify(lrc=lrc, usage=usage)
         P.atomic_write_text(d / "lyrics.lrc", lrc)
         m = P.read_meta(d)
         m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
