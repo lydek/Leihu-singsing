@@ -93,6 +93,18 @@ def test_cancel_song_cancels_queued_only_and_returns_callbacks(q):
     assert q.cancel(other) and called == ["a", "other"]   # 別首的收尾還留著
 
 
+def test_active_lists_running_first_then_queue_order(q):
+    d = _running(q, "d")
+    q.update(d, status="done")   # 剛做完的還會列出來
+    a, _, c = (_add(q, s) for s in "abc")
+    _running(q, "r")
+    q.to_front(c)
+    q.cancel(a)   # 已取消、還留在 pending（_next 碰到才拿掉）
+    act = q.active()
+    assert [j["song"] for j in act] == ["r", "d", "c", "b"]
+    assert [j["order"] for j in act] == [None, None, 0, 1]   # 畫面上的「#1」「#2」
+
+
 # ---------------------------------------------------------------- 路由
 
 
@@ -111,6 +123,9 @@ def test_move_and_top_routes(app_module, queued):
     client = app_module.app.test_client()
     assert client.post(f"/api/jobs/{b}/move", json={"delta": -1}).status_code == 200
     assert _order(jobs) == ["b", "a", "c"]
+    assert client.post(f"/api/jobs/{b}/move", json={"delta": 1}).status_code == 200   # 前端「往後移」送 +1
+    assert _order(jobs) == ["a", "b", "c"]
+    assert client.post(f"/api/jobs/{b}/move", json={"delta": -1}).status_code == 200
     r = client.post(f"/api/jobs/{b}/move", json={"delta": -1})
     assert r.status_code == 400 and "無法移動" in r.get_json()["error"]
     assert client.post(f"/api/jobs/{c}/top").status_code == 200 and _order(jobs) == ["c", "b", "a"]
