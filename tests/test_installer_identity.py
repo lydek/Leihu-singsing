@@ -35,7 +35,7 @@ def test_default_identity_matches_upstream():
     d = _defines(test=False)
     assert d["APPNAME"] == "雷虎練唱台"
     assert d["REGKEY"] == r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeihuLiantai"
-    assert d["OUTNAME"] == "雷虎練唱台2.4.0.1.exe"
+    assert d["OUTNAME"] == f"雷虎練唱台{(ROOT / 'VERSION').read_text('utf-8').strip()}.exe"   # 不寫死版號（T13）
     assert 'InstallDir "$LOCALAPPDATA\\${INSTNAME}"' in NSI and d["INSTNAME"] == "LeihuLiantai"
 
 
