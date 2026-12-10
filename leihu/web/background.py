@@ -462,12 +462,16 @@ def loudness_backfill() -> None:
 # 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質本來就會自己接續，不在這裡。
 QUEUE_FILE = P.DATA / "queue.json"   # fork（S28）：使用者資料放 DATA；沒設 LIANTAI_DATA 時和上游一樣是程式資料夾
 _QUEUE_READY = threading.Event()
+# fork（A4）：直播中暫停的背景工作裡，只有這兩種不存進 queue.json：整理歌曲庫不屬於哪首歌；主唱檢查重開後由掃描自己接續。
+# 其他的從 LIVE_BACKGROUND 算出來，不另外抄一份名單；新加的背景工作沒有 _resubmit 分支，測試會失敗
+_NOT_RESTORED = {"compact", "leadfix"}
+_RESTORED = {"all"} | (P.LIVE_BACKGROUND - _NOT_RESTORED)
 
 
 def _restorable(label: str) -> bool:
     # unfinished：fork（Codex r5-5）；resume：上游 2.3.6 加了 _resubmit 卻沒加這裡（fork，2.3.6 同步審查），
     # 不加的話不會存進 queue.json，重開後要等 unfinished_sweep 重新發現、排隊順序也不見
-    if label in ("all", "fine", "max", "upgrade", "unfinished", "resume"):
+    if label in _RESTORED:
         return True
     parts = label.split(",") if label else []
     return bool(parts) and all(x in ("import", "separate", "pitch", "lyrics") for x in parts)

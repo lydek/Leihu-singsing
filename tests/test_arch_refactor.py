@@ -1,6 +1,7 @@
 """review-refactor-dimensions.md A1、A3、A4：同一件事只留一個入口，之後改的時候不會漏一處。
 
-A3：搬移、接用歌曲庫後要重開所有處理程式池；原本三個池在兩處各寫一次，外加 except Exception: pass。"""
+A3：搬移、接用歌曲庫後要重開所有處理程式池；原本三個池在兩處各寫一次，外加 except Exception: pass。
+A4：直播中暫停的背景工作標籤，重開後要排回去的名單原本另外抄一份，漏過 resume（2.3.6 同步審查）。"""
 
 from __future__ import annotations
 
@@ -74,3 +75,32 @@ def test_restart_failure_is_logged_not_swallowed(app_module, monkeypatch):
     monkeypatch.setattr(G, "shutdown_all", lambda: (_ for _ in ()).throw(RuntimeError("關不掉")))
     storage._restart_workers()   # 不丟出去：搬移本身已經成功
     assert logged == [("搬移後重開處理程式", "關不掉")]
+
+
+# ---------------------------------------------------------------- A4
+
+
+def test_live_background_jobs_survive_restart_with_their_label(app_module, monkeypatch, tmp_path):
+    """直播中暫停的背景工作，除了整理歌曲庫與主唱檢查，都要存進 queue.json，重開後用同一個標籤排回去。
+    新加的背景工作標籤沒有 _resubmit 分支時，會落到「步驟清單」那條路、標籤變掉，這裡會失敗。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    sent = []
+    monkeypatch.setattr(P, "song_dir", lambda sid: tmp_path)
+    monkeypatch.setattr(P, "read_meta", lambda d: {})
+    monkeypatch.setattr(P, "process_song", lambda sid, steps: (lambda report: None))
+    monkeypatch.setattr(B.jobs, "find", lambda *a: None)
+    monkeypatch.setattr(B.jobs, "submit", lambda kind, sid, fn, label=None: sent.append(label))
+    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, label=None: sent.append(label))
+    monkeypatch.setattr(B, "queue_fine", lambda sid: sent.append("fine"))
+    monkeypatch.setattr(B, "queue_max", lambda sid: sent.append("max"))
+    skipped = {"compact", "leadfix"}
+    assert skipped < P.LIVE_BACKGROUND
+    for label in [*sorted(P.LIVE_BACKGROUND - skipped), "all"]:
+        assert B._restorable(label), label
+        sent.clear()
+        B._resubmit("abc0000001", label)
+        assert sent == [label], label
+    for label in skipped:
+        assert not B._restorable(label), label
