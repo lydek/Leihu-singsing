@@ -89,7 +89,7 @@ def get_take(sid, tid):
     _, j, w = _take_paths(sid, tid)
     try:
         with _deleted_take_404(j, w):
-            t = json.loads(j.read_text("utf-8"))
+            t = P.loads_untrusted(j.read_text("utf-8"))
     except ValueError:
         t = None
     if not isinstance(t, dict):

@@ -85,9 +85,10 @@ def test_uppercase_folder_still_listed(app_module):
         shutil.rmtree(d, ignore_errors=True)
 
 
-def test_adopt_counts_only_valid_song_folders(app_module, tmp_path):
+def test_adopt_counts_only_valid_song_folders(app_module, tmp_path, monkeypatch):
     import pipeline as P
 
+    monkeypatch.setattr(P, "save_config", lambda cfg: pytest.fail("不該接用"))   # 修正被改回時不要真的換掉歌曲庫
     (tmp_path / "Bad Folder").mkdir()
     (tmp_path / "Bad Folder" / "meta.json").write_text("{}", "utf-8")
     with pytest.raises(P.UserError, match="找不到任何歌曲"):
@@ -126,6 +127,39 @@ def test_odd_meta_and_take_values_do_not_break_library(app_module, odd_songs):
     assert {"dimtest005", "dimtest006", "dimtest007"} <= ids
     assert next(m for m in r.get_json() if m["id"] == "dimtest006")["best"] == 0.5
     assert c.get("/api/songs/dimtest006").status_code == 200
+
+
+def test_nan_values_keep_library_json_valid(app_module, odd_songs):
+    odd_songs("dimtest008", '{"title": "NaN 歌", "created": NaN, "peak_db": -Infinity}',
+              [{"created": 1, "acc": float("nan")}, {"created": 2, "acc": 0.5}])
+    c = app_module.app.test_client()
+    for url in ("/api/songs", "/api/songs/dimtest008", "/api/songs/dimtest008/takes/20261210-1200-0000"):
+        r = c.get(url)
+        assert r.status_code == 200, url
+        json.loads(r.get_data(as_text=True), parse_constant=lambda x, u=url: pytest.fail(f"{u} 輸出 {x}"))   # 前端 JSON.parse 不接受
+    assert next(m for m in c.get("/api/songs").get_json() if m["id"] == "dimtest008")["best"] == 0.5
+
+
+def test_odd_field_types_do_not_break_library_or_batch(app_module, odd_songs):
+    import pipeline as P
+
+    odd_songs("dimtest009", json.dumps({"title": 5, "artist": ["a"], "created": "x", "last_opened": "x",
+                                        "sung": "x", "lufs": "x", "steps": "x", "notes": ["ok", 3]}))
+    odd_songs("dimtest010", json.dumps({"title": "正常", "notes": "x", "created": 1}))
+    c = app_module.app.test_client()
+    songs = {m["id"]: m for m in c.get("/api/songs").get_json()}
+    m = songs["dimtest009"]
+    assert m["title"] == "5" and m["artist"] == "['a']" and m["notes"] == ["ok"] and songs["dimtest010"]["notes"] == []
+    assert [P.usage_score(x) for x in songs.values()]   # 大量重新處理的排序：一首怪值不能讓整批失敗
+    assert c.get("/api/songs/dimtest009").status_code == 200
+
+
+def test_song_deleted_between_listing_and_reading_is_skipped(app_module, odd_songs):
+    import pipeline as P
+
+    odd_songs("dimtest011", "{}")
+    (P.LIB / "dimtest011" / "meta.json").unlink()
+    assert P._song_entry(P.LIB / "dimtest011") is None   # 原本回傳沒有 id 的空白歌，前端與 s["id"] 會壞
 
 
 # ---------------------------------------------------------------- S1：key、offset 不能原樣進 innerHTML
