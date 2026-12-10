@@ -1,6 +1,7 @@
 """路由共用的狀態與函式：版本、埠號、設定檔鎖、處理佇列、移調與下載排程、檔名。"""
 from __future__ import annotations
 
+import math
 import os
 import time
 
@@ -187,9 +188,12 @@ def num_arg(value, cast, what: str):
     """fork（A8）：請求裡的數字用這個轉；不是數字丟 UserError（400，說哪個欄位），不是 500。
     不加全域的 ValueError → 400：程式自己的 ValueError 會被說成使用者輸入錯誤。"""
     try:
-        return cast(value)
+        v = cast(value)
     except (TypeError, ValueError, OverflowError):
         raise P.UserError(f"{what} 格式不正確") from None
+    if isinstance(v, float) and not math.isfinite(v):   # "nan"、"inf" 轉得成 float，之後算時間才炸成 500
+        raise P.UserError(f"{what} 格式不正確")
+    return v
 
 
 # ---------------------------------------------------------------- 音訊與移調

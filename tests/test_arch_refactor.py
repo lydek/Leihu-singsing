@@ -146,7 +146,8 @@ def test_num_arg_turns_bad_numbers_into_user_errors(app_module):
     from leihu.web.common import num_arg
 
     assert num_arg("3", int, "KEY") == 3 and num_arg(2.5, float, "x") == 2.5
-    for bad, cast in (("abc", int), ("1.5", int), (None, float), ([], int), (float("inf"), int)):
+    for bad, cast in (("abc", int), ("1.5", int), (None, float), ([], int), (float("inf"), int),
+                      ("nan", float), ("inf", float), (float("-inf"), float)):   # nan、inf 轉得成 float，算時間時才炸
         with pytest.raises(P.UserError, match="KEY 格式不正確"):
             num_arg(bad, cast, "KEY")
 
@@ -156,6 +157,10 @@ def test_num_arg_turns_bad_numbers_into_user_errors(app_module):
     ("get", "/api/timing/state?owner=a&after=abc", None),
     ("get", "/api/timing/cmds?owner=a&after=x1", None),
     ("post", "/api/export/setlist", {"format": "xlsx", "start": "abc"}),
+    ("post", "/api/export/setlist", {"format": "xlsx", "start": "nan"}),
+    ("post", "/api/overlay", {"sid": "x", "t": "abc"}),
+    ("post", "/api/overlay", {"sid": "x", "key": "abc"}),
+    ("post", "/api/overlay", {"sid": "x", "rate": float("nan")}),   # JSON 的 NaN：存下來的話 overlay 讀到的 JSON 不合法
 ])
 def test_non_numeric_request_values_are_rejected_with_400(app_module, monkeypatch, tmp_path, method, url, body):
     from leihu.web import live
@@ -167,3 +172,17 @@ def test_non_numeric_request_values_are_rejected_with_400(app_module, monkeypatc
     r = client.post(url, json=body) if method == "post" else client.get(url)
     assert r.status_code == 400 and "格式不正確" in r.get_json()["error"]
     assert (tmp_path / "setlist.json").read_text("utf-8").count('"id"') == 1   # 擋下來的那首沒有記進歌單
+
+
+def test_rejected_overlay_update_changes_nothing(app_module, monkeypatch):
+    import copy
+
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "OVERLAY", copy.deepcopy(live.OVERLAY))
+    client = app_module.app.test_client()
+    assert client.post("/api/overlay", json={"sid": "a", "lines": [{"t": 1}], "t": 3}).status_code == 200
+    before = copy.deepcopy(live.OVERLAY)
+    for bad in ({"sid": "b", "lines": [], "t": "abc"}, {"sid": "b", "rate": "x"}):   # 後者：換歌時沒給歌詞會清空
+        assert client.post("/api/overlay", json=bad).status_code == 400
+        assert before == live.OVERLAY, bad   # 數字不對整個不收：歌詞、版本、歌都沒換

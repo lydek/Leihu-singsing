@@ -36,6 +36,9 @@ def overlay_page():
 @bp.post("/api/overlay")
 def overlay_set():
     d = request.get_json(force=True) or {}
+    # fork（A8）：數字先轉，格式不對回 400，歌詞、版本都還沒動
+    nums = dict(key=num_arg(d.get("key") or 0, int, "KEY"), t=num_arg(d.get("t") or 0, float, "t"),
+                rate=num_arg(d.get("rate") or 1, float, "rate"))
     with _ov_lock:
         if d.get("sid") != OVERLAY["sid"] and "lines" not in d:
             OVERLAY["lines"] = []
@@ -44,9 +47,7 @@ def overlay_set():
         if "lines" in d or d.get("sid") != OVERLAY["sid"]:
             OVERLAY["ver"] += 1
         OVERLAY.update(sid=d.get("sid"), title=str(d.get("title") or ""), artist=str(d.get("artist") or ""),
-                       key=int(d.get("key") or 0), t=float(d.get("t") or 0),
-                       playing=bool(d.get("playing")), rate=float(d.get("rate") or 1),
-                       color=bool(d.get("color", True)), at=time.time())
+                       playing=bool(d.get("playing")), color=bool(d.get("color", True)), at=time.time(), **nums)
     return jsonify(ok=True)
 
 
