@@ -235,6 +235,18 @@ def test_take_upload_retries_until_the_server_answers(fail, tries, takes, waits,
         assert out["toasts"][-1] == last
 
 
+def test_take_upload_recognises_the_servers_moving_message(app_module, monkeypatch):
+    """前端靠訊息開頭認出「搬移中被擋」；伺服器改了訊息，搬移中唱完的錄音又會被丟掉。"""
+    import pipeline as P
+
+    prefix = re.search(r'e\.message\.startsWith\("([^"]+)"\)', APP).group(1)
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    with pytest.raises(P.UserError) as ei, P.library_writer(wait=False):
+        pass
+    assert str(ei.value).startswith(prefix)
+    assert app_module.app.test_client().post("/api/songs/x/takes").get_json()["error"].startswith(prefix)
+
+
 # ---------------------------------------------------------------- F11
 
 
@@ -459,6 +471,8 @@ const api = async (url, o) => {
   if (FAIL) throw Object.assign(new Error("The operation was aborted due to timeout"), { name: FAIL });
 };
 let saveTimer = null, savePending = null, saving = Promise.resolve();
+const realTimeout = AbortSignal.timeout;
+AbortSignal.timeout = ms => (out.ms = ms, realTimeout.call(AbortSignal, ms));
 """
     code = (stubs + js_span(APP, "const LYR_SAVING", "flushLyrics") + """
 (async () => {
@@ -469,7 +483,7 @@ let saveTimer = null, savePending = null, saving = Promise.resolve();
 })();
 """)
     assert _run(code) == {"toasts": ["歌詞已儲存", "歌詞存檔沒有回應，可能沒有存到"], "signals": [True, True],
-                          "during": 1, "left": 0}
+                          "during": 1, "left": 0, "ms": 15000}
 
 
 # ---------------------------------------------------------------- F8
