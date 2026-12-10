@@ -53,7 +53,7 @@ async function api(path, opts = {}) {
   const r = await fetch(path, o);
   const ct = r.headers.get("content-type") || "";
   const data = ct.includes("json") ? await r.json() : await r.text();
-  if (!r.ok) throw new Error((data && data.error) || `請求失敗（${r.status}）`);
+  if (!r.ok) throw Object.assign(new Error((data && data.error) || `請求失敗（${r.status}）`), { status: r.status });   // fork（F5）：附上狀態碼，呼叫端才分得出伺服器拒絕還是暫時連不上
   return data;
 }
 let toastTimer;
@@ -2881,6 +2881,11 @@ $("#mic-dev").onchange = async () => {
 };
 $("#mic").onclick = () => (S.mic ? stopMic() : startMic());
 async function startMic() {
+  if (S.micStarting) return;   // fork（F12）：開啟中再按一次不開第二條串流（第一條會沒人關，麥克風指示燈一直亮）
+  S.micStarting = true;
+  try { await openMic(); } finally { S.micStarting = false; }
+}
+async function openMic() {
   const id = $("#mic-dev").value;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -2909,7 +2914,7 @@ async function startMic() {
   } catch (e) {
     if (id && e && (e.name === "OverconstrainedError" || e.name === "NotFoundError")) {
       toast("找不到上次選的麥克風，改用系統預設");
-      store.set("micId", ""); $("#mic-dev").value = ""; return startMic();
+      store.set("micId", ""); $("#mic-dev").value = ""; return openMic();   // fork（F12）：startMic 還在開啟中，直接重開
     }
     toast("無法使用麥克風：請確認 Windows 設定裡允許應用程式使用麥克風");
   }
@@ -3197,6 +3202,7 @@ function splitRecording() {
   endRec(r);
   beginRecorder();
 }
+const TAKE_RETRY = [3, 10, 30, 60];   // fork（F5）：上傳失敗後等幾秒再試
 async function uploadTake(r) {
   try {
     let ch, sr;
@@ -3219,7 +3225,16 @@ async function uploadTake(r) {
     fd.append("speed", r.speed); fd.append("duration", dur.toFixed(2));
     toast("錄音已上傳，正在評分…");
     // 上傳到錄音當時的那首（錄音中切歌時 S.song 已經換了）
-    const res = await api(`/api/songs/${r.songId}/takes`, { method: "POST", body: fd });
+    // fork（F5）：伺服器暫時連不上或出錯時留著錄音、過一下再傳，不要唱完就沒了；伺服器明確拒絕（4xx）才放棄
+    let res;
+    for (let i = 0; ; i++) {
+      try { res = await api(`/api/songs/${r.songId}/takes`, { method: "POST", body: fd }); break; }
+      catch (e) {
+        if (i >= TAKE_RETRY.length || (e.status && e.status < 500)) throw new Error(`錄音沒有存到：${e.message}`);
+        toast(`錄音上傳失敗，${TAKE_RETRY[i]} 秒後再試一次（${e.message}）`, 4000);
+        await new Promise(ok => setTimeout(ok, TAKE_RETRY[i] * 1000));
+      }
+    }
     await refreshTakes();
     await waitJob(res.job);
     await refreshTakes(S.song?.id === r.songId ? res.id : undefined);
@@ -3479,7 +3494,7 @@ function shPlay() {
   SH.playing = true; SH.t0 = c.currentTime + 0.05 - SH.pos;
   $("#sh-play").textContent = "❚❚ 暫停";
   pause();   // 練唱畫面的播放先停掉
-  requestAnimationFrame(shTick);
+  cancelAnimationFrame(SH.raf); SH.raf = requestAnimationFrame(shTick);   // fork（F11）：重播時先取消舊的那條，連按跳轉才不會一按多一條
 }
 function shStop(keepPos) {
   if (SH.nodes) {
@@ -3518,7 +3533,7 @@ function shTick() {
   const t = shTime();
   if (!SH.drag) $("#sh-pos").value = String(t);   // 拖曳中不要把拉桿拉回播放位置
   if (t >= (+$("#sh-pos").max || 0)) { shStop(); SH.pos = 0; return; }
-  requestAnimationFrame(shTick);
+  SH.raf = requestAnimationFrame(shTick);   // fork（F11）
 }
 $("#sh-play").onclick = () => (SH.playing ? shStop() : shPlay());
 // 拖曳時只更新時間顯示，放開後才從新位置播放（不會一邊拖一邊斷斷續續重播）

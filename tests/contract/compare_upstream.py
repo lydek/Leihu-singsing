@@ -216,7 +216,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"-  \}, 700\);", 1),
     ("static/app.js", r'\+  savePending = \{ id, lrc: \$\("#lrc"\)\.value \};', 1),
     ("static/app.js", r"\+  saveTimer = setTimeout\(flushLyrics, 700\);", 1),
-    ("static/app.js", r"\+\}", 4),   # 函式結尾的 } 都算在這條：flushLyrics 1 行＋F2、F4 新增的 playbackTick、syncChildren、jobFill 3 行
+    ("static/app.js", r"\+\}", 5),   # 函式結尾的 } 都算在這條：flushLyrics 1 行＋F2、F4 新增的 playbackTick、syncChildren、jobFill 3 行＋F12 的 startMic 1 行
     ("static/app.js", r"\+function flushLyrics\(\) \{", 1),
     ("static/app.js", r"\+  clearTimeout\(saveTimer\);", 1),
     ("static/app.js", r"\+  const p = savePending;", 1),
@@ -465,6 +465,30 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/timing.html", r'\+\ \ if\ \(e\.code\ ===\ "Space"\ \&\&\ e\.target\.matches\?\.\(":is\(button,\ summary,\ \[role=button\]\):focus\-visible"\)\)\ return;\ \ \ //\ fork（F3）：鍵盤移到按鈕上，Space\ 是按那個按鈕；滑鼠點過的照舊播放／暫停', 1),
     ("static/timing.html", r'\+\ \ if\ \(e\.code\ ===\ "Space"\ \&\&\ e\.target\.tagName\ !==\ "INPUT"\)\ \{\ e\.preventDefault\(\);\ send\(\{\ a:\ "toggle"\ \}\);\ \}', 1),
     ("static/timing.html", r'\+\}\);', 1),
+    # review-refactor-dimensions.md F5：錄音上傳暫時失敗時重試；F11：試聽只留一條更新迴圈；F12：麥克風開啟中不重複開
+    ("static/app.js", r'\-\ \ if\ \(!r\.ok\)\ throw\ new\ Error\(\(data\ \&\&\ data\.error\)\ \|\|\ `請求失敗（\$\{r\.status\}）`\);', 1),
+    ("static/app.js", r'\+\ \ if\ \(!r\.ok\)\ throw\ Object\.assign\(new\ Error\(\(data\ \&\&\ data\.error\)\ \|\|\ `請求失敗（\$\{r\.status\}）`\),\ \{\ status:\ r\.status\ \}\);\ \ \ //\ fork（F5）：附上狀態碼，呼叫端才分得出伺服器拒絕還是暫時連不上', 1),
+    ("static/app.js", r'\+\ \ if\ \(S\.micStarting\)\ return;\ \ \ //\ fork（F12）：開啟中再按一次不開第二條串流（第一條會沒人關，麥克風指示燈一直亮）', 1),
+    ("static/app.js", r'\+\ \ S\.micStarting\ =\ true;', 1),
+    ("static/app.js", r'\+\ \ try\ \{\ await\ openMic\(\);\ \}\ finally\ \{\ S\.micStarting\ =\ false;\ \}', 1),
+    ("static/app.js", r'\+async\ function\ openMic\(\)\ \{', 1),
+    ("static/app.js", r'\-\ \ \ \ \ \ store\.set\("micId",\ ""\);\ \$\("\#mic\-dev"\)\.value\ =\ "";\ return\ startMic\(\);', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ store\.set\("micId",\ ""\);\ \$\("\#mic\-dev"\)\.value\ =\ "";\ return\ openMic\(\);\ \ \ //\ fork（F12）：startMic\ 還在開啟中，直接重開', 1),
+    ("static/app.js", r'\+const\ TAKE_RETRY\ =\ \[3,\ 10,\ 30,\ 60\];\ \ \ //\ fork（F5）：上傳失敗後等幾秒再試', 1),
+    ("static/app.js", r'\-\ \ \ \ const\ res\ =\ await\ api\(`/api/songs/\$\{r\.songId\}/takes`,\ \{\ method:\ "POST",\ body:\ fd\ \}\);', 1),
+    ("static/app.js", r'\+\ \ \ \ //\ fork（F5）：伺服器暫時連不上或出錯時留著錄音、過一下再傳，不要唱完就沒了；伺服器明確拒絕（4xx）才放棄', 1),
+    ("static/app.js", r'\+\ \ \ \ let\ res;', 1),
+    ("static/app.js", r'\+\ \ \ \ for\ \(let\ i\ =\ 0;\ ;\ i\+\+\)\ \{', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ try\ \{\ res\ =\ await\ api\(`/api/songs/\$\{r\.songId\}/takes`,\ \{\ method:\ "POST",\ body:\ fd\ \}\);\ break;\ \}', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ catch\ \(e\)\ \{', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ \ \ if\ \(i\ >=\ TAKE_RETRY\.length\ \|\|\ \(e\.status\ \&\&\ e\.status\ <\ 500\)\)\ throw\ new\ Error\(`錄音沒有存到：\$\{e\.message\}`\);', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ \ \ toast\(`錄音上傳失敗，\$\{TAKE_RETRY\[i\]\}\ 秒後再試一次（\$\{e\.message\}）`,\ 4000\);', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ \ \ await\ new\ Promise\(ok\ =>\ setTimeout\(ok,\ TAKE_RETRY\[i\]\ \*\ 1000\)\);', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ \}', 1),
+    ("static/app.js", r'\+\ \ \ \ \}', 1),
+    ("static/app.js", r'\-\ \ requestAnimationFrame\(shTick\);', 2),
+    ("static/app.js", r'\+\ \ cancelAnimationFrame\(SH\.raf\);\ SH\.raf\ =\ requestAnimationFrame\(shTick\);\ \ \ //\ fork（F11）：重播時先取消舊的那條，連按跳轉才不會一按多一條', 1),
+    ("static/app.js", r'\+\ \ SH\.raf\ =\ requestAnimationFrame\(shTick\);\ \ \ //\ fork（F11）', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
