@@ -102,7 +102,8 @@ def test_jobs_only_queue(app_module):
         mp.setattr(threading, "Thread", lambda *a, **k: started.append(k.get("target")) or real(*a, **k))
         jobs = P.Jobs()
         jid = jobs.submit("test", "song01", lambda report: ran.append(1))
-    assert started == [] and not ran and jobs.get(jid)["status"] == "queued"
+    mine = [t for t in started if getattr(t, "__self__", None) is jobs]   # 只看這個佇列開的，別的測試留下的背景執行緒不算
+    assert mine == [] and not ran and jobs.get(jid)["status"] == "queued"
 
 
 def test_background_downloads_are_noops(app_module):
