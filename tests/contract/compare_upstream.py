@@ -590,6 +590,16 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     # d42ad9b..HEAD 審查第 4 輪：工作列搬動有焦點的那列後把焦點放回去
     ("static/app.js", r'\+\ \ const\ f\ =\ document\.activeElement;\ \ \ //\ fork（F4\ 審查）：搬動的那列裡有焦點時，搬完放回去（DOM\ 搬動會讓焦點掉回\ body）', 1),
     ("static/app.js", r'\+\ \ if\ \(f\ \&\&\ f\ !==\ document\.activeElement\ \&\&\ box\.contains\(f\)\)\ f\.focus\(\{\ preventScroll:\ true\ \}\);', 1),
+    # d42ad9b..774d269 的 Codex CLI 審查：錄音等著重傳時改用了別的歌曲庫就不傳；不另外留著 wav
+    ("static/app.js", r'\+//\ fork（Codex\ 審查）：這個視窗接用過幾次別的歌曲庫。錄音等著重傳時變了就不傳：同編號的不一定是同一首', 1),
+    ("static/app.js", r'\+//\ shortcut:\ 只認這個視窗做的接用，別的分頁接用時擋不到；要擋得讓伺服器回傳歌曲庫世代、上傳時一起送', 1),
+    ("static/app.js", r'\+let\ libGen\ =\ 0;', 1),
+    ("static/app.js", r'\+\ \ const\ gen\ =\ libGen;\ \ \ //\ fork（Codex\ 審查）', 1),
+    ("static/app.js", r'\-\ \ \ \ const\ wav\ =\ encodeWav\(ch,\ sr\);', 1),
+    ("static/app.js", r'\-\ \ \ \ fd\.append\("file",\ new\ Blob\(\[wav\],\ \{\ type:\ "audio/wav"\ \}\),\ "take\.wav"\);', 1),
+    ("static/app.js", r'\+\ \ \ \ fd\.append\("file",\ new\ Blob\(\[encodeWav\(ch,\ sr\)\],\ \{\ type:\ "audio/wav"\ \}\),\ "take\.wav"\);\ \ \ //\ fork（Codex\ 審查）：不另外留著\ wav，等著重傳時只有\ Blob\ 一份', 1),
+    ("static/app.js", r'\+\ \ \ \ \ \ if\ \(libGen\ !==\ gen\)\ throw\ new\ Error\("錄音沒有存到：錄音之後改用了別的歌曲庫"\);', 1),
+    ("static/app.js", r'\+\ \ \ \ libGen\+\+;\ \ \ //\ fork（Codex\ 審查）：等著重傳的錄音不再傳', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

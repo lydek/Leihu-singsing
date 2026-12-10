@@ -3251,7 +3251,11 @@ function splitRecording() {
 }
 const TAKE_RETRY = [3, 10, 30, 60];   // fork（F5）：上傳失敗後等幾秒再試
 const TAKE_MOVE_WAIT = 30;   // fork（F5 審查）：搬移歌曲庫中（要幾分鐘）每 30 秒再試，搬完就收，不算次數
+// fork（Codex 審查）：這個視窗接用過幾次別的歌曲庫。錄音等著重傳時變了就不傳：同編號的不一定是同一首
+// shortcut: 只認這個視窗做的接用，別的分頁接用時擋不到；要擋得讓伺服器回傳歌曲庫世代、上傳時一起送
+let libGen = 0;
 async function uploadTake(r) {
+  const gen = libGen;   // fork（Codex 審查）
   try {
     let ch, sr;
     if (r.pcm) {   // 無損：直接把收到的原始取樣接起來
@@ -3267,16 +3271,16 @@ async function uploadTake(r) {
     if (dur < 2) return r.quiet ? null : toast("錄音太短，沒有存");
     let pk = 0; for (let i = 0; i < ch.length; i += 4) { const a = Math.abs(ch[i]); if (a > pk) pk = a; }
     if (pk < 0.01) toast("這次錄音幾乎沒有聲音：請確認麥克風選對、唱歌時音量表有動，或按「自動調整」", 6000);
-    const wav = encodeWav(ch, sr);
-    ch = null;
     const fd = new FormData();
-    fd.append("file", new Blob([wav], { type: "audio/wav" }), "take.wav");
+    fd.append("file", new Blob([encodeWav(ch, sr)], { type: "audio/wav" }), "take.wav");   // fork（Codex 審查）：不另外留著 wav，等著重傳時只有 Blob 一份
+    ch = null;
     fd.append("start", r.start.toFixed(3)); fd.append("key", r.key);
     fd.append("speed", r.speed); fd.append("duration", dur.toFixed(2));
     // 上傳到錄音當時的那首（錄音中切歌時 S.song 已經換了）
     // fork（F5）：伺服器暫時連不上或出錯時留著錄音、過一下再傳，不要唱完就沒了；伺服器明確拒絕（4xx）才放棄
     let res;
     for (let i = 0; ; ) {
+      if (libGen !== gen) throw new Error("錄音沒有存到：錄音之後改用了別的歌曲庫");
       try { res = await api(`/api/songs/${r.songId}/takes`, { method: "POST", body: fd }); break; }
       catch (e) {
         const why = e instanceof TypeError ? "連不上練唱台" : e.message;
@@ -4249,6 +4253,7 @@ $("#st-adopt").onclick = async () => {
   if (!confirm(`改用這個資料夾裡的歌曲庫（不會複製或刪除任何檔案）：\n${path}\n\n目前的歌曲庫會留在原處。確定嗎？`)) return;
   try {
     const r = await api("/api/storage/adopt", { json: { path } });
+    libGen++;   // fork（Codex 審查）：等著重傳的錄音不再傳
     toast(`已改用：${r.library}（${r.songs} 首）`, 5000);
     $("#storage-dlg").hidden = true; loadSongs(); loadStorage();
   } catch (e) { toast(e.message); }
