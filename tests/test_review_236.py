@@ -226,6 +226,8 @@ def test_7_lead_fix_scan_stops_when_library_changed_while_waiting(app_module, mo
     monkeypatch.setattr(P, "live_status", hold)
     monkeypatch.setattr(B, "_setlist_read", lambda: {"items": []})
     monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(B, "_PITCH_RETRIED", set())   # 已經補做過的歌會被跳過，少一首就測不到掃描這一層有沒有停
+    monkeypatch.setitem(P.STORAGE, "moving", False)   # sleep 換掉了：別的測試留下 moving 會變成無限迴圈
     monkeypatch.setattr(B.jobs, "submit", lambda *a, **k: pytest.fail("舊的清單不能排到新的歌曲庫"))
     # _lead_fix_scan 會吞掉所有例外再記錄：假的函式出錯時不能讓測試白過（review-refactor-dimensions.md T9）
     monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))
