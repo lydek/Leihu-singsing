@@ -17,6 +17,38 @@ import pytest
 SID = "movetest01"
 
 
+class _WaitSpy(threading.Condition):
+    """review-refactor-dimensions.md T11：搬移中的等待（library_writer、wait_library_idle）都在 P._LIB_CV 上。
+    換成這個記下誰在等，測試確認執行緒真的卡在等搬移，不靠「睡一下再看沒動靜」（機器慢時還沒走到就斷言，等於沒測）。"""
+
+    def __init__(self):
+        super().__init__()
+        self.waiters = set()
+        self._seen = threading.Condition()
+
+    def wait(self, timeout=None):
+        with self._seen:
+            self.waiters.add(threading.current_thread())
+            self._seen.notify_all()
+        return super().wait(timeout)
+
+    def blocked(self, thread=None, timeout=5):
+        """thread 卡在等（沒給的話：主執行緒以外有誰在等）。"""
+        def hit():
+            return thread in self.waiters if thread else bool(self.waiters - {threading.main_thread()})
+        with self._seen:
+            return self._seen.wait_for(hit, timeout)
+
+
+@pytest.fixture
+def waits(app_module, monkeypatch):
+    import pipeline as P
+
+    spy = _WaitSpy()
+    monkeypatch.setattr(P, "_LIB_CV", spy)
+    return spy
+
+
 @pytest.fixture
 def queues(app_module, monkeypatch):
     from leihu.web import common
@@ -80,7 +112,7 @@ def test_http_write_request_blocked_while_moving(song, moving, app_module):
     assert "搬移" in r.get_json()["error"]
 
 
-def test_frozen_waits_for_writers(queues, app_module):
+def test_frozen_waits_for_writers(queues, app_module, waits):
     """搬移前等正在寫的做完；搬移期間新的寫入者要等搬完。計數最後要回到原本的值。"""
     import pipeline as P
     from leihu.web import storage
@@ -107,14 +139,14 @@ def test_frozen_waits_for_writers(queues, app_module):
     frozen = threading.Thread(target=lambda: cm.__enter__() or order.append("move"))
     try:
         frozen.start()
-        time.sleep(0.3)
+        assert waits.blocked(frozen)
         assert order == []   # 還有人在寫，搬移在等
         release.set()
         frozen.join(5)
         assert order == ["writer done", "move"]
         lt = threading.Thread(target=late)
         lt.start()
-        assert not late_in.wait(0.3)   # 搬移中新的寫入者在等
+        assert waits.blocked(lt) and not late_in.is_set()   # 搬移中新的寫入者在等
     finally:
         release.set()
         if order[-1:] == ["move"]:
@@ -149,7 +181,7 @@ def test_frozen_vjobs_do_not_start(queues):
     assert vjobs._next(False, 1)[0] == jid
 
 
-def test_background_lyrics_search_waits_for_move(song, moving, monkeypatch, tmp_path):
+def test_background_lyrics_search_waits_for_move(song, moving, monkeypatch, tmp_path, waits):
     """背景歌詞搜尋在搬移中等搬完，再用新的位置寫（等的期間 LIB 換成新的位置）。"""
     import pipeline as P
 
@@ -159,7 +191,7 @@ def test_background_lyrics_search_waits_for_move(song, moving, monkeypatch, tmp_
     new_lib = tmp_path / "newlib"
     (new_lib / SID).mkdir(parents=True)
     P.search_lyrics_later(song, {})
-    time.sleep(0.5)
+    assert waits.blocked()   # 背景執行緒卡在等搬完
     assert seen == []
     monkeypatch.setattr(P, "LIB", new_lib)   # 搬完了：歌曲庫在新的位置
     P.STORAGE["moving"] = False
@@ -320,7 +352,7 @@ def test_lyrics_get_is_read_only_while_moving(song, moving, app_module):
     assert (song / "lyrics.lrc").read_bytes() == before
 
 
-def test_cancel_youtube_while_moving_marks_after_move(song, moving, queues, app_module):
+def test_cancel_youtube_while_moving_marks_after_move(song, moving, queues, app_module, waits):
     """搬移中取消排隊的 YouTube 下載：搬完再標成已取消（寫到新的位置；不寫的話重開會自動重新下載）。"""
     import pipeline as P
 
@@ -330,7 +362,7 @@ def test_cancel_youtube_while_moving_marks_after_move(song, moving, queues, app_
     P.write_meta(song, dict(meta, dl_state="queued"))
     jid = jobs.submit("process", SID, lambda r: None, label="youtube")
     assert app_module.app.test_client().post(f"/api/jobs/{jid}/cancel").status_code == 200
-    time.sleep(0.3)
+    assert waits.blocked()   # 補寫的執行緒卡在等搬完
     assert P.read_meta(song).get("dl_state") == "queued"   # 搬移中還沒寫
     P.STORAGE["moving"] = False
     for _ in range(50):
@@ -340,14 +372,14 @@ def test_cancel_youtube_while_moving_marks_after_move(song, moving, queues, app_
     assert P.read_meta(song).get("dl_state") == "cancelled"
 
 
-def test_startup_recheck_cleanup_waits_for_move(song, moving):
+def test_startup_recheck_cleanup_waits_for_move(song, moving, waits):
     """啟動時的背景檢查在搬移中等搬完，不改寫正在複製的舊歌曲庫。"""
     import pipeline as P
 
     P.update_meta(song, lyrics_recheck={"fit": 0.9, "before": 0.9})
     t = threading.Thread(target=P.clear_false_recheck, daemon=True)
     t.start()
-    time.sleep(0.5)
+    assert waits.blocked(t)
     assert P.read_meta(song).get("lyrics_recheck")   # 還在等
     P.STORAGE["moving"] = False
     t.join(10)

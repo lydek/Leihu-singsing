@@ -7,8 +7,10 @@ import os
 import subprocess
 import sys
 import textwrap
-import time
+import threading
 from pathlib import Path
+
+import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -93,11 +95,14 @@ def test_downloads_dir_override(app_module):
 def test_jobs_only_queue(app_module):
     import pipeline as P
 
-    ran = []
-    jobs = P.Jobs()
-    jid = jobs.submit("test", "song01", lambda report: ran.append(1))
-    time.sleep(0.3)
-    assert not ran and jobs.get(jid)["status"] == "queued"
+    ran, started = [], []
+    real = threading.Thread
+    # T11：直接確認佇列沒開工作執行緒（建立時開），不靠「睡 0.3 秒再看沒執行」（機器慢時執行緒還沒跑到也會過）
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(threading, "Thread", lambda *a, **k: started.append(k.get("target")) or real(*a, **k))
+        jobs = P.Jobs()
+        jid = jobs.submit("test", "song01", lambda report: ran.append(1))
+    assert started == [] and not ran and jobs.get(jid)["status"] == "queued"
 
 
 def test_background_downloads_are_noops(app_module):
