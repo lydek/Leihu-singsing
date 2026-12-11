@@ -24,7 +24,8 @@ const editing = ref<Song | null>(null);
 const fileEl = ref<HTMLInputElement>();
 
 // 切回歌曲庫就重新讀一次（同原版 show("lib")）
-watch(() => app.view, v => { if (v === "lib" && !app.live) loadSongs().catch(e => toast(e.message)); }, { immediate: true });
+watch(() => app.view, v => { if (v === "lib" && !app.live) loadSongs().catch(e => toast(e.message)); });
+loadSongs().catch(e => toast(e.message));   // 啟動時不論是不是直播模式都先讀（同原版「啟動」段）
 
 /* 分類 */
 const count = (c: string) => LIB.songs.filter(s => c === "__all__" || (c === "__flag__" ? lyrNeedsFix(s) : c === "__none__" ? !s.category : s.category === c)).length;
