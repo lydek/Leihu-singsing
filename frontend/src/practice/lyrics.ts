@@ -43,6 +43,15 @@ export function parseLrc(text: string) {
   return out;
 }
 
+export const lrcTime = (t: number) => { t = Math.max(0, t); const m = Math.floor(t / 60); return `${String(m).padStart(2, "0")}:${(t - m * 60).toFixed(2).padStart(5, "0")}`; };
+export function lineToLrc(l: { t: number | null; text: string; chars: Unit[] | null; autoChars?: boolean }) {
+  const head = l.t != null ? `[${lrcTime(l.t)}]` : "";
+  if (l.chars && !l.autoChars && l.chars.every(u => u.t != null || isPunct(u.c)))
+    return head + l.chars.map(u => (isPunct(u.c) ? "" : `<${lrcTime(u.t!)}>`) + u.c + (u.sp ? " " : "")).join("").trimEnd();
+  return head + l.text;
+}
+export const toLrc = (lines: Parameters<typeof lineToLrc>[0][]) => lines.map(lineToLrc).join("\n") + "\n";
+
 export function fillCharTimes(l: Line) {
   const u = l.chars!;
   if (u[0].t == null) u[0].t = l.t;

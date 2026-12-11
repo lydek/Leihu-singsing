@@ -7,7 +7,11 @@ import { LIB } from "../lib/library";
 import { app, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, keyText, noteName } from "../lib/util";
-import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, type Line, type Unit } from "./lyrics";
+import { furiHTML, kanaSig, requestFuri } from "./kana";
+import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
+import {
+  applyLyrState, commitLines, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
+} from "./lyricsPanel";
 
 type Note = { s: number; e: number; m: number };
 type Node = { src: AudioBufferSourceNode; g: GainNode };
@@ -81,6 +85,7 @@ async function applySink() {
 /* ------------------------------------------------------------ 開啟歌曲 */
 export async function openSong(id: string) {
   pause();
+  stopTap();
   const req = ++S.openReq;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
   const [song, pitch, lyr] = await Promise.all([
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
@@ -95,8 +100,8 @@ export async function openSong(id: string) {
   played = 0; logged = null;
   S.pitch = { hop: pitch.hop, midi: Float32Array.from(pitch.midi, (v: number | null) => (v == null ? NaN : v)) };
   S.notes = pitch.notes.map(([s, e, m]: number[]) => ({ s, e, m }));
-  // shortcut: 歌詞面板（來源切換、候選、讀音）是子階段 2，先只保留歌詞文字供顯示
   S.autoLrc = lyr.auto;
+  applyLyrState(lyr);
   S.lrc = lyr.lrc;
   setLines(lyr.lrc);
   const saved = store.get<Record<string, any>>(`song:${id}`, {});
@@ -107,6 +112,7 @@ export async function openSong(id: string) {
   S.t = 0; S.loopA = S.loopB = null; S.live = []; S.take = null; S.takeBuf = null;
   computeRange();
   S.editLyr = false; S.dirty = true;
+  resetPanel(id);
   app.view = "practice";
   await loadAudio();
 }
@@ -409,7 +415,7 @@ export function applyPreset(name: string) {
 
 /* ------------------------------------------------------------ 歌詞 */
 /* 依旋律音符把一句的每個字放到音上（動態規劃：字的分界盡量落在音符之間的空隙） */
-function distributeChars(line: Line, limit: number) {
+export function distributeChars(line: Line, limit: number) {
   const units = line.chars ? line.chars.map(u => ({ ...u })) : splitUnits(line.text);
   const idx = units.map((u, i) => (isPunct(u.c) ? -1 : i)).filter(i => i >= 0);
   const U = idx.length;
@@ -446,7 +452,7 @@ function distributeChars(line: Line, limit: number) {
   units.forEach(u => { if (u.t == null) u.t = last; else last = u.t; });
   return units;
 }
-function lineLimit(i: number) {
+export function lineLimit(i: number) {
   const l = S.lines[i], next = S.lines[i + 1];
   return next ? next.t : (l.end || l.t + 6) + 0.5;
 }
@@ -463,16 +469,27 @@ export function setLines(text: string) {
   // 沒有逐字時間的句子先自動分配（只用於顯示，不寫回歌詞，除非使用者調整或按「自動分配」）
   S.lines.forEach((l, i) => { if (!l.chars) { l.chars = distributeChars(l, lineLimit(i)); l.autoChars = true; } });
   S.dirty = true;
-  // shortcut: 逐句調整清單（renderTiming）、日文讀音（requestFuri）在子階段 2 補上
+  renderTiming();
+  requestFuri();
 }
-function lineIndexAt(t: number) {
+export function lineIndexAt(t: number) {
   let k = -1;
   for (let i = 0; i < S.lines.length; i++) if (S.lines[i].t <= t + 0.05) k = i; else break;
   return k;
 }
+export function setLineEnds() {
+  S.lines.sort((a, b) => a.t - b.t);
+  S.lines.forEach((l, i) => {
+    const next = S.lines[i + 1]?.t ?? l.t + 6;
+    let end = l.chars ? l.chars[l.chars.length - 1].t! + 0.3 : l.t;
+    for (const n of S.notes) if (n.s >= l.t - 0.1 && n.s < next) end = Math.max(end, n.e);
+    l.end = Math.min(Math.max(end, l.t + 0.3), next + 0.5);
+  });
+}
 
 /* ------------------------------------------------------------ 畫面（PracticeView 掛載時提供元素） */
 type Els = {
+  charEdit: HTMLInputElement;
   roll: HTMLCanvasElement; hud: HTMLElement; lyr: HTMLElement; lyrNow: HTMLElement; lyrCount: HTMLElement;
   lyrPrev: HTMLElement; lyrNext: HTMLElement; lyrNext2: HTMLElement; lyrNext3: HTMLElement;
   time: HTMLElement; seek: HTMLInputElement; view: HTMLElement;
@@ -620,8 +637,10 @@ function draw() {
     const x = G.x(l.t);
     S.lineHits.push({ x, line: l });
     const handle = S.editLyr || S.dragLyr;
+    const held = drag && drag.kind === "line" && drag.line === l;
     g.fillStyle = handle ? C.melody : C.muted;
     g.fillRect(x - (handle ? 1 : 0), 2, handle ? 3 : 1, TOP - 4);
+    if (held) { g.globalAlpha = 0.35; g.fillRect(x - 0.5, TOP, 1, H - TOP); g.globalAlpha = 1; }   // 拖曳中：往下畫一條參考線對旋律
     g.fillStyle = C.muted;
     g.save(); g.beginPath(); g.rect(x, 0, Math.max(0, G.x(l.end!) - x + 40), TOP); g.clip();
     g.fillText(l.text, x + 4, TOP / 2); g.restore();
@@ -733,12 +752,17 @@ export function fitLyrNow() {
   const w = el.scrollWidth;
   if (avail > 40 && w > avail) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * avail / w).toFixed(2) + "px";
 }
-// shortcut: 日文讀音標註（furiHTML）在子階段 2 補上，目前歌詞一律純文字
 const lyrKey = new WeakMap<HTMLElement, string>();
-function setLyrNode(node: HTMLElement, text: string) {
-  if (lyrKey.get(node) === text) return;
-  lyrKey.set(node, text);
-  node.textContent = text;
+function setLyrNode(node: HTMLElement, text: string, li: number | null) {
+  const h = furiHTML(text, li), key = (h ? kanaSig() + "|" + li : "T") + text;
+  if (lyrKey.get(node) === key) return;
+  lyrKey.set(node, key);
+  if (h) node.innerHTML = h; else node.textContent = text;
+}
+// 讀音設定變了：下次畫面更新時每一行重畫
+export function resetLyrNodes() {
+  if (E) for (const n of [E.lyrNow, E.lyrPrev, E.lyrNext, E.lyrNext2, E.lyrNext3]) lyrKey.delete(n);
+  S.dirty = true;
 }
 function updateLyrics(t: number) {
   // 三行：上一句、正在唱的、下一句。正在唱的那句會一直留到下一句開始，時間不準時也不會跑掉看不到
@@ -748,9 +772,10 @@ function updateLyrics(t: number) {
   const next = S.lines[i + 1] || null;
   const el = E!.lyrNow;
   const text = now ? now.text : "";
-  if (lyrKey.get(el) !== text) {
-    lyrKey.set(el, text);
-    for (const c of [el.querySelector<HTMLElement>(".base")!, el.querySelector<HTMLElement>(".fill")!]) c.textContent = text;
+  const h = furiHTML(text, i), key = (h ? kanaSig() + "|" + i : "T") + text;
+  if (lyrKey.get(el) !== key) {
+    lyrKey.set(el, key);
+    for (const c of [el.querySelector<HTMLElement>(".base")!, el.querySelector<HTMLElement>(".fill")!]) h ? (c.innerHTML = h) : (c.textContent = text);
     fitLyrNow();
   }
   let p = now ? clamp((t - now.t) / Math.max(0.3, now.end! - now.t), 0, 1) : 0;
@@ -767,7 +792,7 @@ function updateLyrics(t: number) {
   const more: [HTMLElement, Line | null][] = five ? [[E!.lyrNext2, S.lines[i + 2] || null], [E!.lyrNext3, S.lines[i + 3] || null]] : [];
   for (const [node, l] of [[E!.lyrPrev, prev], [E!.lyrNext, next], ...more] as [HTMLElement, Line | null][]) {
     const ll = l || (node === E!.lyrNext && !now ? S.lines[0] : null);
-    setLyrNode(node, ll ? ll.text : "");
+    setLyrNode(node, ll ? ll.text : "", ll ? S.lines.indexOf(ll) : null);
   }
 }
 
@@ -809,12 +834,14 @@ function frame() {
     S.dirty = true;
   }
   setlistTick();
-  // shortcut: 麥克風（micFrame）、待唱清單預載、直播歌詞同步、逐句調整視窗、拖曳跟隨在後續子階段補上
+  // shortcut: 麥克風（micFrame）、待唱清單預載、直播歌詞同步在後續子階段補上
+  tpSync();
+  dragFollow();
   if (S.dirty && app.view === "practice" && E) {
     S.dirty = false;
     const t = cur();
     if (S.showMel) draw();
-    updateLyrics(t); updateCountdown(t);
+    updateLyrics(t); highlightTiming(t); updateCountdown(t);
     const tt = `${fmt(t)} / ${fmt(S.dur || 0, 0)}`;
     if (tt !== lastTimeText) { E.time.textContent = tt; lastTimeText = tt; }
     if (document.activeElement !== E.seek) E.seek.value = String(t);
@@ -822,16 +849,109 @@ function frame() {
   requestAnimationFrame(frame);
 }
 
-/* 卷軸操作：一般模式點一下跳到該時間（播放中拖曳不跟，暫停時跟著拖）
-   shortcut: 調整模式拖曳句子標記與每個字（hitTest、dragLineTo）在子階段 2 補上 */
-let seeking = false;
+/* 卷軸操作：一般模式點一下跳到該時間；調整模式可拖曳句子標記與每個字 */
+type Drag = { kind: "seek" } | { kind: "line" | "char"; line: Line; i?: number; startX: number; t0: number; moved: boolean; G: Geom; grab: number; lastX: number };
+let drag: Drag | null = null;
+type Hit = { kind: "line"; line: Line } | { kind: "char"; line: Line; i: number };
+function hitTest(x: number, y: number): Hit | null {
+  if (!S.editLyr && !S.dragLyr) return null;
+  if (y <= TOP + 2) {
+    let best: { x: number; line: Line } | null = null;
+    for (const h of S.lineHits || []) if (Math.abs(h.x - x) < 8 && (!best || Math.abs(h.x - x) < Math.abs(best.x - x))) best = h;
+    if (best) return { kind: "line", line: best.line };
+  }
+  if (!S.editLyr) return null;   // 拖曳歌詞模式只拖句子標記；逐字調整要開「調整」
+  for (const h of S.charHits || []) if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) return { kind: "char", line: h.line, i: h.i };
+  return null;
+}
 export function rollDown(e: PointerEvent) {
+  const hit = hitTest(e.offsetX, e.offsetY);
   E!.roll.setPointerCapture(e.pointerId);
-  seeking = true;
+  if (hit) {
+    const G = geom();
+    drag = { ...hit, startX: e.offsetX, t0: hit.kind === "line" ? hit.line.t : hit.line.chars![hit.i].t!, moved: false, G,
+             grab: hit.kind === "line" ? hit.line.t - G.tx(e.offsetX) : 0, lastX: e.offsetX };
+    if (hit.kind === "char" && hit.line.autoChars) hit.line.autoChars = false;   // 移整句時，自動分配的逐字時間放開後重新依旋律分配
+    return;
+  }
+  drag = { kind: "seek" };
   seek(geom().tx(e.offsetX));
 }
-export function rollMove(e: PointerEvent) { if (seeking && !S.playing) seek(geom().tx(e.offsetX)); }
-export function rollUp() { seeking = false; }
+export function rollMove(e: PointerEvent) {
+  if (!drag) {
+    const h = hitTest(e.offsetX, e.offsetY);
+    E!.roll.style.cursor = h ? (h.kind === "line" ? "grab" : "ew-resize") : "";
+    return;
+  }
+  if (drag.kind === "seek") { if (!S.playing) seek(geom().tx(e.offsetX)); return; }
+  const G = drag.G, dt = ((e.offsetX - drag.startX) / (G.W - KEYW)) * S.zoom;
+  if (Math.abs(e.offsetX - drag.startX) > 2) drag.moved = true;
+  drag.lastX = e.offsetX;
+  const l = drag.line;
+  if (drag.kind === "line") {
+    dragLineTo(geom().tx(e.offsetX) + drag.grab);   // 用「現在」的卷軸位置換算：播放中卷軸在動也對得準
+  } else {
+    // 原版這裡用到沒有定義的 idx（拖第一個或最後一個字會出錯），這裡補上這句的位置
+    const u = l.chars!, i = drag.i!, idx = S.lines.indexOf(l);
+    const lo = i > 0 ? u[i - 1].t! + 0.03 : (idx > 0 ? S.lines[idx - 1].t + 0.1 : 0);
+    const hi = i + 1 < u.length ? u[i + 1].t! - 0.03 : (S.lines[idx + 1]?.t ?? 1e9) - 0.03;
+    u[i].t = Math.round(clamp(drag.t0 + dt, lo, hi) * 100) / 100;
+    if (i === 0) l.t = u[0].t!;   // 第一個字就是這句的開始
+  }
+  S.dirty = true;
+}
+/* 拖曳整句：不能越過前後句（間隔至少 0.1 秒），逐字時間一起移動 */
+function dragLineTo(t: number) {
+  if (!drag || drag.kind === "seek") return;
+  const l = drag.line, idx = S.lines.indexOf(l);
+  const prevEnd = idx > 0 ? S.lines[idx - 1].t + 0.1 : 0;
+  const nt = Math.max(prevEnd, Math.min(t, (S.lines[idx + 1]?.t ?? 1e9) - 0.1));
+  const d = nt - l.t;
+  l.t = Math.round(nt * 100) / 100;
+  if (l.chars) l.chars.forEach(u => (u.t = Math.round((u.t! + d) * 100) / 100));
+  S.dirty = true;
+}
+/* 播放中按住不動：卷軸一直往前捲，標記要留在滑鼠底下 */
+function dragFollow() {
+  if (drag && drag.kind === "line" && S.playing && drag.moved && E) dragLineTo(geom().tx(drag.lastX) + drag.grab);
+}
+export function rollUp() {
+  const d = drag;
+  drag = null;
+  if (d && d.kind !== "seek" && d.moved) {
+    setLineEnds();
+    if (d.kind === "line" && d.line.autoChars) {
+      const i = S.lines.indexOf(d.line);
+      d.line.chars = distributeChars({ ...d.line, chars: null }, lineLimit(i));
+    }
+    commitLines(true);
+    if (d.kind === "line" && !S.editLyr) toast(`「${d.line.text.slice(0, 12)}${d.line.text.length > 12 ? "…" : ""}」改從 ${fmt(d.line.t, 2)} 開始`, 2000);
+  }
+  S.dirty = true;
+}
+/* 雙擊旋律上的字：修改文字 */
+export function rollDblClick(e: MouseEvent) {
+  const hit = hitTest(e.offsetX, e.offsetY);
+  if (!hit || hit.kind !== "char") return;
+  const box = (S.charHits || []).find(h => h.line === hit.line && h.i === hit.i)!;
+  const inp = E!.charEdit, chars = hit.line.chars!;
+  inp.value = chars[hit.i].c;
+  inp.style.left = Math.max(44, box.x0 - 10) + "px"; inp.style.top = Math.max(24, box.y0 - 6) + "px";
+  inp.hidden = false; inp.focus(); inp.select();
+  const done = (ok: boolean) => {
+    inp.hidden = true; inp.onkeydown = inp.onblur = null;
+    const v = inp.value.trim();
+    if (!ok || !v || v === chars[hit.i].c) return;
+    const us = splitUnits(v);
+    us.forEach((u, k) => (u.t = chars[hit.i].t! + k * 0.12));
+    us[us.length - 1].sp = chars[hit.i].sp;
+    chars.splice(hit.i, 1, ...us);
+    hit.line.text = unitsText(chars); hit.line.autoChars = false;
+    commitLines(true);
+  };
+  inp.onkeydown = ev => { if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); ev.stopPropagation(); };
+  inp.onblur = () => done(true);
+}
 
 // 離開練唱畫面就暫停（同原版 show("lib")／show("about")）；歌曲被刪掉時清掉目前的歌
 watch(() => app.view, v => { if (v !== "practice") pause(); S.dirty = true; });
@@ -839,8 +959,13 @@ watch(() => app.song, s => { if (!s) S.song = null; });
 
 document.addEventListener("keydown", e => {
   if (app.view !== "practice" || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
-  // shortcut: 跟拍打點時空白鍵是打點（子階段 2）；九宮格 1／2／3 對準歌詞也在子階段 2
-  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);
+  // 2.3.3：九宮格 1／2／3 ＝ 上一句／這一句／下一句「從現在開始」（播放中邊聽邊對，暫停時也可以）
+  // 只移那一句（後面的句子不跟著平移；撞到相鄰的句子才把它推開、間隔不變）；不管 NumLock 有沒有開都可以用
+  else if (/^Numpad[123]$/.test(e.code) && !e.ctrlKey && !e.altKey && !e.metaKey && store.get("numLyr", true)) {
+    e.preventDefault();
+    liveAdjust(({ Numpad1: "prev", Numpad2: "cur", Numpad3: "next" } as const)[e.code as "Numpad1"], null, false);   // 一句一句分別移動
+  }
 });
