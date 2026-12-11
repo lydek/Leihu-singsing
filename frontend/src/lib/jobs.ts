@@ -3,6 +3,8 @@ import { reactive } from "vue";
 import { api, toast } from "./api";
 import { LIB, loadSongs } from "./library";
 import { app, applyYt } from "./state";
+import { S } from "../practice/engine";
+import { refreshTakes } from "../practice/mic";
 
 export type Job = Record<string, any> & { id: string; kind: string; status: string; song: string; progress: number };
 
@@ -35,8 +37,10 @@ export async function pollJobs() {
   let busy = false, finished = false;
   for (const j of st.jobs as Job[]) {
     if (j.status === "queued" || j.status === "running") busy = true;
-    // shortcut: 錄音評分完成（kind === "take"）要更新練唱畫面的錄音清單，練唱畫面移植時補上
-    if (j.status === "done" && jobSeen[j.id] && jobSeen[j.id] !== "done") finished = true;
+    if (j.status === "done" && jobSeen[j.id] && jobSeen[j.id] !== "done") {
+      finished = true;
+      if (j.kind === "take" && S.song && j.song === S.song.id) refreshTakes(j.label);
+    }
     jobSeen[j.id] = j.status;
     if (j.kind === "storage" && j.status !== "running" && jobSeen["_st" + j.id] !== j.status) {   // 搬移結束：通知、更新畫面
       jobSeen["_st" + j.id] = j.status;
