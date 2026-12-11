@@ -49,8 +49,8 @@ async function save() {
         </select></label>
       <p id="ed-yt" class="hint">{{ song.yt_title ? `YouTube 標題：${song.yt_title}` : "" }}</p>
       <div class="row">
-        <button class="primary" @click="save">儲存</button>
-        <button class="ghost" @click="song = null">取消</button>
+        <button id="ed-save" class="primary" @click="save">儲存</button>
+        <button id="ed-close" class="ghost" @click="song = null">取消</button>
       </div>
     </div>
   </div>
