@@ -321,3 +321,60 @@ def test_streaming_apps_must_be_a_list_of_names(cfg_client):
         r = client.post("/api/config", json={"streaming_apps": bad})
         assert r.status_code == 400 and "直播軟體" in r.get_json()["error"], bad
     assert len(saved) == 1
+
+
+# ---- S2：大模型檔（.ckpt、.onnx）每次執行第一次用之前核對 SHA-256，不只看大小 ----
+
+@pytest.fixture
+def big_model(app_module, monkeypatch):
+    import hashlib
+
+    import pipeline as P
+
+    good = bytes(range(256)) * 4097   # 大於 1 MB：原本只看大小
+    name = "s2test.ckpt"
+    monkeypatch.setitem(P.MODEL_FILES, name, (len(good), hashlib.sha256(good).hexdigest(), ["https://example.invalid/m"]))
+    monkeypatch.setattr(P, "ensure_model_data", lambda: None)
+    monkeypatch.setattr(P, "_VERIFIED", {})
+    p = P.MODELS / "uvr" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fetched, hashed = [], []
+    real_sha = P._sha256
+    monkeypatch.setattr(P, "_sha256", lambda path: hashed.append(path) or real_sha(path))
+
+    def fetch_file(urls, dst, size=None, sha256=None, progress=None, conns=4):
+        fetched.append(dst)
+        dst.write_bytes(good)
+
+    monkeypatch.setattr(P, "fetch_file", fetch_file)
+    yield P, name, p, good, fetched, hashed
+    p.unlink(missing_ok=True)
+
+
+def test_same_size_wrong_model_is_replaced(big_model):
+    """接用別人的資料夾、手動複製來的：大小一樣但內容不同（垃圾權重、舊版 torch 下的惡意 pickle）要重新下載。"""
+    P, name, p, good, fetched, _ = big_model
+    p.write_bytes(b"\0" * len(good))
+    P.ensure_model(name)
+    assert fetched == [p] and p.read_bytes() == good
+
+
+def test_good_model_is_hashed_once_per_run(big_model):
+    import os
+
+    P, name, p, good, fetched, hashed = big_model
+    p.write_bytes(good)
+    P.ensure_model(name)
+    P.ensure_model(name)
+    assert fetched == [] and len(hashed) == 1   # 第二次不再算（900 MB 約 2 秒）
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))   # 檔案換過（修改時間變了）：再核對一次
+    P.ensure_model(name)
+    assert len(hashed) == 2
+
+
+def test_freshly_downloaded_model_is_not_hashed_again(big_model):
+    P, name, p, _good, fetched, hashed = big_model
+    P.ensure_model(name)   # 沒有檔案：下載（fetch_file 下載完已經核對過）
+    P.ensure_model(name)
+    assert fetched == [p] and hashed == []
