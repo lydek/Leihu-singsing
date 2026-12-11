@@ -19,12 +19,17 @@ export const LIVE = reactive({
 });
 let prefetched: string | null = null;
 
-/* 版面：body.live 套用原版 CSS；直播模式下歌曲庫和練唱畫面一起顯示（App.vue 依 app.live 決定） */
-watch(() => app.live, on => {
-  document.body.classList.toggle("live", on);
-  resetLyrNodes();
-  setTimeout(fitLyrNow, 50);
-}, { immediate: true });
+/* 版面：body.live 套用原版 CSS；直播模式下歌曲庫和練唱畫面一起顯示（App.vue 依 app.live 決定）
+   App.vue 啟動時呼叫：模組之間互相 import，模組載入當下 S、LIB 可能還沒建立 */
+export function initLive() {
+  watch(() => app.live, on => {
+    document.body.classList.toggle("live", on);
+    resetLyrNodes();
+    setTimeout(fitLyrNow, 50);
+  }, { immediate: true });
+  // 清單裡已經被刪掉的歌拿掉（歌曲庫還沒載入時先不動）
+  watch(() => LIB.songs, list => { if (list.length) LIVE.queue = LIVE.queue.filter(id => songById(id)); });
+}
 export function setLive(on: boolean) {
   app.live = on; store.set("liveMode", on);
   if (!on) app.view = S.song ? "practice" : "lib";
@@ -83,8 +88,6 @@ export function liveAction(act: string) {
 /* 待唱清單：存在這台電腦的瀏覽器資料裡 */
 const songById = (id: string) => LIB.songs.find(s => s.id === id);
 function saveQueue() { store.set("liveQueue", LIVE.queue); }
-// 清單裡已經被刪掉的歌拿掉（歌曲庫還沒載入時先不動）
-watch(() => LIB.songs, list => { if (list.length) LIVE.queue = LIVE.queue.filter(id => songById(id)); });
 export const queueSongs = () => LIVE.queue.map(id => songById(id)).filter(Boolean) as typeof LIB.songs;
 export function queueAdd(id: string) {
   if (LIVE.queue.includes(id)) return toast("已經在待唱清單裡了", 1500);

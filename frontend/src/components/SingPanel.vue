@@ -8,6 +8,7 @@ import {
   bindMicEls, coach, deleteTake, fmtKey, keyHintApply, MIC, micAuto, rescoreTake, selectTake, setJudge, setMicDev, setMicGain,
   tkAll, tkDelete, tkPick, tkSelect, toggleMic, toggleRec,
 } from "../practice/mic";
+import { openShare } from "../practice/share";
 
 const bar = ref<HTMLElement>(), pk = ref<HTMLElement>(), db = ref<HTMLElement>();
 onMounted(() => bindMicEls({ bar: bar.value!, pk: pk.value!, db: db.value! }));
@@ -97,8 +98,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
             <div v-for="(l, k) in worst()" :key="k" class="line"><button class="ghost" style="justify-content:flex-start" @click="seek(Math.max(0, l.t - 1))">{{ fmt(l.t, 0) }}　{{ l.text }}</button><span class="num">{{ Math.round(l.acc * 100) }}%・{{ l.mean > 0 ? "+" : "" }}{{ Math.round(l.mean) }}¢</span></div>
           </div>
           <div class="row">
-            <!-- 匯出／分享這次演唱（share-take）：和分享視窗一起移植 -->
-            <button id="coach" :disabled="MIC.coachBusy" @click="coach">請 Claude 給練習建議</button><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="armOr('del', () => deleteTake(S.take.id))">{{ armed.del ? "確定刪除？" : "刪除這次錄音" }}</button></div>
+            <button id="share-take" class="primary" @click="openShare(S.take)">匯出／分享這次演唱</button><button id="coach" :disabled="MIC.coachBusy" @click="coach">請 Claude 給練習建議</button><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="armOr('del', () => deleteTake(S.take.id))">{{ armed.del ? "確定刪除？" : "刪除這次錄音" }}</button></div>
           <div v-show="MIC.coach" class="coach">{{ MIC.coach }}</div>
         </template>
       </template>
