@@ -122,3 +122,20 @@ def test_worker_authkey_is_not_on_the_command_line(app_module, monkeypatch):
     line = subprocess.list2cmdline(spawns[0])
     assert "gpu_worker.serve(" in line   # tests/numeric/sandbox.py 靠這串字找出子程式的命令
     assert pool.authkey.hex() not in line
+
+
+# ---- S5：下載失敗時自動更新 yt-dlp：只裝 wheel、不連帶裝其他套件 ----
+
+def test_ytdlp_upgrade_installs_only_the_wheel(app_module, monkeypatch):
+    import subprocess
+
+    import pipeline as P
+
+    runs = []
+    monkeypatch.setattr(P, "NO_BACKGROUND", False)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: runs.append(cmd))
+    P._upgrade_ytdlp()
+    (cmd,) = runs
+    assert cmd[1:6] == ["-m", "pip", "install", "-U", "yt-dlp"]
+    assert "--only-binary=:all:" in cmd   # 不下載原始碼套件、不執行建置腳本
+    assert "--no-deps" in cmd   # 不連帶更新其他套件（yt-dlp 本身沒有必要的相依套件）
