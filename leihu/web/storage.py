@@ -27,7 +27,7 @@ def storage_compact():
     j = jobs.find("process", "", "compact")
     if j:
         return jsonify(job=j)
-    busy = lambda sid: any(x.get("song") == sid and x.get("status") in ("queued", "running") for x in vjobs.active())
+    busy = vjobs.song_queued_or_running   # fork（A7）：這首有 KEY 轉換排隊中或執行中就先不壓縮
     jid = jobs.submit("process", "", lambda report: P.compact_library(report, busy), label="compact")
     return jsonify(job=jid)
 
@@ -129,15 +129,13 @@ def storage_adopt():
 
 
 def _adopt():
-    if P.STORAGE["moving"] or jobs.running or jobs.find("storage", "", "move"):   # fork：排隊中的搬移也算
+    if P.STORAGE["moving"] or jobs.any_running() or jobs.find("storage", "", "move"):   # fork：排隊中的搬移也算
         raise P.UserError("還有工作在處理，請先按「全部暫停」等它停下來，或等處理完再切換")
     b = request.get_json(force=True) or {}
     jobs.freeze(True)   # fork（70）：切換期間主佇列也不開始新的工作（排隊中的評分、匯出會抓住舊路徑）
     try:
         with _library_frozen(lambda *a: None, ADOPT_WAIT):   # KEY 轉換、背景寫入也要等（原本只看主佇列）
-            with jobs.lock:
-                busy = bool(jobs.running)   # 凍結之前就開始的
-            if busy:
+            if jobs.any_running():   # 凍結之前就開始的（fork A6）
                 raise P.UserError("還有工作在處理，請先按「全部暫停」等它停下來，或等處理完再切換")
             before = P.LIB.resolve()
             out = P.adopt_storage(str(b.get("path") or ""))
