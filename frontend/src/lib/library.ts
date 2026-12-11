@@ -1,6 +1,7 @@
 // 移植自 static/app.js 的「歌曲庫」段：分類、搜尋、排序、搜尋結果排列
 import { reactive } from "vue";
 import { api, toast } from "./api";
+import { JOBS, pollJobs } from "./jobs";
 import { app, type Song } from "./state";
 import { store } from "./store";
 
@@ -112,24 +113,23 @@ export async function importFiles(files: File[]) {
     try { await api("/api/songs", { method: "POST", body: fd }); }
     catch (e: any) { toast(`${f.name}：${e.message}`); }
   }
-  loadSongs();
+  loadSongs(); pollJobs();
 }
 
 // 2.1.1 優先處理：排到處理佇列最前面
 const PRIO_MSG: Record<string, string> = { moved: "已移到佇列最前面", download: "已排到最前面下載並處理", process: "已排到最前面處理",
   upgrade: "已排到最前面，用高品質模型重新分離" };
-// shortcut: 還沒移植「全部暫停」，所以不會加上暫停中的提示；移植背景工作時補回
 export async function prioritize(id: string) {
   try {
     const r = await api(`/api/songs/${id}/prioritize`, { method: "POST", json: {} });
-    toast(PRIO_MSG[r.what] || "已排到最前面", 3500);
-    loadSongs();
+    toast((PRIO_MSG[r.what] || "已排到最前面") + (JOBS.pausedNow ? "（目前全部暫停中，按「繼續處理」後開始）" : ""), 3500);
+    loadSongs(); pollJobs();
   } catch (e: any) { toast(e.message); }
 }
 
 /* 用新版方式只重新分析旋律（歌詞、錄音不受影響） */
 export async function repitch(id: string) {
-  try { await api(`/api/songs/${id}/process`, { json: { steps: ["pitch"] } }); toast("已加入處理佇列，完成後重新開啟這首歌即可看到新的旋律"); }
+  try { await api(`/api/songs/${id}/process`, { json: { steps: ["pitch"] } }); toast("已加入處理佇列，完成後重新開啟這首歌即可看到新的旋律"); pollJobs(); }
   catch (e: any) { toast(e.message); }
 }
 

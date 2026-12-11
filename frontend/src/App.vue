@@ -1,23 +1,14 @@
 <script setup lang="ts">
 // 對照 static/index.html 的外框與 static/app.js 的「導覽」段
-import { onMounted, ref } from "vue";
+import { computed, onMounted, ref, watch } from "vue";
 import { api, toast, toastState } from "./lib/api";
+import { JOBS, pollJobs } from "./lib/jobs";
 import { app, applyYt } from "./lib/state";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
 
-const version = ref("2.3.5");
 const ytNotice = ref(false);
-
-// shortcut: 只在開頁時讀一次狀態；原版每秒輪詢 /api/status，背景工作那段移植時改成輪詢
-onMounted(async () => {
-  try {
-    const st = await api("/api/status");
-    if (st.version) { version.value = st.version; document.title = `雷虎練唱台 ${st.version}`; }
-    if (!!st.yt !== app.ytOn) applyYt(st.yt);
-    app.hq = st.hq; app.hqModel = st.hq_model;
-  } catch {}
-});
+onMounted(pollJobs);
 
 /* 2.3.1：YouTube 下載與歌單批次匯入預設隱藏。3 秒內點左上標題五下開啟，開啟時跳一次提醒 */
 let clicks: number[] = [];
@@ -29,11 +20,41 @@ async function logoClick() {
   try { await api("/api/yt-unlock", { json: {} }); applyYt(true); ytNotice.value = true; }
   catch (e: any) { toast(e.message); }
 }
+
+/* 有新版本：上方顯示提示。用安裝檔裝的可以一鍵更新（按兩次確認），其他情況連到下載頁 */
+const upd = computed(() => JOBS.st?.update);
+const updAuto = computed(() => !!upd.value?.can_install && upd.value.state !== "error");
+const updBusy = computed(() => (JOBS.st?.jobs || []).some((j: any) => j.status === "queued" || j.status === "running"));
+const updArmed = ref(false), updSent = ref(false);
+watch(() => JOBS.st, () => (updSent.value = false));
+const updText = computed(() => {
+  const u = upd.value;
+  if (!u) return "";
+  if (updSent.value) return "下載更新 0%…";
+  if (u.state === "downloading") return `下載更新 ${Math.round(u.progress * 100)}%…`;
+  if (u.state === "installing") return "正在安裝更新，程式會自動重新開啟…";
+  if (u.state === "error") return `更新失敗，點這裡到下載頁下載 ${u.latest}`;
+  if (updArmed.value) return updBusy.value ? "確定更新？進行中的處理會中斷，程式會關閉後自動重新開啟" : "確定更新？程式會關閉，裝好後自動重新開啟";
+  return updAuto.value ? `有新版 ${u.latest}，點這裡更新` : `有新版 ${u.latest}，點這裡下載`;
+});
+async function updClick(e: MouseEvent) {
+  if (!updAuto.value) return;   // 不能一鍵更新：交給 data-ext 用瀏覽器開下載頁
+  e.preventDefault();
+  if (/下載更新|正在安裝/.test(updText.value)) return;
+  if (!updArmed.value) {
+    updArmed.value = true;
+    setTimeout(() => { updArmed.value = false; pollJobs(); }, 5000);
+    return;
+  }
+  updArmed.value = false;
+  try { await api("/api/update/install", { method: "POST", json: {} }); updSent.value = true; pollJobs(); }
+  catch (err: any) { toast(err.message); }
+}
 </script>
 
 <template>
   <header class="bar">
-    <span class="logo" id="logo" @click="logoClick"><img class="logo-mark" src="/static/icon.png" alt="" width="26" height="26">雷虎練唱台<small id="ver">{{ version }}</small></span>
+    <span class="logo" id="logo" @click="logoClick"><img class="logo-mark" src="/static/icon.png" alt="" width="26" height="26">雷虎練唱台<small id="ver">{{ JOBS.version }}</small></span>
     <nav class="row">
       <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="app.view = 'lib'">歌曲庫</button>
       <button id="nav-practice" class="tab" :class="{ cur: app.view === 'practice' }" :disabled="!app.song" @click="app.view = 'practice'">練唱</button>
@@ -41,7 +62,10 @@ async function logoClick() {
       <button id="nav-about" class="tab" :class="{ cur: app.view === 'about' }" @click="app.view = 'about'">關於開發者</button>
     </nav>
     <span class="spacer"></span>
-    <!-- 直播模式、更新提示、Claude 用量、設定：移植對應功能時加回 -->
+    <!-- 直播模式：移植直播模式時加回 -->
+    <a v-if="upd?.latest" id="update-chip" class="chip new" href="https://github.com/LeihuTW/Leihu-singsing/releases/latest"
+      :data-ext="updAuto ? undefined : ''" title="更新會保留歌曲庫、錄音和設定" @click="updClick">{{ updText }}</a>
+    <!-- Claude 用量、設定：移植設定視窗時加回 -->
   </header>
 
   <main>

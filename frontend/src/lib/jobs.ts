@@ -1,0 +1,127 @@
+// 移植自 static/app.js 的「背景工作」段：輪詢 /api/status、工作列、全部暫停、直播暫停、YouTube 限制、更新提示
+import { reactive } from "vue";
+import { api, toast } from "./api";
+import { LIB, loadSongs } from "./library";
+import { app, applyYt } from "./state";
+
+export type Job = Record<string, any> & { id: string; kind: string; status: string; song: string; progress: number };
+
+export const JOBS = reactive({
+  st: null as null | Record<string, any>,   // 最近一次的 /api/status
+  version: "2.3.5",
+  hidden: new Set<string>(),                // 使用者按掉的失敗訊息
+  stopping: new Set<string>(),              // 按了停止、等下一次輪詢的
+  pausedNow: false,
+});
+
+const jobSeen: Record<string, string> = {};
+let jobTimer: number | undefined;
+let liveHoldWas: boolean | null = null, ytPauseOn = false, updErr = "";
+let hqWas: string | null | undefined, hqvWas: string | null = null;
+
+export async function pollJobs() {
+  clearTimeout(jobTimer);
+  let st: Record<string, any>;
+  // shortcut: 直播模式還沒移植，不帶 ?live=1；移植直播模式時補上
+  try { st = await api("/api/status"); } catch { jobTimer = window.setTimeout(pollJobs, 3000); return; }
+  JOBS.st = st;
+  JOBS.stopping.clear();
+  JOBS.pausedNow = !!(st.live && st.live.paused);
+  syncLiveHold(st.live);
+  if (!!st.yt !== app.ytOn) applyYt(st.yt);
+  syncYtPause(st.yt_pause);
+  if (st.version) { JOBS.version = st.version; document.title = `雷虎練唱台 ${st.version}`; }
+  if (st.update?.state === "error" && st.update.error !== updErr) { updErr = st.update.error; toast(st.update.error, 8000); }
+  let busy = false, finished = false;
+  for (const j of st.jobs as Job[]) {
+    if (j.status === "queued" || j.status === "running") busy = true;
+    // shortcut: 錄音評分完成（kind === "take"）要更新練唱畫面的錄音清單，練唱畫面移植時補上
+    if (j.status === "done" && jobSeen[j.id] && jobSeen[j.id] !== "done") finished = true;
+    jobSeen[j.id] = j.status;
+    if (j.kind === "storage" && j.status !== "running" && jobSeen["_st" + j.id] !== j.status) {   // 搬移結束：通知、更新畫面
+      jobSeen["_st" + j.id] = j.status;
+      // shortcut: 設定視窗還沒移植，不會重讀儲存位置；移植設定時補上 loadStorage
+      if (j.status === "done") { toast("歌曲庫搬移完成，已經改用新的位置", 6000); loadSongs(); }
+      if (j.status === "error") toast("搬移失敗：" + (j.error || ""), 8000);
+    }
+  }
+  // 高品質模型在背景下載時算忙碌，進度每秒更新
+  for (const dl of [st.hq, st.hqv]) if (dl && (dl.state === "downloading" || dl.state === "error")) busy = true;
+  app.hq = st.hq; app.hqModel = st.hq_model;
+  if (hqvWas === "downloading" && st.hqv?.state === "ready") toast("高品質人聲分離模型下載完成，之後匯入的歌會自動使用；舊歌可以在設定裡一鍵重做", 6000);
+  hqvWas = st.hqv ? st.hqv.state : null;
+  if (hqWas === "downloading" && st.hq?.state === "ready" && app.view === "lib") {
+    toast("高品質主唱分離模型下載完成，之後匯入的歌會自動使用", 4000); loadSongs();
+  }
+  hqWas = st.hq ? st.hq.state : null;
+  if (finished && app.view === "lib") loadSongs();
+  const updating = st.update && ["downloading", "installing"].includes(st.update.state);   // 更新時每秒更新進度
+  jobTimer = window.setTimeout(pollJobs, busy || updating ? 1000 : 5000);
+}
+
+// 工作列要顯示的工作：只列處理和搬移；失敗的歌後來又有新工作（例如重試成功）時，舊的失敗訊息不再顯示
+export function visibleJobs(): Job[] {
+  const jobs: Job[] = JOBS.st?.jobs || [];
+  const newest: Record<string, number> = {};
+  for (const j of jobs) newest[j.song] = Math.max(newest[j.song] || 0, j.created || 0);
+  return jobs.filter(j => {
+    if ((j.kind !== "process" && j.kind !== "storage") || j.status === "done" || j.status === "cancelled") return false;
+    return !(j.status === "error" && (JOBS.hidden.has(j.id) || (newest[j.song] || 0) > (j.created || 0)));
+  });
+}
+
+const titles: Record<string, string> = reactive({});
+let titleFetch = 0;
+export function songTitle(id: string) {
+  const t = titles[id] || LIB.songs.find(s => s.id === id)?.title;
+  if (!t || /下載中/.test(t)) {
+    if (Date.now() - titleFetch > 1500) {
+      titleFetch = Date.now();
+      api("/api/songs").then(l => l.forEach((s: any) => (titles[s.id] = s.title))).catch(() => {});
+    }
+  }
+  return titles[id] || t || "歌曲";
+}
+
+async function jobAction(fn: () => Promise<unknown>) {
+  try { await fn(); } catch (e: any) { toast(e.message); }
+  pollJobs();
+}
+export const moveJob = (id: string, delta: number) => jobAction(() => api(`/api/jobs/${id}/move`, { json: { delta } }));
+export const topJob = (id: string) => jobAction(async () => { await api(`/api/jobs/${id}/top`, { method: "POST", json: {} }); toast("已移到最前面", 2000); });
+export function stopJob(j: Job) {
+  JOBS.stopping.add(j.id);
+  jobAction(async () => {
+    await api(`/api/jobs/${j.id}/cancel`, { method: "POST" });
+    toast(j.status === "queued" ? "已取消" : "正在停止，目前這一小段處理完就會停下", 3000);
+  });
+}
+
+export async function togglePauseAll(on?: boolean) {
+  try {
+    const r = await api("/api/jobs/pause-all", { json: on === undefined ? {} : { on } });
+    JOBS.pausedNow = r.paused;
+    toast(r.paused ? "處理已全部暫停（錄音評分、KEY 轉換照常）" : "繼續處理", 3000);
+    pollJobs();
+  } catch (e: any) { toast(e.message); }
+}
+
+function syncLiveHold(l: any) {
+  const on = !!(l && l.hold);
+  if (on && liveHoldWas === false) toast(l.gpu ? `${l.reason}：背景工作暫停，新的分離改用 CPU` : `直播中（${l.reason}）：背景工作暫停，匯入改用 CPU 輕量處理`, 4000);
+  liveHoldWas = on;
+}
+export async function liveOverride() {
+  if (!confirm("接下來一小時，直播中也照常做分離、分析、辨識？直播畫面和 VTube Studio 可能會掉格。")) return;
+  try { await api("/api/live/override", { json: {} }); toast("一小時內照常處理", 3000); pollJobs(); } catch (e: any) { toast(e.message); }
+}
+
+function syncYtPause(p: any) {
+  const on = !!(p && p.on);
+  if (on && !ytPauseOn) { toast("YouTube 暫時限制了下載，已暫停後面的下載", 6000); loadSongs(); }
+  ytPauseOn = on;
+}
+export async function ytResume() {
+  try { const r = await api("/api/youtube/resume", { method: "POST", json: {} }); toast(`已繼續下載 ${r.resumed} 首`); ytPauseOn = false; loadSongs(); pollJobs(); }
+  catch (e: any) { toast(e.message); }
+}

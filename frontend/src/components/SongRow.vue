@@ -2,6 +2,7 @@
 // 對照 static/app.js renderSongs() 裡每一首歌的那一列
 import { computed, ref } from "vue";
 import { api, toast } from "../lib/api";
+import { pollJobs } from "../lib/jobs";
 import { LIB, loadSongs, openSong, prioritize, repitch, reprocessMax, setVocalMode } from "../lib/library";
 import { app, type Song } from "../lib/state";
 import { fmt, keyText } from "../lib/util";
@@ -23,13 +24,13 @@ const setCategory = (v: string) => run(async () => {
   props.s.category = v || null;
 });
 const hqsep = () => run(async () => {
-  await api(`/api/songs/${props.s.id}/process`, { json: { steps: ["separate", "pitch"] } }); toast("已加入處理佇列");
+  await api(`/api/songs/${props.s.id}/process`, { json: { steps: ["separate", "pitch"] } }); toast("已加入處理佇列"); pollJobs();
 });
 const redl = () => run(async () => {
-  await api(`/api/songs/${props.s.id}/redownload`, { method: "POST", json: {} }); toast("已重新加入下載佇列"); loadSongs();
+  await api(`/api/songs/${props.s.id}/redownload`, { method: "POST", json: {} }); toast("已重新加入下載佇列"); loadSongs(); pollJobs();
 });
 const fine = () => run(async () => {
-  await api(`/api/songs/${props.s.id}/fine`, { method: "POST", json: {} }); toast("已排入精細處理（排在佇列最後）"); loadSongs();
+  await api(`/api/songs/${props.s.id}/fine`, { method: "POST", json: {} }); toast("已排入精細處理（排在佇列最後）"); loadSongs(); pollJobs();
 });
 function redo(e: Event) {
   const sel = e.target as HTMLSelectElement, v = sel.value;
@@ -40,6 +41,7 @@ function redo(e: Event) {
     if (v === "max") await reprocessMax(props.s.id);
     else if (v === "group" || v === "solo") await setVocalMode(props.s.id, v === "group");
     else { await api(`/api/songs/${props.s.id}/process`, { json: { steps: v.split(",") } }); toast("已加入處理佇列"); }
+    pollJobs();
   });
 }
 // 刪除要按兩次：第一次變成「確定刪除？」，3 秒內再按才刪
