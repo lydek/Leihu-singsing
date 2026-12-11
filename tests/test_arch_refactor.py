@@ -208,3 +208,154 @@ def test_rejected_overlay_update_changes_nothing(app_module, monkeypatch):
     for bad in ({"sid": "b", "lines": [], "t": "abc"}, {"sid": "b", "rate": "x"}):   # 後者：換歌時沒給歌詞會清空
         assert client.post("/api/overlay", json=bad).status_code == 400
         assert before == live.OVERLAY, bad   # 數字不對整個不收：歌詞、版本、歌都沒換
+
+
+# ---------------------------------------------------------------- A2：web 層不直接拿 _META_LOCK、_TAKE_LOCK
+
+
+@pytest.fixture
+def a2_song(app_module):
+    import json
+    import shutil
+
+    import pipeline as P
+
+    d = P.LIB / "a2test0001"
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": d.name, "title": "t", "steps": {"import": True}}), "utf-8")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def test_mutate_meta_writes_only_when_asked(a2_song):
+    import pipeline as P
+
+    m = P.mutate_meta(a2_song, lambda m: m.update(sung=1))
+    assert m["sung"] == 1 and P.read_meta(a2_song)["sung"] == 1
+    before = (a2_song / "meta.json").read_bytes()
+    assert P.mutate_meta(a2_song, lambda m: (m.update(sung=2), False)[1])["sung"] == 2
+    assert (a2_song / "meta.json").read_bytes() == before   # fn 回傳 False：不寫回
+    (a2_song / "meta.json").unlink()
+    seen = []
+    P.mutate_meta(a2_song, lambda m: seen.append(dict(m)) or False)
+    assert seen == [{}] and not (a2_song / "meta.json").exists()   # 歌剛被刪：fn 收到空的，可以不寫
+
+
+def test_rewrite_text_writes_only_changes(a2_song):
+    import pipeline as P
+
+    f = a2_song / "lyrics.lrc"
+    assert P.rewrite_text(f, lambda t: t + "x") is False   # 沒有這個檔
+    f.write_text("迴", "utf-8")
+    mtime = f.stat().st_mtime_ns
+    assert P.rewrite_text(f, lambda t: t) is False and f.stat().st_mtime_ns == mtime
+    assert P.rewrite_text(f, lambda t: "回") is True and f.read_text("utf-8") == "回"
+
+
+def test_update_take_info_rereads_and_skips_deleted_takes(a2_song):
+    import json
+
+    import pipeline as P
+
+    td = a2_song / "takes"
+    td.mkdir()
+    (td / "t1.json").write_text(json.dumps({"acc": 0.9}), "utf-8")
+    (td / "t1.wav").write_bytes(b"x")
+    assert P.update_take_info(td, "t1", lambda t: t.update(coach="好"), default={"acc": 0.1})
+    assert json.loads((td / "t1.json").read_text("utf-8")) == {"acc": 0.9, "coach": "好"}   # 用重讀的，不用 default
+    (td / "t1.json").write_text("{壞掉", "utf-8")
+    assert P.update_take_info(td, "t1", lambda t: t.update(coach="二"), default={"acc": 0.1})
+    assert json.loads((td / "t1.json").read_text("utf-8")) == {"acc": 0.1, "coach": "二"}
+    (td / "t1.wav").unlink()
+    assert P.update_take_info(td, "t1", lambda t: t.update(coach="三"), default={}) is False   # 錄音已經刪掉：不寫
+
+
+def test_web_layer_takes_meta_and_take_locks_only_in_upstream_code():
+    """A2：web 層改用 mutate_meta、rewrite_text、update_take_info，鎖序（寫入者在外、這兩把在內）由 pipeline 顧。
+    剩下的三處是上游原樣的程式（改讀音、切換歌詞、存歌詞），留著和上游一樣，同步時才不會衝突。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    hits = []
+    for f in sorted((root / "leihu" / "web").glob("*.py")):
+        fn = None
+        for line in f.read_text("utf-8").splitlines():
+            m = re.match(r"def (\w+)\(", line)
+            fn = m.group(1) if m else fn
+            if re.search(r"P\._(META|TAKE)_LOCK\b", line.split("#")[0]):
+                hits.append(f"{f.name}:{fn}")
+    assert hits == ["lyrics.py:set_kana", "lyrics.py:use_lyrics", "lyrics.py:put_lyrics"]
+
+
+@pytest.mark.parametrize("kind", ["align", "coach"])
+def test_library_writer_is_never_entered_while_holding_song_locks(a2_song, app_module, monkeypatch, kind):
+    """A2 的鎖序：先登記成寫入者，再拿 _META_LOCK／_TAKE_LOCK。反過來的話，拿著鎖等搬移結束，搬移又在等這把鎖。"""
+    import contextlib
+    import json
+
+    import claude_api as C
+    import pipeline as P
+
+    real, seen = P.library_writer, []
+
+    @contextlib.contextmanager
+    def spy(*a, **k):
+        seen.append(P._META_LOCK._is_owned() or P._TAKE_LOCK._is_owned())
+        with real(*a, **k) as w:
+            yield w
+
+    monkeypatch.setattr(P, "library_writer", spy)
+    client = app_module.app.test_client()
+    if kind == "align":
+        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"times": [1.0, 5.0]}, {}))
+        r = client.post(f"/api/songs/{a2_song.name}/claude/align", json={"text": "一\n二"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert P.read_meta(a2_song)["lyrics_source"] == "claude" and (a2_song / "lyrics.lrc").exists()
+    else:
+        td = a2_song / "takes"
+        td.mkdir()
+        (td / "t1.json").write_text(json.dumps({"acc": 0.5, "mean": 0.0, "spread": 0.0, "key": 0, "speed": 1.0, "lines": []}), "utf-8")
+        (td / "t1.wav").write_bytes(b"x")
+        monkeypatch.setattr(C, "ask_text", lambda *a, **k: ("建議", {}))
+        r = client.post(f"/api/songs/{a2_song.name}/claude/coach", json={"take": "t1"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert json.loads((td / "t1.json").read_text("utf-8"))["coach"] == "建議"
+    assert seen and not any(seen)
+
+
+def test_setlist_add_counts_the_song(a2_song, app_module, monkeypatch, tmp_path):
+    """A2 換成 mutate_meta 之後：歌單記一首，那首歌的 sung 加一、記下時間（原本沒有測試）。"""
+    import pipeline as P
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "SETLIST_PATH", tmp_path / "setlist.json")
+    monkeypatch.setattr(live, "SETLIST_DIR", tmp_path / "setlists")
+    P.update_meta(a2_song, sung=2)
+    r = app_module.app.test_client().post("/api/setlist/add", json={"id": a2_song.name, "title": "t"})
+    assert r.status_code == 200
+    m = P.read_meta(a2_song)
+    assert m["sung"] == 3 and m["last_sung"] > 0
+
+
+def test_duet_cleanup_drops_parts_stems_only_when_present(app_module, monkeypatch, tmp_path):
+    """A2 換成 mutate_meta 之後：刪掉對唱殘檔的歌拿掉 parts_stems；沒有這個欄位的不重寫 meta（原本沒有測試）。"""
+    import json
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    data.mkdir()
+    for sid, meta in (("duet000001", {"id": "duet000001", "parts_stems": None}), ("duet000002", {"id": "duet000002"})):
+        (lib / sid).mkdir(parents=True)
+        (lib / sid / "male.wav").write_bytes(b"x")
+        (lib / sid / "meta.json").write_text(json.dumps(meta), "utf-8")
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(P, "MODELS", tmp_path / "models")
+    untouched = (lib / "duet000002" / "meta.json").read_bytes()
+    B.remove_duet_leftovers()
+    assert "parts_stems" not in P.read_meta(lib / "duet000001")   # 值是 None 也要拿掉
+    assert not (lib / "duet000001" / "male.wav").exists()
+    assert (lib / "duet000002" / "meta.json").read_bytes() == untouched

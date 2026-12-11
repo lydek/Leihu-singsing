@@ -77,6 +77,26 @@ def watch_parent() -> None:
     threading.Thread(target=wait, daemon=True).start()
 
 
+def _fix_hui_lrc(t: str) -> str:
+    return P.fix_hui_text(t) if "迴" in t and not P.is_japanese(t) else t
+
+
+def _fix_hui_candidates(raw: str) -> str:
+    c = json.loads(raw)
+    hit = False
+    for x in c if isinstance(c, list) else []:
+        if not isinstance(x, dict):
+            continue
+        for k in ("synced", "plain", "preview"):
+            v = x.get(k)
+            if isinstance(v, str) and "迴" in v and not P.is_japanese(v):
+                v2 = P.fix_hui_text(v)
+                if v2 != v:
+                    x[k] = v2
+                    hit = True
+    return json.dumps(c, ensure_ascii=False) if hit else raw
+
+
 def fix_hui_library() -> None:
     """2.3.6：舊版把歌詞轉繁體時，會把「回」誤改成「迴」（例如「擠回路邊」→「擠迴路邊」）。
     已經存下來的歌詞和線上歌詞候選改回「回」（「輪迴」「巡迴」這類慣用「迴」的詞不動），做一次就留記號。"""
@@ -94,31 +114,9 @@ def fix_hui_library() -> None:
             try:
                 changed = False
                 for f in d.glob("lyrics*.lrc"):
-                    with P._META_LOCK:   # fork（2.3.6 審查）：和存歌詞的請求一樣在鎖裡讀改寫，不蓋掉剛存的
-                        t = f.read_text("utf-8")
-                        if "迴" in t and not P.is_japanese(t):
-                            t2 = P.fix_hui_text(t)
-                            if t2 != t:
-                                P.atomic_write_text(f, t2)
-                                changed = True
-                cf = d / "lyrics_candidates.json"
-                with P._META_LOCK:
-                    if cf.exists():
-                        raw = cf.read_text("utf-8")
-                        c = json.loads(raw)
-                        hit = False
-                        for x in c if isinstance(c, list) else []:
-                            if not isinstance(x, dict):
-                                continue
-                            for k in ("synced", "plain", "preview"):
-                                v = x.get(k)
-                                if isinstance(v, str) and "迴" in v and not P.is_japanese(v):
-                                    v2 = P.fix_hui_text(v)
-                                    if v2 != v:
-                                        x[k] = v2
-                                        hit = True
-                        if hit:
-                            P.atomic_write_text(cf, json.dumps(c, ensure_ascii=False))
+                    # fork（2.3.6 審查）：和存歌詞的請求一樣在鎖裡讀改寫，不蓋掉剛存的（A2：鎖由 rewrite_text 拿）
+                    changed |= P.rewrite_text(f, _fix_hui_lrc)
+                P.rewrite_text(d / "lyrics_candidates.json", _fix_hui_candidates)
                 n += changed
             except Exception as e:
                 P.log_error("fix_hui_library", e)
@@ -220,12 +218,8 @@ def remove_duet_leftovers() -> None:
                 except OSError:
                     pass
             if found and (d / "meta.json").exists():
-                try:
-                    with P._META_LOCK:
-                        m = P.read_meta(d)
-                        if "parts_stems" in m:
-                            m.pop("parts_stems", None)
-                            P.write_meta(d, m)
+                try:   # A2：鎖由 mutate_meta 拿；沒有這個欄位就不寫
+                    P.mutate_meta(d, lambda m: "parts_stems" in m and (m.pop("parts_stems"), True)[1])
                 except Exception as e:
                     P.log_error("remove_duet_leftovers", e)
     try:

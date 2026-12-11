@@ -296,14 +296,8 @@ def claude_coach(sid):
     text, usage = C.ask_text(prompt, 3000, "coach", title)
     # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，用新的 LIB。
     # 不用 song_dir：歌被刪了要照樣回傳建議（write_take_info 看到錄音不在就不寫）
-    with P.library_writer_since(gen) as same, P._TAKE_LOCK:
-        if not same:
-            return jsonify(text=text, usage=usage)
-        j = P.LIB / sid / "takes" / f"{tid}.json"
-        try:   # 等回覆期間可能重新評分過：只補建議，不用舊資料蓋掉
-            t = json.loads(j.read_text("utf-8"))
-        except (OSError, ValueError):
-            pass
-        t["coach"] = text
-        P.write_take_info(j.parent, j.stem, t)   # fork（M7）：等 Claude 回覆期間錄音可能被刪掉，照樣回傳建議
+    with P.library_writer_since(gen) as same:
+        if same:   # 等回覆期間可能重新評分過：重讀、只補建議，不用舊資料蓋掉（A2：鎖由 update_take_info 拿）
+            # fork（M7）：等 Claude 回覆期間錄音可能被刪掉，照樣回傳建議
+            P.update_take_info(P.LIB / sid / "takes", tid, lambda x: x.__setitem__("coach", text), default=t)
     return jsonify(text=text, usage=usage)

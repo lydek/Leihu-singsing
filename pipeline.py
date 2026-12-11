@@ -387,6 +387,8 @@ def song_dir(song_id: str) -> Path:
 # meta.json 會被好幾個執行緒同時讀寫（處理佇列、預先下載、背景歌詞搜尋、網頁請求）。
 # 同時寫入同一個暫存檔會把兩份內容疊在一起，留下壞掉的 JSON，整個歌曲庫就讀不出來；
 # 所以讀寫都排隊進行，每次寫入也用自己的暫存檔。
+# fork（review-refactor-dimensions.md A2）鎖序：library_writer()／library_write_slot() 在外，_META_LOCK、_TAKE_LOCK 在內。
+# 反過來（拿著這兩把等登記成寫入者）會和搬移、接用互等。pipeline 以外用 mutate_meta、rewrite_text、update_take_info，不直接拿
 _META_LOCK = threading.RLock()
 
 
@@ -505,6 +507,30 @@ def update_meta(d: Path, **kw) -> dict:
         meta.update(kw)
         write_meta(d, meta)
         return meta
+
+
+def mutate_meta(d: Path, fn) -> dict:
+    """fork（A2）：在 _META_LOCK 裡讀出 meta、交給 fn 就地修改再寫回；fn 回傳 False 就不寫。
+    fn 也在鎖裡，可以順便寫這首歌的其他檔案（例如歌詞和來源一起換）。meta.json 不在（歌剛被刪）時 fn 收到 {}。"""
+    with _META_LOCK:
+        meta = read_meta(d)
+        if fn(meta) is not False:
+            write_meta(d, meta)
+        return meta
+
+
+def rewrite_text(path: Path, fn) -> bool:
+    """fork（A2）：在 _META_LOCK 裡讀出這首歌的文字檔（歌詞、候選），fn 回傳新內容；有變才寫回，回傳有沒有寫。
+    和存歌詞的請求同一把鎖，不會蓋掉剛存的。檔案不在回傳 False。"""
+    with _META_LOCK:
+        if not path.exists():
+            return False
+        t = path.read_text("utf-8")
+        t2 = fn(t)
+        if t2 == t:
+            return False
+        atomic_write_text(path, t2)
+        return True
 
 
 _SONG_CACHE: dict = {}   # 歌曲編號 → (檔案時間, 整理好的資料)
@@ -2041,6 +2067,18 @@ def write_take_info(td: Path, take_id: str, info: dict) -> bool:
             return False
         atomic_write_text(td / f"{take_id}.json", json.dumps(info, ensure_ascii=False))
         return True
+
+
+def update_take_info(td: Path, take_id: str, fn, default: dict) -> bool:
+    """fork（A2）：在 _TAKE_LOCK 裡重讀錄音資料、交給 fn 就地修改再寫回（期間可能重新評分過，不用舊資料蓋掉）；
+    讀不到就改用 default。錄音已經被刪掉就不寫，回傳 False。"""
+    with _TAKE_LOCK:
+        try:
+            info = json.loads((td / f"{take_id}.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            info = default
+        fn(info)
+        return write_take_info(td, take_id, info)
 
 
 def write_take_audio(td: Path, take_id: str, path: Path, y, sr: int) -> bool:

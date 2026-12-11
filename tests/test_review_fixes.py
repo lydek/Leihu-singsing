@@ -148,7 +148,7 @@ def test_claude_align_keeps_steps_written_meanwhile(client, song, monkeypatch):
 
     def read_meta(path):
         meta = real_read(path)
-        if sys._getframe(1).f_code.co_name == "claude_align":
+        if sys._getframe(1).f_code.co_name in ("claude_align", "mutate_meta"):   # A2：寫回前的重讀在 mutate_meta 裡
             seen.append(1)
             if len(seen) == 2 and other.ident is None:   # 第二次讀：Claude 回覆之後、寫回之前
                 other.start()
