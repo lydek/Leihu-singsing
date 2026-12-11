@@ -396,3 +396,25 @@ def test_freshly_downloaded_model_is_not_hashed_again(big_model):
     P.ensure_model(name)   # 沒有檔案：下載（fetch_file 下載完已經核對過）
     P.ensure_model(name)
     assert fetched == [p] and hashed == []
+
+
+def test_model_on_a_filesystem_without_file_ids_is_hashed_every_time(big_model, monkeypatch):
+    """Codex 再審：st_ino 是 0（檔案系統給不出識別）時認不出換過的檔案，不沿用核對結果。"""
+    import pathlib
+    import types
+
+    P, name, p, good, fetched, hashed = big_model
+    p.write_bytes(good)
+    real = pathlib.Path.stat
+
+    def stat(self, *a, **k):
+        st = real(self, *a, **k)
+        if self != p:
+            return st
+        return types.SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_dev=st.st_dev, st_ino=0,
+                                     st_mode=st.st_mode)
+
+    monkeypatch.setattr(pathlib.Path, "stat", stat)
+    P.ensure_model(name)
+    P.ensure_model(name)
+    assert fetched == [] and len(hashed) == 2 and P._VERIFIED == {}

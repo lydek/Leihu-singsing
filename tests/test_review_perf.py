@@ -70,6 +70,34 @@ def test_negative_cache_left_by_old_probe_exception_is_probed_again(probe_env, m
     assert P.gpu_info()["ok"] is True and len(calls) == 1
 
 
+
+def test_status_poll_does_not_wait_for_a_running_probe(probe_env, monkeypatch):
+    """Codex 再審：背景探測拿著 _GPU_INFO_LOCK 等子程式（最久 3 分鐘）時，gpu_info(block=False) 不能跟著等：
+    狀態輪詢、設定頁都呼叫它。舊的負紀錄重新探測後，更新上來的使用者第一次開都會走到這裡。"""
+    import threading
+
+    import pipeline as P
+
+    held, done = threading.Event(), threading.Event()
+
+    def holder():
+        with P._GPU_INFO_LOCK:
+            held.set()
+            done.wait(10)
+
+    th = threading.Thread(target=holder, daemon=True)
+    th.start()
+    held.wait(5)
+    out = []
+    caller = threading.Thread(target=lambda: out.append(P.gpu_info(block=False)), daemon=True)
+    caller.start()
+    caller.join(2)
+    finished = not caller.is_alive()
+    done.set()
+    th.join(5)
+    caller.join(5)
+    assert finished and out == [None]
+
 # ---------------------------------------------------------------- #2：只連網、最後才寫的長請求不佔整段寫入者
 
 
@@ -235,10 +263,11 @@ def test_claude_align_reply_survives_song_deleted_meanwhile(song, monkeypatch, a
     assert not song.exists()
 
 
-@pytest.mark.parametrize("gone", ["folder", "meta"])
+@pytest.mark.parametrize("gone", ["folder", "meta", "writing"])
 def test_claude_align_reply_survives_song_deleted_after_the_check(song, monkeypatch, app_module, gone):
     """b3999f7..54eba45 Codex 全面審查：寫回前重新取路徑通過之後才被刪掉（刪歌不拿 _META_LOCK），
-    照樣回傳，不回 500、也不寫出殘缺的 meta.json。meta：刪到一半，資料夾還在、meta.json 已經刪掉。"""
+    照樣回傳，不回 500、也不寫出殘缺的 meta.json。meta：刪到一半，資料夾還在、meta.json 已經刪掉（歌詞也不寫）。
+    writing：讀完 meta、正要寫歌詞時才刪掉（A2 之後只有這個時序會走到 FileNotFoundError）。"""
     import claude_api as C
     import pipeline as P
 
@@ -247,16 +276,25 @@ def test_claude_align_reply_survives_song_deleted_after_the_check(song, monkeypa
     def song_dir(sid):
         d = real(sid)
         n[0] += 1
-        if n[0] == 2:   # 第一次在請求開頭，第二次是寫回前的檢查
+        if n[0] == 2 and gone != "writing":   # 第一次在請求開頭，第二次是寫回前的檢查
             shutil.rmtree(d) if gone == "folder" else (d / "meta.json").unlink()
         return d
 
     monkeypatch.setattr(P, "song_dir", song_dir)
+    real_write = P.atomic_write_text
+
+    def atomic_write_text(path, *a, **k):
+        if gone == "writing" and path == song / "lyrics.lrc":
+            shutil.rmtree(song)
+        return real_write(path, *a, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", atomic_write_text)
     monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"times": [1.0, 5.0]}, {}))
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["lrc"]
     assert not (song / "meta.json").exists()
+    assert not (song / "lyrics.lrc").exists()
 
 
 # ---------------------------------------------------------------- #4：逐句調整視窗關掉後停止同步

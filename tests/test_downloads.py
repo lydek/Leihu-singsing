@@ -203,10 +203,11 @@ def test_next_download_waits_for_stuck_thread(tmp_path, monkeypatch, app_module)
         if stuck.is_set():
             raise _Stop()
 
-    with pytest.raises(_Stop):
-        P.fetch_file(["https://example/a"], dst, BIG, progress=progress, conns=1)
-    left = list(P._LINGER.get(str(dst), []))
-    try:
+    left = []
+    try:   # 第一次下載也包進來：它意外回傳或丟別的例外時，同樣放行、收掉這次開的執行緒（Codex 再審）
+        with pytest.raises(_Stop):
+            P.fetch_file(["https://example/a"], dst, BIG, progress=progress, conns=1)
+        left = list(P._LINGER.get(str(dst), []))
         assert left and all(t.is_alive() for t in left)
         monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"c" * (BIG - a)]))
         for t in left:   # 下次下載等它結束時才放行，不靠計時：沒等的話它一直卡著，下面會看到它還活著
@@ -218,7 +219,7 @@ def test_next_download_waits_for_stuck_thread(tmp_path, monkeypatch, app_module)
         assert str(dst) not in P._LINGER
     finally:   # Codex 全面審查：上面失敗時也放行卡住的執行緒、清掉這次的登記，不留到後面的測試
         release.set()
-        for t in left:
+        for t in left or P._LINGER.get(str(dst), []):
             t.join(5)
         P._LINGER.pop(str(dst), None)
 
