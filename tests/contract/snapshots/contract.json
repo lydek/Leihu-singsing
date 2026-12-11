@@ -1,4 +1,13 @@
 {
+ "align_local_empty": {
+  "body": {
+   "error": "先貼上正確的歌詞"
+  },
+  "content_type": "application/json",
+  "files": {},
+  "headers": {},
+  "status": 400
+ },
  "audio_bad_stem": {
   "body": {
    "error": "請求失敗（404）"
@@ -1319,6 +1328,26 @@
   "body": {
    "file": "<DOWNLOADS>\\雷虎練唱台\\S.H.E 改過的歌名_混音_原調.wav",
    "job": "<id3>"
+  },
+  "content_type": "application/json",
+  "files": {},
+  "headers": {},
+  "status": 200
+ },
+ "notes_dismiss": {
+  "body": {
+   "ok": true,
+   "removed": 0
+  },
+  "content_type": "application/json",
+  "files": {},
+  "headers": {},
+  "status": 200
+ },
+ "notes_dismiss_all": {
+  "body": {
+   "ok": true,
+   "removed": 0
   },
   "content_type": "application/json",
   "files": {},
@@ -3566,11 +3595,8 @@
   },
   "content_type": "application/json",
   "files": {},
-  "headers": {
-   "Accept-Ranges": "bytes",
-   "Cache-Control": "no-cache, max-age=0"
-  },
-  "sha256": "378eadaac8200891",
+  "headers": {},
+  "sha256": "b030fd14f3b55e2c",
   "status": 200
  },
  "take_missing": {
