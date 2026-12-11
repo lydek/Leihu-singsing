@@ -695,37 +695,233 @@ def _argv(monkeypatch, *args):
     monkeypatch.setattr(sys, "argv", ["installer.py", *args])
 
 
-def test_detect_rocm_writes_choice(inst, ri, monkeypatch):
-    monkeypatch.setattr(inst, "powershell", lambda *a, **k: "AMD Radeon(TM) Graphics\nAMD Radeon RX 9070 XT\n")
+def _dev(i, arch, igpu=False, name=None):
+    return {"i": i, "name": name or f"AMD Radeon {arch}", "arch": arch, "igpu": igpu}
+
+
+# 開發機實測的組合（docs/batch8d-plan.md 第 2 節）：0 號 RX 9070 XT、1 號 Ryzen 內顯
+DEV_BOX = [_dev(0, "gfx1201", name="AMD Radeon RX 9070 XT"), _dev(1, "gfx1036", True, "AMD Radeon(TM) Graphics")]
+
+
+@pytest.fixture
+def hip(inst, ri, monkeypatch):
+    """假的驅動 HIP 偵測結果；不讓 HIP_VISIBLE_DEVICES 留到別的測試。"""
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(inst, "_smi_candidates", lambda: [])
+    monkeypatch.setattr(inst, "_wmi_nvidia", lambda: ("", None))
+    devs = []
+    monkeypatch.setattr(ri, "hip_devices", lambda _i: list(devs))
+    return devs
+
+
+def test_detect_rocm_writes_choice(inst, ri, hip, monkeypatch):
+    hip[:] = DEV_BOX
     _argv(monkeypatch, "--repair", "--gpu=rocm")
     assert inst.detect_gpu()[0] == "rocm"
-    assert ri.chosen()
+    assert ri.chosen() and rocm.choice() == {"gpu": "rocm", "arch": "gfx1201", "device": 0}
     _argv(monkeypatch, "--repair")   # 之後不帶 --gpu：沿用
     assert inst.detect_gpu()[0] == "rocm"
+    assert "HIP_VISIBLE_DEVICES" not in os.environ
 
 
-def test_detect_rocm_unsupported_card(inst, ri, monkeypatch):
-    monkeypatch.setattr(inst, "powershell", lambda *a, **k: "AMD Radeon RX 7900 XTX\n")
+def test_detect_rocm_unsupported_card(inst, ri, hip, monkeypatch):
+    hip[:] = [_dev(0, "gfx1030", name="AMD Radeon RX 6800 XT")]
     _argv(monkeypatch, "--gpu=rocm")
     tag, desc = inst.detect_gpu()
-    assert tag == "cpu" and "RX 9070" in desc and "7900" in desc
+    assert tag == "cpu" and "RX 6800 XT" in desc and "gfx1030" in desc
     assert not ri.chosen()
 
 
-def test_detect_cpu_clears_choice(inst, ri, monkeypatch):
+def test_detect_cpu_clears_choice(inst, ri, hip, monkeypatch):
     ri.remember(True)
     _argv(monkeypatch, "--gpu=cpu")
     assert inst.detect_gpu()[0] == "cpu"
     assert not ri.chosen()
 
 
-def test_choice_survives_torch_removed_and_marker_missing(inst, ri, monkeypatch):
+def test_choice_survives_torch_removed_and_marker_missing(inst, ri, hip, monkeypatch):
     """ROCm 安裝移除 torch 後中斷：沒有 installed.json、也沒有 +rocm 的 torch，不帶 --gpu 仍要沿用。"""
-    monkeypatch.setattr(inst, "powershell", lambda *a, **k: "AMD Radeon RX 9070\n")
+    hip[:] = [_dev(0, "gfx1201", name="AMD Radeon RX 9070")]
     monkeypatch.setattr(inst, "installed_versions", lambda: {})
     ri.remember(True)
     _argv(monkeypatch, "--repair")
     assert inst.detect_gpu()[0] == "rocm"
+
+
+# ---------------------------------------------------------------- 8d：自動偵測（docs/batch8d-plan.md）
+
+
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152",
+                                  "gfx1153", "gfx1200", "gfx1201"])
+def test_auto_installs_rocm_for_supported_discrete_card(inst, ri, hip, monkeypatch, arch):
+    hip[:] = [_dev(0, arch)]
+    _argv(monkeypatch, "--repair")
+    tag, desc = inst.detect_gpu()
+    assert tag == "rocm" and arch in desc and "實驗" not in desc
+    assert rocm.choice() == {"gpu": "rocm", "arch": arch, "device": 0}
+
+
+def test_auto_picks_discrete_card_behind_igpu(inst, ri, hip, monkeypatch):
+    """內顯是 0 號、獨立顯示卡是 1 號：記下 1 號，之後的檢查子程式都只看得到它。"""
+    hip[:] = [_dev(0, "gfx1036", True), _dev(1, "gfx1100", name="AMD Radeon RX 7900 XTX")]
+    _argv(monkeypatch)
+    assert inst.detect_gpu()[0] == "rocm"
+    assert rocm.choice() == {"gpu": "rocm", "arch": "gfx1100", "device": 1}
+    assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
+
+
+@pytest.mark.parametrize("igpu", [True, None])   # None：讀不到是不是內顯，當成內顯
+def test_auto_skips_igpu_but_forced_installs(inst, ri, hip, monkeypatch, igpu):
+    hip[:] = [_dev(0, "gfx1150", igpu, "AMD Radeon 890M Graphics")]
+    _argv(monkeypatch)
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "890M" in desc and "--gpu=rocm" in desc
+    assert not rocm.CHOICE_FILE.exists()
+    _argv(monkeypatch, "--gpu=rocm")
+    assert inst.detect_gpu()[0] == "rocm" and rocm.choice()["arch"] == "gfx1150"
+
+
+def test_forced_prefers_discrete_card(inst, ri, hip, monkeypatch):
+    """--gpu=rocm、兩張都支援：內顯排在前面也選獨立顯示卡。"""
+    hip[:] = [_dev(0, "gfx1150", True), _dev(1, "gfx1100")]
+    _argv(monkeypatch, "--gpu=rocm")
+    assert inst.detect_gpu()[0] == "rocm"
+    assert rocm.choice() == {"gpu": "rocm", "arch": "gfx1100", "device": 1}
+
+
+def test_auto_without_amd_keeps_old_cpu_message(inst, ri, hip, monkeypatch):
+    _argv(monkeypatch)
+    assert inst.detect_gpu() == ("cpu", "沒有偵測到 NVIDIA 顯示卡，安裝 CPU 版（處理會比較慢）")
+    hip[:] = [_dev(0, "gfx1030", name="AMD Radeon RX 6800")]
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "RX 6800" in desc and not rocm.CHOICE_FILE.exists()
+
+
+def test_nvidia_wins_over_amd(inst, ri, hip, monkeypatch):
+    hip[:] = DEV_BOX
+    monkeypatch.setattr(inst, "_wmi_nvidia", lambda: ("NVIDIA GeForce RTX 4070", 560.94))
+    monkeypatch.setattr(ri, "hip_devices", lambda _i: pytest.fail("有 NVIDIA 時不偵測 AMD"))
+    _argv(monkeypatch)
+    assert inst.detect_gpu()[0] in ("cu128", "cu126")
+    assert not rocm.CHOICE_FILE.exists()
+
+
+def test_failed_gpu_test_is_not_retried_automatically(inst, ri, hip, monkeypatch):
+    """顯示卡運算測試沒過：裝回 CPU、記下來；之後的修復、更新不再自動下載，加 --gpu=rocm 才再試。"""
+    hip[:] = DEV_BOX
+    _argv(monkeypatch)
+    assert inst.detect_gpu()[0] == "rocm"
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: (False, "hipErrorNoBinaryForGpu"))
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: 0)
+    monkeypatch.setattr(inst, "install_torch", lambda t: True)
+    assert inst.check_gpu_kernels("rocm") == "cpu"
+    assert rocm.choice() == {"gpu": "cpu", "rocm_failed": "gfx1201"} and not ri.chosen()
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "--gpu=rocm" in desc
+    _argv(monkeypatch, "--gpu=rocm")
+    assert inst.detect_gpu()[0] == "rocm" and ri.chosen()
+
+
+def test_forced_cpu_opts_out_of_auto(inst, ri, hip, monkeypatch):
+    hip[:] = DEV_BOX
+    _argv(monkeypatch, "--gpu=cpu")
+    assert inst.detect_gpu()[0] == "cpu"
+    _argv(monkeypatch, "--repair")
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "--gpu=cpu" in desc
+
+
+def test_hip_probe_runs_without_amd_driver(inst, ri, monkeypatch):
+    """真的跑偵測子程式：沒有 AMD 驅動（CI）時回空清單，有的話每張卡都有架構和名稱。不能讓安裝程式中止。"""
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    devs = ri.hip_devices(inst._SELF)
+    assert isinstance(devs, list)
+    assert all(d["name"] and d["arch"].startswith("gfx") and d["igpu"] in (True, False, None) for d in devs)
+
+
+@pytest.mark.parametrize("out", [(False, "Traceback"), (True, "不是 JSON"), (True, '{"i": 0}'), (True, "[1]"),
+                                 (False, "逾時（卡住）")])
+def test_hip_probe_bad_output_is_no_device(inst, ri, monkeypatch, out):
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: out)
+    assert ri.hip_devices(inst._SELF) == []
+
+
+def test_old_choice_file_means_gfx1201(inst, ri):
+    """8c 的選擇檔只有 {"gpu": "rocm"}，那時只支援 RX 9070 系列。"""
+    rocm.CHOICE_FILE.write_text('{"gpu": "rocm"}', "utf-8")
+    assert ri.chosen() and ri.chosen_arch() == "gfx1201"
+    rocm.CHOICE_FILE.write_text('{"gpu": "rocm", "arch": "gfx9999"}', "utf-8")   # 不認得的架構：不能 KeyError
+    assert ri.chosen_arch() == "gfx1201" and ri.wheels(ri.chosen_arch())
+
+
+@pytest.mark.parametrize("arch", sorted({"gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151",
+                                         "gfx1152", "gfx1153", "gfx1200", "gfx1201"}))
+def test_wheels_per_arch(ri, arch):
+    """torch 2.15.0+rocm10.2.0 的 METADATA：device-gfxXXXX 要 amd-torch-device-gfxXXXX 和系列套件；
+    amd-torch-device-gfxXXXX 要 rocm-sdk-device-gfxXXXX；torchvision 另有 device 套件。"""
+    names = {ri._norm(ri._name(u).split("-")[0]) for u, _, _ in ri.wheels(arch)}
+    fam = ri.ARCHS[arch]
+    assert {f"amd-torch-device-{arch}", f"amd-torch-device-{fam}", f"amd-torchvision-device-{arch}",
+            f"rocm-sdk-device-{arch}", "torch", "rocm-sdk-core"} <= names
+    assert not any(other in n for n in names for other in ri.ARCHS if other != arch and n.endswith(other))
+    for u, size, sha in ri.wheels(arch):
+        assert u.startswith("https://") and size > 0 and len(sha) == 64 and int(sha, 16) >= 0
+    assert ri._wanted(arch)[f"amd-torch-device-{arch}"] == "2.15.0+rocm10.2.0"
+
+
+def test_ct2_only_for_built_archs(ri):
+    """CTranslate2 4.9.2 的 Windows ROCm 版沒有編 gfx1152、gfx1153（PYTORCH_ROCM_ARCH）。"""
+    assert {a for a in ri.ARCHS if not ri.needs_ct2(a)} == {"gfx1152", "gfx1153"}
+
+
+def test_install_without_ct2_arch_skips_ct2(inst, ri, monkeypatch, tmp_path):
+    """gfx1152：不下載 CTranslate2 的 zip、不建 rocm-ct2，留著的舊資料夾清掉（歌詞辨識走 NoGpuCt2 改派到 CPU）。"""
+    ri.remember(True, "gfx1152", 0)
+    _dists(monkeypatch, ri, {})
+    shutil.copy2(ROOT / "requirements-win.txt", inst.ROOT / "requirements-win.txt")
+    (rocm.CT2_DIR / "old").mkdir(parents=True)
+    got = []
+    monkeypatch.setattr(inst, "download", lambda url, dest, sha, label="", part=(0, 1): got.append(url) or dest)
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: 0)
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    monkeypatch.setattr(ri, "install_ct2", lambda *a: pytest.fail("這個架構不裝 ROCm 版 CTranslate2"))
+    assert ri.install(inst._SELF)
+    assert ri.CT2_ZIP[0] not in got and any("gfx1152" in u for u in got)
+    assert not rocm.CT2_DIR.exists()
+
+
+def test_verify_without_ct2_arch_skips_gpu_whisper_check(inst, ri, monkeypatch):
+    ri.remember(True, "gfx1153", 0)
+    monkeypatch.setattr(inst, "CHECKS", [])
+    monkeypatch.setattr(inst, "models_root", lambda: Path("不存在"))
+    monkeypatch.setattr(ri, "ct2_check", lambda *a, **k: pytest.fail("這個架構沒有 ROCm 版 CTranslate2"))
+    msgs = []
+    monkeypatch.setattr(inst, "say", msgs.append)
+    assert inst.verify("rocm")
+    assert any("歌詞辨識" in m and "CPU" in m for m in msgs)
+
+
+@pytest.mark.parametrize("dev, env, want", [(1, None, "1"), (0, None, None), (2, "0", "0"), (True, None, None)])
+def test_worker_setup_sets_visible_device(on, monkeypatch, tmp_path, dev, env, want):
+    """選擇檔記的顯示卡不是 0 號：子程式一開始設 HIP_VISIBLE_DEVICES；使用者自己設了就不蓋掉。"""
+    monkeypatch.setattr(rocm, "CHOICE_FILE", tmp_path / "leihu-gpu.json")
+    rocm.CHOICE_FILE.write_text(json.dumps({"gpu": "rocm", "arch": "gfx1100", "device": dev}), "utf-8")
+    monkeypatch.setattr(rocm, "CT2_DIR", tmp_path / "none")
+    if env is None:
+        monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("HIP_VISIBLE_DEVICES", env)
+    monkeypatch.setenv("CT2_CUDA_ALLOCATOR", "cub_caching")
+    rocm.worker_setup()
+    assert os.environ.get("HIP_VISIBLE_DEVICES") == want
+
+
+@pytest.mark.parametrize("text", ["", "{壞掉", "[]", '"x"'])
+def test_choice_tolerates_bad_file(monkeypatch, tmp_path, text):
+    monkeypatch.setattr(rocm, "CHOICE_FILE", tmp_path / "leihu-gpu.json")
+    if text:
+        rocm.CHOICE_FILE.write_text(text, "utf-8")
+    assert rocm.choice() == {}
 
 
 @pytest.mark.parametrize("marker", [None, "{壞掉", "[]", '"x"'])

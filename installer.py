@@ -37,7 +37,7 @@ SP = Path(sys.prefix) / "Lib" / "site-packages"
 LOG = open(ROOT / "logs" / "install.log", "a", encoding="utf-8", buffering=1)
 if str(ROOT) not in sys.path:   # 內嵌 Python 的 ._pth 不一定會加腳本所在的資料夾
     sys.path.insert(0, str(ROOT))
-from leihu import rocm_install  # noqa: E402  fork（8c）：AMD 顯示卡實驗（--gpu=rocm）
+from leihu import rocm_install  # noqa: E402  fork（8c、8d）：AMD 顯示卡加速（ROCm）
 
 
 class _Self:
@@ -246,10 +246,13 @@ def _wmi_nvidia() -> tuple[str, float | None]:
 def detect_gpu() -> tuple[str, str]:
     """回傳 (PyTorch 套件來源標籤, 說明)。偵測過程全部寫進 install.log。"""
     forced = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--gpu=")), "")
-    if forced == "rocm" or (not forced and rocm_install.chosen()):   # fork（8c）：AMD 顯示卡實驗，選了之後更新沿用
+    if forced == "rocm" or (not forced and rocm_install.chosen()):   # fork（8c）：AMD 顯示卡加速，選了之後更新沿用
         return rocm_install.select(_SELF)
     if forced in ("cu128", "cu126", "cpu"):
-        rocm_install.remember(False)
+        if forced == "cpu":
+            rocm_install.opt_out()   # 8d：之後不自動裝 ROCm
+        else:
+            rocm_install.remember(False)
         return forced, f"依指定安裝 {forced} 版"
     gpu, cuda, driver, cap = "", None, None, None
     for exe in _smi_candidates():
@@ -287,8 +290,8 @@ def detect_gpu() -> tuple[str, str]:
             break
     if not gpu:   # 找不到 nvidia-smi 或它執行失敗：改看 Windows 的顯示卡清單
         gpu, driver = _wmi_nvidia()
-    if not gpu:
-        return "cpu", "沒有偵測到 NVIDIA 顯示卡，安裝 CPU 版（處理會比較慢）"
+    if not gpu:   # fork（8d）：沒有 NVIDIA 時，支援的 AMD 獨立顯示卡自動裝 ROCm 版
+        return rocm_install.auto(_SELF) or ("cpu", "沒有偵測到 NVIDIA 顯示卡，安裝 CPU 版（處理會比較慢）")
     if cuda is None and driver:
         cuda = _driver_to_cuda(driver)
     say(f"  偵測到 {gpu}（驅動 {driver or '版本不明'}，支援 CUDA {'%d.%d' % cuda if cuda else '不明'}"
@@ -435,7 +438,7 @@ def check_gpu_kernels(tag: str) -> str | None:
         nxt = "cu126" if tag == "cu128" else "cpu"
         say(f"  ! 顯示卡運算測試失敗（{out[:160]}），改裝{'CUDA 12.6 版' if nxt == 'cu126' else ' CPU 版'}…")
         if tag == "rocm":
-            rocm_install.remember(False)   # 下次修復不再試 ROCm（ROCm 套件由 install_torch("cpu") 移除）
+            rocm_install.mark_failed()   # 下次修復不再自動試 ROCm（ROCm 套件由 install_torch("cpu") 移除）
         pip("uninstall", "-y", *TORCH)
         if not install_torch(nxt):
             return None
@@ -641,7 +644,9 @@ def verify(tag: str) -> bool:
             ok, out = probe(code)
         say(f"  {'✓' if ok else '✗'} {name}：{out}")
         ok_all &= ok or name == "視窗介面"
-    if tag == "rocm":   # fork（8c）：顯示卡子程式用的 ROCm 版 CTranslate2；修復要重建 rocm-ct2，不是重裝 CPU 用的 4.8.2
+    if tag == "rocm" and not rocm_install.needs_ct2():   # fork（8d）：CTranslate2 沒有編這個架構
+        say("  - 歌詞辨識（顯示卡）：這張顯示卡沒有 ROCm 版 CTranslate2，歌詞辨識用 CPU")
+    elif tag == "rocm":   # fork（8c）：顯示卡子程式用的 ROCm 版 CTranslate2；修復要重建 rocm-ct2，不是重裝 CPU 用的 4.8.2
         ok, out = rocm_install.ct2_check(_SELF)
         if not ok:
             say(f"  ! 歌詞辨識（顯示卡） 無法使用（{out}），自動修復…")

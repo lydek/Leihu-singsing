@@ -1,10 +1,11 @@
-"""fork（第 8 批 8c，docs/batch8c-plan.md 第 4 節）：AMD 顯示卡實驗（--gpu=rocm）的安裝、移除。
+"""fork（第 8 批 8c、8d，docs/batch8c-plan.md 第 4 節、batch8d-plan.md）：AMD 顯示卡加速（ROCm）的偵測、安裝、移除。
 函式的 I 是 installer.py 的 _SELF（讀 installer 目前的 download、pip、probe、say 等）；這裡不 import installer，
 它是直接執行的腳本。"""
 
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import zipfile
@@ -14,7 +15,8 @@ from urllib.parse import unquote
 from leihu import rocm
 
 _AMD = "https://stable.repo.amd.com/rocm"
-# (網址, 位元組, sha256)。AMD 的索引沒有 #sha256=：下面是 2026-12-08 從 AMD 索引以 HTTPS 下載後算的（第一次下載時信任）
+# (網址, 位元組, sha256)。AMD 的索引沒有 #sha256=：下面是從 AMD 索引以 HTTPS 下載後算的（第一次下載時信任；
+# 8c 的 2026-12-08、8d 新增的架構 2026-12-11）。每個架構都要的放 WHEELS，依架構的放 ARCH_FILES
 WHEELS = [
     (f"{_AMD}/pytorch/whl-next/torch/torch-2.15.0%2Brocm10.2.0-cp311-cp311-win_amd64.whl",
      117599396, "999db5fc31cfcaca237d17252cfc8e14201b69c73bea9dbe225cd2c8e39176ad"),
@@ -22,19 +24,8 @@ WHEELS = [
      860424, "b779886d8fc9962839e68618a62d01fedbbe54c45d975fb0059d6547349cfc93"),
     (f"{_AMD}/pytorch/whl-next/torchaudio/torchaudio-2.11.1%2Brocm10.2.0-py3-none-win_amd64.whl",
      2097480, "e12d026782b1ce67292a8001dcbbb6b6789e8e705f8dcec2e188516dfe4dc726"),
-    (f"{_AMD}/pytorch/whl-next/amd-torch-device-gfx1201/"
-     "amd_torch_device_gfx1201-2.15.0%2Brocm10.2.0-cp311-cp311-win_amd64.whl",
-     50744361, "e9e49eac5d961b85861e7cd4723a2cf5d3e852f85802dbd1d6140cbe10423faf"),
-    (f"{_AMD}/pytorch/whl-next/amd-torch-device-gfx12-0/"
-     "amd_torch_device_gfx12_0-2.15.0%2Brocm10.2.0-cp311-cp311-win_amd64.whl",
-     171974544, "4d509a814dcb6ed57f551439f64a4028046f0703238058cbe977742a2bb1f6a2"),
-    (f"{_AMD}/pytorch/whl-next/amd-torchvision-device-gfx1201/"
-     "amd_torchvision_device_gfx1201-0.29.2%2Brocm10.2.0-py3-none-win_amd64.whl",
-     129969, "e351bce951f979066ab8b173f951c09ddd115e5392e1660563bca845f4014d2a"),
     (f"{_AMD}/core/whl-next/rocm-sdk-core/rocm_sdk_core-10.2.0-py3-none-win_amd64.whl",
      829862637, "29bee175603f9fee6824027adf227a994be77e34d398f1700a817cbd17aa722f"),
-    (f"{_AMD}/core/whl-next/rocm-sdk-device-gfx1201/rocm_sdk_device_gfx1201-10.2.0-py3-none-win_amd64.whl",
-     322351969, "1a002f3552287c49886f57afc8868db34603cd7189fd3431256dc7c724e57577"),
     (f"{_AMD}/core/whl-next/rocm-sdk-libraries/rocm_sdk_libraries-10.2.0-py3-none-win_amd64.whl",
      124764403, "68371e193500750f3b6b5f441097457c15204dc6edccd6dc808e8aa40c9d0ca6"),
     (f"{_AMD}/core/whl-next/rocm-bootstrap/rocm_bootstrap-0.3.0-py3-none-any.whl",
@@ -43,6 +34,68 @@ WHEELS = [
     (f"{_AMD}/core/whl-next/rocm/rocm-10.2.0.tar.gz",
      29416, "1ed367cf6fcaeb183ac2cb930605320c6486888881b7d523c998f521f328f027"),
 ]
+_T = f"{_AMD}/pytorch/whl-next"
+_C = f"{_AMD}/core/whl-next"
+
+
+def _torch_dev(a: str) -> str:
+    return (f"{_T}/amd-torch-device-{a}/amd_torch_device_{a.replace('-', '_')}"
+            "-2.15.0%2Brocm10.2.0-cp311-cp311-win_amd64.whl")
+
+
+def _vision_dev(a: str) -> str:
+    return f"{_T}/amd-torchvision-device-{a}/amd_torchvision_device_{a}-0.29.2%2Brocm10.2.0-py3-none-win_amd64.whl"
+
+
+def _sdk_dev(a: str) -> str:
+    return f"{_C}/rocm-sdk-device-{a}/rocm_sdk_device_{a}-10.2.0-py3-none-win_amd64.whl"
+
+
+# 支援的架構照 torch 2.15.0+rocm10.2.0 的 METADATA 列的 device-gfx*（docs/batch8d-plan.md 第 3 節）：
+# 架構 → (系列套件, amd-torch-device, amd-torchvision-device, rocm-sdk-device 的 (位元組, sha256))
+ARCH_FILES = {
+    "gfx1100": ("gfx110x", (50058317, "6578a3ef8ff11f54920a16aad57bd3e6e9fab044dd15e26ad878dce844ab9ba1"),
+                (137966, "6cd4d064ca4cc1383d2221470e6eb67ef76fc91e8b08881eecbb42cf0b2d09f6"),
+                (214012344, "3b7e70b6ac994570c3167efd1347501c05fdce81a0c1a52b5befd83a4cab13c7")),
+    "gfx1101": ("gfx110x", (50035948, "5841fb9a3ebf48ba297f1b77de07688b239655935e358ffc3194e499db1ccf97"),
+                (138132, "13c01e31b8c582dc9938c10fbd570d03a9a0f5d0ac26acd2197dd284197b415d"),
+                (209798459, "4f6d0be252216e5788625591289f2219637a803665e0c15df457ec3a88bd4a85")),
+    "gfx1102": ("gfx110x", (50242223, "e23f69c3158dd120a3859e0dd97da74f3a32f45d629e23d2070448c6f28101a7"),
+                (138225, "fbf87f72731878856ead2ad1555b8b77493eee4d57929438aa5a6a5b58ffe64b"),
+                (206558136, "a48583e408ca559c4c95e4f371a618e8a8a6c62c6750a793072ed175775e2f08")),
+    "gfx1103": ("gfx110x", (50223669, "fa1bbb2f362ab6801387383b8223bf97d05861625948ea2ccf535406ac759459"),
+                (138488, "cf3ac42512ddc22aa41bd250de541f4988294b75a19aa88778405e5e06ec3908"),
+                (61816077, "165258731283637f22890956683f5cdd8667252bd6c76c017d218155809e4e93")),
+    "gfx1150": ("gfx115x", (49966159, "7f726e03975538781399184e211c24e2ed6e6bf3b1dcc9eedbb0210096aac6cc"),
+                (134340, "c9649a4be820905bb6c66e4936c492734f05d5c50ac1dddb5124093239d5f887"),
+                (151820365, "59aceffd5d45bf14b273eb0c000729700bb48f64fb6229ca02248630cd2fcb4d")),
+    "gfx1151": ("gfx115x", (49781213, "48059b3dbc42dfb2ebddea347e376d5586aaaf27a60130ac1dad780809c835af"),
+                (134013, "21648a97840f2839c428a3020d315737a9ec9d1d92c49e97ab4b136139eecf80"),
+                (154942082, "5fd52d1e0a18cd5a8a0598e11157ae448b8ff7b4c350603d894453d291ebf286")),
+    "gfx1152": ("gfx115x", (49966138, "7015f1d75e4246b43fcb4e4aa0f75e96744ee485ffc53e9202f1c8cac6f8ed0f"),
+                (134357, "581b3e7ed8936c24dfc43f39807bd01109720fd708e5957437c55efbe1659079"),
+                (149855137, "f07554cb5b69946b8bff6136ec9a2ff9088a80211cd1ddb8188cb2344af78597")),
+    "gfx1153": ("gfx115x", (49966234, "6350b3420b650d988f0c9237470f4b66f61812782356c15ac4885db038aae89e"),
+                (134363, "b173f90abcf6fcea45224207e1bf6a8957229eb7472766e36e39be85aa07e3f1"),
+                (150002357, "1ab618b084a2c63d70a75c8d91b07f789597b32ac2c2ad291efd51a9858cdcab")),
+    "gfx1200": ("gfx12-0", (50671804, "b98d0fc22a66b39f59f66d9af12be9b721ee67856cf19ee7ff8c5b20a35c0e12"),
+                (129941, "6f0a7f7a1ef5cb1ef5c435a82d998804ddffb19dc2017a3a8d66ae722474d1af"),
+                (391471794, "7f1145898c2c7789c96696dcfa7fba2b94326e97fdbfb677ddc6ac6b11c4d3d0")),
+    "gfx1201": ("gfx12-0", (50744361, "e9e49eac5d961b85861e7cd4723a2cf5d3e852f85802dbd1d6140cbe10423faf"),
+                (129969, "e351bce951f979066ab8b173f951c09ddd115e5392e1660563bca845f4014d2a"),
+                (322351969, "1a002f3552287c49886f57afc8868db34603cd7189fd3431256dc7c724e57577")),
+}
+FAMILY = {
+    "gfx110x": (307045455, "364798d6f90c1990f1a38f8600cc5d5276d8a9a1a25118380e20414e129f8e1b"),
+    "gfx115x": (231677459, "4b3e3a84fceed984d3dc67c0721ffc394362ef779bc926c9a78fc01bbb6b1e5c"),
+    "gfx12-0": (171974544, "4d509a814dcb6ed57f551439f64a4028046f0703238058cbe977742a2bb1f6a2"),
+}
+ARCHS = {a: v[0] for a, v in ARCH_FILES.items()}
+OLD_ARCH = "gfx1201"   # 8c 的選擇檔沒有記架構：那時只支援 RX 9070 系列
+# CTranslate2 4.9.2 的 Windows ROCm 版編了哪些架構（python/tools/prepare_build_environment_windows_rocm.sh 的
+# PYTORCH_ROCM_ARCH）。不在裡面的不裝 rocm-ct2，歌詞辨識照 NoGpuCt2 改派到 CPU
+CT2_ARCHS = frozenset({"gfx1030", "gfx1031", "gfx1032", "gfx1035", "gfx1100", "gfx1101", "gfx1102", "gfx1103",
+                       "gfx1150", "gfx1151", "gfx1200", "gfx1201"})
 # ROCm 版 CTranslate2 只放在官方 v4.9.2 release 的 zip 裡（第 8 節決定 3：從官方 zip 解出，兩層都核對）
 CT2_ZIP = ("https://github.com/OpenNMT/CTranslate2/releases/download/v4.9.2/rocm-python-wheels-Windows.zip",
            193976433, "7fcd67104e0d36fff10f94cd145af5c686fb6943b1c562173a96c4346cd46b7c")
@@ -52,7 +105,6 @@ CT2_VERSION = "4.9.2"
 # 上面用 --no-deps 裝；torch 需要的一般套件從 PyPI 裝，不經過 AMD 索引（它鏡像的 numpy 是舊版）
 # numpy、pillow 是 torchvision 要的：少了 torch_ok() 不過，安裝中斷後重跑會重新下載整套
 TORCH_DEPS = ["filelock", "fsspec", "jinja2", "networkx", "sympy", "typing-extensions", "numpy", "pillow"]
-CARDS = re.compile(r"Radeon\s+RX\s+9070", re.I)   # gfx1201。第 8 節決定 2：只列量過的
 # site-packages 底下 ROCm 套件的頂層資料夾（py-rocm 對過）。amd-torch* 裝在 torch/、torchvision/ 底下
 TOPS = ("_rocm_sdk_core", "_rocm_sdk_libraries", "rocm_sdk", "rocm_sdk_core", "rocm_sdk_libraries", "rocm_bootstrap")
 TORCH_NAMES = ("torch", "torchvision", "torchaudio")
@@ -71,6 +123,36 @@ CT2_CHECK = (
     "print(c.__version__, '顯示卡', n, os.path.dirname(f))\n"
 )
 
+# 用驅動裝在 System32 的 HIP 列出每張 AMD 顯示卡（docs/batch8d-plan.md 第 2 節）：不用先下載，內顯的名稱常常
+# 只是「AMD Radeon(TM) Graphics」也認得出架構。hipDeviceProp_t 的版面隨 HIP 版本改，名稱固定在開頭、
+# 架構用 regex 找；屬性 16 是 hipDeviceAttributeIntegrated，讀不到時是 None。最後一行印 JSON
+HIP_PROBE = (
+    "import ctypes, json, re\n"
+    "def run():\n"
+    "    for dll in ('amdhip64_7.dll', 'amdhip64_6.dll'):\n"
+    "        try:\n"
+    "            h = ctypes.WinDLL(dll)\n"
+    "        except OSError:\n"
+    "            continue\n"
+    "        n = ctypes.c_int()\n"
+    "        if h.hipInit(0) or h.hipGetDeviceCount(ctypes.byref(n)):\n"
+    "            continue\n"
+    "        props = getattr(h, 'hipGetDevicePropertiesR0600', None) or h.hipGetDeviceProperties\n"
+    "        out = []\n"
+    "        for i in range(n.value):\n"
+    "            b = ctypes.create_string_buffer(8192)\n"
+    "            if props(b, i):\n"
+    "                continue\n"
+    "            m = re.search(rb'gfx[0-9a-f]+', b.raw)\n"
+    "            v = ctypes.c_int()\n"
+    "            ig = None if h.hipDeviceGetAttribute(ctypes.byref(v), 16, i) else bool(v.value)\n"
+    "            out.append({'i': i, 'name': b.raw[:256].split(b'\\0')[0].decode('utf-8', 'replace').strip(),\n"
+    "                        'arch': m.group().decode() if m else '', 'igpu': ig})\n"
+    "        return out\n"
+    "    return []\n"
+    "print(json.dumps(run(), ensure_ascii=False))\n"
+)
+
 
 def _norm(name: str) -> str:
     return re.sub(r"[-_.]+", "-", name).lower()
@@ -80,10 +162,21 @@ def _name(url: str) -> str:
     return unquote(url.rsplit("/", 1)[1])
 
 
-def _wanted() -> dict[str, str]:
+def wheels(arch: str) -> list[tuple[str, int, str]]:
+    """這個架構要下載的檔案：共用的、架構的 amd-torch-device 與系列套件、torchvision 的 device 套件、rocm-sdk-device。"""
+    fam, torch_dev, vision_dev, sdk_dev = ARCH_FILES[arch]
+    return [*WHEELS, (_torch_dev(arch), *torch_dev), (_torch_dev(fam), *FAMILY[fam]),
+            (_vision_dev(arch), *vision_dev), (_sdk_dev(arch), *sdk_dev)]
+
+
+def needs_ct2(arch: str | None = None) -> bool:
+    return (arch or chosen_arch()) in CT2_ARCHS
+
+
+def _wanted(arch: str | None = None) -> dict[str, str]:
     """{套件名稱: 版本}，從檔名讀。"""
     out = {}
-    for url, _, _ in WHEELS:
+    for url, _, _ in wheels(arch or chosen_arch()):
         n = _name(url)
         base = n[: -len(".tar.gz")] if n.endswith(".tar.gz") else n
         dist, ver = base.split("-")[:2]
@@ -121,9 +214,9 @@ def uninstall(I) -> bool:
         shutil.rmtree(d, ignore_errors=True)
     left = leftovers(I.SP)
     if left:
-        I.say(f"  ! AMD 顯示卡實驗（ROCm）的套件沒有移除乾淨：{'、'.join(left)}。請關掉練唱台後重新執行")
+        I.say(f"  ! AMD 顯示卡加速（ROCm）的套件沒有移除乾淨：{'、'.join(left)}。請關掉練唱台後重新執行")
         return False
-    I.say("  已移除 AMD 顯示卡實驗（ROCm）的套件")
+    I.say("  已移除 AMD 顯示卡加速（ROCm）的套件")
     return True
 
 
@@ -131,31 +224,90 @@ def uninstall(I) -> bool:
 
 
 def chosen() -> bool:
-    try:
-        return json.loads(rocm.CHOICE_FILE.read_text("utf-8")).get("gpu") == "rocm"
-    except (OSError, ValueError, AttributeError):
-        return False
+    return rocm.choice().get("gpu") == "rocm"
 
 
-def remember(on: bool) -> None:
+def chosen_arch() -> str:
+    a = rocm.choice().get("arch")
+    return a if a in ARCHS else OLD_ARCH
+
+
+def _write(c: dict) -> None:
+    rocm.CHOICE_FILE.write_text(json.dumps(c), "utf-8")
+
+
+def remember(on: bool, arch: str = OLD_ARCH, device: int = 0) -> None:
     """安裝時的選擇。installed.json 安裝中會先刪掉、ROCm 安裝會先移除 torch，都不能拿來判斷上次選了什麼。"""
     if on:
-        rocm.CHOICE_FILE.write_text(json.dumps({"gpu": "rocm"}), "utf-8")
+        _write({"gpu": "rocm", "arch": arch, "device": device})
     else:
         rocm.CHOICE_FILE.unlink(missing_ok=True)
 
 
+def opt_out() -> None:
+    """--gpu=cpu：之後的修復、更新不自動裝 ROCm 版。"""
+    _write({"gpu": "cpu"})
+
+
+def mark_failed() -> None:
+    """顯示卡運算測試沒過：裝回 CPU 版，之後不自動再試（每次都會多下載約 1.8 GB）。"""
+    _write({"gpu": "cpu", "rocm_failed": chosen_arch()})
+
+
+def hip_devices(I) -> list[dict]:
+    """[{"i", "name", "arch", "igpu"}]。沒有 AMD 驅動、子程式當掉或輸出不對都是空清單。"""
+    ok, out = I.probe(HIP_PROBE)
+    try:
+        devs = json.loads(out) if ok else []
+        devs = [d for d in devs if isinstance(d.get("i"), int) and isinstance(d.get("arch"), str)]
+    except (ValueError, TypeError, AttributeError):
+        devs = []
+    I.LOG.write(f"HIP devices: {devs}\n")
+    return [{"i": d["i"], "name": str(d.get("name") or d["arch"]), "arch": d["arch"], "igpu": d.get("igpu")}
+            for d in devs]
+
+
+def _use(d: dict) -> tuple[str, str]:
+    remember(True, d["arch"], d["i"])
+    if d["i"]:   # 之後的檢查子程式、練唱台的顯示卡子程式（rocm.worker_setup）都只用這張
+        os.environ["HIP_VISIBLE_DEVICES"] = str(d["i"])
+    return "rocm", f"{d['name']}（{d['arch']}）：安裝 AMD 顯示卡加速版（PyTorch ROCm）"
+
+
+def _cards(devs: list[dict]) -> str:
+    return "、".join(f"{d['name']}（{d['arch']}）" for d in devs)
+
+
 def select(I) -> tuple[str, str]:
-    """--gpu=rocm，或上次選了 rocm：檢查顯示卡，通過就記住、回傳 rocm。"""
-    out = I.powershell("Get-CimInstance Win32_VideoController | ForEach-Object { $_.Name }")
-    I.LOG.write("WMI video (rocm): " + out.replace("\n", " ; ") + "\n")
-    amd = [x.strip() for x in out.splitlines() if re.search(r"\b(AMD|Radeon)\b", x, re.I)]
-    card = next((x for x in amd if CARDS.search(x)), "")
-    if not card:
+    """--gpu=rocm，或上次選了 rocm：有支援的顯示卡就用（內顯也可以；獨立顯示卡優先），記住、回傳 rocm。"""
+    devs = hip_devices(I)
+    ok = [d for d in devs if d["arch"] in ARCHS]
+    if not ok:
         remember(False)
-        return "cpu", f"AMD 顯示卡實驗只支援 Radeon RX 9070 系列（偵測到：{'、'.join(amd) or '沒有 AMD 顯示卡'}），安裝 CPU 版"
-    remember(True)
-    return "rocm", f"{card}：安裝 AMD 顯示卡實驗版（PyTorch ROCm）"
+        return "cpu", f"沒有 AMD 顯示卡加速支援的顯示卡（偵測到：{_cards(devs) or '沒有 AMD 顯示卡'}），安裝 CPU 版"
+    return _use(next((d for d in ok if d["igpu"] is False), ok[0]))
+
+
+def auto(I) -> tuple[str, str] | None:
+    """沒有 NVIDIA 時呼叫：有支援架構的 AMD 獨立顯示卡就裝 ROCm 版（docs/batch8d-plan.md 第 4 節）。
+    沒有 AMD 顯示卡回傳 None，照原本的 CPU 說明。"""
+    c = rocm.choice()
+    devs = hip_devices(I)
+    if not devs:
+        return None
+    if c.get("rocm_failed"):
+        return "cpu", (f"{_cards(devs)}：上次顯示卡運算測試沒有通過，安裝 CPU 版。"
+                       "更新顯示卡驅動程式後可以用 --gpu=rocm 執行修復再試一次")
+    if c.get("gpu") == "cpu":
+        return "cpu", "依先前的選擇（--gpu=cpu）安裝 CPU 版"
+    card = next((d for d in devs if d["arch"] in ARCHS and d["igpu"] is False), None)
+    if card:
+        return _use(card)
+    igpu = [d for d in devs if d["arch"] in ARCHS]
+    if igpu:
+        return "cpu", (f"{_cards(igpu)} 是內顯，不自動安裝 AMD 顯示卡加速版，安裝 CPU 版。"
+                       "要用的話以 --gpu=rocm 執行修復")
+    return "cpu", f"{_cards(devs)} 不支援顯示卡加速，安裝 CPU 版（處理會比較慢）"
 
 
 # ---------------------------------------------------------------- 安裝
@@ -173,27 +325,32 @@ def ct2_ok(I, d: Path | None = None, gpu: bool = True) -> bool:
 
 def install(I) -> bool:
     """install_torch("rocm")。下載的檔案都核對 sha256，有一個不符就停止、不安裝。"""
+    arch, ct2 = chosen_arch(), needs_ct2()
+    if not ct2:   # 8d：CTranslate2 沒有編這個架構，歌詞辨識照 NoGpuCt2 改派到 CPU；換卡後留著的舊版清掉
+        for d in _ct2_dirs():
+            shutil.rmtree(d, ignore_errors=True)
     have = _installed()
-    if all(have.get(n) == v for n, v in _wanted().items()) and I.torch_ok():
-        if ct2_ok(I, gpu=False):   # 看不看得到顯示卡由 check_gpu_kernels、verify 判斷
+    if all(have.get(n) == v for n, v in _wanted(arch).items()) and I.torch_ok():
+        if not ct2 or ct2_ok(I, gpu=False):   # 看不看得到顯示卡由 check_gpu_kernels、verify 判斷
             I.say(f"  PyTorch 已是正確版本（{have['torch']}）")
             I.progress(1, "PyTorch 已安裝")
             return True
         I.say("  ROCm 版 CTranslate2 不完整，重新安裝…")
         return install_ct2(I)
-    total = sum(size for _, size, _ in WHEELS) + CT2_ZIP[1]
-    I.say(f"  下載 AMD 顯示卡實驗版 PyTorch（ROCm 10.2），約 {total / 1e9:.1f} GB…")
+    todo = wheels(arch)
+    total = sum(size for _, size, _ in todo) + (CT2_ZIP[1] if ct2 else 0)
+    I.say(f"  下載 AMD 顯示卡加速版 PyTorch（ROCm 10.2，{arch}），約 {total / 1e9:.1f} GB…")
     files, done = [], 0
     try:
-        for url, size, sha in WHEELS:
+        for url, size, sha in todo:
             n = _name(url)
             files.append(I.download(url, I.DL / n, sha, n.split("-")[0], (done / total, (done + size) / total)))
             done += size
     except Exception as e:
         I.say(f"  ! 下載失敗（{e}），沒有安裝。請確認網路連線後重新執行，已下載的部分會接著下載")
         return False
-    whl = _fetch_ct2(I)   # 也要在移除現有的 torch 之前下載、核對完：失敗時原本的環境不變
-    if whl is None:
+    whl = _fetch_ct2(I) if ct2 else None   # 也要在移除現有的 torch 之前下載、核對完：失敗時原本的環境不變
+    if ct2 and whl is None:
         return False
     I.progress(done / total, "安裝 PyTorch（ROCm）")
     I.pip("uninstall", "-y", *TORCH_NAMES, *_rocm_dists())
@@ -204,7 +361,7 @@ def install(I) -> bool:
         return False
     if I.pip("install", *I._pinned(TORCH_DEPS)):
         I.say("  ! PyTorch 需要的套件沒有裝好，稍後安裝其他套件時會再補上")
-    if not install_ct2(I, whl):
+    if ct2 and not install_ct2(I, whl):
         return False
     for f in files:
         f.unlink(missing_ok=True)
