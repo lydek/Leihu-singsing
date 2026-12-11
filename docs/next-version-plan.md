@@ -147,6 +147,7 @@ fork 對上游後端檔案的修改（同步時 3.21 步驟 4 要確認沒被蓋
 | AMD 顯示卡加速轉正式的 Codex CLI 審查修正（`2289c1c..a37788e`） | `rocm.visible_env()`：選的卡不是 0 號時的 `HIP_VISIBLE_DEVICES` 只給子程式（`installer.probe` 的 `mask`、`worker_setup`），偵測子程式不遮（`mask=False`），也不寫進安裝程式的 `os.environ`；`HIP_PROBE` 用 `System32` 的完整路徑載入 `amdhip64`；gfx1152／1153 清不掉舊的 `rocm-ct2` 時安裝失敗、請使用者關掉練唱台（`_drop_ct2`）；`auto()` 先看選擇檔，選了 CPU 或有失敗紀錄時不偵測；說明頁：硬碟空間加 AMD 約 8 GB、「沒有 NVIDIA 顯示卡可以用嗎」指到 AMD 那題、gfx1152／1153 歌詞辨識用 CPU；`OWN_CHANGES` 的說明頁規則改成整行比對 | 原本安裝程式選到 1 號卡就把遮罩寫進自己的環境：`--launch` 開的練唱台繼承後，程式內更新再開的安裝程式只看得到那張、偵測成 0 號寫回選擇檔，下次從開始選單啟動就用內顯；使用者自己設的遮罩也會被蓋掉。沒刪掉的舊 `rocm-ct2` 會被顯示卡子程式載入，在沒有 kernel 的卡上跑。只傳 DLL 檔名時搜尋路徑上的同名 DLL 會先載入 | `test_rocm.py`：檢查子程式有遮罩、偵測子程式沒有（真的開子程式）、使用者的遮罩不改、選了 CPU／有失敗紀錄不偵測、用假的 `ctypes.WinDLL` 真的執行 `HIP_PROBE`（兩張卡、只有 `_6`、讀不到 Integrated、讀不到屬性、沒有驅動，DLL 路徑在 `System32`）、清不掉舊 `rocm-ct2` 時失敗；`test_wheels_per_arch` 的系列套件另寫一份不讀 `ARCHS`；`test_contract_rules.py`：說明頁 5 行在每個位置插字都報漏移。突變 9 個殺 8 個，存活的是把舊（`-`）行的規則放寬，下一列補上 |
 | AMD 顯示卡加速：只用 CPU 的處理程式看不到顯示卡；說明頁刪除側的規則也有測試（`3012c82` 的 Codex CLI 再審） | `rocm.worker_setup()`：`LEIHU_CPU_WORKER` 時設 `HIP_VISIBLE_DEVICES=-1`，不套用選擇檔的編號；`test_contract_rules.py` 加上游被改掉的三行，在每個位置插字都要報漏移 | 選的卡不是 0 號時，CPU 處理程式（直播中的旋律分析、分離）也拿到 `HIP_VISIBLE_DEVICES=1`，HIP 優先看它，`CUDA_VISIBLE_DEVICES=-1` 就藏不住顯示卡：直播中會在顯示卡上跑、和直播軟體搶資源。開發機用驅動的 HIP 實測：沒設時 2 張、`CUDA_VISIBLE_DEVICES=-1` 時 0 張、再加 `HIP_VISIBLE_DEVICES=1` 時 1 張（內顯）、`HIP_VISIBLE_DEVICES=-1` 時 0 張 | `test_worker_setup_sets_visible_device` 加 CPU 處理程式三個案例（含使用者自己設的遮罩）；突變 3 個全殺 |
 | 前端測試切不到函式時明確失敗（`review-refactor-dimensions.md` T8） | 新增 `tests/jsslice.py`（`js_fn`、`js_span`、`js_listener`），`test_frontend_raf.py`、`test_frontend_live.py`、`test_review_dimensions.py`、`test_review_perf.py`、`test_romaji.py` 都改用它 | 原本用 `str.index`、`re.search` 切 `app.js`，前端改名或改格式時丟出 `ValueError`、`AttributeError`，看不出是哪個函式；現在用 `pytest.fail` 寫明哪個檔、哪個函式找不到、要一起改測試。JS 行為測試另外補在 F1～F4 這幾列；e2e 仍只有煙霧測試 | 在改之前的 `app.js`、`timing.html` 上跑 `test_frontend_live.py`，失敗訊息都寫明找不到哪一段（`playbackTick`、`JOBEL`、`timing.html` 的 keydown 結尾） |
+| 上游 2.4.1、2.4.2 同步的 fork 調整（同步 commit 與 `8462af6`；下面「上游 2.4.2 同步」） | 同步 commit：`leihu/web/library.py` 的 `song`（收說明放進 `library_write_slot`）、`security.MOVE_BLOCK` 加 `/api/notes`；`leihu/web/lyrics.py` 的 `claude_align`、`_save_aligned`；`leihu/core/voice_align.py` 的 `local_align_job`（`mutate_meta`）；`pipeline.py` 的 `step_lyrics`（保留 `_keep_manual`）。`8462af6`：`voice_align.py` 的 `ensure_words`、`_global_align`、`align_lines_to_words`（刪 `import difflib`），新增 `ALIGN_MAX_CELLS`、`ALIGN_TOO_LONG`、`check_align_size`；`lyrics.py` 的 `_ref_lines`、`claude_align`；`pipeline.Jobs.stems_busy`；`static/app.js`、`static/style.css`（`OWN_CHANGES` 21 條） | 見下面「上游 2.4.2 同步」 | `tests/test_upstream_242.py`（36 個；拿掉 `8462af6` 的程式修正時 13 個失敗） |
 
 第 6a 批 Codex CLI 審查（2026-11-23，`codex exec -s read-only`）提出 6 項：換分軌前先標記、換回失敗留備份、清理舊 WAV 失敗不中斷、`.stale` 寫不進去就停、排隊中的 `mixdown` 再檢查、`_PITCH_RETRIED` 不繞回一般檢查，都已修並補測試；「強制關閉時仍可能一新一舊」只做到先標記，沒有做交易紀錄與開機復原（見上表的限制）。第二輪確認 6 項修正正確，另提出 3 項 P2：已在跑的移調做完會清掉 `.stale`、`compact_song` 拿舊 WAV 蓋掉新 FLAC、刪 `.bak` 失敗回報成失敗，都已修並補測試；也同意沒有開機復原在這個專案可以接受（分軌能從 `mix` 重建），但說明要寫清楚先標記修不好一新一舊的分軌。
 
@@ -171,6 +172,25 @@ fork 對上游後端檔案的修改（同步時 3.21 步驟 4 要確認沒被蓋
 數值基準（CPU，開發機，2026-11-23）：第 2 批動到評分（`score_take` 寫檔）和匯入（`step_import`），`tests/numeric/run.py` 會跑這兩個。用 `tests/private/plans/refactor.json` 各跑 1 次：`baseline.py v2.3.4.1 --label=desktop-9900x3d-cpu`（1100.6 秒）和 `baseline.py 4262dda --label=desktop-9900x3d-cpu --against=v2.3.4.1`（1097.5 秒），兩邊每一步實際都在 CPU 上，異常都是「無」，逐檔核對 38／38 個檔案完全相同。摘要在 `tests/numeric/baselines/v2.3.4.1-desktop-9900x3d-cpu-refactor.json`、`4262dda-desktop-9900x3d-cpu-refactor.json`；`v2.3.4.1` 這份也是第 5、6、7 批開始前要對照的 CPU 數值基準（第 2 節表下說明）。只跑 1 次，同一版的穩定性沒有判定，靠和 `v2.3.4.1` 逐檔相同確認。
 
 第 4 批（`69f629a`，含第 1～4 批）對 `v2.3.4.1`、第 6a 批（`bfc73b1`）對 `69f629a` 也各跑 1 次（2026-11-23）：兩次都是 38／38 個檔案完全相同（分軌、`pitch.json`、`meta.json`、歌詞、評分、匯出），異常「無」，每一步都在 CPU 上（1141.0 秒、1168.3 秒）。第 6a 批改了讀分軌的方式（`sf.SoundFile` 傳給 librosa）和分離前後的標記，數值輸出不變；`pitch_stale` 在 `step_pitch` 清掉，`meta.json` 也相同。摘要在 `tests/numeric/baselines/69f629a-…`、`bfc73b1-…`。
+
+**上游 2.4.2 同步（2026-12-12）**：同步 commit 怎麼放進現在的結構，記在 `refactor-port-plan.md` 3.21 的「v2.4.1、v2.4.2 同步」。這裡記 fork 修正 commit（`8462af6`）對上游帶進來的程式改了什麼、沒改什麼。計畫先經 Codex CLI 一輪、sub agent 四輪審查。
+
+- 改了（測試在 `tests/test_upstream_242.py`）：
+  - 逐字對齊的計算量（N）：`_global_align` 是 (字數＋1)×(辨識字數＋1) 的 float64 矩陣、內層是 Python 迴圈，貼錯一整本書時，Claude 對齊在請求執行緒、本機對齊在佇列裡卡很久、吃很多記憶體。`_ref_lines` 限 400 行、6000 字；`_global_align` 超過 2 千萬格丟 `UserError`（約 160 MB）；Claude 對齊讀好逐字時間後先用 `check_align_size` 檢查，不要付了費才失敗。
+  - 辨識逐字時間（E、O）：`ensure_words` 沒裝 faster-whisper、還沒分離好（沒有主唱軌）時丟看得懂的 `UserError`（同 `step_lyrics`）；兩首重疊處理時 OOM 交給佇列（fork 36，`raise_oom`）。O 原本計畫在路由先查主唱軌，改在 `ensure_words` 查：已經有逐字時間的歌不需要主唱軌。
+  - 對齊歌詞不擋移調、變速（L）：`stems_busy` 把 `align` 和 `pitch`、`lyrics` 一樣當成不寫分軌的工作（fork D6）。
+  - 本機對齊（G）：等佇列、重新載入歌詞、讀歌曲，每次等待後都確認還是同一首、同一個歌曲庫，才套用、自動存檔。換歌後 `reloadLyrState` 回 `undefined`，上游直接讀 `lyr.lrc` 會把 TypeError 顯示在畫面上；換歌後也不把上一首的進度、錯誤寫到畫面上。
+  - 逐字微調視窗（J、K）：換歌時先關（在 `openSong` 清掉循環點之前：關視窗會還原開視窗前的循環點），整份歌詞換掉（`setLines`）時也關；畫面迴圈先排下一幀（fork F1）；歌聲音量的快取也比對音訊 buffer（原本只看速度，換到同速度的歌會畫上一首的）；鍵盤停在按鈕上時 Space 按那個按鈕（fork F3）。`.toast` 的 z-index 30→70，蓋在視窗（60）上面，存檔失敗的提示看得到。
+  - 上游 `5dc59e9` 改用 `_global_align` 後留下沒用到的 `import difflib`，CI 的 `ruff check --select E9,F` 會擋，刪掉。
+  - 前端的改動登記在 `OWN_CHANGES`（21 條），規則從 `git diff -U0 v2.4.2` 的整行產生。
+- 和計畫不同：審查建議 Claude 的回覆沒存（換了歌曲庫、歌被刪）時回 `lrc=""`。既有測試斷言這時照樣回 `lrc`（已經付費，使用者還可以自己存），改了等於放寬測試，所以照 fork 原本的：一律回 `lrc`，只是不寫回。計畫裡的 `OSError` 分支也拿掉：`voice_phrases`、`_onsets` 讀不到檔案時本來就不丟例外。
+- 不改，記下：
+  - 照上游：`afterAlign` 的 `commitLines(true)` 走 `put_lyrics`，對齊完歌詞來源變成 `manual`；全部暫停時 `align` 工作不會開始；本機對齊等辨識期間手動存的歌詞會被蓋掉；`align` 工作在直播中照樣用顯示卡辨識（上游只對分離套 `live_light_cfg`，重新辨識歌詞也一樣）。
+  - 審查後降級：打開微調視窗時焦點沒有移進視窗、關閉時沒有還原；視窗開著時 Enter、Numpad 會穿到全域快捷鍵；`youtube.py` 靠說明判斷下載失敗，「清除所有說明」之後的行為。
+  - 不採用：逐字時間的快取失效（和 `lyrics_auto.lrc` 同源，上游的設計）；`align` 工作跨重開保存（使用者在等的工作，上游也不存）；Enhanced LRC 與 `fix_hui`、twp 修正器（2.4.0 前就有逐字標記，修正器每個歌曲庫只跑一次，是既有的問題）。
+- 契約：錄快照時發現 `7b25765`（維度審查 S3）把 GET 錄音資料從 `send_file` 改成 `jsonify`，卻沒有重錄快照、也沒登記規則（快照測試預設不跑，所以沒發現）。補 `RULES` 的 `S3`：只放行兩個標頭和原始位元組的 sha256，內容照樣比對；`test_contract_rules.py` 有測試。
+- 驗證：拿掉 `8462af6` 的程式修正、測試留著時，`test_upstream_242.py` 有 13 個失敗；其餘見 `refactor-port-plan.md` 3.21 的「v2.4.1、v2.4.2 同步」。
+- 沒有驗證：2 千萬格的上限和「一般歌約 1e6～3e6 格」是用矩陣大小估的，沒有拿真的歌量過格數和時間；其餘同 3.21。
 
 ## 4. 還沒確認的
 

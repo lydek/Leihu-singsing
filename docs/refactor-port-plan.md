@@ -611,6 +611,17 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
   - 訊息不準：「高品質分離」只把主唱那段改成高品質，低記憶體說明原本寫「這首用標準模式」，改成「人聲與伴奏用標準模式」（`LOW_VRAM_NOTE` 改成「用標準模型」，兩段各自標）；「用高品質人聲模型重做全部歌曲」依實際原因回錯誤（沒有顯示卡、記憶體不到 `HQ_MIN_VRAM`、這次開程式連續失敗先停用）。
 - 2.4.0.1 發版後（發版前 Codex 審查發現，`laptop-2.4.0.1-test.md` 寫「不要按」）：「用高品質人聲模型重做全部歌曲」（`upgrade_separation`）原本先看 `hqv_ready()`、沒下載就開始下載約 640 MB 的模型，之後才看顯示卡；沒有 NVIDIA 或記憶體不到 `HQ_MIN_VRAM` 的電腦永遠不會用高品質，是白下載（上游從 2.1.0 就是這個順序）。改成先看 `cuda_ok()`、`hq_vram_ok()`，不符合直接回原因、不下載；`load_config` 固定 `auto`，`_uses_hq` 只看這兩項，判斷和 `vocal_model` 一致。回歸測試 `test_upgrade_separation_no_download_without_gpu`（拿掉修正時 2 個失敗）；`test_upstream_235.py` 重做全部歌曲的 fixture 補上有顯示卡。契約案例 `upgrade_separation_not_ready` 在沙盒（沒有顯示卡）改回「沒有偵測到顯示卡」，`RULES` 登記 F2，以 `compare_upstream.py <工作樹的 git stash create> --record --base=v2.4.0` 重錄（相同 110、有差異 34，未預期 0、異常 0，快照只改這一行），`check_snapshot.py` 兩次相同、94 條路由都有案例。
 - 沒有驗證：數值基準、效能基準（這個 worktree 沒有接 `Leihu-singsing-private`；自動合唱模式、分離品質固定 `auto` 會改變部分歌曲的旋律與分離模型，和上游相同）；`already_running` 的實機測試（第二次開啟的訊息框、把視窗帶到最前面）；前端改版的畫面；6 GB 門檻的說明在真的顯示卡上的樣子。
+
+**v2.4.1、v2.4.2 同步（2026-12-12）**：上游 12 個 commit（2.4.1 的 2 個、2.4.2 的 10 個）各一個同步 commit（`defmerge.py v2.4.0 v2.4.2 --next`，`6714b90..bfb5c7e`），版號中間是 2.4.1.1、最後 2.4.2.1。之後另開一個 fork 修正 commit（`8462af6`），避免後面的 `--next` 再衝突；修了什麼、沒改什麼記在 `next-version-plan.md`「上游 2.4.2 同步」。
+- 歌曲說明收掉（2.4.1：`is_info_note`、`dismiss_notes` 放 `leihu/core/lyrics_search.py`，兩條 `/api/notes` 路由放 `leihu/web/library.py`）：開歌曲時自動收掉「已自動…」的說明，放進 fork 的 `library_write_slot` 的 `if w`（搬移中不寫）；`security.MOVE_BLOCK` 加 `/api/notes`（搬移中按「清除所有說明」會寫到舊歌曲庫）。`index.html` 的更新連結保留 fork 的，`claude-chip` 照上游加 `hidden`。
+- 本機對齊（2.4.2：`leihu/core/voice_align.py` 新增 10 個定義、`leihu/web/lyrics.py` 的 `local_align`）：`jobs` 從 `.common` 取；`local_align_job` 寫回改用 `mutate_meta`（A2），meta 已刪不重建。Claude 對齊換成上游的 `match_lines` 流程，保留 fork 的 `library_writer_since(gen)`、刪歌不回 500、`_save_aligned`（加 `align_ratio`），送出前先讀好逐字時間。`step_lyrics` 保留 fork 的手動版保護（`_keep_manual`），只把 `"aligned"` 加進保留的來源。
+- 對齊精準度（`_global_align` 等 3 個 commit）：和上游相同；各補一個測試（副歌重複、對上的字不到七成不寫逐字時間、聽錯但旁邊有對上的字）。
+- 前端 5 個 commit（逐字調整、歌詞文字框搜尋、逐字微調視窗等）：照上游，`+`／`-` 行和上游 commit 逐行相同。Claude 對齊的 `afterAlign` 保留 fork 的 `libGen`、歌曲編號檢查。
+- 契約：3 條新路由加案例（`notes_dismiss`、`notes_dismiss_all`、`align_local_empty`：空的歌詞回 400、不排工作），路由數 94→97（`test_smoke` 98）。既有測試改用新的 Claude 回覆格式（`times` → `matches`）、fixture 補逐字時間，斷言不變。
+- 審查：計畫階段 Codex CLI 一輪、sub agent 四輪，決定記在 `next-version-plan.md`。
+- 驗證：`pytest` 1196 passed（exit 0；`test_upstream_242.py` 36 個）、`-m upstream` 13 passed、`ruff check --select E9,F .` 和 `ruff check tests` 都過；漏移檢查（`compare_upstream.py v2.4.2 --leak`）0 項。契約（內嵌 Python，`--record --base=v2.4.2 --twice`）147 個案例 112 個相同、35 個已登記、未預期 0、異常 0，兩次相同；`check_snapshot.py` 兩次相同、97 條路由都有案例。
+- 沒有驗證：數值基準、效能基準（這個 worktree 沒有接 `Leihu-singsing-private`）；本機對齊實際跑 faster-whisper、Claude 對齊實際連線（測試用假的辨識結果和回覆）；逐字微調視窗在瀏覽器裡的操作（只有 node 測試切出來的函式）；直播與安裝的實機測試。
+
 ## 4. 要先決定的事
 - 舊分支要留著（唯讀）還是封存成 tag，`claude/original-refactor-behavior-comparison-d469de` 也一樣。在搬完之前不要刪。
 - 測試歌曲的清單和授權（3.8）。
