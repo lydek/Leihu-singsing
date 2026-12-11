@@ -8,6 +8,9 @@ import { LIVE, setLive } from "./practice/live";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
 import PracticeView from "./views/PracticeView.vue";
+import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
+import SetlistDialog from "./components/dialogs/SetlistDialog.vue";
+import SheetDialog from "./components/dialogs/SheetDialog.vue";
 
 const ytNotice = ref(false);
 onMounted(pollJobs);
@@ -85,6 +88,10 @@ async function updClick(e: MouseEvent) {
       <div class="row" style="justify-content:flex-end"><button class="primary" autofocus @click="ytNotice = false">我知道了</button></div>
     </div>
   </div>
+
+  <OverlayDialog />
+  <SheetDialog />
+  <SetlistDialog />
 
   <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
   <div v-show="LIVE.lsDlg" id="ls-dlg" class="modal" @click.self="LIVE.lsDlg = false">

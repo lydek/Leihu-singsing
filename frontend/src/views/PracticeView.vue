@@ -17,6 +17,7 @@ import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
 import { openTimingPopup } from "../practice/lyricsPanel";
 import { MIC, setJudge } from "../practice/mic";
+import { DLG } from "../lib/dialogs";
 
 const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
 const lyr = ref<HTMLElement>(), lyrNow = ref<HTMLElement>(), lyrCount = ref<HTMLElement>();
@@ -186,13 +187,14 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
           <button id="lyr-edit" :class="{ on: S.editLyr }" title="拖曳調整每句、每個字的時間" @click="toggleEdit">調整</button>
           <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
           <button id="lyr-color" :class="{ on: S.charColor }" title="唱到哪個字就把哪個字上色；歌詞時間沒對準時可以關掉" @click="toggleColor">逐字上色</button>
-          <!-- 旋律譜圖片（sheet-open2）：和旋律譜對話框一起移植 -->
+          <button id="sheet-open2" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），存到下載資料夾" @click="S.song && (DLG.sheet = true)">旋律譜圖片</button>
           <button id="lyr-flag" :class="{ on: LIVE.flag }" title="歌詞不準先標起來：歌曲庫的「歌詞待修」分類會列出來，下播後一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
           <button id="judge-btn" :class="{ on: MIC.judgeOn }" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button>
           <select v-show="KANA.show" id="lyr-kana" :value="KANA.mode" title="日文歌詞的讀音標註；平假名模式下讀音不對可以點一下修改"
             @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select>
           <label for="lyr-size" title="旋律上歌詞的字級">字級</label>
           <input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" style="width:80px" @input="onLyrSize">
+          <button id="ov-open" title="給 OBS 等直播軟體用的去背歌詞畫面" @click="DLG.overlay = true">直播歌詞</button>
         </span>
         <span class="grp"><label for="zoom">視窗</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></span>
       </div>
@@ -216,7 +218,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <button id="lv-search" class="ghost" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
         <button id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
         <span class="spacer"></span>
-        <!-- 直播歌單（lv-setlist）：和直播歌單對話框一起移植 -->
+        <button id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
         <span class="hint">調整會自動儲存</span>
       </div>
     </div>

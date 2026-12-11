@@ -10,6 +10,7 @@ import {
 } from "../practice/lyricsPanel";
 import { cur } from "../practice/engine";
 import { LIVE } from "../practice/live";
+import { DLG } from "../lib/dialogs";
 
 const lrcFile = ref<HTMLInputElement>(), lsBox = ref<HTMLDetailsElement>();
 function pickLrc() { if (!S.song) return; lrcFile.value!.value = ""; lrcFile.value!.click(); }
@@ -93,7 +94,7 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
       </select>
       <button id="exp-go" @click="exportLyrics">匯出歌詞</button>
       <button v-show="LP.expPath" id="exp-show" class="ghost" @click="revealExport">顯示檔案</button>
-      <!-- 匯出旋律譜圖片（sheet-open）：子階段 4 -->
+      <button id="sheet-open" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），只能看圖片的時候也能對著練" @click="S.song && (DLG.sheet = true)">匯出旋律譜圖片…</button>
     </div>
     <span id="exp-msg" class="hint">{{ LP.expMsg }}</span>
     <details id="timing-box" :open="LP.timingOpen" @toggle="LP.timingOpen = ($event.target as HTMLDetailsElement).open">

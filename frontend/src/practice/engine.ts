@@ -13,6 +13,7 @@ import {
   applyLyrState, commitLines, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
 } from "./lyricsPanel";
 import { queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
+import { overlaySync } from "./overlay";
 import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, resetMic, splitRecording, stopRecording } from "./mic";
 
 type Note = { s: number; e: number; m: number };
@@ -827,6 +828,8 @@ function updateCountdown(t: number) {
 
 /* 直播歌單：不管是不是直播模式，一首歌播放超過 30 秒就記一筆（2.3.0） */
 let played = 0, logged: string | null = null, lastTick = 0;
+// 刪除或結束一場之後，正在播的這首可以再記一次
+export function resetSetlistLog() { logged = null; }
 function setlistTick() {
   const now = performance.now();
   const dt = lastTick ? Math.min(0.5, (now - lastTick) / 1000) : 0;
@@ -850,7 +853,7 @@ function frame() {
   micFrame();
   setlistTick();
   if (S.playing) queuePrefetch(cur());
-  // shortcut: 直播歌詞（overlaySync）和直播歌詞對話框一起移植
+  overlaySync();
   tpSync();
   dragFollow();
   if (S.dirty && practiceShown() && E) {
