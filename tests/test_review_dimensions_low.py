@@ -285,3 +285,39 @@ def test_adopt_refused_when_a_job_starts_just_before_freezing(web_q, app_module,
     r = app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"})
     assert r.status_code == 400 and "還有工作在處理" in r.get_json()["error"]
     assert adopted == [] and not common.jobs.frozen   # 沒有接用，佇列也解凍了
+
+
+# ---- S6：設定 API 收到的歌詞辨識模型、直播軟體清單要先檢查 ----
+
+@pytest.fixture
+def cfg_client(app_module, monkeypatch):
+    import pipeline as P
+
+    saved = []
+    monkeypatch.setattr(P, "save_config", lambda cfg: saved.append(dict(cfg)))
+    return app_module.app.test_client(), saved
+
+
+@pytest.mark.parametrize("value", ["large-v3-turbo", "large-v3", "medium", "small", ""])
+def test_whisper_model_from_the_settings_page_is_accepted(cfg_client, value):
+    client, saved = cfg_client
+    assert client.post("/api/config", json={"whisper_model": value}).status_code == 200
+    assert saved[-1]["whisper_model"] == value   # 空字串：設定檔裡手動填了別的，下拉選單對不到時送出的值（照舊用預設）
+
+
+@pytest.mark.parametrize("value", ["openai/whisper-large-v3", "C:/models/evil", "../x", 3, None, ["small"]])
+def test_whisper_model_outside_the_list_is_rejected(cfg_client, value):
+    client, saved = cfg_client
+    r = client.post("/api/config", json={"whisper_model": value})
+    assert r.status_code == 400 and "歌詞辨識模型" in r.get_json()["error"] and saved == []
+
+
+def test_streaming_apps_must_be_a_list_of_names(cfg_client):
+    client, saved = cfg_client
+    ok = ["obs64.exe", "VTube Studio.exe"]
+    assert client.post("/api/config", json={"streaming_apps": ok}).status_code == 200
+    assert saved[-1]["streaming_apps"] == ok
+    for bad in ("obs64.exe", [1], [None], [""], ["x" * 261], ["a.exe"] * 101, {"a": 1}):
+        r = client.post("/api/config", json={"streaming_apps": bad})
+        assert r.status_code == 400 and "直播軟體" in r.get_json()["error"], bad
+    assert len(saved) == 1
