@@ -2,11 +2,18 @@
 // 對照 static/index.html 的 #view-lib 與 app.js 的「歌曲庫」段
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import EditDialog from "../components/EditDialog.vue";
+import JobsList from "../components/JobsList.vue";
 import SongRow from "../components/SongRow.vue";
 import { api, toast } from "../lib/api";
+import { JOBS, liveOverride, pollJobs, ytResume } from "../lib/jobs";
 import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNeedsFix, setCat, songMatches } from "../lib/library";
 import { app, type Song } from "../lib/state";
 import { store } from "../lib/store";
+
+/* 直播暫停、YouTube 限制下載的提示（資料來自 pollJobs） */
+const liveHold = computed(() => { const l = JOBS.st?.live; return l && l.hold && l.holding ? l : null; });
+const ytPausedN = computed(() => LIB.songs.filter(s => s.dl_state === "paused").length);
+const ytPauseShown = computed(() => !!JOBS.st?.yt_pause?.on || ytPausedN.value > 0);
 
 const SCOPE_PH: Record<string, string> = { name: "搜尋曲名、歌手", lyrics: "搜尋歌詞（輸入記得的一句）", all: "搜尋曲名、歌手、歌詞" };
 const editing = ref<Song | null>(null);
@@ -97,7 +104,7 @@ async function ytSubmit() {
     ytUrl.value = "";
     await nextTick();   // 清空網址會觸發上面的 watch 清掉訊息，等它跑完再寫
     ytMsg.value = r.retried ? "這首之前下載失敗或取消過，已用原本那一項重新下載。" : "已開始下載，完成後會自動分離、分析旋律並辨識歌詞。";
-    loadSongs();
+    loadSongs(); pollJobs();
   } catch (e: any) { ytMsg.value = e.message; ytErr.value = true; }
   finally { ytBusy.value = false; }
 }
@@ -141,7 +148,8 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       @click="fileEl?.click()" @keydown.enter.space.prevent="fileEl?.click()">
       <b>音訊匯入</b>：點這裡選擇音訊檔，或把檔案拖進來（可以一次多首）
       <span class="hint">支援 MP3、WAV、FLAC、OGG、M4A、AAC、OPUS、WMA。匯入後會自動分離主唱、合音、伴奏，分析旋律並套用歌詞。</span></div>
-    <!-- 背景工作、待唱清單、直播暫停、YouTube 限制提示：移植背景工作與直播模式時加回 -->
+    <JobsList />
+    <!-- 待唱清單：移植直播模式時加回 -->
     <div class="lib-tools">
       <nav class="cats" aria-label="分類">
         <template v-for="[key, label] in catItems" :key="key">
@@ -168,6 +176,17 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <span class="hint">匯入的歌會放進「{{ LIB.cur }}」</span>
       <button class="ghost" @click="startRename">改名</button>
       <button class="ghost danger" @click="catDel">{{ delArmed ? "確定刪除？歌曲會移到未分類" : "刪除分類" }}</button>
+    </div>
+    <div v-if="liveHold" class="yt-pause live-hold" role="status">
+      <div><b>直播中或顯示卡忙碌，背景工作已暫停。</b>
+        <span class="hint">{{ liveHold.reason ? `原因：${liveHold.reason}。` : "" }}升級分離、細修、最高品質處理會把顯示卡吃滿，直播畫面和 VTube Studio 會掉格；直播軟體關掉、關閉直播模式或顯示卡空出來後會自動繼續。這段時間匯入的歌照常處理（只用 CPU＋輕量模型，之後自動補做高品質），KEY 轉換、錄音評分也不受影響。</span></div>
+      <button class="ghost" title="接下來一小時不管直播偵測，照常處理（會影響直播流暢度）" @click="liveOverride">直播中也照常處理</button>
+    </div>
+    <div v-if="ytPauseShown" class="yt-pause" role="alert">
+      <div><b>YouTube 暫時限制了下載，已自動暫停後面的下載。</b>
+        <span class="hint">短時間內下載太多次時 YouTube 會暫時擋住這個網路，通常幾小時到一天會恢復。請先不要再下載，也不要開 VPN 重試。</span>
+        <span class="hint">{{ ytPausedN ? `目前暫停 ${ytPausedN} 首。` : "" }}</span></div>
+      <button @click="ytResume">繼續下載</button>
     </div>
     <div id="songs" class="songs">
       <div v-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>

@@ -1,0 +1,58 @@
+<script setup lang="ts">
+// 對照 static/index.html 的 #jobs-bar、#jobs-paused、#jobs 與 app.js 的 pollJobs、syncPauseBar
+import { computed } from "vue";
+import { JOBS, moveJob, songTitle, stopJob, togglePauseAll, topJob, visibleJobs, type Job } from "../lib/jobs";
+
+const st = computed(() => JOBS.st);
+const proc = computed(() => (st.value?.jobs as Job[] || []).filter(j => j.kind === "process" && (j.status === "queued" || j.status === "running")));
+const running = computed(() => proc.value.filter(j => j.status === "running").length);
+const jobs = computed(visibleJobs);
+const pct = (p: number) => Math.round(p * 100) + "%";
+const label = (j: Job) => `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song)}：${j.status === "queued" ? "排隊中" : j.step}`;
+
+// 高品質模型在背景下載時，顯示下載進度（主唱／合音模型、人聲／伴奏模型）
+const mb = (v: number) => Math.round(v / 1e6);
+const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"], [st.value?.hqv, "高品質人聲分離模型"]] as [any, string][])
+  .filter(([dl]) => dl && (dl.state === "downloading" || dl.state === "error"))
+  .map(([dl, name]) => ({
+    name, error: dl.state === "error" ? dl.error : "", p: dl.total ? dl.got / dl.total : 0,
+    label: dl.state === "error" ? `${name}下載失敗，下次處理歌曲時會再試` : `背景下載${name} ${mb(dl.got)} / ${mb(dl.total)} MB（期間的歌會先用標準模型）`,
+  })));
+</script>
+
+<template>
+  <div v-if="!JOBS.pausedNow && proc.length" class="row jobs-bar">
+    <span class="hint">處理中 {{ running }} 首、排隊 {{ proc.length - running }} 首</span><span class="spacer"></span>
+    <button class="ghost" title="處理中的那首在下一個進度點停下、讓出顯示卡；錄音評分、KEY 轉換照常（Ctrl+Alt+P）" @click="togglePauseAll(true)">全部暫停</button>
+  </div>
+  <div v-if="JOBS.pausedNow" class="yt-pause" role="status">
+    <div><b>處理已全部暫停。</b>
+      <span class="hint">排隊中的歌會等你按「繼續處理」才開始；暫停時做到一半的那首會從頭重做。重開程式後仍維持暫停。錄音評分、KEY 轉換不受影響。</span></div>
+    <button @click="togglePauseAll(false)">繼續處理</button>
+  </div>
+  <div id="jobs" class="jobs">
+    <div v-for="j in jobs" :key="j.id" class="job" :class="{ error: j.status === 'error' }">
+      <span class="lbl">{{ label(j) }}</span><span class="num">{{ j.status === "error" ? "" : pct(j.progress) }}</span>
+      <span class="acts">
+        <button v-if="j.status === 'error'" class="ghost job-x" title="關閉這則訊息" aria-label="關閉這則訊息" @click="JOBS.hidden.add(j.id)">✕</button>
+        <template v-else>
+          <template v-if="j.status === 'queued'">
+            <button class="ghost job-top" title="移到最前面，下一首就處理" aria-label="移到最前面" @click="topJob(j.id)">⤒</button>
+            <button class="ghost job-mv" title="往前移" aria-label="往前移" @click="moveJob(j.id, -1)">▲</button>
+            <button class="ghost job-mv" title="往後移" aria-label="往後移" @click="moveJob(j.id, 1)">▼</button>
+          </template>
+          <button class="ghost job-stop" title="停止處理這首歌；已經完成的步驟會保留"
+            :disabled="JOBS.stopping.has(j.id) || /停止中/.test(j.step || '')" @click="stopJob(j)">{{ j.status === "queued" ? "取消" : "停止" }}</button>
+        </template>
+      </span>
+      <div class="meter"><i :style="{ width: pct(j.progress) }"></i></div>
+      <div v-if="j.error" class="err">{{ j.error }}</div>
+    </div>
+    <!-- 排隊很多首時只列出前 30 首 -->
+    <div v-if="st && st.queued_total > 30" class="job hint">……還有 {{ st.queued_total - 30 }} 首排隊中（共 {{ st.queued_total }} 首）</div>
+    <div v-for="d in downloads" :key="d.name" class="job" :class="{ error: d.error }">
+      <span class="lbl">{{ d.label }}</span><span class="num">{{ pct(d.p) }}</span><span></span>
+      <div class="meter"><i :style="{ width: pct(d.p) }"></i></div><div class="err">{{ d.error }}</div>
+    </div>
+  </div>
+</template>
