@@ -3,7 +3,7 @@
 export type Unit = { c: string; sp: boolean; t: number | null };
 export type Line = { t: number; text: string; chars: Unit[] | null; end?: number; autoChars?: boolean };
 
-const CJK = "぀-ヿ㐀-鿿豈-﫿가-힯";
+const CJK = "\u3040-\u30FF\u3400-\u9FFF\uF900-\uFAFF\uAC00-\uD7AF";   // 用跳脫寫法：U+F900 直接寫字會被正規化成 U+8C48
 const UNIT_RE = new RegExp(`[${CJK}]|[^\\s${CJK}]+`, "g");
 export const isPunct = (c: string) => /^[\p{P}\p{S}]+$/u.test(c);
 
