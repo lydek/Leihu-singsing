@@ -1,0 +1,74 @@
+<script setup lang="ts">
+// 對照 static/index.html 的 #storage-dlg（2.3.0 搬移歌曲庫；疊在設定視窗上面）
+import { computed, ref, watch } from "vue";
+import { api, toast } from "../../lib/api";
+import { DLG } from "../../lib/dialogs";
+import { pollJobs } from "../../lib/jobs";
+import { loadSongs } from "../../lib/library";
+import { gb, loadStorage, STORE } from "../../lib/storage";
+
+const lib = ref(true), models = ref(false), target = ref(""), ready = ref(false);
+const canPick = () => !!(window as any).pywebview?.api?.pick_folder;
+watch(() => DLG.storage, async on => {
+  if (!on) return;
+  ready.value = false;
+  await loadStorage();
+  if (!STORE.loc) { DLG.storage = false; return; }
+  ready.value = true;
+});
+const need = computed(() => {
+  const L = STORE.loc;
+  if (!L) return "";
+  const n = (lib.value ? L.library_size : 0) + (models.value ? L.models_size : 0);
+  const t = target.value.trim();
+  const dr = (L.drives as any[]).find(d => t.toUpperCase().startsWith(d.path.toUpperCase()));
+  return `需要約 ${gb(n)}` + (dr ? `，${dr.path} 剩 ${gb(dr.free)}${dr.free - n < 1e9 ? "（空間不夠）" : ""}` : "");
+});
+async function pick() {
+  try { const p = await (window as any).pywebview.api.pick_folder(target.value || ""); if (p) target.value = p; }
+  catch (e) { toast(String(e)); }
+}
+async function adopt() {
+  const path = target.value.trim();
+  if (!path) return toast("請選擇已經有歌曲庫的資料夾");
+  if (!confirm(`改用這個資料夾裡的歌曲庫（不會複製或刪除任何檔案）：\n${path}\n\n目前的歌曲庫會留在原處。確定嗎？`)) return;
+  try {
+    const r = await api("/api/storage/adopt", { json: { path } });
+    toast(`已改用：${r.library}（${r.songs} 首）`, 5000);
+    DLG.storage = false; loadSongs(); loadStorage();
+  } catch (e: any) { toast(e.message); }
+}
+async function go() {
+  const t = target.value.trim();
+  if (!t) return toast("請選擇或輸入新的位置");
+  if (!confirm(`開始搬移到：\n${t}\n\n搬移期間處理佇列會暫停、暫時不能練唱。確定開始？`)) return;
+  try {
+    await api("/api/storage/move", { json: { target: t, library: lib.value, models: models.value } });
+    DLG.storage = false; DLG.settings = false;
+    toast("開始搬移，進度在歌曲庫的處理清單", 4000); pollJobs();
+  } catch (e: any) { toast(e.message); }
+}
+</script>
+
+<template>
+  <div v-if="DLG.storage && ready && STORE.loc" id="storage-dlg" class="modal">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="st-title">
+      <h1 id="st-title">搬移歌曲庫</h1>
+      <p class="hint">空間不夠或換電腦時，把處理好的歌（和可選的模型）搬到別的磁碟。會先<b>複製</b>到新位置並逐一核對，沒問題才改用新位置；舊的那份會留著，你確認新位置正常後再到設定裡刪除。搬移期間處理佇列會暫停、暫時不能練唱，搬完自動恢復。</p>
+      <div class="field"><span>要搬的東西</span>
+        <label class="row"><input id="st-lib" v-model="lib" type="checkbox"> <span id="st-lib-l">歌曲庫（{{ gb(STORE.loc.library_size) }}）</span></label>
+        <label class="row"><input id="st-models" v-model="models" type="checkbox"> <span id="st-models-l">模型（{{ gb(STORE.loc.models_size) }}，可選；分離、辨識用的 AI 模型）</span></label></div>
+      <div class="field"><span>新的位置</span>
+        <div class="row"><input id="st-target" v-model="target" type="text" placeholder="例如 D:\雷虎練唱台資料" style="flex:1">
+          <button v-if="canPick()" id="st-pick" type="button" class="ghost" @click="pick">選擇資料夾…</button></div>
+        <div id="st-drives" class="st-drives">
+          <button v-for="d in STORE.loc.drives" :key="d.path" type="button" class="ghost" @click="target = `${d.path}雷虎練唱台資料`">{{ d.path }}（剩 {{ gb(d.free) }}）</button>
+        </div>
+        <span class="hint">會在這個資料夾裡建立 library（歌曲庫）和 models（模型）兩個資料夾；請選空的資料夾。</span></div>
+      <p id="st-need" class="hint">{{ need }}</p>
+      <div class="row"><button id="st-go" class="primary" @click="go">開始搬移</button>
+        <button id="st-adopt" class="ghost" title="換電腦、外接硬碟：選一個已經有歌曲庫的資料夾（例如從舊電腦整個複製過來的），直接改用它，不複製檔案" @click="adopt">改用這裡現有的歌曲庫</button>
+        <span class="spacer"></span><button id="st-close" class="ghost" @click="DLG.storage = false">取消</button></div>
+    </div>
+  </div>
+</template>
