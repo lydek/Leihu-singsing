@@ -223,8 +223,7 @@ export function shiftFrom(i: number, nt: number) {
 }
 export const fromCur = () => { const t = cur(); shiftFrom(Math.max(0, lineIndexAt(t)), t - 0.08 * S.speed); };
 export const fromNext = () => { const t = cur(), k = lineIndexAt(t) + 1; if (k >= S.lines.length) return toast("後面沒有歌詞了"); shiftFrom(k, t - 0.08 * S.speed); };
-/* 對準目前這句／上一句／下一句（九宮格 1／2／3、直播列的按鈕）。from：後面的句子一起移動
-   shortcut: 直播列的「後面的句子一起移動」勾選框在直播模式移植時接上，目前呼叫端自己帶 from */
+/* 對準目前這句／上一句／下一句（九宮格 1／2／3、直播列的按鈕）。from：後面的句子一起移動 */
 export function liveAdjust(which: "prev" | "cur" | "next", d: number | null, from: boolean) {
   if (!S.song || !S.lines.length) return toast("這首歌還沒有含時間的歌詞");
   const t = cur();
@@ -364,8 +363,8 @@ export function tapHit() {
 export function stopTap() { tap = null; LP.tapOn = false; }
 
 /* ------------------------------------------------------------ Claude 對齊 */
-const usd = (v: number | null | undefined) => v == null ? "—" : "US$" + (v < 0.01 ? v.toFixed(4) : v.toFixed(2));
-const num = (v: number) => (v || 0).toLocaleString("en-US");
+export const usd = (v: number | null | undefined) => v == null ? "—" : "US$" + (v < 0.01 ? v.toFixed(4) : v.toFixed(2));
+export const num = (v: number) => (v || 0).toLocaleString("en-US");
 export const usageLine = (u: any) => u ? `這次用了 ${num(u.input_tokens + u.output_tokens)} tokens（輸入 ${num(u.input_tokens)}、輸出 ${num(u.output_tokens)}），約 ${usd(u.cost_usd)}` : "";
 export async function align() {
   const text = LP.ref.trim();

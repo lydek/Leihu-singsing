@@ -1,8 +1,10 @@
 // 移植自 static/app.js 的「背景工作」段：輪詢 /api/status、工作列、全部暫停、直播暫停、YouTube 限制、更新提示
 import { reactive } from "vue";
 import { api, toast } from "./api";
+import { DLG } from "./dialogs";
 import { LIB, loadSongs } from "./library";
 import { app, applyYt, libShown } from "./state";
+import { loadStorage } from "./storage";
 import { S } from "../practice/engine";
 import { refreshTakes } from "../practice/mic";
 
@@ -43,8 +45,7 @@ export async function pollJobs() {
     jobSeen[j.id] = j.status;
     if (j.kind === "storage" && j.status !== "running" && jobSeen["_st" + j.id] !== j.status) {   // 搬移結束：通知、更新畫面
       jobSeen["_st" + j.id] = j.status;
-      // shortcut: 設定視窗還沒移植，不會重讀儲存位置；移植設定時補上 loadStorage
-      if (j.status === "done") { toast("歌曲庫搬移完成，已經改用新的位置", 6000); loadSongs(); }
+      if (j.status === "done") { toast("歌曲庫搬移完成，已經改用新的位置", 6000); loadSongs(); if (DLG.settings) loadStorage(); }
       if (j.status === "error") toast("搬移失敗：" + (j.error || ""), 8000);
     }
   }
