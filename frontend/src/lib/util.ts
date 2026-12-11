@@ -1,9 +1,17 @@
-// 同 static/app.js 的 fmt：秒數 → 分:秒
+// 移植自 static/app.js 開頭的共用小工具，行為保持一致
+const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
+
+export const noteName = (m: number) =>
+  NAMES[((Math.round(m) % 12) + 12) % 12] + (Math.floor(Math.round(m) / 12) - 1);
+
+// 秒數 → 分:秒
 export const fmt = (t: number, dec = 1) => {
   t = Math.max(0, t);
   const m = Math.floor(t / 60);
   const s = t - m * 60;
   return `${m}:${s.toFixed(dec).padStart(dec ? dec + 3 : 2, "0")}`;
 };
+
+export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
 export const keyText = (k: number) => `${k > 0 ? "+" : ""}${k}`;

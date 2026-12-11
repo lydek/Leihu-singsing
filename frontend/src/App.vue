@@ -6,6 +6,7 @@ import { JOBS, pollJobs } from "./lib/jobs";
 import { app, applyYt } from "./lib/state";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
+import PracticeView from "./views/PracticeView.vue";
 
 const ytNotice = ref(false);
 onMounted(pollJobs);
@@ -71,7 +72,7 @@ async function updClick(e: MouseEvent) {
   <main>
     <!-- v-show 對應原版的 hidden：切換畫面時保留練唱畫面的狀態 -->
     <LibView v-show="app.view === 'lib'" />
-    <section v-show="app.view === 'practice'" id="view-practice"></section>
+    <PracticeView v-show="app.view === 'practice'" />
     <AboutView v-show="app.view === 'about'" />
   </main>
 
