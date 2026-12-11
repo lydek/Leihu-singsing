@@ -264,10 +264,14 @@ def gpu_info(block: bool = True) -> dict | None:
     except Exception:
         pass
     if not block:
-        with _GPU_INFO_LOCK:
-            if not _GPU_PROBING["on"] and not NO_BACKGROUND:   # S28：測試時不開 gpu_worker 子程式探測顯示卡
-                _GPU_PROBING["on"] = True
-                threading.Thread(target=gpu_info, daemon=True, name="gpu-probe").start()
+        # fork（Codex 再審）：探測中（背景執行緒拿著鎖等子程式）不等：狀態輪詢會卡到探測完（最久 3 分鐘）
+        if _GPU_INFO_LOCK.acquire(blocking=False):
+            try:
+                if not _GPU_PROBING["on"] and not NO_BACKGROUND:   # S28：測試時不開 gpu_worker 子程式探測顯示卡
+                    _GPU_PROBING["on"] = True
+                    threading.Thread(target=gpu_info, daemon=True, name="gpu-probe").start()
+            finally:
+                _GPU_INFO_LOCK.release()
         return None
     with _GPU_INFO_LOCK:
         if _GPU_INFO is not None:

@@ -64,6 +64,7 @@ def fake_sep(monkeypatch, app_module):
     # 2.3.5：高品質失敗次數是整個程式共用的，不重設的話前一個測試的失敗會讓之後的 vocal_model 改用標準模型
     monkeypatch.setattr(P, "_HQ_FAIL", {"vocal": 0, "kara": 0})
     monkeypatch.setattr(P, "_check_model_file", lambda name: None)
+    monkeypatch.setattr(P, "_model_file_ok", lambda path, size, sha: True)   # S2：模型檔核對通過（假的分離不讀模型檔）
     return calls, rules
 
 
@@ -119,19 +120,41 @@ def test_first_stage_oom_does_not_mark_autocast_bad(song, fake_sep, monkeypatch)
     assert [m for m, _ in calls[:2]] == [P.HQ_VOCAL, "std_vocal.onnx"]
 
 
-def test_hq_karaoke_model_is_checked_before_use(song, fake_sep, monkeypatch):
-    """fork（S2，b3999f7..54eba45 Codex 全面審查）：高品質主唱模型也要先經過 ensure_model（大小＋SHA-256），
-    原本只有標準模型才呼叫，接用來的同大小壞檔會直接載入。"""
+@pytest.mark.parametrize("stage", ["vocal", "kara"])
+def test_hq_model_is_checked_before_use(song, fake_sep, monkeypatch, stage):
+    """fork（S2，b3999f7..54eba45 Codex 全面審查）：高品質模型（hq_ready 只看大小）用之前先核對 SHA-256，
+    而且在載入之前；原本高品質主唱模型完全不核對，接用來的同大小壞檔會直接載入。"""
     import pipeline as P
 
     calls, _ = fake_sep
+    hq = P.HQ_VOCAL if stage == "vocal" else P.HQ_KARAOKE
     used_before_check = {}
-    monkeypatch.setattr(P, "ensure_model", lambda name, progress=None: used_before_check.setdefault(
-        name, name in [m for m, _ in calls]))
+    monkeypatch.setattr(P, "_model_file_ok", lambda path, size, sha: used_before_check.setdefault(
+        path.name, path.name in [m for m, _ in calls]) or True)
     monkeypatch.setattr(P, "karaoke_model", lambda cfg: P.HQ_KARAOKE)
     P.separate_uvr(song, dict(CFG), lambda *a: None)
-    assert P.HQ_KARAOKE in [m for m, _ in calls]
-    assert used_before_check.get(P.HQ_KARAOKE) is False   # 有核對，而且在載入之前
+    assert hq in [m for m, _ in calls]
+    assert used_before_check.get(hq) is False   # 有核對，而且在載入之前
+
+
+@pytest.mark.parametrize("stage", ["vocal", "kara"])
+def test_bad_hq_model_falls_back_without_downloading_in_the_job(song, fake_sep, monkeypatch, stage):
+    """Codex 再審：同大小的壞檔不在歌曲工作裡重抓約 900 MB（又在退回標準模型的 try 外面，離線時整首失敗）：
+    刪掉、在背景重新下載，這首先用標準模型。"""
+    import pipeline as P
+
+    calls, _ = fake_sep
+    hq = P.HQ_VOCAL if stage == "vocal" else P.HQ_KARAOKE
+    started, fetched, removed = [], [], []
+    monkeypatch.setattr(P, "karaoke_model", lambda cfg: P.HQ_KARAOKE)
+    monkeypatch.setattr(P, "_model_file_ok", lambda path, size, sha: path.name != hq)
+    monkeypatch.setattr(P.Path, "unlink", lambda self, missing_ok=False: removed.append(self.name))
+    monkeypatch.setattr(P, "start_hqv_download" if stage == "vocal" else "start_hq_download", lambda: started.append(1))
+    monkeypatch.setattr(P, "ensure_model", lambda name, progress=None: fetched.append(name))
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    used = [m for m, _ in calls]
+    assert hq not in used and hq not in fetched and started == [1] and hq in removed
+    assert ("std_vocal.onnx" if stage == "vocal" else "std_kara.onnx") in used
 
 
 def test_first_stage_cancel_is_not_a_failure(song, fake_sep, monkeypatch):

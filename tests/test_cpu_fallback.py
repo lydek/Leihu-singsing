@@ -126,6 +126,7 @@ def test_separation_fails_without_retry_when_no_worker(G, app_module, monkeypatc
                           ("cuda_ok", lambda: True), ("hqv_ready", lambda: True), ("hq_ready", lambda: True),
                           ("ensure_model", lambda *a, **k: None), ("_autocast_ok", lambda: True),
                           ("_check_model_file", checked.append), ("_separate", _separate),
+                          ("_model_file_ok", lambda path, size, sha: True),   # fork（S2）：模型檔核對通過（沒有真的模型檔）
                           ("separate_dsp", lambda d, report: dsp.append(d)), ("_HQ_FAIL", {"vocal": 0, "kara": 0})]:
             monkeypatch.setattr(P, name, val)
         cfg = {"vocal_quality": "auto", "karaoke_quality": "auto",

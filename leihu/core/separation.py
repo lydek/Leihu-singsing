@@ -387,10 +387,11 @@ _model_locks: dict = {}
 _VERIFIED: dict = {}
 
 
-def _file_key(st) -> tuple:
+def _file_key(st) -> tuple | None:
     """同一個檔案才沿用核對結果：大小、修改時間，加上檔案識別（Windows 是檔案 ID）。換成另一個同大小、
-    保留修改時間的檔案（複製工具會保留）也要重新核對（Codex 全面審查）。"""
-    return st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino
+    保留修改時間的檔案（複製工具會保留）也要重新核對（Codex 全面審查）。
+    檔案系統給不出識別（st_ino 是 0）時回傳 None：認不出是不是同一個檔案，每次都核對（Codex 再審）。"""
+    return (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino) if st.st_ino else None
 
 
 def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
@@ -402,12 +403,12 @@ def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
     try:
         st = p.stat()
         key = _file_key(st)
-        if _VERIFIED.get(str(p)) == key:
+        if key and _VERIFIED.get(str(p)) == key:
             return True
         ok = _sha256(p) == sha
     except OSError:
         return False
-    if ok:
+    if ok and key:
         _VERIFIED[str(p)] = key
     return ok
 
@@ -427,7 +428,22 @@ def ensure_model(name: str, progress=None) -> None:
             p.unlink()   # O12：大小對但內容不符（舊版沒核對就下載過；S2：接用、手動複製來的）：刪掉重抓（fetch_file 只看大小）
         fetch_file(urls, p, size, sha, progress)
         with contextlib.suppress(OSError):   # fork（S2）：fetch_file 下載完已經核對過，不再算一次
-            _VERIFIED[str(p)] = _file_key(p.stat())
+            if key := _file_key(p.stat()):
+                _VERIFIED[str(p)] = key
+
+
+def _hq_model_ok(name: str) -> bool:
+    """fork（S2，Codex 再審）：高品質模型在這首用之前核對 SHA-256（hq_ready 只看大小）。大小對但內容不符：刪掉、
+    在背景重新下載，這首先用標準模型；不在歌曲工作裡重抓約 900 MB（離線時這首也不會因此失敗）。"""
+    size, sha, _ = MODEL_FILES[name]
+    p = MODELS / "uvr" / name
+    with _model_locks.setdefault(name, threading.Lock()):
+        if _model_file_ok(p, size, sha):
+            return True
+        p.unlink(missing_ok=True)
+    print(f"[separate] 高品質模型 {name} 核對不正確，已刪除，在背景重新下載；這首先用標準模型", flush=True)
+    (start_hqv_download if name == HQ_VOCAL else start_hq_download)()
+    return False
 
 
 def start_hq_download() -> None:
@@ -957,6 +973,8 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
 
     report("準備人聲分離模型", 0.07)
     vmodel = vocal_model(cfg)
+    if vmodel == HQ_VOCAL and not _hq_model_ok(vmodel):   # fork（S2）：同大小的壞檔：這首先用標準模型
+        vmodel = cfg.get("separation_model") or STD_VOCAL
     vhq = vmodel == HQ_VOCAL
     missed = not vhq and _uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] >= 2   # 要高品質、但這次執行已停用
     ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
@@ -1012,12 +1030,14 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     inst_p = _pick(outs, "instrumental")
 
     kara = karaoke_model(cfg)
+    if kara == HQ_KARAOKE and not _hq_model_ok(kara):   # fork（S2）：同大小的壞檔：這首先用標準模型
+        kara = cfg["karaoke_model"]
     hq = kara == HQ_KARAOKE
     missed = missed or (not hq and _uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] >= 2)
     waiting = not hq and HQ_DL["state"] == "downloading"
     label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
-    # fork（S2）：高品質也核對（原本只有標準模型才呼叫，接用來的同大小壞檔會直接載入）；hq 只在 hq_ready() 時選，檔案都在，這裡只核對
-    ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
+    if not hq:   # 高品質的在上面由 _hq_model_ok 核對（fork，S2）
+        ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
     report(label, 0.35)
 
     def run_kara(kara, label, ac):

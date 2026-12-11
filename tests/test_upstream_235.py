@@ -64,6 +64,7 @@ def _fake_models(P, monkeypatch, fail=(), hq_fail=None):
     monkeypatch.setattr(P, "ensure_model", lambda *a, **k: None)
     monkeypatch.setattr(P, "_autocast_ok", lambda: False)
     monkeypatch.setattr(P, "_check_model_file", lambda name: None)
+    monkeypatch.setattr(P, "_model_file_ok", lambda path, size, sha: True)   # fork（S2）：模型檔核對通過（沒有真的模型檔）
     monkeypatch.setattr(P, "fix_lead_gaps", lambda d: None)
     monkeypatch.setattr(P, "harmony_ratio", lambda d: None)
     monkeypatch.setattr(P, "_HQ_FAIL", dict(hq_fail or {"vocal": 0, "kara": 0}))
