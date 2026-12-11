@@ -383,6 +383,27 @@ def _ensure_model_data() -> None:
 
 
 _model_locks: dict = {}
+# fork（review-refactor-dimensions.md S2）：這次執行核對過 SHA-256 的大模型檔：路徑 → (大小, 修改時間)
+_VERIFIED: dict = {}
+
+
+def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
+    """fork（S2）：大模型檔（.ckpt、.onnx）原本只看大小。接用別人的資料夾、手動複製來的檔案大小一樣但內容不同時，
+    會悄悄用垃圾權重分離；torch 2.6 以前的環境（requirements.txt 沒有釘版本）載入 .ckpt 還會執行裡面的 pickle。
+    每次執行第一次用之前核對一次（900 MB 約 2 秒）；檔案換過（大小、修改時間變了）再核對。小檔照原本每次核對。"""
+    if not (sha and size and size >= (1 << 20)):
+        return _small_file_ok(p, size, sha)
+    try:
+        st = p.stat()
+        key = (st.st_size, st.st_mtime_ns)
+        if _VERIFIED.get(str(p)) == key:
+            return True
+        ok = _sha256(p) == sha
+    except OSError:
+        return False
+    if ok:
+        _VERIFIED[str(p)] = key
+    return ok
 
 
 def ensure_model(name: str, progress=None) -> None:
@@ -395,10 +416,13 @@ def ensure_model(name: str, progress=None) -> None:
     p = MODELS / "uvr" / name
     with _model_locks.setdefault(name, threading.Lock()):   # 兩首同時處理時不要重複下載同一個模型
         if p.exists() and (not size or p.stat().st_size == size):
-            if _small_file_ok(p, size, sha):
+            if _model_file_ok(p, size, sha):   # fork（S2）：大檔也核對
                 return
-            p.unlink()   # O12：小設定檔大小對但內容不符（舊版沒核對就下載過）：刪掉重抓（fetch_file 只看大小）
+            p.unlink()   # O12：大小對但內容不符（舊版沒核對就下載過；S2：接用、手動複製來的）：刪掉重抓（fetch_file 只看大小）
         fetch_file(urls, p, size, sha, progress)
+        with contextlib.suppress(OSError):   # fork（S2）：fetch_file 下載完已經核對過，不再算一次
+            st = p.stat()
+            _VERIFIED[str(p)] = (st.st_size, st.st_mtime_ns)
 
 
 def start_hq_download() -> None:
