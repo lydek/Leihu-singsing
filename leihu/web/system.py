@@ -138,6 +138,18 @@ def _balance(v) -> float | None:
     return x
 
 
+# fork（review-refactor-dimensions.md S6）：設定頁下拉選單的選項；空字串＝設定檔裡手動填了別的、選單對不到（照舊用預設）。
+# 不收任意的 HF repo、本機路徑：設定 API 被別的網頁打到時（配合 XSS）可以換掉模型來源
+WHISPER_MODELS = ("large-v3-turbo", "large-v3", "medium", "small", "")
+
+
+def _streaming_apps(v) -> list:
+    """fork（S6）：直播軟體的處理程序名稱清單；不是字串清單的話，直播偵測對每個名稱 .lower() 會丟例外。"""
+    if not (isinstance(v, list) and len(v) <= 100 and all(isinstance(n, str) and 0 < len(n) <= 260 for n in v)):
+        raise P.UserError("直播軟體清單格式不正確")
+    return v
+
+
 @bp.post("/api/config")
 @_locked
 def set_config():
@@ -160,6 +172,12 @@ def set_config():
                     cfg[k] = ""
                 continue
             cfg[k] = v
+        elif k == "whisper_model":   # fork（S6）
+            if not isinstance(body[k], str) or body[k] not in WHISPER_MODELS:
+                raise P.UserError("歌詞辨識模型不正確")
+            cfg[k] = body[k]
+        elif k == "streaming_apps":   # fork（S6）
+            cfg[k] = _streaming_apps(body[k])
         else:
             cfg[k] = body[k]
     P.save_config(cfg)
