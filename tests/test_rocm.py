@@ -762,12 +762,47 @@ def test_auto_installs_rocm_for_supported_discrete_card(inst, ri, hip, monkeypat
 
 
 def test_auto_picks_discrete_card_behind_igpu(inst, ri, hip, monkeypatch):
-    """內顯是 0 號、獨立顯示卡是 1 號：記下 1 號，之後的檢查子程式都只看得到它。"""
+    """內顯是 0 號、獨立顯示卡是 1 號：記下 1 號，之後的檢查子程式都只看得到它。
+    安裝程式自己的 os.environ 不設：--launch 開的練唱台、它再開的安裝程式會繼承，偵測到的編號就變了（Codex 審查）。"""
     hip[:] = [_dev(0, "gfx1036", True), _dev(1, "gfx1100", name="AMD Radeon RX 7900 XTX")]
     _argv(monkeypatch)
     assert inst.detect_gpu()[0] == "rocm"
     assert rocm.choice() == {"gpu": "rocm", "arch": "gfx1100", "device": 1}
-    assert os.environ["HIP_VISIBLE_DEVICES"] == "1"
+    assert "HIP_VISIBLE_DEVICES" not in os.environ
+    assert rocm.visible_env() == {"HIP_VISIBLE_DEVICES": "1"}
+
+
+def test_probe_masks_checks_but_not_detection(inst, ri, monkeypatch):
+    """檢查子程式（顯示卡運算測試、verify）只看得到選的那張；偵測子程式不遮，編號才和選擇檔一致。"""
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    ri.remember(True, "gfx1100", 1)
+    code = "import os\nprint(os.environ.get('HIP_VISIBLE_DEVICES'))"
+    assert inst.probe(code) == (True, "1")
+    assert inst.probe(code, mask=False) == (True, "None")
+    seen = []
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: seen.append(k) or (True, "[]"))
+    ri.hip_devices(inst._SELF)
+    assert seen == [{"mask": False}]
+
+
+def test_user_mask_is_kept(inst, ri, hip, monkeypatch):
+    """使用者自己設了 HIP_VISIBLE_DEVICES：照使用者的，安裝程式、子程式都不改。"""
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,2")
+    hip[:] = [_dev(0, "gfx1036", True), _dev(1, "gfx1100")]
+    _argv(monkeypatch)
+    assert inst.detect_gpu()[0] == "rocm"
+    assert os.environ["HIP_VISIBLE_DEVICES"] == "0,2" and rocm.visible_env() == {}
+
+
+@pytest.mark.parametrize("c", [{"gpu": "cpu"}, {"gpu": "cpu", "rocm_failed": "gfx1100"}])
+def test_auto_does_not_probe_when_not_installing(inst, ri, hip, monkeypatch, c):
+    """不自動裝的就不載入驅動偵測（驅動卡住時要等到逾時）。"""
+    rocm.CHOICE_FILE.write_text(json.dumps(c), "utf-8")
+    monkeypatch.setattr(ri, "hip_devices", lambda _i: pytest.fail("不用偵測"))
+    _argv(monkeypatch)
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and ("gfx1100" in desc if "rocm_failed" in c else "--gpu=cpu" in desc)
 
 
 @pytest.mark.parametrize("igpu", [True, None])   # None：讀不到是不是內顯，當成內顯
@@ -831,6 +866,66 @@ def test_forced_cpu_opts_out_of_auto(inst, ri, hip, monkeypatch):
     assert tag == "cpu" and "--gpu=cpu" in desc
 
 
+class _FakeHip:
+    """假的 amdhip64：每張卡 (名稱, 架構, Integrated 屬性的回傳碼, 值)；props_fail 的編號讀不到屬性。"""
+
+    def __init__(self, cards, props_fail=()):
+        self.cards, self.props_fail = cards, props_fail
+
+    def hipInit(self, flags):
+        return 0
+
+    def hipGetDeviceCount(self, ref):
+        ref._obj.value = len(self.cards)
+        return 0
+
+    def hipGetDevicePropertiesR0600(self, buf, i):
+        if i in self.props_fail:
+            return 1
+        name, arch = self.cards[i][:2]
+        raw = name.encode().ljust(256, b"\0") + b"\0" * 400 + arch.encode() + b":sramecc-\0"
+        buf.raw = raw.ljust(len(buf.raw), b"\0")
+        return 0
+
+    def hipDeviceGetAttribute(self, ref, attr, i):
+        assert attr == 16
+        rc, v = self.cards[i][2:]
+        ref._obj.value = v
+        return rc
+
+
+@pytest.mark.parametrize("dlls, want", [
+    ({"amdhip64_7.dll": _FakeHip([("AMD Radeon RX 9070 XT", "gfx1201", 0, 0), ("AMD Radeon(TM) Graphics", "gfx1036", 0, 1)])},
+     [{"i": 0, "name": "AMD Radeon RX 9070 XT", "arch": "gfx1201", "igpu": False},
+      {"i": 1, "name": "AMD Radeon(TM) Graphics", "arch": "gfx1036", "igpu": True}]),
+    ({"amdhip64_6.dll": _FakeHip([("AMD Radeon 890M Graphics", "gfx1150", 1, 0)])},   # 只有 _6、讀不到 Integrated
+     [{"i": 0, "name": "AMD Radeon 890M Graphics", "arch": "gfx1150", "igpu": None}]),
+    ({"amdhip64_7.dll": _FakeHip([("A", "gfx1100", 0, 0), ("B", "gfx1101", 0, 0)], props_fail=(0,))},
+     [{"i": 1, "name": "B", "arch": "gfx1101", "igpu": False}]),
+    ({}, []),   # 沒有 AMD 驅動
+])
+def test_hip_probe_code_with_fake_driver(monkeypatch, capsys, ri, dlls, want):
+    """真的執行 HIP_PROBE 的程式碼，只把 ctypes.WinDLL 換成假的；DLL 要從 System32 的完整路徑載入。"""
+    import ctypes as real
+
+    loaded = []
+
+    def windll(path):
+        loaded.append(path)
+        name = os.path.basename(path)
+        if name not in dlls:
+            raise OSError(name)
+        return dlls[name]
+
+    monkeypatch.setenv("SystemRoot", r"X:\Win")
+    fake = types.SimpleNamespace(**{k: getattr(real, k) for k in ("c_int", "byref", "create_string_buffer")},
+                                 WinDLL=windll)
+    monkeypatch.setitem(sys.modules, "ctypes", fake)
+    exec(ri.HIP_PROBE, {"__name__": "hip_probe"})  # noqa: S102
+    assert json.loads(capsys.readouterr().out.strip().splitlines()[-1]) == want
+    assert loaded and all(p.startswith(os.path.join(r"X:\Win", "System32")) for p in loaded)
+
+
 def test_hip_probe_runs_without_amd_driver(inst, ri, monkeypatch):
     """真的跑偵測子程式：沒有 AMD 驅動（CI）時回空清單，有的話每張卡都有架構和名稱。不能讓安裝程式中止。"""
     monkeypatch.setattr(inst, "PY", Path(sys.executable))
@@ -860,7 +955,8 @@ def test_wheels_per_arch(ri, arch):
     """torch 2.15.0+rocm10.2.0 的 METADATA：device-gfxXXXX 要 amd-torch-device-gfxXXXX 和系列套件；
     amd-torch-device-gfxXXXX 要 rocm-sdk-device-gfxXXXX；torchvision 另有 device 套件。"""
     names = {ri._norm(ri._name(u).split("-")[0]) for u, _, _ in ri.wheels(arch)}
-    fam = ri.ARCHS[arch]
+    fam = {"gfx110": "gfx110x", "gfx115": "gfx115x", "gfx120": "gfx12-0"}[arch[:6]]   # 照 METADATA 另寫一份，不讀 ARCHS
+    assert ri.ARCHS[arch] == fam
     assert {f"amd-torch-device-{arch}", f"amd-torch-device-{fam}", f"amd-torchvision-device-{arch}",
             f"rocm-sdk-device-{arch}", "torch", "rocm-sdk-core"} <= names
     assert not any(other in n for n in names for other in ri.ARCHS if other != arch and n.endswith(other))
@@ -888,6 +984,18 @@ def test_install_without_ct2_arch_skips_ct2(inst, ri, monkeypatch, tmp_path):
     assert ri.install(inst._SELF)
     assert ri.CT2_ZIP[0] not in got and any("gfx1152" in u for u in got)
     assert not rocm.CT2_DIR.exists()
+
+
+def test_install_without_ct2_arch_fails_when_old_ct2_is_locked(inst, ri, monkeypatch):
+    """舊的 rocm-ct2 刪不掉（檔案被鎖住）：不能回報成功，否則顯示卡子程式還會載入它。"""
+    ri.remember(True, "gfx1153", 0)
+    (rocm.CT2_DIR / "ctranslate2").mkdir(parents=True)
+    monkeypatch.setattr(ri.shutil, "rmtree", lambda *a, **k: None)
+    monkeypatch.setattr(ri, "_installed", lambda: pytest.fail("清不掉就停"))
+    msgs = []
+    monkeypatch.setattr(inst, "say", msgs.append)
+    assert ri.install(inst._SELF) is False
+    assert any("沒有移除乾淨" in m for m in msgs)
 
 
 def test_verify_without_ct2_arch_skips_gpu_whisper_check(inst, ri, monkeypatch):

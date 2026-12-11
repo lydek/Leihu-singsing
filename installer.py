@@ -37,7 +37,7 @@ SP = Path(sys.prefix) / "Lib" / "site-packages"
 LOG = open(ROOT / "logs" / "install.log", "a", encoding="utf-8", buffering=1)
 if str(ROOT) not in sys.path:   # 內嵌 Python 的 ._pth 不一定會加腳本所在的資料夾
     sys.path.insert(0, str(ROOT))
-from leihu import rocm_install  # noqa: E402  fork（8c、8d）：AMD 顯示卡加速（ROCm）
+from leihu import rocm, rocm_install  # noqa: E402  fork（8c、8d）：AMD 顯示卡加速（ROCm）
 
 
 class _Self:
@@ -174,11 +174,12 @@ def powershell(script: str, **env: str) -> str:
     return r.stdout.strip()
 
 
-def probe(code: str, *args, timeout: int = 90) -> tuple[bool, str]:
+def probe(code: str, *args, timeout: int = 90, mask: bool = True) -> tuple[bool, str]:
     """另開程序執行一小段檢查；逾時就連同子程序一起結束。
     fork（M3）：路徑一律用 argv 傳，不嵌進程式碼字串（使用者名稱含「'」時會 SyntaxError，也能被注入程式碼）：
-    子程序的 sys.argv[1] 固定是 ROOT，args 從 sys.argv[2] 開始。"""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    子程序的 sys.argv[1] 固定是 ROOT，args 從 sys.argv[2] 開始。
+    fork（8d）：mask 時子程序只看得到選擇檔記的 AMD 顯示卡（rocm.visible_env）；偵測顯示卡時不遮。"""
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", **(rocm.visible_env() if mask else {}))
     p = subprocess.Popen([str(PY), "-c", "import sys; sys.path.insert(0, sys.argv[1])\n" + code,
                           str(ROOT), *map(str, args)],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,

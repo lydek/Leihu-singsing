@@ -109,6 +109,19 @@ def test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line(field):
             assert C.leak_front(_front([line])), line
 
 
+@pytest.mark.parametrize("key", ["<tr><td>硬碟空間</td>", "<tr><td>顯示卡</td>", "<p>可以，所有功能都一樣",
+                                 "<h3>有 AMD 顯示卡可以用嗎", "<p>可以。安裝或「修復與更新」偵測到"])
+def test_leak_front_8d_help_rules_are_whole_lines(key):
+    """8d 的 Codex 審查：說明頁 AMD 段落的登記原本是固定開頭接 .*，同一行的 CUDA 需求、指令被改掉也不會報。"""
+    help_ = (Path(__file__).resolve().parents[1] / "static" / "help.html").read_text("utf-8")
+    mine = next(ln for ln in help_.splitlines() if ln.lstrip().startswith(key))
+    path = "static/help.html"
+    assert C.leak_front(_front(["+" + mine], path)) == []
+    for at in range(1, len(mine)):
+        line = "+" + mine[:at] + "X" + mine[at:]
+        assert C.leak_front(_front([line], path)), line
+
+
 def test_leak_front_hunk_lines_that_look_like_headers():
     """Codex 擴大審查 P2：hunk 裡新增 ++x; 或刪掉 --x; 的那一行長得像檔頭（+++、---），不能跳過。"""
     assert C.leak_front(_front(["+++missingPortCounter;"]))
