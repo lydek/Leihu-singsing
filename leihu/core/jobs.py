@@ -492,11 +492,11 @@ class Jobs:
             return len(self.running) > 1 or time.time() - st.get("overlap_end", 0.0) < OVERLAP_GRACE
 
     def stems_busy(self, song_id: str) -> bool:
-        """fork（D6、68）：這首歌有沒有會重寫分軌的工作在執行（匯入、分離、主唱補回；只重做旋律、歌詞的不算）。"""
+        """fork（D6、68）：這首歌有沒有會重寫分軌的工作在執行（匯入、分離、主唱補回；只重做旋律、歌詞、對齊歌詞的不算）。"""
         with self.lock:
             return any(j["song"] == song_id and j["status"] == "running" and j["kind"] == "process"
                        and not j.get("stems_done")
-                       and not set(j["label"].split(",")) <= {"pitch", "lyrics"} for j in self.state.values())
+                       and not set(j["label"].split(",")) <= {"pitch", "lyrics", "align"} for j in self.state.values())
 
     def song_running(self, song_id: str) -> bool:
         """fork（D2）：這首歌有沒有工作在執行。呼叫端要拿著 self.lock。"""

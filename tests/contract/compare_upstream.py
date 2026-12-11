@@ -619,6 +619,29 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\+\ \ \ \ const\ r\ =\ await\ api\(`/api/songs/\$\{song\.id\}/claude/align`,\ \{\ json:\ \{\ text\ \}\ \}\);', 1),
     ("static/app.js", r'\+\ \ \ \ if\ \(libGen\ !==\ gen\)\ \{\ st\.textContent\ =\ "";\ return\ toast\("對齊結果沒有套用：等待期間改用了別的歌曲庫"\);\ \}', 1),
     ("static/app.js", r'\+\ \ \ \ if\ \(S\.song\?\.id\ !==\ song\.id\)\ \{\ st\.textContent\ =\ "";\ return\ toast\(`「\$\{song\.title\ \|\|\ song\.id\}」對齊完成，已儲存`\);\ \}', 1),
+    # 上游 2.4.2 同步的 fork 修正（next-version-plan.md「上游 2.4.2 同步」）：逐字微調視窗換歌、換歌詞時關掉，
+    # 歌聲音量依音訊重算，先排下一幀（F1），Space 不搶鍵盤移到的按鈕（F3）；本機對齊每次等待後重查歌與歌曲庫；toast 蓋在視窗上
+    ('static/app.js', r'\-\ \ if\ \(FT\.env\ \&\&\ FT\.envSpeed\ ===\ S\.speed\)\ return\ FT\.env;', 1),
+    ('static/app.js', r'\+\ \ if\ \(FT\.env\ \&\&\ FT\.envSpeed\ ===\ S\.speed\ \&\&\ FT\.envBuf\ ===\ b\)\ return\ FT\.env;\ \ \ //\ fork（2\.4\.2\ 同步）：換歌後同速度也要重算', 1),
+    ('static/app.js', r'\-\ \ FT\.env\ =\ env;\ FT\.envSpeed\ =\ S\.speed;', 1),
+    ('static/app.js', r'\+\ \ FT\.env\ =\ env;\ FT\.envSpeed\ =\ S\.speed;\ FT\.envBuf\ =\ b;', 1),
+    ('static/app.js', r'\-function\ ftLoopFrame\(\)\ \{\ ftDraw\(\);\ if\ \(!\$\("\#ft"\)\.hidden\)\ FT\.raf\ =\ requestAnimationFrame\(ftLoopFrame\);\ \}', 1),
+    ('static/app.js', r'\+function\ ftLoopFrame\(\)\ \{\ if\ \(!\$\("\#ft"\)\.hidden\)\ FT\.raf\ =\ requestAnimationFrame\(ftLoopFrame\);\ ftDraw\(\);\ \}\ \ \ //\ fork（F1）：先排下一幀，畫一次出錯不會整個停住', 1),
+    ('static/app.js', r'\+\ \ if\ \(k\ ===\ "Space"\ \&\&\ document\.activeElement\?\.matches\(":is\(button,\ summary,\ \[role=button\]\):focus\-visible"\)\)\ return;\ \ \ //\ fork（F3）：鍵盤移到按鈕上，Space\ 是按那個按鈕', 1),
+    ('static/app.js', r'\+\ \ if\ \(!\$\("\#ft"\)\.hidden\)\ closeFineTune\(\);\ \ \ //\ fork（2\.4\.2\ 同步）：逐字微調視窗開著時換歌，先關掉（還原的循環點下面會清掉）', 1),
+    ('static/app.js', r'\+\ \ if\ \(!\$\("\#ft"\)\.hidden\)\ closeFineTune\(\);\ \ \ //\ fork（2\.4\.2\ 同步）：整份歌詞換掉（對齊、套用候選完成）時，微調視窗的句子編號就不對了', 1),
+    ('static/app.js', r'\-\ \ const\ sid\ =\ S\.song\.id;', 1),
+    ('static/app.js', r'\+\ \ const\ sid\ =\ S\.song\.id,\ gen\ =\ libGen;\ \ \ //\ fork（2\.4\.2\ 同步）：每次等待後都要還是同一首、同一個歌曲庫，才套用、自動存檔', 1),
+    ('static/app.js', r'\+\ \ const\ here\ =\ \(\)\ =>\ S\.song\?\.id\ ===\ sid\ \&\&\ libGen\ ===\ gen;', 1),
+    ('static/app.js', r'\-\ \ \ \ await\ waitJob\(job,\ j\ =>\ \(st\.textContent\ =\ j\.step\ \|\|\ "本機對齊中…"\)\);', 1),
+    ('static/app.js', r'\-\ \ \ \ if\ \(!S\.song\ \|\|\ S\.song\.id\ !==\ sid\)\ return;', 1),
+    ('static/app.js', r'\+\ \ \ \ await\ waitJob\(job,\ j\ =>\ \{\ if\ \(here\(\)\)\ st\.textContent\ =\ j\.step\ \|\|\ "本機對齊中…";\ \}\);', 1),
+    ('static/app.js', r'\+\ \ \ \ if\ \(!here\(\)\)\ return;', 2),
+    ('static/app.js', r'\+\ \ \ \ if\ \(!lyr\ \|\|\ !here\(\)\)\ return;', 1),
+    ('static/app.js', r'\-\ \ \}\ catch\ \(e\)\ \{\ st\.textContent\ =\ e\.cancelled\ \?\ "已取消"\ :\ e\.message;\ \}', 1),
+    ('static/app.js', r'\+\ \ \}\ catch\ \(e\)\ \{\ if\ \(here\(\)\)\ st\.textContent\ =\ e\.cancelled\ \?\ "已取消"\ :\ e\.message;\ \}', 1),
+    ('static/style.css', r'\-\ \ position:\ fixed;\ left:\ 50%;\ bottom:\ 20px;\ transform:\ translateX\(\-50%\);\ z\-index:\ 30;', 1),
+    ('static/style.css', r'\+\ \ position:\ fixed;\ left:\ 50%;\ bottom:\ 20px;\ transform:\ translateX\(\-50%\);\ z\-index:\ 70;\ \ \ /\*\ fork（2\.4\.2\ 同步）：蓋在逐字微調視窗（\.ft\ 60）上面，存檔失敗看得到\ \*/', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

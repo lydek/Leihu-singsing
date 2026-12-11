@@ -445,12 +445,12 @@ function ftRange() {
 function ftEnv() {   // 主唱的音量包絡（每 0.02 秒），畫「歌聲音量」用
   const b = S.bufs && S.bufs.lead;
   if (!b) return null;
-  if (FT.env && FT.envSpeed === S.speed) return FT.env;
+  if (FT.env && FT.envSpeed === S.speed && FT.envBuf === b) return FT.env;   // fork（2.4.2 同步）：換歌後同速度也要重算
   const d = b.getChannelData(0), hop = Math.round(b.sampleRate * 0.02), n = Math.floor(d.length / hop), env = new Float32Array(n);
   let mx = 1e-6;
   for (let i = 0; i < n; i++) { let s2 = 0; for (let j = i * hop; j < (i + 1) * hop; j += 4) s2 += d[j] * d[j]; env[i] = Math.sqrt(s2 / (hop / 4)); mx = Math.max(mx, env[i]); }
   for (let i = 0; i < n; i++) env[i] /= mx;
-  FT.env = env; FT.envSpeed = S.speed;
+  FT.env = env; FT.envSpeed = S.speed; FT.envBuf = b;
   return env;
 }
 const FT_RULER = 24, FT_LINES = 56;
@@ -533,7 +533,7 @@ function ftDraw() {
   if (px >= 0 && px <= W) { g.fillStyle = C.ink; g.fillRect(px - 1, FT_RULER, 2, H - FT_RULER); }
   ftSyncSel();
 }
-function ftLoopFrame() { ftDraw(); if (!$("#ft").hidden) FT.raf = requestAnimationFrame(ftLoopFrame); }
+function ftLoopFrame() { if (!$("#ft").hidden) FT.raf = requestAnimationFrame(ftLoopFrame); ftDraw(); }   // fork（F1）：先排下一幀，畫一次出錯不會整個停住
 function ftSetLoop() {
   if (!FT.loop) { S.loopA = S.loopB = null; syncLoopBtn(); return; }
   const [t0, t1] = ftRange(); S.loopA = t0; S.loopB = t1; syncLoopBtn();
@@ -648,6 +648,7 @@ $("#ft-redist").onclick = () => { const l = S.lines[FT.k]; l.chars = distributeC
 document.addEventListener("keydown", e => {   // 視窗開著時，鍵盤只給這個視窗用
   if ($("#ft").hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
   const k = e.code;
+  if (k === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕
   let used = true;
   if (k === "Escape") closeFineTune();
   else if (k === "Space") $("#ft-play").click();
@@ -1765,6 +1766,7 @@ async function openSong(id) {
   ]);
   if (req !== S.openReq) return;
   pause();
+  if (!$("#ft").hidden) closeFineTune();   // fork（2.4.2 同步）：逐字微調視窗開著時換歌，先關掉（還原的循環點下面會清掉）
   S.bufs = {}; S.guide = null; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
   $("#sh-close").click();   // 分享的是上一首的錄音：關掉、放掉試聽音訊，載入中的試聽也作廢（遠端、快捷鍵、待唱清單換歌時視窗可能開著）
   S.song = song; titles[id] = song.title; syncGroupBtn(); syncFlagBtns();
@@ -2353,6 +2355,7 @@ function lineLimit(i) {
   return next ? next.t : (l.end || l.t + 6) + 0.5;
 }
 function setLines(text) {
+  if (!$("#ft").hidden) closeFineTune();   // fork（2.4.2 同步）：整份歌詞換掉（對齊、套用候選完成）時，微調視窗的句子編號就不對了
   const timed = parseLrc(text).filter(l => l.t != null && l.text).sort((a, b) => a.t - b.t);
   for (let i = 0; i < timed.length; i++) {
     const next = i + 1 < timed.length ? timed[i + 1].t : timed[i].t + 6;
@@ -3231,18 +3234,21 @@ $("#align-local").onclick = async () => {
   const text = $("#ref-lyrics").value.trim();
   if (!text) return toast("先貼上正確的歌詞");
   const st = $("#align-state"); const bs = [$("#align"), $("#align-local")];
-  const sid = S.song.id;
+  const sid = S.song.id, gen = libGen;   // fork（2.4.2 同步）：每次等待後都要還是同一首、同一個歌曲庫，才套用、自動存檔
+  const here = () => S.song?.id === sid && libGen === gen;
   bs.forEach(b => (b.disabled = true)); st.textContent = "本機對齊中…";
   try {
     const { job } = await api(`/api/songs/${sid}/align/local`, { json: { text } });
     pollJobs();
-    await waitJob(job, j => (st.textContent = j.step || "本機對齊中…"));
-    if (!S.song || S.song.id !== sid) return;
+    await waitJob(job, j => { if (here()) st.textContent = j.step || "本機對齊中…"; });
+    if (!here()) return;
     const lyr = await reloadLyrState();
+    if (!lyr || !here()) return;
     const m = await api(`/api/songs/${sid}`);
+    if (!here()) return;
     afterAlign(lyr.lrc || $("#lrc").value, `對齊完成，已儲存${pct(m.align_ratio)}。可以打開「調整歌詞」微調`);
     $("#align-cost").textContent = "";
-  } catch (e) { st.textContent = e.cancelled ? "已取消" : e.message; }
+  } catch (e) { if (here()) st.textContent = e.cancelled ? "已取消" : e.message; }
   finally { bs.forEach(b => (b.disabled = false)); }
 };
 

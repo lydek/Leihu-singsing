@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
+import subprocess
+from pathlib import Path
 
 import pytest
+from jsslice import js_fn
 
 SID = "upstr24201"
 INFO = "已自動套用線上歌詞（歌／歌手，相似度 90%）。"
@@ -134,7 +138,7 @@ def test_claude_align_saves_ratio_and_word_times(app_module, lyr_song, monkeypat
     meta = P.read_meta(lyr_song)
     assert meta["lyrics_source"] == "claude" and meta["align_ratio"] == 1.0 and meta["steps"]["lyrics"]
     lines = P.parse_lrc((lyr_song / "lyrics.lrc").read_text("utf-8"))
-    assert [l["text"] for l in lines] == ["第一句", "第二句"] and lines[1]["t"] > lines[0]["t"]
+    assert [x["text"] for x in lines] == ["第一句", "第二句"] and lines[1]["t"] > lines[0]["t"]
     assert "<" in (lyr_song / "lyrics.lrc").read_text("utf-8")   # 逐字時間（Enhanced LRC）
 
 
@@ -214,7 +218,7 @@ def test_repeated_chorus_aligns_to_each_occurrence(tmp_path):
     assert P._global_align(list("你好"), list("你好")) == [(0, 0, 1), (1, 1, 1)]
     words = [(1.0, 1.2, "我愛你"), (5.0, 5.2, "下一句"), (9.0, 9.2, "我愛你")]
     out, ratio = P.align_lines_to_words(["我愛你", "下一句", "我愛你"], tmp_path, words=words)
-    assert ratio == 1.0 and [round(l["t"]) for l in out] == [1, 5, 9]
+    assert ratio == 1.0 and [round(x["t"]) for x in out] == [1, 5, 9]
 
 
 def test_line_with_few_trusted_chars_has_no_char_times(tmp_path):
@@ -232,3 +236,203 @@ def test_misheard_chars_next_to_matches_count_as_trusted(tmp_path):
 
     out, ratio = P.align_lines_to_words(["我不後悔"], tmp_path, words=[(1.0, 2.0, "我不够坏")])
     assert ratio == 0.5 and len(out[0]["chars"]) == 4
+
+
+# ---------------------------------------------------------------- 同步後的 fork 修正（第 2 個 fork commit 之前的審查清單 B、E、G、J、K、L、N、O）
+
+
+def test_ref_lines_limits(app_module, lyr_song):
+    """N：逐字對齊是 字數×辨識字數 的動態規劃，貼錯一整本書時在請求執行緒卡住、吃很多記憶體。"""
+    client = app_module.app.test_client()
+    for text in ("一\n" * 401, "一" * 6001):
+        r = client.post(f"/api/songs/{SID}/align/local", json={"text": text})
+        assert r.status_code == 400 and "太長" in r.get_json()["error"]
+    assert client.post(f"/api/songs/{SID}/align/local", json={"text": "一\n" * 400}).status_code == 200
+
+
+def test_align_size_guards(app_module, lyr_song, monkeypatch):
+    """N：_global_align 超過格數上限丟 UserError；Claude 對齊在送出前就檢查，不要付了費才失敗。"""
+    import claude_api as C
+    import pipeline as P
+
+    monkeypatch.setattr(P, "ALIGN_MAX_CELLS", 8)
+    with pytest.raises(P.UserError):
+        P._global_align(list("一二三"), list("一二三"))
+    with pytest.raises(P.UserError):
+        P.check_align_size(["第一句"], [(0.0, 1.0, "第一句")])
+    P.check_align_size(["一"], [(0.0, 1.0, "一")])
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: pytest.fail("太長不該送出 Claude 請求"))
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 400 and "太長" in r.get_json()["error"]
+
+
+def test_ensure_words_prechecks_and_raise_oom(app_module, tmp_path, monkeypatch):
+    """E、O：沒裝 faster-whisper、還沒分離好給看得懂的訊息；重疊處理時 OOM 交給佇列（同 step_lyrics，fork 36）。"""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    import gpu_worker as G
+    import pipeline as P
+
+    d = tmp_path / "s"
+    d.mkdir()
+    P.write_meta(d, {"id": "s"})
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": False})
+    with pytest.raises(P.UserError, match="faster-whisper"):
+        P.ensure_words(d, {}, lambda *a: None)
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    with pytest.raises(P.UserError, match="分離"):
+        P.ensure_words(d, {}, lambda *a: None)
+
+    monkeypatch.setattr(P, "stem_path", lambda dd, name: d / "meta.json")   # 有主唱軌
+    monkeypatch.setattr(P, "analysis_vocal", lambda dd: np.zeros(16, np.float32))
+    monkeypatch.setattr(G, "CURRENT", SimpleNamespace(overlapping=lambda: True))
+    seen = {}
+    monkeypatch.setattr(G, "call", lambda *a, **k: seen.update(k) or {"words": [{"word": "字", "start": 1.0, "end": 1.2}]})
+    P.ensure_words(d, {}, lambda *a: None)
+    assert seen["raise_oom"] is True and json.loads((d / P.WORDS_FILE).read_text("utf-8")) == [[1.0, 1.2, "字"]]
+
+
+def test_align_job_does_not_block_key_and_speed_changes(app_module, monkeypatch):
+    """L：對齊歌詞不寫分軌，移調、變速不用等它（fork D6 的 stems_busy）。"""
+    from leihu.web import common
+
+    monkeypatch.setattr(common.jobs, "state", {"j": {"song": SID, "status": "running", "kind": "process", "label": "align"}})
+    assert common.jobs.stems_busy(SID) is False
+    monkeypatch.setattr(common.jobs, "state", {"j": {"song": SID, "status": "running", "kind": "process", "label": "separate"}})
+    assert common.jobs.stems_busy(SID) is True
+
+
+@pytest.mark.parametrize("path", ["unreliable", "keep_user", "keep_manual"])
+def test_step_lyrics_saves_words_on_every_path(app_module, lyr_song, monkeypatch, path):
+    """上游 14b2db1 的 save_words 放在 fork 的 step_lyrics 裡：辨識不可信、保留使用者歌詞、重開後保留手動版都照樣存逐字時間。"""
+    import numpy as np
+
+    import gpu_worker as G
+    import pipeline as P
+
+    (lyr_song / P.WORDS_FILE).unlink()
+    if path != "unreliable":
+        (lyr_song / "lyrics.lrc").write_text("[00:01.00]使用者的歌詞\n", "utf-8")
+        P.update_meta(lyr_song, lyrics_source="online" if path == "keep_user" else "manual")
+    monkeypatch.setattr(G, "call", lambda *a, **k: {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [],
+                                                    "lang": "zh", "lang_note": "", "language": "zh"})
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": path != "unreliable", "reasons": ["測試"]})
+    P.step_lyrics(lyr_song, {"_keep_manual": path == "keep_manual"}, lambda *a: None)
+    assert json.loads((lyr_song / P.WORDS_FILE).read_text("utf-8")) == [[1.0, 2.0, "辨識"]]
+    if path != "unreliable":
+        assert (lyr_song / "lyrics.lrc").read_text("utf-8") == "[00:01.00]使用者的歌詞\n"
+
+
+# 前端（node）
+
+
+node = shutil.which("node")
+needs_node = pytest.mark.skipif(not node, reason="沒有 node")
+APP = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text("utf-8")
+CSS = (Path(__file__).resolve().parents[1] / "static" / "style.css").read_text("utf-8")
+
+
+def _run(code: str) -> dict:
+    r = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=30)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+_LOCAL = """
+const out = { commit: 0, step: [] };
+const els = {};
+const $ = s => (els[s] = els[s] || { value: s === "#ref-lyrics" ? "第一句" : "舊", textContent: "", disabled: false });
+let libGen = 0;
+const S = { song: { id: "a" }, lines: [], showLyr: true };
+let DURING = {};
+const hook = k => (DURING[k] || (() => {}))();
+const api = async url => { if (url.endsWith("/align/local")) return { job: "j" }; hook("get"); return { align_ratio: 0.9 }; };
+const waitJob = async (j, onStep) => { hook("wait"); onStep({ step: "對齊中" }); };
+const reloadLyrState = async () => { hook("reload"); return S.song.id === "a" ? { lrc: "[00:01.00]第一句" } : undefined; };
+const setLines = () => {}, setLineEnds = () => {}, distributeChars = () => null, lineLimit = () => 0;
+const commitLines = () => { out.commit++; };
+const pollJobs = () => {}, store = { set() {} }, syncLyrButtons = () => {}, toast = () => {};
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("when", ["none", "wait", "reload", "get", "adopt"])
+def test_local_align_applies_only_to_the_same_song_and_library(when):
+    """G：本機對齊要等佇列和重新辨識，期間換歌或接用別的歌曲庫，結果不能套到現在的畫面再自動存檔。
+    reload：reloadLyrState 在換歌時回傳 undefined（上游直接 lyr.lrc 會 TypeError）。"""
+    i, k = APP.find("function afterAlign("), APP.find('$("#align-local").onclick = async () => {')
+    j = APP.find("\n};\n", k)
+    if i < 0 or k < i or j < 0:
+        pytest.fail('static/app.js 找不到 afterAlign、$("#align-local").onclick 這段：改名或改了格式的話，要一起改這個測試')
+    hooks = {"none": "", "wait": 'DURING.wait = () => { S.song = { id: "b" }; };',
+             "reload": 'DURING.reload = () => { S.song = { id: "b" }; };',
+             "get": 'DURING.get = () => { S.song = { id: "b" }; };', "adopt": "DURING.get = () => { libGen++; };"}[when]
+    code = (_LOCAL + APP[i:k] + APP[k:j + 4].replace("$(\"#align\").onclick", "void 0") + hooks + "\n"
+            + 'els["#align-local"].onclick().then(() => console.log(JSON.stringify({ commit: out.commit, '
+              'lrc: $("#lrc").value, state: $("#align-state").textContent })));\n')
+    out = _run(code)
+    if when == "none":
+        assert out["commit"] == 1 and out["lrc"] == "[00:01.00]第一句"
+    else:
+        assert (out["commit"], out["lrc"]) == (0, "舊")
+        # 換了歌之後，上一首的進度、錯誤訊息不寫到畫面上（wait：換歌後才回報的進度；reload：上游會顯示 TypeError）
+        assert out["state"] == ("本機對齊中…" if when == "wait" else "對齊中")
+
+
+@needs_node
+def test_fine_tune_frame_keeps_scheduling_after_an_error():
+    """J（fork F1）：逐字微調視窗的畫面迴圈先排下一幀，畫一次出錯不會整個停住。"""
+    code = ("const out = { n: 0 }; const FT = { raf: 0 }; const el = { hidden: false }; const $ = () => el;\n"
+            "const requestAnimationFrame = f => { out.n++; return 1; };\n"
+            "const ftDraw = () => { throw new Error('壞了'); };\n" + js_fn(APP, "ftLoopFrame")
+            + "try { ftLoopFrame(); } catch (e) {}\nconsole.log(JSON.stringify(out));\n")
+    assert _run(code)["n"] == 1
+
+
+@needs_node
+def test_fine_tune_voice_envelope_follows_the_audio_buffer():
+    """J：歌聲音量只依速度快取的話，換到同速度的另一首歌會畫上一首的音量。"""
+    buf = "n => ({ sampleRate: 100, getChannelData: () => new Float32Array(10).fill(n) })"
+    code = (f"const mk = {buf}; const FT = {{ env: null, envSpeed: 0 }}; const S = {{ speed: 1, bufs: {{ lead: mk(0.5) }} }};\n"
+            + js_fn(APP, "ftEnv")
+            + "const a = ftEnv(); S.bufs.lead = mk(0.2); const b = ftEnv();\n"
+            + "console.log(JSON.stringify({ same: a === b, again: ftEnv() === b }));\n")
+    assert _run(code) == {"same": False, "again": True}
+
+
+def test_fine_tune_closes_when_song_or_lyrics_change():
+    """J：換歌時先關（closeFineTune 會還原開視窗前的循環點，要在 openSong 清掉循環點之前）；整份歌詞換掉時也關。"""
+    body = js_fn(APP, "openSong")
+    close, clear = body.find("if (!$(\"#ft\").hidden) closeFineTune();"), body.find("S.loopA = S.loopB = null")
+    assert 0 <= close < clear
+    assert js_fn(APP, "setLines").splitlines()[1].strip().startswith('if (!$("#ft").hidden) closeFineTune();')
+
+
+@needs_node
+@pytest.mark.parametrize("focus", ["button", "mouse"])
+def test_fine_tune_space_on_a_keyboard_focused_button(focus):
+    """K（fork F3）：鍵盤移到視窗裡的按鈕上時，Space 是按那個按鈕，不是播放／暫停；滑鼠點過的照舊播放。"""
+    i = APP.find('document.addEventListener("keydown", e => {   // 視窗開著時')
+    j = APP.find("\n}, true);\n", i)
+    if i < 0 or j < 0:
+        pytest.fail("static/app.js 找不到逐字微調視窗的 keydown（結尾 }, true);）：改了格式的話，要一起改這個測試")
+    src = APP[i:j + 10]
+    code = (f"const out = {{ play: 0, stopped: false }}; let L;\n"
+            f"const document = {{ addEventListener: (t, f) => (L = f), activeElement: {{ tagName: 'BUTTON', "
+            f"matches: () => {'true' if focus == 'button' else 'false'} }} }};\n"
+            "const el = { hidden: false, click: () => out.play++ }; const $ = () => el;\n"
+            + src + "\nL({ code: 'Space', preventDefault() {}, stopImmediatePropagation() { out.stopped = true; } });\n"
+            "console.log(JSON.stringify(out));\n")
+    out = _run(code)
+    assert out == ({"play": 0, "stopped": False} if focus == "button" else {"play": 1, "stopped": True})
+
+
+def test_toast_is_above_fine_tune_window():
+    """逐字微調視窗蓋滿整個畫面（.ft z-index 60）：toast 要在上面，存檔失敗的提示才看得到。"""
+    def z(sel):
+        return int(re.search(rf"^{re.escape(sel)} \{{[^}}]*?z-index: (\d+)", CSS, re.M | re.S)[1])
+    assert z(".toast") > z(".ft")
