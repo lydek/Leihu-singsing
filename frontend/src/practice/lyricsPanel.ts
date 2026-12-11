@@ -236,6 +236,7 @@ export function liveAdjust(which: "prev" | "cur" | "next", d: number | null, fro
   else { shiftLine(l, nt); saveLyricsSoon(); toast(`「${l.text.slice(0, 14)}」→ ${fmt(l.t)}`, 1800); }
 }
 
+// 輸入框在打字時把草稿寫回 LP.flTime／LP.rows（Vue 每次重繪都會套用 :value，不寫回會蓋掉正在打的字）
 function syncFirstLine() {
   if (document.activeElement?.id !== "fl-time") LP.flTime = S.lines.length ? fmt(S.lines[0].t, 2) : "";
 }
@@ -285,7 +286,7 @@ export function timingAction(i: number, a: string) {
 export function timingInput(i: number, el: HTMLInputElement) {
   const l = S.lines[i]; if (!l) return;
   const v = parseTimeInput(el.value);
-  if (v == null) { el.value = lrcTime(l.t); return toast("時間格式是 分:秒，例如 01:23.45"); }
+  if (v == null) { el.value = LP.rows[i].t = lrcTime(l.t); return toast("時間格式是 分:秒，例如 01:23.45"); }
   shiftLine(l, v);
 }
 function showLyrOnRoll() { if (!S.showLyr) { S.showLyr = true; store.set("showLyr", true); } S.dirty = true; }
