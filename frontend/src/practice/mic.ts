@@ -459,7 +459,7 @@ export async function selectTake(id: string) {
     return rescoreTake(id, true);
   }
   S.take = t; S.takeBuf = null;
-  MIC.coach = t.coach || "";
+  MIC.coach = t.coach || ""; MIC.coachBusy = false;   // 原版每次選錄音都重建按鈕：上一筆還在等的建議不擋這一筆
   if (t.pitch) t.pitch.midiArr = Float32Array.from(t.pitch.midi, (v: number | null) => (v == null ? NaN : v));
   if (S.vol.take === 0) S.vol.take = 0.9;
   try {
@@ -473,10 +473,12 @@ export async function selectTake(id: string) {
 export async function coach() {
   const t = S.take;
   if (!t) return;
+  const sid = S.song!.id;
+  const same = () => S.song?.id === sid && S.take?.id === t.id;   // 等回應時換了錄音或歌：不蓋掉現在這筆的畫面
   MIC.coachBusy = true; MIC.coach = "Claude 分析中…";
-  try { const r = await api(`/api/songs/${S.song!.id}/claude/coach`, { json: { take: t.id } }); t.coach = r.text; MIC.coach = r.text + (r.usage ? "\n\n" + usageLine(r.usage) : ""); pollJobs(); }
-  catch (e: any) { MIC.coach = e.message; }
-  finally { MIC.coachBusy = false; }
+  try { const r = await api(`/api/songs/${sid}/claude/coach`, { json: { take: t.id } }); t.coach = r.text; if (same()) MIC.coach = r.text + (r.usage ? "\n\n" + usageLine(r.usage) : ""); pollJobs(); }
+  catch (e: any) { if (same()) MIC.coach = e.message; }
+  finally { if (same()) MIC.coachBusy = false; }
 }
 export async function deleteTake(id: string) {
   await api(`/api/songs/${S.song!.id}/takes/${id}`, { method: "DELETE" });
