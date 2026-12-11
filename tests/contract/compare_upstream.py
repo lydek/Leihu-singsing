@@ -397,10 +397,10 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r"\+      if \(r\.alive \|\| r\.cmds\.length\) TP\.idle = 0; else if \(\+\+TP\.idle > 4\) \{ TP\.owner = null; break; \}"
                       r"   // 視窗關掉約一分鐘後停止，tpSync 也跟著停（fork）", 1),
     # review-refactor-dimensions.md S1：接用的歌曲庫裡錄音的 key、offset 不可信，轉成數字才放進 innerHTML
-    ("static/app.js", r"-    el\.innerHTML = `<div><div class=\"sub\">\$\{when\}・KEY \$\{t\.key > 0 \? \"\+\" : \"\"\}\$\{t\.key\}・.*", 1),
-    ("static/app.js", r"\+    el\.innerHTML = `<div><div class=\"sub\">\$\{when\}・KEY \$\{t\.key > 0 \? \"\+\" : \"\"\}\$\{Number\(t\.key\)\}・.*", 1),
-    ("static/app.js", r"-  box\.innerHTML = khHtml \+ `.*已自動對齊 \$\{t\.offset > 0 \? \"\+\" : \"\"\}\$\{t\.offset\}s 的錄音延遲.*", 1),
-    ("static/app.js", r"\+  box\.innerHTML = khHtml \+ `.*已自動對齊 \$\{t\.offset > 0 \? \"\+\" : \"\"\}\$\{Number\(t\.offset\)\}s 的錄音延遲.*", 1),
+    ("static/app.js", r'\-\ \ \ \ el\.innerHTML\ =\ `<div><div\ class="sub">\$\{when\}・KEY\ \$\{t\.key\ >\ 0\ \?\ "\+"\ :\ ""\}\$\{t\.key\}・\$\{Math\.round\(t\.speed\ \*\ 100\)\}%・\$\{fmt\(t\.duration\ \|\|\ 0,\ 0\)\}</div>', 1),
+    ("static/app.js", r'\+\ \ \ \ el\.innerHTML\ =\ `<div><div\ class="sub">\$\{when\}・KEY\ \$\{t\.key\ >\ 0\ \?\ "\+"\ :\ ""\}\$\{Number\(t\.key\)\}・\$\{Math\.round\(t\.speed\ \*\ 100\)\}%・\$\{fmt\(t\.duration\ \|\|\ 0,\ 0\)\}</div>', 1),
+    ("static/app.js", r'\-\ \ box\.innerHTML\ =\ khHtml\ \+\ `<div\ class="hint">命中率是落在原唱\ ±50\ 音分內的比例（換音時早晚\ 0\.1\ 秒內都算對）。已自動對齊\ \$\{t\.offset\ >\ 0\ \?\ "\+"\ :\ ""\}\$\{t\.offset\}s\ 的錄音延遲\$\{t\.octave\ \?\ "，並換算八度"\ :\ ""\}。</div>', 1),
+    ("static/app.js", r'\+\ \ box\.innerHTML\ =\ khHtml\ \+\ `<div\ class="hint">命中率是落在原唱\ ±50\ 音分內的比例（換音時早晚\ 0\.1\ 秒內都算對）。已自動對齊\ \$\{t\.offset\ >\ 0\ \?\ "\+"\ :\ ""\}\$\{Number\(t\.offset\)\}s\ 的錄音延遲\$\{t\.octave\ \?\ "，並換算八度"\ :\ ""\}。</div>', 1),
     # review-refactor-dimensions.md F1、F13：每幀先排下一幀，一次例外不會讓畫面永遠停住；F14：同步請求 5 秒逾時
     ("static/app.js", r"-  requestAnimationFrame\(frame\);", 1),
     ("static/app.js", r"\+  requestAnimationFrame\(frame\);   // fork（F1）：先排下一幀.*", 1),
@@ -600,6 +600,16 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\+\ \ \ \ fd\.append\("file",\ new\ Blob\(\[encodeWav\(ch,\ sr\)\],\ \{\ type:\ "audio/wav"\ \}\),\ "take\.wav"\);\ \ \ //\ fork（Codex\ 審查）：不另外留著\ wav，等著重傳時只有\ Blob\ 一份', 1),
     ("static/app.js", r'\+\ \ \ \ \ \ if\ \(libGen\ !==\ gen\)\ throw\ new\ Error\("錄音沒有存到：錄音之後改用了別的歌曲庫"\);', 1),
     ("static/app.js", r'\+\ \ \ \ libGen\+\+;\ \ \ //\ fork（Codex\ 審查）：等著重傳的錄音不再傳', 1),
+    # b3999f7..54eba45 的 Codex CLI 全面審查：直播歌單每次最多算 1.5 秒（計時器被節流成每秒一次也算得到）
+    ("static/app.js", r'\-\ \ const\ dt\ =\ LIVE\.lastTick\ \?\ Math\.min\(0\.5,\ \(now\ \-\ LIVE\.lastTick\)\ /\ 1000\)\ :\ 0;', 1),
+    ("static/app.js", r'\+\ \ //\ fork（Codex\ 全面審查）：上限\ 1\.5\ 秒：視窗藏起來又靜音時計時器每秒才一次，原本的\ 0\.5\ 秒會少算一半；睡眠喚醒的大跳躍照樣不算', 1),
+    ("static/app.js", r'\+\ \ const\ dt\ =\ LIVE\.lastTick\ \?\ Math\.min\(1\.5,\ \(now\ \-\ LIVE\.lastTick\)\ /\ 1000\)\ :\ 0;', 1),
+    # b3999f7..54eba45 的 Codex CLI 全面審查：Claude 對齊回來時換了歌或歌曲庫就不套用到現在的畫面
+    ("static/app.js", r'\+\ \ const\ song\ =\ S\.song,\ gen\ =\ libGen;\ \ \ //\ fork（Codex\ 全面審查）：等回覆期間換了歌或歌曲庫，結果不能套到現在的畫面再存', 1),
+    ("static/app.js", r'\-\ \ \ \ const\ r\ =\ await\ api\(`/api/songs/\$\{S\.song\.id\}/claude/align`,\ \{\ json:\ \{\ text\ \}\ \}\);', 1),
+    ("static/app.js", r'\+\ \ \ \ const\ r\ =\ await\ api\(`/api/songs/\$\{song\.id\}/claude/align`,\ \{\ json:\ \{\ text\ \}\ \}\);', 1),
+    ("static/app.js", r'\+\ \ \ \ if\ \(libGen\ !==\ gen\)\ \{\ st\.textContent\ =\ "";\ return\ toast\("對齊結果沒有套用：等待期間改用了別的歌曲庫"\);\ \}', 1),
+    ("static/app.js", r'\+\ \ \ \ if\ \(S\.song\?\.id\ !==\ song\.id\)\ \{\ st\.textContent\ =\ "";\ return\ toast\(`「\$\{song\.title\ \|\|\ song\.id\}」對齊完成，已儲存`\);\ \}', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

@@ -127,6 +127,28 @@ def test_library_writer_since_reports_whether_library_was_swapped(app_module, mo
         assert same
 
 
+def test_library_writer_since_compares_after_registering(app_module, monkeypatch):
+    """b3999f7..54eba45 Codex 全面審查：等著登記成寫入者的期間接用完成（世代變了），要回報 False。
+    先比再登記的話，比完到登記之間換了歌曲庫還是會寫進去。"""
+    import contextlib
+
+    import pipeline as P
+
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 7)
+    real = P.library_writer
+
+    @contextlib.contextmanager
+    def adopted_while_waiting():
+        P.new_library_gen()
+        with real():
+            yield
+
+    gen = P.library_gen()
+    monkeypatch.setattr(P, "library_writer", adopted_while_waiting)
+    with P.library_writer_since(gen) as same:
+        assert not same
+
+
 def test_only_pipeline_touches_the_library_generation():
     """其他地方一律用 library_gen()／library_writer_since()／new_library_gen()，不直接讀寫 STORAGE 的那個鍵。"""
     from pathlib import Path

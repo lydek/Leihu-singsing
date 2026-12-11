@@ -53,6 +53,21 @@ def test_probe_result_without_gpu_is_cached(probe_env, monkeypatch):
     P.gpu_info()
     cached = json.loads((probe_env / "gpu_probe.json").read_text("utf-8"))
     assert cached["ok"] is False and cached["torch"] == "2.0-test"
+    monkeypatch.setattr(P, "_GPU_INFO", None)   # 下次開程式：沿用，不再探測
+    monkeypatch.setattr(G.POOL, "call", lambda *a, **k: pytest.fail("探測正常跑完的結果要沿用"))
+    assert P.gpu_info()["ok"] is False
+
+
+def test_negative_cache_left_by_old_probe_exception_is_probed_again(probe_env, monkeypatch):
+    """b3999f7..54eba45 Codex 全面審查：舊版探測逾時也寫了 ok:false，同一版 torch 永遠不再探測。
+    更新後讀到這種（沒有 probed 標記的）紀錄，重新探測一次。"""
+    import gpu_worker as G
+    import pipeline as P
+
+    (probe_env / "gpu_probe.json").write_text(json.dumps({"ok": False, "note": "", "cc": None, "torch": "2.0-test"}), "utf-8")
+    calls = []
+    monkeypatch.setattr(G.POOL, "call", lambda *a, **k: calls.append(a) or {"ok": True, "note": "", "cc": 8, "name": "GPU", "vram": 8 << 30})
+    assert P.gpu_info()["ok"] is True and len(calls) == 1
 
 
 # ---------------------------------------------------------------- #2：只連網、最後才寫的長請求不佔整段寫入者
@@ -218,6 +233,30 @@ def test_claude_align_reply_survives_song_deleted_meanwhile(song, monkeypatch, a
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["lrc"]
     assert not song.exists()
+
+
+@pytest.mark.parametrize("gone", ["folder", "meta"])
+def test_claude_align_reply_survives_song_deleted_after_the_check(song, monkeypatch, app_module, gone):
+    """b3999f7..54eba45 Codex 全面審查：寫回前重新取路徑通過之後才被刪掉（刪歌不拿 _META_LOCK），
+    照樣回傳，不回 500、也不寫出殘缺的 meta.json。meta：刪到一半，資料夾還在、meta.json 已經刪掉。"""
+    import claude_api as C
+    import pipeline as P
+
+    real, n = P.song_dir, [0]
+
+    def song_dir(sid):
+        d = real(sid)
+        n[0] += 1
+        if n[0] == 2:   # 第一次在請求開頭，第二次是寫回前的檢查
+            shutil.rmtree(d) if gone == "folder" else (d / "meta.json").unlink()
+        return d
+
+    monkeypatch.setattr(P, "song_dir", song_dir)
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"times": [1.0, 5.0]}, {}))
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json()["lrc"]
+    assert not (song / "meta.json").exists()
 
 
 # ---------------------------------------------------------------- #4：逐句調整視窗關掉後停止同步

@@ -373,6 +373,24 @@ def test_good_model_is_hashed_once_per_run(big_model):
     assert len(hashed) == 2
 
 
+def test_model_swapped_keeping_size_and_mtime_is_hashed_again(big_model):
+    """b3999f7..54eba45 Codex 全面審查：換成同大小的另一個檔案、修改時間也照舊（複製工具保留時間），
+    不能沿用上一個檔案的核對結果。"""
+    import os
+
+    P, name, p, good, fetched, hashed = big_model
+    p.write_bytes(good)
+    P.ensure_model(name)
+    st = p.stat()
+    other = p.with_name(p.name + ".other")
+    other.write_bytes(b"\0" * len(good))
+    os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(other, p)
+    assert (p.stat().st_size, p.stat().st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+    P.ensure_model(name)
+    assert len(hashed) == 2 and fetched == [p] and p.read_bytes() == good
+
+
 def test_freshly_downloaded_model_is_not_hashed_again(big_model):
     P, name, p, _good, fetched, hashed = big_model
     P.ensure_model(name)   # 沒有檔案：下載（fetch_file 下載完已經核對過）

@@ -595,7 +595,8 @@ function updateCountdown(t) {
 LIVE.played = 0; LIVE.logged = null; LIVE.lastTick = 0;
 function setlistTick(t) {
   const now = performance.now();
-  const dt = LIVE.lastTick ? Math.min(0.5, (now - LIVE.lastTick) / 1000) : 0;
+  // fork（Codex 全面審查）：上限 1.5 秒：視窗藏起來又靜音時計時器每秒才一次，原本的 0.5 秒會少算一半；睡眠喚醒的大跳躍照樣不算
+  const dt = LIVE.lastTick ? Math.min(1.5, (now - LIVE.lastTick) / 1000) : 0;
   LIVE.lastTick = now;
   if (!S.playing || !S.song) return;
   if (LIVE.logged === S.song.id) return;
@@ -2838,8 +2839,11 @@ $("#align").onclick = async () => {
   if (!text) return toast("先貼上正確的歌詞");
   const st = $("#align-state"); const b = $("#align");
   b.disabled = true; st.textContent = "Claude 對齊中…";
+  const song = S.song, gen = libGen;   // fork（Codex 全面審查）：等回覆期間換了歌或歌曲庫，結果不能套到現在的畫面再存
   try {
-    const r = await api(`/api/songs/${S.song.id}/claude/align`, { json: { text } });
+    const r = await api(`/api/songs/${song.id}/claude/align`, { json: { text } });
+    if (libGen !== gen) { st.textContent = ""; return toast("對齊結果沒有套用：等待期間改用了別的歌曲庫"); }
+    if (S.song?.id !== song.id) { st.textContent = ""; return toast(`「${song.title || song.id}」對齊完成，已儲存`); }
     $("#lrc").value = r.lrc; setLines(r.lrc);
     S.lines.forEach((l, i) => { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = false; });
     setLineEnds(); commitLines(true);

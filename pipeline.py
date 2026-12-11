@@ -256,7 +256,8 @@ def gpu_info(block: bool = True) -> dict | None:
     cache = MODELS / "gpu_probe.json"
     try:
         c = json.loads(cache.read_text("utf-8"))
-        if c.get("torch") == tv and (not c.get("ok") or "vram" in c):   # 舊的紀錄沒有記憶體大小：重新檢查一次
+        # 舊的紀錄沒有記憶體大小：重新檢查一次。fork（Codex 全面審查）：沒有 probed 的負紀錄可能是舊版探測逾時寫的，也重新檢查一次
+        if c.get("torch") == tv and ("vram" in c if c.get("ok") else c.get("probed")):
             _GPU_INFO = c
             CUDA_NOTE = c.get("note") or ""
             return c
@@ -280,7 +281,7 @@ def gpu_info(block: bool = True) -> dict | None:
             CUDA_NOTE = ""
             _GPU_INFO = {"ok": False, "note": "", "cc": None, "torch": tv}
             return _GPU_INFO
-        info["torch"] = tv
+        info["torch"], info["probed"] = tv, True
         try:
             MODELS.mkdir(parents=True, exist_ok=True)
             atomic_write_text(cache, json.dumps(info, ensure_ascii=False))

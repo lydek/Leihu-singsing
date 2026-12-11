@@ -205,16 +205,22 @@ def test_next_download_waits_for_stuck_thread(tmp_path, monkeypatch, app_module)
 
     with pytest.raises(_Stop):
         P.fetch_file(["https://example/a"], dst, BIG, progress=progress, conns=1)
-    left = P._LINGER.get(str(dst), [])
-    assert left and all(t.is_alive() for t in left)
-    monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"c" * (BIG - a)]))
-    for t in left:   # 下次下載等它結束時才放行，不靠計時：沒等的話它一直卡著，下面會看到它還活著
-        real_join = t.join
-        t.join = lambda *a, _j=real_join, **k: (release.set(), _j(*a, **k))[1]
-    P.fetch_file(["https://example/a"], dst, BIG, conns=1)
-    assert not any(t.is_alive() for t in left)
-    assert dst.stat().st_size == BIG
-    assert str(dst) not in P._LINGER
+    left = list(P._LINGER.get(str(dst), []))
+    try:
+        assert left and all(t.is_alive() for t in left)
+        monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"c" * (BIG - a)]))
+        for t in left:   # 下次下載等它結束時才放行，不靠計時：沒等的話它一直卡著，下面會看到它還活著
+            real_join = t.join
+            t.join = lambda *a, _j=real_join, **k: (release.set(), _j(*a, **k))[1]
+        P.fetch_file(["https://example/a"], dst, BIG, conns=1)
+        assert not any(t.is_alive() for t in left)
+        assert dst.stat().st_size == BIG
+        assert str(dst) not in P._LINGER
+    finally:   # Codex 全面審查：上面失敗時也放行卡住的執行緒、清掉這次的登記，不留到後面的測試
+        release.set()
+        for t in left:
+            t.join(5)
+        P._LINGER.pop(str(dst), None)
 
 
 # ---------------------------------------------------------------- ensure_model_data 的鎖
