@@ -249,9 +249,7 @@ _PITCH_RETRIED: set[str] = set()   # 這次開程式已經排過補做旋律的�
 
 def _busy(sid: str) -> bool:
     """這首歌有排隊中或處理中的處理工作（任何標籤）。"""
-    with jobs.lock:
-        return any(j.get("kind") == "process" and j.get("song") == sid and j.get("status") in ("queued", "running")
-                   and not j.get("cancel") for j in jobs.state.values())
+    return jobs.song_queued_or_running(sid, kind="process", skip_cancelling=True)   # fork（A7）
 
 
 def _submit_leadfix(sid: str, lib0) -> bool:
@@ -348,9 +346,7 @@ def _unfinished_scan(tried: set) -> int:
 
 
 def _unfinished_scan_now(tried: set) -> int:
-    with jobs.lock:   # 排隊中、處理中，或這次開程式被按過停止的：不自動排
-        busy = {j.get("song") for j in jobs.state.values()
-                if j.get("status") in ("queued", "running", "cancelled") or j.get("cancel")}
+    busy = jobs.touched_songs()   # 排隊中、處理中，或這次開程式被按過停止的：不自動排（fork A7）
     todo = []
     for s in P.list_songs():
         sid = s["id"]
@@ -478,17 +474,14 @@ def _restorable(label: str) -> bool:
 
 
 def _queue_snapshot() -> list[dict]:
-    with jobs.lock:
-        out, seen = [], set()
-        order = [j for j in jobs.running] + [j for j, _ in jobs.pending]
-        for jid in order:
-            st = jobs.state.get(jid) or {}
-            key = (st.get("song"), st.get("label"))
-            if (st.get("kind") == "process" and st.get("song") and _restorable(st.get("label") or "")
-                    and st.get("status") in ("queued", "running") and not st.get("cancel") and key not in seen):
-                seen.add(key)
-                out.append({"song": st["song"], "label": st["label"]})
-        return out
+    out, seen = [], set()
+    for st in jobs.in_order():   # fork（A6）：一次在鎖內取好複本
+        key = (st.get("song"), st.get("label"))
+        if (st.get("kind") == "process" and st.get("song") and _restorable(st.get("label") or "")
+                and st.get("status") in ("queued", "running") and not st.get("cancel") and key not in seen):
+            seen.add(key)
+            out.append({"song": st["song"], "label": st["label"]})
+    return out
 
 
 _SAVE_LOCK = threading.Lock()   # 取快照和寫檔一起做：較舊的快照不能晚寫、蓋掉較新的

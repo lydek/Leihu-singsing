@@ -158,7 +158,7 @@ def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
 
 
 def _downloading(sid: str) -> bool:
-    return any(j.get("song") == sid and j.get("status") in ("queued", "running") for j in jobs.active())
+    return jobs.song_queued_or_running(sid)   # fork（A7）
 
 
 def queue_max(sid: str) -> str:

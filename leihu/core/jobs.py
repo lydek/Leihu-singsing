@@ -502,6 +502,31 @@ class Jobs:
         """fork（D2）：這首歌有沒有工作在執行。呼叫端要拿著 self.lock。"""
         return any(j["song"] == song_id and j["status"] == "running" for j in self.state.values())
 
+    # fork（review-refactor-dimensions.md A6、A7）：web 層原本直接讀 state、running、pending，
+    # 「這首歌有工作」也有好幾種寫法；改成下面幾個有名字的方法，各自說清楚算哪些
+    def song_queued_or_running(self, song_id: str, kind: str | None = None, skip_cancelling: bool = False) -> bool:
+        """這首歌有排隊中或執行中的工作。kind：只看這一種；skip_cancelling：按了停止、還在收尾的不算。"""
+        with self.lock:
+            return any(j["song"] == song_id and j["status"] in ("queued", "running")
+                       and (kind is None or j["kind"] == kind) and not (skip_cancelling and j.get("cancel"))
+                       for j in self.state.values())
+
+    def touched_songs(self) -> set:
+        """排隊中、執行中、這次開程式被取消或按了停止的工作的歌（背景自動排工作時跳過這些）。"""
+        with self.lock:
+            return {j["song"] for j in self.state.values()
+                    if j["status"] in ("queued", "running", "cancelled") or j.get("cancel")}
+
+    def in_order(self) -> list[dict]:
+        """執行中的，再來是排隊中的（照目前順序）：狀態的複本。"""
+        with self.lock:
+            ids = [*self.running, *(j for j, _ in self.pending)]
+            return [dict(self.state[j]) for j in ids if j in self.state]
+
+    def any_running(self) -> bool:
+        with self.lock:
+            return bool(self.running)
+
     def cancel_song(self, song_id: str) -> list:
         """fork（D4）：取消這首歌所有排隊中的工作（刪除歌曲時）。呼叫端要拿著 self.lock，
         放開鎖之後呼叫回傳的收尾函式（submit 的 on_cancel）。"""
