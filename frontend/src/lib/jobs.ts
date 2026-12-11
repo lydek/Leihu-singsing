@@ -4,8 +4,9 @@ import { api, toast } from "./api";
 import { DLG } from "./dialogs";
 import { LIB, loadSongs } from "./library";
 import { app, applyYt, libShown } from "./state";
+import { store } from "./store";
 import { loadStorage } from "./storage";
-import { S } from "../practice/engine";
+import { openSong, S } from "../practice/engine";
 import { refreshTakes } from "../practice/mic";
 
 export type Job = Record<string, any> & { id: string; kind: string; status: string; song: string; progress: number };
@@ -33,6 +34,7 @@ export async function pollJobs() {
   syncLiveHold(st.live);
   if (!!st.yt !== app.ytOn) applyYt(st.yt);
   syncYtPause(st.yt_pause);
+  remoteOpen(st.remote);
   if (st.version) { JOBS.version = st.version; document.title = `雷虎練唱台 ${st.version}`; }
   if (st.update?.state === "error" && st.update.error !== updErr) { updErr = st.update.error; toast(st.update.error, 8000); }
   let busy = false, finished = false;
@@ -72,6 +74,19 @@ export function visibleJobs(): Job[] {
     if ((j.kind !== "process" && j.kind !== "storage") || j.status === "done" || j.status === "cancelled") return false;
     return !(j.status === "error" && (JOBS.hidden.has(j.id) || (newest[j.song] || 0) > (j.created || 0)));
   });
+}
+
+/* 遠端開歌（/api/remote/open）：seq 變了就打開那首歌、切到指定 KEY（速度回到 100%） */
+let remoteSeq: number | null = null;
+async function remoteOpen(r: any) {
+  if (!r) return;
+  if (remoteSeq === null) { remoteSeq = r.seq; return; }   // 視窗剛開啟時，不重做之前的請求
+  if (r.seq === remoteSeq) return;
+  remoteSeq = r.seq;
+  if (!r.id) return;
+  store.set(`song:${r.id}`, { ...store.get<Record<string, any>>(`song:${r.id}`, {}), key: r.key, speed: 1, at: Date.now() });
+  try { await openSong(r.id); }
+  catch (e: any) { toast(e.message); }
 }
 
 const titles: Record<string, string> = reactive({});

@@ -99,7 +99,7 @@ async function updClick(e: MouseEvent) {
       <h1 id="ytn-title">務必留意 YouTube 平台使用規範</h1>
       <p>已開啟「YouTube 下載」與「歌單批次加入」。使用時請遵守 YouTube 的服務條款，只下載你有權使用的內容。</p>
       <p class="hint">這個提醒只會出現這一次；之後功能會一直保持開啟，更新版本也一樣。</p>
-      <div class="row" style="justify-content:flex-end"><button class="primary" autofocus @click="ytNotice = false">我知道了</button></div>
+      <div class="row" style="justify-content:flex-end"><button id="ytn-ok" class="primary" autofocus @click="ytNotice = false">我知道了</button></div>
     </div>
   </div>
 

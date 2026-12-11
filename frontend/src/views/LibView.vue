@@ -198,14 +198,14 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     </div>
     <div v-if="liveHold" id="live-hold" class="yt-pause live-hold" role="status">
       <div><b>直播中或顯示卡忙碌，背景工作已暫停。</b>
-        <span class="hint">{{ liveHold.reason ? `原因：${liveHold.reason}。` : "" }}升級分離、細修、最高品質處理會把顯示卡吃滿，直播畫面和 VTube Studio 會掉格；直播軟體關掉、關閉直播模式或顯示卡空出來後會自動繼續。這段時間匯入的歌照常處理（只用 CPU＋輕量模型，之後自動補做高品質），KEY 轉換、錄音評分也不受影響。</span></div>
-      <button class="ghost" title="接下來一小時不管直播偵測，照常處理（會影響直播流暢度）" @click="liveOverride">直播中也照常處理</button>
+        <span class="hint"><span id="live-hold-why">{{ liveHold.reason ? `原因：${liveHold.reason}。` : "" }}</span>升級分離、細修、最高品質處理會把顯示卡吃滿，直播畫面和 VTube Studio 會掉格；直播軟體關掉、關閉直播模式或顯示卡空出來後會自動繼續。這段時間匯入的歌照常處理（只用 CPU＋輕量模型，之後自動補做高品質），KEY 轉換、錄音評分也不受影響。</span></div>
+      <button id="live-hold-go" class="ghost" title="接下來一小時不管直播偵測，照常處理（會影響直播流暢度）" @click="liveOverride">直播中也照常處理</button>
     </div>
     <div v-if="ytPauseShown" id="yt-pause" class="yt-pause" role="alert">
       <div><b>YouTube 暫時限制了下載，已自動暫停後面的下載。</b>
         <span class="hint">短時間內下載太多次時 YouTube 會暫時擋住這個網路，通常幾小時到一天會恢復。請先不要再下載，也不要開 VPN 重試。</span>
-        <span class="hint">{{ ytPausedN ? `目前暫停 ${ytPausedN} 首。` : "" }}</span></div>
-      <button @click="ytResume">繼續下載</button>
+        <span id="yt-pause-n" class="hint">{{ ytPausedN ? `目前暫停 ${ytPausedN} 首。` : "" }}</span></div>
+      <button id="yt-resume" @click="ytResume">繼續下載</button>
     </div>
     <div id="songs" class="songs">
       <div v-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>
