@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html #view-practice 的「我的演唱」面板
-import { onMounted, reactive, ref } from "vue";
+import { onMounted, reactive, ref, watch } from "vue";
 import { toast } from "../lib/api";
 import { fmt } from "../lib/util";
 import { changeVariant, S, seek } from "../practice/engine";
@@ -28,6 +28,7 @@ function armOr(k: "tk" | "del", run: () => void) {
   if (!armed[k]) { armed[k] = true; setTimeout(() => (armed[k] = false), 3000); return; }
   armed[k] = false; run();
 }
+watch(() => S.take?.id, () => (armed.del = false));   // 換了錄音：上一筆的「確定刪除？」不能沿用（原版每次選錄音都重建按鈕）
 const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY ${fmtKey(k)}`); };
 </script>
 
