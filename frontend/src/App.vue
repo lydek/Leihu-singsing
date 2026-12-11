@@ -2,9 +2,11 @@
 // 對照 static/index.html 的外框與 static/app.js 的「導覽」段
 import { computed, onMounted, ref, watch } from "vue";
 import { api, toast, toastState } from "./lib/api";
+import { DLG } from "./lib/dialogs";
 import { JOBS, pollJobs } from "./lib/jobs";
 import { app, applyYt, libShown, practiceShown } from "./lib/state";
 import { initLive, LIVE, setLive } from "./practice/live";
+import { usd } from "./practice/lyricsPanel";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
 import PracticeView from "./views/PracticeView.vue";
@@ -13,9 +15,16 @@ import ExportDialog from "./components/dialogs/ExportDialog.vue";
 import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
 import SetlistDialog from "./components/dialogs/SetlistDialog.vue";
 import ShareDialog from "./components/dialogs/ShareDialog.vue";
+import SettingsDialog from "./components/dialogs/SettingsDialog.vue";
 import SheetDialog from "./components/dialogs/SheetDialog.vue";
+import StorageDialog from "./components/dialogs/StorageDialog.vue";
 
 initLive();
+const claudeChip = () => {
+  const st = JOBS.st;
+  return !st?.claude_ready ? "Claude：未設定" : st.session_cost ? `Claude：本次 ${usd(st.session_cost)}` : "Claude：可用（需連網）";
+};
+function openSettings(usage: boolean) { DLG.setUsage = usage; DLG.settings = true; }
 const ytNotice = ref(false);
 onMounted(pollJobs);
 
@@ -74,7 +83,8 @@ async function updClick(e: MouseEvent) {
     <button id="live-toggle" class="tab" :class="{ cur: app.live }" title="直播時用：只留歌曲清單和大字歌詞，加上播放、KEY、音量和歌詞即時調整" @click="setLive(!app.live)">直播模式</button>
     <a v-if="upd?.latest" id="update-chip" class="chip new" href="https://github.com/LeihuTW/Leihu-singsing/releases/latest"
       :data-ext="updAuto ? undefined : ''" title="更新會保留歌曲庫、錄音和設定" @click="updClick">{{ updText }}</a>
-    <!-- Claude 用量、設定：移植設定視窗時加回 -->
+    <button id="claude-chip" class="chip" :class="{ ok: JOBS.st?.claude_ready }" title="查看 Claude 用量" @click="openSettings(true)">{{ claudeChip() }}</button>
+    <button id="btn-settings" class="ghost" @click="openSettings(false)">設定</button>
   </header>
 
   <main>
@@ -99,6 +109,8 @@ async function updClick(e: MouseEvent) {
   <ExportDialog />
   <BatchDialog />
   <ShareDialog />
+  <SettingsDialog />
+  <StorageDialog />
 
   <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
   <div v-show="LIVE.lsDlg" id="ls-dlg" class="modal" @click.self="LIVE.lsDlg = false">

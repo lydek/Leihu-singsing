@@ -64,7 +64,7 @@ export const ac = () => { if (!ctx) { ctx = new AudioContext(); applySink(); } r
 // 設定裡的音樂輸出裝置、自己聽的裝置（main.ts 讀 /api/config 後呼叫）
 export function setOutputs(out: string, mon: string) { OUT_LABEL = out || ""; MON_LABEL = mon || ""; applySink(); }
 /* 音樂輸出裝置。記住裝置名稱（裝置 ID 換瀏覽器就會變），找不到時用系統預設 */
-async function outDevices() {
+export async function outDevices() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
   let list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audiooutput");
   if (list.length && !list.some(d => d.label)) {   // 還沒允許麥克風時看不到裝置名稱
