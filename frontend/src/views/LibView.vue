@@ -9,6 +9,7 @@ import { JOBS, liveOverride, pollJobs, ytResume } from "../lib/jobs";
 import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNeedsFix, setCat, songMatches } from "../lib/library";
 import { app, libShown, type Song } from "../lib/state";
 import { openSong, S } from "../practice/engine";
+import { DLG } from "../lib/dialogs";
 import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueNext, queueRemove, queueSongs } from "../practice/live";
 import { store } from "../lib/store";
 
@@ -143,7 +144,8 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div class="lib-head">
       <h1>歌曲庫</h1>
       <label class="btn primary">音訊匯入<input ref="fileEl" id="import" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
-      <!-- 匯出歌單、直播歌單：移植對應對話框時加回 -->
+      <!-- 匯出歌單：和匯出對話框一起移植 -->
+      <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
       <span class="hint">處理都在這台電腦上進行，第一次使用各模型時需要連網下載。</span>
     </div>
     <form id="yt-form" class="yt yt-only" @submit.prevent="ytSubmit">
