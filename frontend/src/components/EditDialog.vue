@@ -41,13 +41,13 @@ async function save() {
   <div id="edit-dlg" class="modal" v-if="song">
     <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="edit-title">
       <h1 id="edit-title">編輯歌曲資訊</h1>
-      <label class="field"><span>曲名</span><input ref="titleEl" v-model="title" type="text" maxlength="120"></label>
-      <label class="field"><span>歌手</span><input v-model="artist" type="text" maxlength="80"></label>
+      <label class="field"><span>曲名</span><input ref="titleEl" id="ed-title" v-model="title" type="text" maxlength="120"></label>
+      <label class="field"><span>歌手</span><input id="ed-artist" v-model="artist" type="text" maxlength="80"></label>
       <label class="field"><span>預設 KEY（打開這首歌時自動切到這個 KEY，並先做好移調版本）</span>
-        <select v-model.number="key">
+        <select id="ed-key" v-model.number="key">
           <option v-for="k in KEYS" :key="k" :value="k">{{ k ? keyText(k) : "0（原調）" }}</option>
         </select></label>
-      <p class="hint">{{ song.yt_title ? `YouTube 標題：${song.yt_title}` : "" }}</p>
+      <p id="ed-yt" class="hint">{{ song.yt_title ? `YouTube 標題：${song.yt_title}` : "" }}</p>
       <div class="row">
         <button class="primary" @click="save">儲存</button>
         <button class="ghost" @click="song = null">取消</button>

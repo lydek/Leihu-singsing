@@ -133,25 +133,25 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
   <section id="view-lib">
     <div class="lib-head">
       <h1>歌曲庫</h1>
-      <label class="btn primary">音訊匯入<input ref="fileEl" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
+      <label class="btn primary">音訊匯入<input ref="fileEl" id="import" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
       <!-- 匯出歌單、直播歌單：移植對應對話框時加回 -->
       <span class="hint">處理都在這台電腦上進行，第一次使用各模型時需要連網下載。</span>
     </div>
-    <form class="yt yt-only" @submit.prevent="ytSubmit">
+    <form id="yt-form" class="yt yt-only" @submit.prevent="ytSubmit">
       <label for="yt-url" class="yt-label">YouTube</label>
       <input id="yt-url" v-model="ytUrl" type="text" inputmode="url" autocomplete="off" placeholder="https://www.youtube.com/watch?v=…">
-      <button type="submit" :disabled="ytBusy">下載並分析</button>
+      <button id="yt-go" type="submit" :disabled="ytBusy">下載並分析</button>
       <!-- 批次加入：移植時加回 -->
-      <span class="hint" :class="{ err: ytErr }">{{ ytMsg }}</span>
+      <span id="yt-msg" class="hint" :class="{ err: ytErr }">{{ ytMsg }}</span>
     </form>
-    <div class="drop" :class="{ over: dragOver }" role="button" tabindex="0" aria-label="音訊匯入：選擇音訊檔"
+    <div id="drop" class="drop" :class="{ over: dragOver }" role="button" tabindex="0" aria-label="音訊匯入：選擇音訊檔"
       @click="fileEl?.click()" @keydown.enter.space.prevent="fileEl?.click()">
       <b>音訊匯入</b>：點這裡選擇音訊檔，或把檔案拖進來（可以一次多首）
       <span class="hint">支援 MP3、WAV、FLAC、OGG、M4A、AAC、OPUS、WMA。匯入後會自動分離主唱、合音、伴奏，分析旋律並套用歌詞。</span></div>
     <JobsList />
     <!-- 待唱清單：移植直播模式時加回 -->
     <div class="lib-tools">
-      <nav class="cats" aria-label="分類">
+      <nav id="cats" class="cats" aria-label="分類">
         <template v-for="[key, label] in catItems" :key="key">
           <input v-if="renaming && key === LIB.cur" :ref="setCatEl" v-model="catText" class="cat-input"
             @keydown.enter="catDone(true)" @keydown.esc="catDone(false)" @blur="catDone(true)">
@@ -163,26 +163,26 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       </nav>
       <span class="lib-right">
         <!-- 抽歌：練唱畫面移植後加回 -->
-        <select v-model="LIB.sort" aria-label="排序"><option value="new">最新加入</option><option value="title">依曲名</option><option value="artist">依歌手</option></select>
-        <select v-model="LIB.scope" aria-label="搜尋範圍" title="搜尋範圍">
+        <select id="lib-sort" v-model="LIB.sort" aria-label="排序"><option value="new">最新加入</option><option value="title">依曲名</option><option value="artist">依歌手</option></select>
+        <select id="lib-scope" v-model="LIB.scope" aria-label="搜尋範圍" title="搜尋範圍">
           <option value="name">搜歌名、歌手</option>
           <option value="lyrics">搜歌詞</option>
           <option value="all">全部都搜</option>
         </select>
-        <input v-model="qText" type="search" :placeholder="SCOPE_PH[LIB.scope] || SCOPE_PH.name" aria-label="搜尋歌曲">
+        <input id="lib-q" v-model="qText" type="search" :placeholder="SCOPE_PH[LIB.scope] || SCOPE_PH.name" aria-label="搜尋歌曲">
       </span>
     </div>
-    <div class="row cat-tools" v-if="realCat">
-      <span class="hint">匯入的歌會放進「{{ LIB.cur }}」</span>
-      <button class="ghost" @click="startRename">改名</button>
-      <button class="ghost danger" @click="catDel">{{ delArmed ? "確定刪除？歌曲會移到未分類" : "刪除分類" }}</button>
+    <div id="cat-tools" class="row cat-tools" v-if="realCat">
+      <span id="cat-hint" class="hint">匯入的歌會放進「{{ LIB.cur }}」</span>
+      <button id="cat-rename" class="ghost" @click="startRename">改名</button>
+      <button id="cat-del" class="ghost danger" @click="catDel">{{ delArmed ? "確定刪除？歌曲會移到未分類" : "刪除分類" }}</button>
     </div>
-    <div v-if="liveHold" class="yt-pause live-hold" role="status">
+    <div v-if="liveHold" id="live-hold" class="yt-pause live-hold" role="status">
       <div><b>直播中或顯示卡忙碌，背景工作已暫停。</b>
         <span class="hint">{{ liveHold.reason ? `原因：${liveHold.reason}。` : "" }}升級分離、細修、最高品質處理會把顯示卡吃滿，直播畫面和 VTube Studio 會掉格；直播軟體關掉、關閉直播模式或顯示卡空出來後會自動繼續。這段時間匯入的歌照常處理（只用 CPU＋輕量模型，之後自動補做高品質），KEY 轉換、錄音評分也不受影響。</span></div>
       <button class="ghost" title="接下來一小時不管直播偵測，照常處理（會影響直播流暢度）" @click="liveOverride">直播中也照常處理</button>
     </div>
-    <div v-if="ytPauseShown" class="yt-pause" role="alert">
+    <div v-if="ytPauseShown" id="yt-pause" class="yt-pause" role="alert">
       <div><b>YouTube 暫時限制了下載，已自動暫停後面的下載。</b>
         <span class="hint">短時間內下載太多次時 YouTube 會暫時擋住這個網路，通常幾小時到一天會恢復。請先不要再下載，也不要開 VPN 重試。</span>
         <span class="hint">{{ ytPausedN ? `目前暫停 ${ytPausedN} 首。` : "" }}</span></div>
