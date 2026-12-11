@@ -12,6 +12,8 @@ __pycache__/
 *.pyc
 .venv/
 python/
+# 新前端（frontend/）的建置結果，用 npm run build 產生
+static/v2/
 # 安裝檔建置
 installer/payload/
 installer/out/
