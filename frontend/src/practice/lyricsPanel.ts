@@ -4,7 +4,7 @@ import { reactive } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { reprocessMax, setVocalMode } from "../lib/library";
-import { app } from "../lib/state";
+import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { fmt } from "../lib/util";
 import { cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
@@ -445,7 +445,7 @@ export function tpSync() {
   if (!TP.owner || TP.busy) return;
   const now = performance.now();
   const body: Record<string, any> = { owner: TP.owner };
-  const active = app.view === "practice" && S.song;
+  const active = practiceShown() && S.song;
   const lines = active ? JSON.stringify(S.lines.map(l => [l.t, l.text])) : "[]";
   if (lines !== TP.lines) { body.lines = JSON.parse(lines); body.title = active ? (S.song!.title || "") : ""; TP.lines = lines; }
   const t = active ? cur() : 0, playing = !!(active && S.playing), rate = S.speed || 1;

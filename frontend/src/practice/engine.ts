@@ -4,7 +4,7 @@ import { reactive, shallowReactive, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { waitJob } from "../lib/jobs";
 import { LIB } from "../lib/library";
-import { app, type Song } from "../lib/state";
+import { app, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, keyText, noteName } from "../lib/util";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
@@ -12,6 +12,7 @@ import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, ty
 import {
   applyLyrState, commitLines, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
 } from "./lyricsPanel";
+import { queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
 import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, resetMic, splitRecording, stopRecording } from "./mic";
 
 type Note = { s: number; e: number; m: number };
@@ -93,10 +94,9 @@ export async function openSong(id: string) {
   if (req !== S.openReq) return;
   pause();
   S.bufs = {}; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
-  S.song = song; app.song = song;
+  S.song = song; app.song = song; syncFlagBtns();
   const e = LIB.songs.find(x => x.id === id);
-  // shortcut: 直播模式還沒移植，一律當成非直播
-  if (e && e.lyrics_recheck) toast("這首重新分離後，歌詞和歌聲對不太上，建議重新匯入歌詞（搜尋線上歌詞或重新貼上）", 6000);
+  if (e && e.lyrics_recheck && !app.live) toast("這首重新分離後，歌詞和歌聲對不太上，建議重新匯入歌詞（搜尋線上歌詞或重新貼上）", 6000);
   played = 0; logged = null;
   S.pitch = { hop: pitch.hop, midi: Float32Array.from(pitch.midi, (v: number | null) => (v == null ? NaN : v)) };
   S.notes = pitch.notes.map(([s, e, m]: number[]) => ({ s, e, m }));
@@ -321,7 +321,7 @@ function startNode(k: string, buf: AudioBuffer, when: number, pos: number) {
 
 /* ------------------------------------------------------------ 原唱只給我聽
    觀眾：伴奏＋合音，走原本的「音樂輸出裝置」。自己：同一份混音再加上原唱和導引音，經由另一個輸出裝置（耳機）播出。
-   shortcut: 開關按鈕在直播列（子階段 4）；這裡先照原版遵守已存的設定，原唱絕不送到觀眾那邊 */
+   兩路在耳機裡是同一條路徑，所以原唱和伴奏不會有時間差 */
 const monActive = () => !!(S.leadPrivate && S.mon && S.mon.ok);
 function syncMonGain() {
   if (S.mon && S.bus) S.mon.lead.gain.value = S.bus.gain.value * (S.masterVol ?? 1);   // 原唱跟著音量標準化和音量拉桿
@@ -354,6 +354,20 @@ function ensureMonitor() {
   setupMonitor().then(() => { if (S.playing) { pause(); play(); } })
     .catch(e => toast(e.message + "。原唱目前靜音（沒有送給觀眾）", 7000))
     .finally(() => { monPending = false; });
+}
+export async function setLeadPrivate(on: boolean, quiet: boolean) {
+  S.leadPrivate = on; store.set("leadPrivate", on);
+  try { await setupMonitor(); }
+  catch (e: any) { S.leadPrivate = false; store.set("leadPrivate", false); if (S.mon) S.mon.ok = false; if (!quiet) toast(e.message, 6000); }
+  syncNorm();
+  if (S.playing) { pause(); play(); }   // 重新接線
+  if (!quiet && S.leadPrivate) toast(`原唱只從「${MON_LABEL}」播出，觀眾那邊只有伴奏和合音`, 4000);
+}
+/* 音量：只影響歌曲（主唱／合音／伴奏），導引音和麥克風不受影響 */
+export function setMasterVol(v: number) {
+  S.masterVol = v; store.set("masterVol", v);
+  if (S.master) S.master.gain.value = v;
+  syncMonGain();
 }
 
 /* 隱藏功能：在「關於開發者」點 LINE Pay 圖片 10 下開啟／關閉「匯出調整後的音訊」 */
@@ -788,8 +802,7 @@ function updateLyrics(t: number) {
     p = k === 0 ? 0 : clamp((k - 1 + clamp((t - prevT) / Math.max(0.05, nextT - prevT), 0, 1)) / n, 0, 1);
   }
   el.style.setProperty("--p", (S.charColor ? p * 100 : 0).toFixed(1) + "%");
-  // 只看歌詞時一次顯示五行（shortcut: 直播模式也要五行，子階段 4 補上）
-  const five = !S.showMel;
+  const five = !S.showMel || app.live;   // 只看歌詞時、直播模式：一次顯示五行
   const more: [HTMLElement, Line | null][] = five ? [[E!.lyrNext2, S.lines[i + 2] || null], [E!.lyrNext3, S.lines[i + 3] || null]] : [];
   for (const [node, l] of [[E!.lyrPrev, prev], [E!.lyrNext, next], ...more] as [HTMLElement, Line | null][]) {
     const ll = l || (node === E!.lyrNext && !now ? S.lines[0] : null);
@@ -831,15 +844,16 @@ function frame() {
   if (S.playing) {
     const t = cur();
     if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; judgeLoop(); play(); if (recording()) splitRecording(); }
-    else if (t >= S.dur) { pause(); S.t = S.dur; }
+    else if (t >= S.dur) { pause(); S.t = S.dur; queueAtEnd(); }
     S.dirty = true;
   }
   micFrame();
   setlistTick();
-  // shortcut: 待唱清單預載、直播歌詞同步在直播模式（子階段 4）補上
+  if (S.playing) queuePrefetch(cur());
+  // shortcut: 直播歌詞（overlaySync）和直播歌詞對話框一起移植
   tpSync();
   dragFollow();
-  if (S.dirty && app.view === "practice" && E) {
+  if (S.dirty && practiceShown() && E) {
     S.dirty = false;
     const t = cur();
     if (S.showMel) draw();
@@ -956,11 +970,11 @@ export function rollDblClick(e: MouseEvent) {
 }
 
 // 離開練唱畫面就暫停（同原版 show("lib")／show("about")）；歌曲被刪掉時清掉目前的歌
-watch(() => app.view, v => { if (v !== "practice") pause(); S.dirty = true; });
+watch(() => app.view, () => { if (!practiceShown()) pause(); S.dirty = true; });
 watch(() => app.song, s => { if (!s) S.song = null; });
 
 document.addEventListener("keydown", e => {
-  if (app.view !== "practice" || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if (!practiceShown() || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);

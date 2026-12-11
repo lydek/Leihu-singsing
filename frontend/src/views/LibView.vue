@@ -7,7 +7,9 @@ import SongRow from "../components/SongRow.vue";
 import { api, toast } from "../lib/api";
 import { JOBS, liveOverride, pollJobs, ytResume } from "../lib/jobs";
 import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNeedsFix, setCat, songMatches } from "../lib/library";
-import { app, type Song } from "../lib/state";
+import { app, libShown, type Song } from "../lib/state";
+import { openSong, S } from "../practice/engine";
+import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueNext, queueRemove, queueSongs } from "../practice/live";
 import { store } from "../lib/store";
 
 /* 直播暫停、YouTube 限制下載的提示（資料來自 pollJobs） */
@@ -20,7 +22,7 @@ const editing = ref<Song | null>(null);
 const fileEl = ref<HTMLInputElement>();
 
 // 切回歌曲庫就重新讀一次（同原版 show("lib")）
-watch(() => app.view, v => { if (v === "lib") loadSongs().catch(e => toast(e.message)); }, { immediate: true });
+watch(() => app.view, v => { if (v === "lib" && !app.live) loadSongs().catch(e => toast(e.message)); }, { immediate: true });
 
 /* 分類 */
 const count = (c: string) => LIB.songs.filter(s => c === "__all__" || (c === "__flag__" ? lyrNeedsFix(s) : c === "__none__" ? !s.category : s.category === c)).length;
@@ -88,6 +90,13 @@ const rows = computed<Row[]>(() => {
   return out;
 });
 
+// 直播模式的清單不插歌手標題（同原版 renderLiveSongs）
+const liveRows = computed<Row[]>(() => libItems(LIB.songs.filter(songMatches)).map(s => ("head" in s ? { head: s.head, cls: "sim-head" } : { song: s })));
+function liveClick(e: MouseEvent, s: Song) {
+  if ((e.target as HTMLElement).classList.contains("add")) { e.stopPropagation(); return queueAdd(s.id); }
+  openSong(s.id);
+}
+
 /* YouTube 單一網址 */
 const ytUrl = ref(""), ytMsg = ref(""), ytErr = ref(false), ytBusy = ref(false);
 watch(ytUrl, () => { ytMsg.value = ""; ytErr.value = false; });
@@ -117,10 +126,10 @@ function onPick(e: Event) {
 }
 const dragOver = ref(false);
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types?.includes("Files");
-function onDragIn(e: DragEvent) { if (app.view === "lib" && hasFiles(e)) { e.preventDefault(); dragOver.value = true; } }
+function onDragIn(e: DragEvent) { if (libShown() && hasFiles(e)) { e.preventDefault(); dragOver.value = true; } }
 function onDragOut() { dragOver.value = false; }
 function onDrop(e: DragEvent) {
-  if (app.view !== "lib" || !e.dataTransfer?.files?.length) return;
+  if (!libShown() || !e.dataTransfer?.files?.length) return;
   e.preventDefault();
   importFiles([...e.dataTransfer.files]);
 }
@@ -149,7 +158,15 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <b>音訊匯入</b>：點這裡選擇音訊檔，或把檔案拖進來（可以一次多首）
       <span class="hint">支援 MP3、WAV、FLAC、OGG、M4A、AAC、OPUS、WMA。匯入後會自動分離主唱、合音、伴奏，分析旋律並套用歌詞。</span></div>
     <JobsList />
-    <!-- 待唱清單：移植直播模式時加回 -->
+    <div id="live-queue" class="live-queue">
+      <div class="row"><b>待唱清單</b><span id="lq-n" class="hint">{{ queueSongs().length ? `${queueSongs().length} 首` : "" }}</span><span class="spacer"></span>
+        <button id="lq-next" class="primary" :disabled="!LIVE.queue.length" title="載入清單第一首（Ctrl+Alt+N）" @click="queueNext">下一首</button>
+        <button id="lq-clear" class="ghost" @click="queueClear">清空</button></div>
+      <div id="lq-list" class="lq-list">
+        <div v-for="(q, i) in queueSongs()" :key="q.id" class="lq-item"><span class="n">{{ i + 1 }}</span><span class="t">{{ q.title + (q.artist ? ` － ${q.artist}` : "") }}</span><button class="ghost" title="從清單移除" @click="queueRemove(i)">×</button></div>
+      </div>
+      <span v-show="!LIVE.queue.length" id="lq-hint" class="hint">在下面的歌點「＋」加進清單；一首唱完會自動載入下一首。</span>
+    </div>
     <div class="lib-tools">
       <nav id="cats" class="cats" aria-label="分類">
         <template v-for="[key, label] in catItems" :key="key">
@@ -162,7 +179,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
         <button v-else class="cat add" @click="startAdd">＋ 新增分類</button>
       </nav>
       <span class="lib-right">
-        <!-- 抽歌：練唱畫面移植後加回 -->
+        <button id="lib-draw" :disabled="DRAW.busy" title="從目前顯示的歌（分類、搜尋結果）裡隨機抽一首處理好的歌，直接進練唱" @click="drawSong">抽歌</button>
         <select id="lib-sort" v-model="LIB.sort" aria-label="排序"><option value="new">最新加入</option><option value="title">依曲名</option><option value="artist">依歌手</option></select>
         <select id="lib-scope" v-model="LIB.scope" aria-label="搜尋範圍" title="搜尋範圍">
           <option value="name">搜歌名、歌手</option>
@@ -190,7 +207,16 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     </div>
     <div id="songs" class="songs">
       <div v-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>
-      <div v-else-if="!rows.length" class="empty">{{ LIB.q ? "找不到符合的歌曲。" : "這個分類還沒有歌。匯入歌曲，或在其他歌的「分類」選單把歌放進來。" }}</div>
+      <div v-else-if="!rows.length" class="empty">{{ LIB.q ? "找不到符合的歌曲。" : app.live ? "這個分類還沒有歌。" : "這個分類還沒有歌。匯入歌曲，或在其他歌的「分類」選單把歌放進來。" }}</div>
+      <!-- 直播模式：精簡清單，點一下開始、＋加進待唱清單 -->
+      <template v-for="(r, i) in liveRows" v-else-if="app.live" :key="'song' in r ? r.song.id : 'h' + i">
+        <div v-if="'head' in r" class="sim-head">{{ r.head }}</div>
+        <button v-else class="live-song" :class="{ cur: S.song && S.song.id === r.song.id }" :disabled="!r.song.steps?.pitch"
+          :title="r.song.steps?.pitch ? '開始這首' : '還沒處理好'" @click="liveClick($event, r.song)">
+          <span class="t">{{ (lyrNeedsFix(r.song) ? "⚑ " : "") + r.song.title }}</span><span class="a">{{ LIB.q && LIB.snip[r.song.id] ? `「${LIB.snip[r.song.id]}」`
+            : [r.song.artist, r.song.key ? `KEY ${r.song.key > 0 ? "+" : ""}${r.song.key}` : ""].filter(Boolean).join("・") }}</span><span v-if="r.song.steps?.pitch" class="add" role="button" title="加進待唱清單">＋</span>
+        </button>
+      </template>
       <template v-for="(r, i) in rows" v-else :key="'song' in r ? r.song.id : 'h' + i">
         <div v-if="'head' in r" :class="r.cls">{{ r.head }}</div>
         <SongRow v-else :s="r.song" @edit="editing = $event" />
