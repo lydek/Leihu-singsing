@@ -209,15 +209,18 @@ def claude_align(sid):
     with P.library_writer_since(gen) as same, P._META_LOCK:
         if not same:
             return jsonify(lrc=lrc, usage=usage)
+        # fork：等回覆期間歌被刪掉，照樣回傳（已經付費），跟練唱建議一致。刪歌不拿 _META_LOCK，
+        # 檢查通過之後才刪掉時寫檔會找不到資料夾（Codex 全面審查）
         try:
             d = P.song_dir(sid)
-        except P.UserError:   # fork：等回覆期間歌被刪掉，照樣回傳（已經付費），跟練唱建議一致
-            return jsonify(lrc=lrc, usage=usage)
-        P.atomic_write_text(d / "lyrics.lrc", lrc)
-        m = P.read_meta(d)
-        m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
-        m["lyrics_source"] = "claude"
-        P.write_meta(d, m)
+            P.atomic_write_text(d / "lyrics.lrc", lrc)
+            m = P.read_meta(d)
+            if m:   # meta.json 已經被刪掉：不要寫出只有這兩個欄位的 meta
+                m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
+                m["lyrics_source"] = "claude"
+                P.write_meta(d, m)
+        except (P.UserError, FileNotFoundError):
+            pass
     return jsonify(lrc=lrc, usage=usage)
 
 

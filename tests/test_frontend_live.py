@@ -39,6 +39,24 @@ def test_playback_checks_run_on_a_timer_too():
     assert re.search(r"^setInterval\(playbackTick, 250\);", APP, re.M)   # 視窗被蓋住、畫面不更新時也要判斷
 
 
+@pytest.mark.parametrize(("step", "logged"), [(250, True), (1000, True), (40000, False)])
+def test_setlist_counts_play_time_when_timers_are_throttled(step, logged):
+    """b3999f7..54eba45 Codex 全面審查：視窗藏起來又靜音時 Chromium 把計時器降到每秒一次，每次只算 0.5 秒的話
+    唱了 45 秒還不到 30 秒、歌單漏記。一次跳 40 秒（睡眠喚醒）不整段算成播放。"""
+    code = ("""
+let NOW = 0;
+globalThis.performance = { now: () => NOW };
+const LIVE = { lastTick: 0, played: 0, logged: null };
+const S = { playing: true, song: { id: "s", title: "t" }, key: 0 };
+const out = { adds: 0 };
+const api = async () => { out.adds++; };
+""" + js_fn(APP, "setlistTick") + f"""
+for (let t = 0; t <= 45000; t += {step}) {{ NOW = t + 1; setlistTick(t / 1000); }}
+console.log(JSON.stringify({{ adds: out.adds }}));
+""")
+    assert _run(code)["adds"] == (1 if logged else 0)
+
+
 _TICK = """
 const out = { pause: 0, play: 0, atEnd: 0, sync: 0 };
 const S = { playing: true, dur: 100, loopA: null, loopB: null, live: [1], dirty: false, t: 0 };
@@ -281,6 +299,44 @@ uploadTake(r).then(() => console.log(JSON.stringify(out)));
 def test_adopting_a_library_marks_pending_uploads_stale():
     block = re.search(r'\$\("#st-adopt"\)\.onclick = async \(\) => \{.*?\n\};', APP, re.S)
     assert block and re.search(r'await api\("/api/storage/adopt".*?\n\s*libGen\+\+;', block.group(0), re.S)   # 接用成功才算
+
+
+_ALIGN = """
+const out = { commit: 0, toasts: [] };
+const els = {};
+const $ = s => (els[s] = els[s] || { value: s === "#ref-lyrics" ? "第一句" : "舊", textContent: "", disabled: false });
+let libGen = 0;
+const songA = { id: "a" }, songB = { id: "b" };
+const S = { song: songA, lines: [], showLyr: true };
+let DURING = () => {};
+const api = async () => { DURING(); return { lrc: "[00:01.00]第一句", usage: {} }; };
+const setLines = () => {}, setLineEnds = () => {}, distributeChars = () => null, lineLimit = () => 0;
+const commitLines = () => { out.commit++; };
+const usageLine = () => "", pollJobs = () => {}, store = { set() {} }, syncLyrButtons = () => {};
+const toast = m => out.toasts.push(m);
+"""
+
+
+@pytest.mark.parametrize("during", ["none", "song", "adopt", "reopened"])
+def test_claude_align_result_is_applied_only_to_the_song_it_was_for(during):
+    """b3999f7..54eba45 Codex 全面審查：等 Claude 對齊期間換開別首歌，或這個視窗接用了別的歌曲庫，
+    回來的歌詞不能套用到現在的畫面再自動存檔（會寫進別首歌、或新歌曲庫裡同編號的歌）。"""
+    i = APP.find('$("#align").onclick = async () => {')
+    j = APP.find("\n};\n", i)
+    if i < 0 or j < 0:
+        pytest.fail('static/app.js 找不到 $("#align").onclick 這段：改名或改了格式的話，要一起改這個測試')
+    # reopened：重新開同一首（openSong 換成新的物件），照樣套用
+    change = {"none": "", "song": "S.song = songB;", "adopt": "libGen++;", "reopened": 'S.song = { id: "a" };'}[during]
+    code = (_ALIGN + APP[i:j + 4] + f"DURING = () => {{ {change} }};\n"
+            + 'els["#align"].onclick().then(() => console.log(JSON.stringify('
+              '{ commit: out.commit, lrc: $("#lrc").value, toasts: out.toasts, off: $("#align").disabled })));\n')
+    out = _run(code)
+    assert out["off"] is False
+    if during in ("none", "reopened"):
+        assert (out["commit"], out["lrc"]) == (1, "[00:01.00]第一句")
+    else:
+        assert (out["commit"], out["lrc"]) == (0, "舊")
+        assert out["toasts"]
 
 
 def test_take_upload_recognises_the_servers_moving_message(app_module, monkeypatch):
@@ -602,6 +658,13 @@ const b = { ...fonts() };
 console.log(JSON.stringify({ same, after: reads, a: [a.body, a.lyric], b: [b.body, b.lyric] }));
 """)
     assert _run(code) == {"same": 2, "after": 4, "a": ["body-", "lyric-"], "b": ["body-sans", "lyric-sans"]}
+
+
+@pytest.mark.parametrize("fn", ["draw", "drawCharLyrics"])
+def test_per_frame_drawing_uses_the_cached_fonts(fn):
+    """Codex 全面審查：上面只測快取本身；每幀畫圖的地方改回直接讀 getComputedStyle，效能問題會整個回來。"""
+    body = js_fn(APP, fn)
+    assert "fonts()" in body and "getComputedStyle" not in body
 
 
 # ---------------------------------------------------------------- F10

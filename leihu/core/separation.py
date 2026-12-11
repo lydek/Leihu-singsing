@@ -383,19 +383,25 @@ def _ensure_model_data() -> None:
 
 
 _model_locks: dict = {}
-# fork（review-refactor-dimensions.md S2）：這次執行核對過 SHA-256 的大模型檔：路徑 → (大小, 修改時間)
+# fork（review-refactor-dimensions.md S2）：這次執行核對過 SHA-256 的大模型檔：路徑 → _file_key
 _VERIFIED: dict = {}
+
+
+def _file_key(st) -> tuple:
+    """同一個檔案才沿用核對結果：大小、修改時間，加上檔案識別（Windows 是檔案 ID）。換成另一個同大小、
+    保留修改時間的檔案（複製工具會保留）也要重新核對（Codex 全面審查）。"""
+    return st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino
 
 
 def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
     """fork（S2）：大模型檔（.ckpt、.onnx）原本只看大小。接用別人的資料夾、手動複製來的檔案大小一樣但內容不同時，
     會悄悄用垃圾權重分離；torch 2.6 以前的環境（requirements.txt 沒有釘版本）載入 .ckpt 還會執行裡面的 pickle。
-    每次執行第一次用之前核對一次（900 MB 約 2 秒）；檔案換過（大小、修改時間變了）再核對。小檔照原本每次核對。"""
+    每次執行第一次用之前核對一次（900 MB 約 2 秒）；檔案換過（換成別的檔案，或大小、修改時間變了）再核對。小檔照原本每次核對。"""
     if not (sha and size and size >= (1 << 20)):
         return _small_file_ok(p, size, sha)
     try:
         st = p.stat()
-        key = (st.st_size, st.st_mtime_ns)
+        key = _file_key(st)
         if _VERIFIED.get(str(p)) == key:
             return True
         ok = _sha256(p) == sha
@@ -421,8 +427,7 @@ def ensure_model(name: str, progress=None) -> None:
             p.unlink()   # O12：大小對但內容不符（舊版沒核對就下載過；S2：接用、手動複製來的）：刪掉重抓（fetch_file 只看大小）
         fetch_file(urls, p, size, sha, progress)
         with contextlib.suppress(OSError):   # fork（S2）：fetch_file 下載完已經核對過，不再算一次
-            st = p.stat()
-            _VERIFIED[str(p)] = (st.st_size, st.st_mtime_ns)
+            _VERIFIED[str(p)] = _file_key(p.stat())
 
 
 def start_hq_download() -> None:
@@ -1011,8 +1016,8 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     missed = missed or (not hq and _uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] >= 2)
     waiting = not hq and HQ_DL["state"] == "downloading"
     label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
-    if not hq:
-        ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
+    # fork（S2）：高品質也核對（原本只有標準模型才呼叫，接用來的同大小壞檔會直接載入）；hq 只在 hq_ready() 時選，檔案都在，這裡只核對
+    ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
     report(label, 0.35)
 
     def run_kara(kara, label, ac):

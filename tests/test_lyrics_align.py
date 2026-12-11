@@ -345,8 +345,14 @@ def test_rank_missing_duration_costs_0_1(P, song):
 
 
 def _titled(n_match, total=10):
-    """歌名吻合度 n_match / total 的歌名（「晴天周」在標題裡，其餘字不在）。"""
-    return ("晴天周杰倫"[:n_match] + "甲乙丙丁戊己庚辛壬癸"[:total - n_match])
+    """歌名吻合度 n_match / total 的歌名（「晴天周杰倫」的字在標題裡，其餘字不在）。
+    標題只有 5 個字：超過 5 個重複用（Codex 全面審查：原本 _titled(7) 實際只有 5/8）。"""
+    return ("晴天周杰倫" * 2)[:n_match] + "甲乙丙丁戊己庚辛壬癸"[:total - n_match]
+
+
+def test_titled_gives_the_stated_title_match(P, song):
+    _, out = _rank(P, song, [_c("b", _titled(7))])
+    assert out[0]["title_match"] == 0.7
 
 
 def test_rank_duration_penalty_has_size_and_cap(P, song):

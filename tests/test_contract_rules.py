@@ -6,6 +6,8 @@ import copy
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parent / "contract"))
 import compare_upstream as C
 
@@ -91,6 +93,20 @@ def test_leak_front_caps_nsi_lines_too():
     two = ['+    RMDir /r "$INSTDIR\\library"', '+    RMDir /r "$INSTDIR\\setlists"']
     assert C.leak_front(_front(two, nsi)) == []
     assert C.leak_front(_front([*two, '+    RMDir /r "$INSTDIR\\library"'], nsi))
+
+
+@pytest.mark.parametrize("field", ["key", "offset"])
+def test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line(field):
+    """b3999f7..54eba45 Codex 全面審查：S1 的登記原本用 .* 放行同一行其他部分，上游改了同一行別的地方
+    （例如速度顯示）、fork 漏移也不會報。現在只放行登記時的整行。"""
+    app = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text("utf-8")
+    mine = next(ln for ln in app.splitlines() if f"${{Number(t.{field})}}" in ln and "innerHTML" in ln)
+    theirs = mine.replace(f"${{Number(t.{field})}}", f"${{t.{field}}}")   # 上游：沒轉成數字
+    assert C.leak_front(_front(["+" + mine, "-" + theirs])) == []
+    for sign, s in (("+", mine), ("-", theirs)):
+        for at in (len(s) // 2, len(s) - 5):   # 舊規則的 .* 放行的是中段和行尾
+            line = sign + s[:at] + "X" + s[at:]
+            assert C.leak_front(_front([line])), line
 
 
 def test_leak_front_hunk_lines_that_look_like_headers():

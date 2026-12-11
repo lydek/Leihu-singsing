@@ -119,6 +119,21 @@ def test_first_stage_oom_does_not_mark_autocast_bad(song, fake_sep, monkeypatch)
     assert [m for m, _ in calls[:2]] == [P.HQ_VOCAL, "std_vocal.onnx"]
 
 
+def test_hq_karaoke_model_is_checked_before_use(song, fake_sep, monkeypatch):
+    """fork（S2，b3999f7..54eba45 Codex 全面審查）：高品質主唱模型也要先經過 ensure_model（大小＋SHA-256），
+    原本只有標準模型才呼叫，接用來的同大小壞檔會直接載入。"""
+    import pipeline as P
+
+    calls, _ = fake_sep
+    used_before_check = {}
+    monkeypatch.setattr(P, "ensure_model", lambda name, progress=None: used_before_check.setdefault(
+        name, name in [m for m, _ in calls]))
+    monkeypatch.setattr(P, "karaoke_model", lambda cfg: P.HQ_KARAOKE)
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert P.HQ_KARAOKE in [m for m, _ in calls]
+    assert used_before_check.get(P.HQ_KARAOKE) is False   # 有核對，而且在載入之前
+
+
 def test_first_stage_cancel_is_not_a_failure(song, fake_sep, monkeypatch):
     import pipeline as P
 
