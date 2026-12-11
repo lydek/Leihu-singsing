@@ -1,0 +1,21 @@
+import { reactive } from "vue";
+import { store } from "./store";
+
+export type View = "lib" | "practice" | "about";
+export type Song = Record<string, any> & { id: string; title: string };
+
+// 跨畫面共用的狀態：對應 static/app.js 的 show()、S.song、ytOn、ST
+export const app = reactive({
+  view: "lib" as View,
+  song: null as Song | null,          // 開啟的歌；練唱畫面移植後由 openSong 填完整資料
+  ytOn: store.get("ytOn", false),     // 2.3.1：YouTube 下載預設隱藏
+  hq: null as null | { state: string },
+  hqModel: "",
+});
+
+export function applyYt(on: boolean) {
+  app.ytOn = !!on;
+  document.body.classList.toggle("yt-on", app.ytOn);
+  store.set("ytOn", app.ytOn);   // 下次開啟時馬上套用，不用等伺服器回應
+}
+applyYt(app.ytOn);
