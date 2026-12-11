@@ -13,6 +13,8 @@ import {
 } from "../practice/engine";
 import { KANA, kanaClick, setKanaMode } from "../practice/kana";
 import LyricsPanel from "../components/LyricsPanel.vue";
+import SingPanel from "../components/SingPanel.vue";
+import { MIC, setJudge } from "../practice/mic";
 
 const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
 const lyr = ref<HTMLElement>(), lyrNow = ref<HTMLElement>(), lyrCount = ref<HTMLElement>();
@@ -128,7 +130,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
     </div>
 
     <div class="stage" :class="{ nomel: !S.showMel }">
-      <!-- 每句評分（judge）：子階段 3 -->
+      <div id="judge" class="judge" aria-live="polite"><span v-if="MIC.judge" :key="MIC.judge.n" class="j" :class="MIC.judge.grade"><span class="g">{{ MIC.judge.label }}</span><span class="s">{{ MIC.judge.sub }}</span></span></div>
       <div ref="wrap" class="roll-wrap" :style="rollH ? { height: rollH + 'px' } : undefined">
         <canvas ref="roll" id="roll" :class="{ editing: S.editLyr }" aria-label="旋律卷軸，點一下可跳到該時間"
           @pointerdown="rollDown" @pointermove="rollMove" @pointerup="rollUp" @pointercancel="rollUp" @dblclick="rollDblClick"></canvas>
@@ -181,8 +183,9 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
           <button id="lyr-show" :class="{ on: S.showLyr }" title="在旋律上方逐字顯示歌詞" @click="toggleShowLyr">字在旋律上</button>
           <button id="lyr-edit" :class="{ on: S.editLyr }" title="拖曳調整每句、每個字的時間" @click="toggleEdit">調整</button>
           <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
-          <!-- 旋律譜圖片、歌詞待修、直播歌詞：子階段 4；每句評分：子階段 3 -->
+          <!-- 旋律譜圖片、歌詞待修：子階段 4 -->
           <button id="lyr-color" :class="{ on: S.charColor }" title="唱到哪個字就把哪個字上色；歌詞時間沒對準時可以關掉" @click="toggleColor">逐字上色</button>
+          <button id="judge-btn" :class="{ on: MIC.judgeOn }" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button>
           <select v-show="KANA.show" id="lyr-kana" :value="KANA.mode" title="日文歌詞的讀音標註；平假名模式下讀音不對可以點一下修改"
             @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select>
           <label for="lyr-size" title="旋律上歌詞的字級">字級</label>
@@ -221,7 +224,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         </div>
         <p class="hint">「練唱」會把主唱調小、打開旋律導引音。移調和變速在本機算好後會存起來，下次切換不用再等。</p>
       </div>
-      <!-- 我的演唱：子階段 3 -->
+      <SingPanel />
       <LyricsPanel />
     </div>
   </section>

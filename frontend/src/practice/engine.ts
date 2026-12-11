@@ -12,6 +12,7 @@ import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, ty
 import {
   applyLyrState, commitLines, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
 } from "./lyricsPanel";
+import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, resetMic, splitRecording, stopRecording } from "./mic";
 
 type Note = { s: number; e: number; m: number };
 type Node = { src: AudioBufferSourceNode; g: GainNode };
@@ -48,7 +49,6 @@ export const S = shallowReactive({
   charColor: store.get("charColor", true),
   bus: null as GainNode | null, master: null as GainNode | null,
   mon: null as null | { dest: MediaStreamAudioDestinationNode; lead: GainNode; el: HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }; ok: boolean },
-  // shortcut: 麥克風、錄音、評分（子階段 3）還沒移植，以下維持空值讓繪圖照原版判斷
   mic: null as unknown, live: [] as { t: number; m: number | null }[], liveNow: null as number | null, liveShift: 0,
   take: null as any, takeBuf: null as AudioBuffer | null,
   lineHits: [] as { x: number; line: Line }[],
@@ -58,7 +58,7 @@ export const S = shallowReactive({
 /* ------------------------------------------------------------ 音訊輸出裝置 */
 let ctx: AudioContext | null = null;
 let OUT_LABEL = "", MON_LABEL = "";
-const ac = () => { if (!ctx) { ctx = new AudioContext(); applySink(); } return ctx; };
+export const ac = () => { if (!ctx) { ctx = new AudioContext(); applySink(); } return ctx; };
 // 設定裡的音樂輸出裝置、自己聽的裝置（main.ts 讀 /api/config 後呼叫）
 export function setOutputs(out: string, mon: string) { OUT_LABEL = out || ""; MON_LABEL = mon || ""; applySink(); }
 /* 音樂輸出裝置。記住裝置名稱（裝置 ID 換瀏覽器就會變），找不到時用系統預設 */
@@ -110,6 +110,7 @@ export async function openSong(id: string) {
   S.key = clamp((useDefault ? song.key : saved.key) || 0, -6, 6); S.speed = useDefault ? 1 : saved.speed || 1;
   // 2.3.4：音量不再每首各自記，一律沿用上次調的
   S.t = 0; S.loopA = S.loopB = null; S.live = []; S.take = null; S.takeBuf = null;
+  resetMic(song.takes);
   computeRange();
   S.editLyr = false; S.dirty = true;
   resetPanel(id);
@@ -249,14 +250,14 @@ export function pause() {
   S.wantPlay = false;
   if (S.playing) S.t = cur();
   stopNodes(); S.playing = false;
-  // shortcut: 錄音中暫停要停止錄音（stopRecording），錄音移植時補上
+  if (recording()) stopRecording();
   S.dirty = true;
 }
 export function seek(t: number) {
   S.t = clamp(t, 0, S.dur || 0);
-  S.live = [];
-  // shortcut: 評分狀態（JG）與錄音中跳轉（splitRecording）在子階段 3 補上
+  S.live = []; judgeSeek();
   if (S.playing) play();
+  if (recording()) splitRecording();   // 錄音中跳轉：從新位置重新對齊
   S.dirty = true;
 }
 export const togglePlay = () => (S.playing || S.wantPlay ? pause() : play());
@@ -382,7 +383,7 @@ export async function changeVariant(key: number, speed: number) {
   const wasPlaying = S.playing;
   const songT = cur();
   pause();
-  // shortcut: 換 KEY 時重設「建議 KEY」提示（keyHintReset），麥克風移植時補上
+  if (S.key !== clamp(key, -6, 6)) keyHintReset();
   S.key = clamp(key, -6, 6); S.speed = speed;
   saveSongPrefs();
   computeRange();
@@ -525,12 +526,12 @@ function geom(): Geom {
     y: m => TOP + (hi - m + 0.5) * rowH,
   };
 }
-function refAt(t: number) {
+export function refAt(t: number) {
   if (!S.pitch) return NaN;
   const i = Math.round(t / S.pitch.hop);
   return i >= 0 && i < S.pitch.midi.length ? S.pitch.midi[i] + S.key : NaN;
 }
-const fold = (d: number) => d - 12 * Math.round(d / 12);
+export const fold = (d: number) => d - 12 * Math.round(d / 12);
 
 function draw() {
   const cv = E!.roll;
@@ -829,12 +830,13 @@ let lastTimeText = "";
 function frame() {
   if (S.playing) {
     const t = cur();
-    if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; play(); }
+    if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; judgeLoop(); play(); if (recording()) splitRecording(); }
     else if (t >= S.dur) { pause(); S.t = S.dur; }
     S.dirty = true;
   }
+  micFrame();
   setlistTick();
-  // shortcut: 麥克風（micFrame）、待唱清單預載、直播歌詞同步在後續子階段補上
+  // shortcut: 待唱清單預載、直播歌詞同步在直播模式（子階段 4）補上
   tpSync();
   dragFollow();
   if (S.dirty && app.view === "practice" && E) {
