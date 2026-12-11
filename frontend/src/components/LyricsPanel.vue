@@ -9,6 +9,7 @@ import {
   toggleGroup, useLyrics,
 } from "../practice/lyricsPanel";
 import { cur } from "../practice/engine";
+import { LIVE } from "../practice/live";
 
 const lrcFile = ref<HTMLInputElement>(), lsBox = ref<HTMLDetailsElement>();
 function pickLrc() { if (!S.song) return; lrcFile.value!.value = ""; lrcFile.value!.click(); }
@@ -112,7 +113,8 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
         <div class="row"><button id="lyr-dist" @click="distributeAll">自動分配每個字的時間</button><span class="hint">依旋律音符把每個字放到對應的音上</span></div>
       </div>
     </details>
-    <details ref="lsBox" id="ls-box" :open="LP.lsOpen" @toggle="LP.lsOpen = ($event.target as HTMLDetailsElement).open">
+<Teleport defer to="#lsd-body" :disabled="!LIVE.lsDlg">
+        <details ref="lsBox" id="ls-box" :open="LP.lsOpen" @toggle="LP.lsOpen = ($event.target as HTMLDetailsElement).open">
       <summary>搜尋線上歌詞（LRCLIB、網易雲、酷狗，需連網）</summary>
       <div class="detail" style="margin-top:8px">
         <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter.prevent="searchLyrics(LP.lsQ.trim())"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
@@ -128,6 +130,7 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
         </div>
       </div>
     </details>
+    </Teleport>
     <div v-show="LP.tapOn" id="tapbox" class="tapbox">
       <span class="hint">播放中每唱到新的一句就按空白鍵或下面的按鈕。</span>
       <span id="tap-next" class="next">{{ LP.tapNext }}</span>
