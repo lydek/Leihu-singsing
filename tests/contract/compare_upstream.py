@@ -141,6 +141,15 @@ RULES: list[tuple[str, str, object]] = [
             '~ /body/error: "高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次" -> '
             '"目前不會用高品質模型（沒有偵測到顯示卡），升級不會有差別"'),
     ),
+    (
+        "S3",
+        "fork（7b25765，維度審查 S3）：GET 錄音資料改成讀出來、id 換成網址上的錄音編號再 jsonify，不再 send_file："
+        "內容相同，但沒有 send_file 的 Accept-Ranges、Cache-Control 標頭，序列化不同所以原始位元組的 sha256 不同"
+        "（上游 2.4.2 同步時錄快照才發現：那次沒有重錄快照）",
+        lambda c, d: c == "take_get" and (
+            d in ('- /headers/Accept-Ranges="bytes"', '- /headers/Cache-Control="no-cache, max-age=0"')
+            or re.fullmatch(r'~ /sha256: "[0-9a-f]{16}" -> "[0-9a-f]{16}"', d) is not None),
+    ),
 ]
 
 # 刻意不移植的上游名稱 → 原因（refactor 從 v2.3.2 開始，目前沒有）

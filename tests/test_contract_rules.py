@@ -152,3 +152,18 @@ def test_unchecked_lists_changed_files_outside_front(monkeypatch):
     names = "app.py\ninstaller.py\nsetup/install.ps1\nstatic/app.js\ninstaller/leihu.nsi\nrequirements-win.txt\n"
     monkeypatch.setattr(C, "_git", lambda *a: names)
     assert C.unchecked("v2.3.5") == ["app.py", "installer.py"]
+
+
+def _rule(name):
+    return next(ok for n, _, ok in C.RULES if n == name)
+
+
+def test_s3_only_allows_take_get_headers_and_raw_hash():
+    """S3：只放行 send_file 的兩個標頭和原始位元組的 sha256；內容、狀態碼、其他案例照樣比對。"""
+    ok = _rule("S3")
+    for d in ('- /headers/Accept-Ranges="bytes"', '- /headers/Cache-Control="no-cache, max-age=0"',
+              '~ /sha256: "378eadaac8200891" -> "b030fd14f3b55e2c"'):
+        assert ok("take_get", d)
+        assert not ok("take_audio", d)
+    for d in ('~ /body/id: "a" -> "b"', "~ /status: 200 -> 404", '- /headers/Content-Type="application/json"'):
+        assert not ok("take_get", d)
