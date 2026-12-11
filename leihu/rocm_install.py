@@ -5,7 +5,6 @@
 from __future__ import annotations
 
 import json
-import os
 import re
 import shutil
 import zipfile
@@ -123,15 +122,16 @@ CT2_CHECK = (
     "print(c.__version__, '顯示卡', n, os.path.dirname(f))\n"
 )
 
-# 用驅動裝在 System32 的 HIP 列出每張 AMD 顯示卡（docs/batch8d-plan.md 第 2 節）：不用先下載，內顯的名稱常常
+# 用驅動裝在 System32 的 HIP（完整路徑，不讓搜尋路徑上的同名 DLL 先載入）列出每張 AMD 顯示卡（docs/batch8d-plan.md 第 2 節）：不用先下載，內顯的名稱常常
 # 只是「AMD Radeon(TM) Graphics」也認得出架構。hipDeviceProp_t 的版面隨 HIP 版本改，名稱固定在開頭、
 # 架構用 regex 找；屬性 16 是 hipDeviceAttributeIntegrated，讀不到時是 None。最後一行印 JSON
 HIP_PROBE = (
-    "import ctypes, json, re\n"
+    "import ctypes, json, os, re\n"
     "def run():\n"
+    "    sysdir = os.path.join(os.environ.get('SystemRoot', r'C:\\Windows'), 'System32')\n"
     "    for dll in ('amdhip64_7.dll', 'amdhip64_6.dll'):\n"
     "        try:\n"
-    "            h = ctypes.WinDLL(dll)\n"
+    "            h = ctypes.WinDLL(os.path.join(sysdir, dll))\n"
     "        except OSError:\n"
     "            continue\n"
     "        n = ctypes.c_int()\n"
@@ -256,7 +256,7 @@ def mark_failed() -> None:
 
 def hip_devices(I) -> list[dict]:
     """[{"i", "name", "arch", "igpu"}]。沒有 AMD 驅動、子程式當掉或輸出不對都是空清單。"""
-    ok, out = I.probe(HIP_PROBE)
+    ok, out = I.probe(HIP_PROBE, mask=False)   # 編號要和選擇檔、rocm.visible_env 一致：不套用上次選的遮罩
     try:
         devs = json.loads(out) if ok else []
         devs = [d for d in devs if isinstance(d.get("i"), int) and isinstance(d.get("arch"), str)]
@@ -268,9 +268,7 @@ def hip_devices(I) -> list[dict]:
 
 
 def _use(d: dict) -> tuple[str, str]:
-    remember(True, d["arch"], d["i"])
-    if d["i"]:   # 之後的檢查子程式、練唱台的顯示卡子程式（rocm.worker_setup）都只用這張
-        os.environ["HIP_VISIBLE_DEVICES"] = str(d["i"])
+    remember(True, d["arch"], d["i"])   # 之後的檢查子程式、練唱台的顯示卡子程式只用這張（rocm.visible_env）
     return "rocm", f"{d['name']}（{d['arch']}）：安裝 AMD 顯示卡加速版（PyTorch ROCm）"
 
 
@@ -291,15 +289,15 @@ def select(I) -> tuple[str, str]:
 def auto(I) -> tuple[str, str] | None:
     """沒有 NVIDIA 時呼叫：有支援架構的 AMD 獨立顯示卡就裝 ROCm 版（docs/batch8d-plan.md 第 4 節）。
     沒有 AMD 顯示卡回傳 None，照原本的 CPU 說明。"""
-    c = rocm.choice()
-    devs = hip_devices(I)
-    if not devs:
-        return None
+    c = rocm.choice()   # 先看選擇檔：不自動裝的就不用載入驅動偵測（驅動卡住時要等到逾時）
     if c.get("rocm_failed"):
-        return "cpu", (f"{_cards(devs)}：上次顯示卡運算測試沒有通過，安裝 CPU 版。"
+        return "cpu", (f"AMD 顯示卡（{c['rocm_failed']}）上次顯示卡運算測試沒有通過，安裝 CPU 版。"
                        "更新顯示卡驅動程式後可以用 --gpu=rocm 執行修復再試一次")
     if c.get("gpu") == "cpu":
         return "cpu", "依先前的選擇（--gpu=cpu）安裝 CPU 版"
+    devs = hip_devices(I)
+    if not devs:
+        return None
     card = next((d for d in devs if d["arch"] in ARCHS and d["igpu"] is False), None)
     if card:
         return _use(card)
@@ -323,12 +321,22 @@ def ct2_ok(I, d: Path | None = None, gpu: bool = True) -> bool:
     return ct2_check(I, d, gpu)[0]
 
 
+def _drop_ct2(I) -> bool:
+    """8d：CTranslate2 沒有編這個架構，歌詞辨識要照 NoGpuCt2 改派到 CPU。換卡後留著的舊版要清乾淨：
+    刪不掉（檔案被鎖住）時顯示卡子程式還會載入它、在沒有 kernel 的卡上跑（Codex 審查）。"""
+    for d in _ct2_dirs():
+        shutil.rmtree(d, ignore_errors=True)
+    left = [str(d) for d in _ct2_dirs() if d.exists()]
+    if left:
+        I.say(f"  ! 舊的 ROCm 版 CTranslate2 沒有移除乾淨：{'、'.join(left)}。請關掉練唱台後重新執行")
+    return not left
+
+
 def install(I) -> bool:
     """install_torch("rocm")。下載的檔案都核對 sha256，有一個不符就停止、不安裝。"""
     arch, ct2 = chosen_arch(), needs_ct2()
-    if not ct2:   # 8d：CTranslate2 沒有編這個架構，歌詞辨識照 NoGpuCt2 改派到 CPU；換卡後留著的舊版清掉
-        for d in _ct2_dirs():
-            shutil.rmtree(d, ignore_errors=True)
+    if not ct2 and not _drop_ct2(I):
+        return False
     have = _installed()
     if all(have.get(n) == v for n, v in _wanted(arch).items()) and I.torch_ok():
         if not ct2 or ct2_ok(I, gpu=False):   # 看不看得到顯示卡由 check_gpu_kernels、verify 判斷

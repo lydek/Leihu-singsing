@@ -82,7 +82,7 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
   <div class="tw"><table>
     <tr><th>項目</th><th>需求</th></tr>
     <tr><td>作業系統</td><td>Windows 10 或 11（64 位元）</td></tr>
-    <tr><td>硬碟空間</td><td>有 NVIDIA 顯示卡約 7 GB；沒有約 4 GB。之後每首歌約 50–100 MB</td></tr>
+    <tr><td>硬碟空間</td><td>有 NVIDIA 顯示卡約 7 GB；AMD 顯示卡加速版約 8 GB；沒有約 4 GB。之後每首歌約 50–100 MB</td></tr>
     <tr><td>顯示卡</td><td>選配。有 NVIDIA 顯示卡（驅動程式要支援 CUDA 12.6 以上），或 AMD Radeon RX 7000、9000 系列等獨立顯示卡時，處理速度會快很多；沒有也能用，只是比較慢</td></tr>
     <tr><td>網路</td><td>安裝時需要（下載約 3–5 GB）。之後可以完全離線，只有線上功能（例如搜尋線上歌詞、Claude）需要連網</td></tr>
     <tr><td>其他</td><td>耳機與麥克風（錄音評分用）</td></tr>
@@ -436,9 +436,9 @@ th { color: var(--muted); font-weight: 600; font-size: 13px; }
   <h3>出現「no kernel image is available」或「顯示卡和 PyTorch 版本不相容」</h3>
   <p>顯示卡比較舊（GTX 10 系列以前），和安裝的顯示卡加速版本不相容。程式會自動改用 CPU 繼續處理（比較慢）。執行開始選單的「雷虎練唱台 修復與更新」，會改裝支援這張顯示卡的版本，之後就能用顯示卡加速。</p>
   <h3>沒有 NVIDIA 顯示卡可以用嗎</h3>
-  <p>可以，所有功能都一樣，只是分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>
+  <p>可以，所有功能都一樣。支援的 AMD 顯示卡會用顯示卡加速（見下一題）；沒有顯示卡加速時分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>
   <h3>有 AMD 顯示卡可以用嗎</h3>
-  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantai\installer.py" --repair --gpu=cpu</code>；要改用（或再試一次）AMD 顯示卡加速版，把最後的 <code>--gpu=cpu</code> 換成 <code>--gpu=rocm</code>。</p>
+  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantai\installer.py" --repair --gpu=cpu</code>；要改用（或再試一次）AMD 顯示卡加速版，把最後的 <code>--gpu=cpu</code> 換成 <code>--gpu=rocm</code>。</p>
   <h3>歌曲存在哪裡？怎麼備份</h3>
   <p>在安裝資料夾的 <code>library</code> 資料夾（預設是 <code>%LOCALAPPDATA%\LeihuLiantai\library</code>，可以貼到檔案總管的網址列開啟）。備份這個資料夾即可。</p>
 

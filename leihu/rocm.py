@@ -65,16 +65,23 @@ def worker_setup() -> None:
         sys.modules["torch"] = None   # 意外的 import torch 變成 ImportError，不會等到運算時才中止整個行程
     if not active():
         return
-    # 8d：安裝時選的顯示卡不是 0 號（例如內顯排在前面）：只讓這個子程式看到那張。使用者自己設了就不蓋掉
-    dev = choice().get("device")
-    if type(dev) is int and dev > 0 and "HIP_VISIBLE_DEVICES" not in os.environ:
-        os.environ["HIP_VISIBLE_DEVICES"] = str(dev)
+    os.environ.update(visible_env())   # 8d：子程式自己的環境，不會傳回主程式
     # ROCm 版遇到 cuda_malloc_async 會丟 "The asynchronous CUDA allocator requires CUDA >= 11.2"
     if os.environ.get("CT2_CUDA_ALLOCATOR", "cuda_malloc_async") == "cuda_malloc_async":
         os.environ["CT2_CUDA_ALLOCATOR"] = "cub_caching"
     # CPU 處理程式用 site-packages 的 4.8.2；ROCm 版 CTranslate2 靠先 import 的 torch 找 HIP 的 DLL
     if not os.environ.get("LEIHU_CPU_WORKER") and CT2_DIR.is_dir() and str(CT2_DIR) not in sys.path:
         sys.path.insert(0, str(CT2_DIR))
+
+
+def visible_env() -> dict[str, str]:
+    """8d：安裝時選的顯示卡不是 0 號（例如內顯排在前面）：讓子程式只看得到那張。使用者自己設了 HIP_VISIBLE_DEVICES
+    就照使用者的。只給子程式用，不寫進主程式、安裝程式的 os.environ：安裝程式 --launch 開的練唱台、程式內更新開的
+    安裝程式都會繼承，偵測到的編號就變成遮罩後的，寫回選擇檔後下次啟動選錯卡（Codex 審查）。"""
+    dev = choice().get("device")
+    if type(dev) is int and dev > 0 and "HIP_VISIBLE_DEVICES" not in os.environ:
+        return {"HIP_VISIBLE_DEVICES": str(dev)}
+    return {}
 
 
 def idle_exit(default: float) -> float:
