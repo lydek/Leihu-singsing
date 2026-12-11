@@ -1,0 +1,182 @@
+<script setup lang="ts">
+// 對照 static/index.html 的 #view-lib 與 app.js 的「歌曲庫」段
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
+import EditDialog from "../components/EditDialog.vue";
+import SongRow from "../components/SongRow.vue";
+import { api, toast } from "../lib/api";
+import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNeedsFix, setCat, songMatches } from "../lib/library";
+import { app, type Song } from "../lib/state";
+import { store } from "../lib/store";
+
+const SCOPE_PH: Record<string, string> = { name: "搜尋曲名、歌手", lyrics: "搜尋歌詞（輸入記得的一句）", all: "搜尋曲名、歌手、歌詞" };
+const editing = ref<Song | null>(null);
+const fileEl = ref<HTMLInputElement>();
+
+// 切回歌曲庫就重新讀一次（同原版 show("lib")）
+watch(() => app.view, v => { if (v === "lib") loadSongs().catch(e => toast(e.message)); }, { immediate: true });
+
+/* 分類 */
+const count = (c: string) => LIB.songs.filter(s => c === "__all__" || (c === "__flag__" ? lyrNeedsFix(s) : c === "__none__" ? !s.category : s.category === c)).length;
+const catItems = computed(() => {
+  const items: [string, string][] = [["__all__", "全部"], ...LIB.cats.map(c => [c, c] as [string, string])];
+  if (LIB.cats.length) items.push(["__none__", "未分類"]);
+  if (LIB.songs.some(lyrNeedsFix) || LIB.cur === "__flag__") items.push(["__flag__", "歌詞待修"]);
+  return items;
+});
+const realCat = computed(() => LIB.cats.includes(LIB.cur));
+
+// 新增分類、改名都是把按鈕換成輸入框：Enter 或離開輸入框就送出，Esc 取消
+const adding = ref(false), renaming = ref(false), catText = ref("");
+const catEl = ref<HTMLInputElement | null>(null);
+const setCatEl = (el: unknown) => { catEl.value = el as HTMLInputElement | null; };
+async function focusCatInput(select = false) {
+  await nextTick();
+  catEl.value?.focus();
+  if (select) catEl.value?.select();
+}
+function startAdd() { catText.value = ""; adding.value = true; focusCatInput(); }
+function startRename() { catText.value = LIB.cur; renaming.value = true; focusCatInput(true); }
+async function catDone(ok: boolean) {
+  if (!adding.value && !renaming.value) return;   // Enter 之後的 blur 不要再送一次
+  const v = catText.value.trim(), name = LIB.cur, wasRename = renaming.value;
+  adding.value = renaming.value = false;
+  if (ok && v && !(wasRename && v === name)) {
+    try {
+      LIB.cats = await api("/api/categories", { json: wasRename ? { action: "rename", name, new: v } : { action: "add", name: v } });
+      setCat(v);
+    } catch (e: any) { toast(e.message); }
+  }
+  if (wasRename) loadSongs();
+}
+const delArmed = ref(false);
+async function catDel() {
+  if (!delArmed.value) { delArmed.value = true; setTimeout(() => (delArmed.value = false), 3500); return; }
+  delArmed.value = false;
+  try { await api("/api/categories", { json: { action: "delete", name: LIB.cur } }); setCat("__all__"); }
+  catch (e: any) { toast(e.message); }
+  loadSongs();
+}
+
+/* 搜尋、排序 */
+const qText = ref("");
+watch(qText, v => { LIB.q = v.trim().toLowerCase(); libSearch(); });
+watch(() => LIB.scope, v => { store.set("libScope", v); libSearch(); });
+watch(() => LIB.sort, v => store.set("libSort", v));
+
+/* 清單：依排序或搜尋結果排列；依歌手排時插入歌手標題 */
+type Row = { head: string; cls: string } | { song: Song };
+const rows = computed<Row[]>(() => {
+  const items = libItems(LIB.songs.filter(songMatches));
+  const byArtist = LIB.sort === "artist" && !LIB.q;
+  const out: Row[] = [];
+  let lastArtist: string | null = null;
+  for (const s of items) {
+    if ("head" in s) { out.push({ head: s.head, cls: "sim-head" }); continue; }
+    if (byArtist && (s.artist || "") !== lastArtist) {
+      lastArtist = s.artist || "";
+      out.push({ head: lastArtist || "（未填歌手）", cls: "artist-head" });
+    }
+    out.push({ song: s });
+  }
+  return out;
+});
+
+/* YouTube 單一網址 */
+const ytUrl = ref(""), ytMsg = ref(""), ytErr = ref(false), ytBusy = ref(false);
+watch(ytUrl, () => { ytMsg.value = ""; ytErr.value = false; });
+async function ytSubmit() {
+  const url = ytUrl.value.trim();
+  ytErr.value = false;
+  if (!url) { ytMsg.value = "先貼上 YouTube 影片網址"; ytErr.value = true; return; }
+  // 原版：歌單網址或不是網址（歌手＋歌名）交給批次加入
+  // shortcut: 批次加入還沒移植，先提示；移植批次加入時改成打開對話框
+  if (/[?&]list=(?!RD)/.test(url) || !/youtu\.?be/i.test(url)) { ytMsg.value = "歌單網址、歌手＋歌名要用批次加入（新版還沒移植）"; ytErr.value = true; return; }
+  ytBusy.value = true; ytMsg.value = "加入佇列…";
+  try {
+    const r = await api("/api/youtube", { json: { url, category: importCategory() } });
+    ytUrl.value = "";
+    await nextTick();   // 清空網址會觸發上面的 watch 清掉訊息，等它跑完再寫
+    ytMsg.value = r.retried ? "這首之前下載失敗或取消過，已用原本那一項重新下載。" : "已開始下載，完成後會自動分離、分析旋律並辨識歌詞。";
+    loadSongs();
+  } catch (e: any) { ytMsg.value = e.message; ytErr.value = true; }
+  finally { ytBusy.value = false; }
+}
+
+/* 音訊匯入：選檔或拖進視窗 */
+function onPick(e: Event) {
+  const inp = e.target as HTMLInputElement;
+  importFiles([...(inp.files || [])]);
+  inp.value = "";
+}
+const dragOver = ref(false);
+const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types?.includes("Files");
+function onDragIn(e: DragEvent) { if (app.view === "lib" && hasFiles(e)) { e.preventDefault(); dragOver.value = true; } }
+function onDragOut() { dragOver.value = false; }
+function onDrop(e: DragEvent) {
+  if (app.view !== "lib" || !e.dataTransfer?.files?.length) return;
+  e.preventDefault();
+  importFiles([...e.dataTransfer.files]);
+}
+const DRAG: [string, (e: any) => void][] = [["dragenter", onDragIn], ["dragover", onDragIn], ["dragleave", onDragOut], ["drop", onDragOut], ["drop", onDrop]];
+onMounted(() => DRAG.forEach(([ev, fn]) => document.addEventListener(ev, fn)));
+onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn)));
+</script>
+
+<template>
+  <section id="view-lib">
+    <div class="lib-head">
+      <h1>歌曲庫</h1>
+      <label class="btn primary">音訊匯入<input ref="fileEl" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
+      <!-- 匯出歌單、直播歌單：移植對應對話框時加回 -->
+      <span class="hint">處理都在這台電腦上進行，第一次使用各模型時需要連網下載。</span>
+    </div>
+    <form class="yt yt-only" @submit.prevent="ytSubmit">
+      <label for="yt-url" class="yt-label">YouTube</label>
+      <input id="yt-url" v-model="ytUrl" type="text" inputmode="url" autocomplete="off" placeholder="https://www.youtube.com/watch?v=…">
+      <button type="submit" :disabled="ytBusy">下載並分析</button>
+      <!-- 批次加入：移植時加回 -->
+      <span class="hint" :class="{ err: ytErr }">{{ ytMsg }}</span>
+    </form>
+    <div class="drop" :class="{ over: dragOver }" role="button" tabindex="0" aria-label="音訊匯入：選擇音訊檔"
+      @click="fileEl?.click()" @keydown.enter.space.prevent="fileEl?.click()">
+      <b>音訊匯入</b>：點這裡選擇音訊檔，或把檔案拖進來（可以一次多首）
+      <span class="hint">支援 MP3、WAV、FLAC、OGG、M4A、AAC、OPUS、WMA。匯入後會自動分離主唱、合音、伴奏，分析旋律並套用歌詞。</span></div>
+    <!-- 背景工作、待唱清單、直播暫停、YouTube 限制提示：移植背景工作與直播模式時加回 -->
+    <div class="lib-tools">
+      <nav class="cats" aria-label="分類">
+        <template v-for="[key, label] in catItems" :key="key">
+          <input v-if="renaming && key === LIB.cur" :ref="setCatEl" v-model="catText" class="cat-input"
+            @keydown.enter="catDone(true)" @keydown.esc="catDone(false)" @blur="catDone(true)">
+          <button v-else class="cat" :class="{ cur: LIB.cur === key }" @click="setCat(key)"><span>{{ label }}</span><span class="n">{{ count(key) }}</span></button>
+        </template>
+        <input v-if="adding" :ref="setCatEl" v-model="catText" class="cat-input" placeholder="例如：日文歌"
+          @keydown.enter="catDone(true)" @keydown.esc="catDone(false)" @blur="catDone(true)">
+        <button v-else class="cat add" @click="startAdd">＋ 新增分類</button>
+      </nav>
+      <span class="lib-right">
+        <!-- 抽歌：練唱畫面移植後加回 -->
+        <select v-model="LIB.sort" aria-label="排序"><option value="new">最新加入</option><option value="title">依曲名</option><option value="artist">依歌手</option></select>
+        <select v-model="LIB.scope" aria-label="搜尋範圍" title="搜尋範圍">
+          <option value="name">搜歌名、歌手</option>
+          <option value="lyrics">搜歌詞</option>
+          <option value="all">全部都搜</option>
+        </select>
+        <input v-model="qText" type="search" :placeholder="SCOPE_PH[LIB.scope] || SCOPE_PH.name" aria-label="搜尋歌曲">
+      </span>
+    </div>
+    <div class="row cat-tools" v-if="realCat">
+      <span class="hint">匯入的歌會放進「{{ LIB.cur }}」</span>
+      <button class="ghost" @click="startRename">改名</button>
+      <button class="ghost danger" @click="catDel">{{ delArmed ? "確定刪除？歌曲會移到未分類" : "刪除分類" }}</button>
+    </div>
+    <div id="songs" class="songs">
+      <div v-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>
+      <div v-else-if="!rows.length" class="empty">{{ LIB.q ? "找不到符合的歌曲。" : "這個分類還沒有歌。匯入歌曲，或在其他歌的「分類」選單把歌放進來。" }}</div>
+      <template v-for="(r, i) in rows" v-else :key="'song' in r ? r.song.id : 'h' + i">
+        <div v-if="'head' in r" :class="r.cls">{{ r.head }}</div>
+        <SongRow v-else :s="r.song" @edit="editing = $event" />
+      </template>
+    </div>
+    <EditDialog v-model="editing" />
+  </section>
+</template>

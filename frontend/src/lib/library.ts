@@ -1,0 +1,157 @@
+// 移植自 static/app.js 的「歌曲庫」段：分類、搜尋、排序、搜尋結果排列
+import { reactive } from "vue";
+import { api, toast } from "./api";
+import { app, type Song } from "./state";
+import { store } from "./store";
+
+export type Item = Song | { head: string };
+
+export const LIB = reactive({
+  songs: [] as Song[],
+  cats: [] as string[],
+  cur: store.get("libCat", "__all__"),
+  q: "",
+  hits: null as Set<string> | null,
+  similar: [] as string[],
+  kind: {} as Record<string, string>,
+  snip: {} as Record<string, string>,
+  rank: new Map<string, number>(),
+  scope: store.get("libScope", "name"),   // 2.2.1 搜尋範圍：歌名歌手／歌詞／全部
+  sort: store.get("libSort", "new"),
+});
+
+export async function loadSongs() {
+  const [songs, cats] = await Promise.all([api<Song[]>("/api/songs"), api<string[]>("/api/categories")]);
+  LIB.songs = songs; LIB.cats = cats;
+  if (!["__all__", "__none__", "__flag__"].includes(LIB.cur) && !cats.includes(LIB.cur)) setCat("__all__");
+  if (LIB.q) libSearch();
+}
+
+export function setCat(key: string) {
+  LIB.cur = key;
+  store.set("libCat", key);
+}
+
+// 歌詞待修：直播中手動標記的，或重新分離後歌詞和歌聲對不太上的（2.1.0）
+export const lyrNeedsFix = (s: Song) => !!(s.lyrics_flag || s.lyrics_recheck);
+
+export function inCurCat(s: Song) {
+  if (LIB.cur === "__flag__") return lyrNeedsFix(s);
+  if (LIB.cur === "__none__") return !s.category;
+  return LIB.cur === "__all__" || s.category === LIB.cur;
+}
+
+// 2.2.1：有輸入搜尋字時找全部分類（目前分類的排前面），不會因為停在別的分類就「找不到」
+export function songMatches(s: Song) {
+  if (!LIB.q) return inCurCat(s);
+  if (LIB.hits) return LIB.hits.has(s.id);
+  const lyr = LIB.scope !== "name" ? s.lyrics_text : "";
+  const hay = (LIB.scope === "lyrics" ? [s.lyrics_text] : [s.title, s.artist, s.yt_artist, s.yt_track, s.yt_uploader, s.category, lyr,
+    s.lyrics_online && s.lyrics_online.artist]).filter(Boolean).join(" ").toLowerCase();
+  return LIB.q.split(/\s+/).every(w => hay.includes(w));
+}
+
+/* 搜尋：伺服器端把繁體、簡體統一後比對（輸入繁體也找得到簡體歌名），另外推薦歌名相近的歌 */
+let searchTimer: number | undefined, searchSeq = 0;
+export function libSearch() {
+  clearTimeout(searchTimer);
+  if (!LIB.q) { LIB.hits = null; LIB.similar = []; return; }
+  searchTimer = window.setTimeout(async () => {
+    const seq = ++searchSeq;
+    try {
+      const r = await api(`/api/songs/search?q=${encodeURIComponent(LIB.q)}&scope=${LIB.scope}`);
+      if (seq !== searchSeq) return;
+      LIB.hits = new Set(r.match); LIB.similar = LIB.scope === "lyrics" ? [] : (r.similar || []);
+      LIB.kind = r.kind || {}; LIB.snip = r.snip || {};
+      LIB.rank = new Map(r.match.map((id: string, i: number) => [id, i]));
+    } catch { LIB.hits = null; LIB.similar = []; LIB.kind = {}; LIB.snip = {}; LIB.rank = new Map(); }
+  }, 180);
+}
+
+/* 2.2.1 搜尋結果的排列：歌名歌手符合的（依符合程度；目前分類的排前面）→「歌詞裡有」的 → 歌名相近的。
+   回傳歌曲和 {head: "標題"} 混在一起的陣列；沒有搜尋時依排序方式排列 */
+export function libItems(list: Song[]): Item[] {
+  const cmp = (a?: string, b?: string) => (a || "").localeCompare(b || "", "zh-Hant");
+  if (!LIB.q) {
+    if (LIB.sort === "title") list.sort((a, b) => cmp(a.title, b.title));
+    if (LIB.sort === "artist") list.sort((a, b) => (+!a.artist - +!b.artist) || cmp(a.artist, b.artist) || cmp(a.title, b.title));
+    return list;
+  }
+  const rk = (s: Song) => LIB.rank.get(s.id) ?? 1e9;
+  const byRank = (arr: Song[]) => arr.sort((a, b) => (+inCurCat(b) - +inCurCat(a)) || rk(a) - rk(b));
+  const names = list.filter(s => LIB.kind[s.id] !== "lyrics"), lyr = list.filter(s => LIB.kind[s.id] === "lyrics");
+  const out: Item[] = [];
+  if (names.length) {
+    const mine = byRank(names.filter(inCurCat)), others = byRank(names.filter(s => !inCurCat(s)));
+    out.push(...mine);
+    if (others.length && LIB.cur !== "__all__") out.push({ head: mine.length ? "其他分類的歌" : "這個分類沒有符合的歌，以下是其他分類找到的：" });
+    out.push(...others);
+  }
+  if (lyr.length) {
+    if (names.length || LIB.scope !== "lyrics") out.push({ head: `歌詞裡有「${LIB.q}」的歌` });
+    out.push(...byRank(lyr));
+  }
+  const sim = LIB.similar.map(id => LIB.songs.find(s => s.id === id)).filter((s): s is Song => !!s && !list.includes(s));
+  if (sim.length) out.push({ head: list.length ? "歌名相近的歌" : "找不到完全符合的歌曲，以下是歌名相近的歌：" }, ...sim);
+  return out;
+}
+
+export const importCategory = () => (LIB.cats.includes(LIB.cur) ? LIB.cur : "");
+
+const AUDIO_EXT = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma"];
+export async function importFiles(files: File[]) {
+  for (const f of files) {
+    if (!AUDIO_EXT.includes((f.name.split(".").pop() || "").toLowerCase())) {
+      toast(`${f.name}：不支援的格式（支援 ${AUDIO_EXT.join("、").toUpperCase()}）`, 5000);
+      continue;
+    }
+    const fd = new FormData();
+    fd.append("file", f);
+    fd.append("category", importCategory());
+    toast(`上傳 ${f.name}…`);
+    try { await api("/api/songs", { method: "POST", body: fd }); }
+    catch (e: any) { toast(`${f.name}：${e.message}`); }
+  }
+  loadSongs();
+}
+
+// 2.1.1 優先處理：排到處理佇列最前面
+const PRIO_MSG: Record<string, string> = { moved: "已移到佇列最前面", download: "已排到最前面下載並處理", process: "已排到最前面處理",
+  upgrade: "已排到最前面，用高品質模型重新分離" };
+// shortcut: 還沒移植「全部暫停」，所以不會加上暫停中的提示；移植背景工作時補回
+export async function prioritize(id: string) {
+  try {
+    const r = await api(`/api/songs/${id}/prioritize`, { method: "POST", json: {} });
+    toast(PRIO_MSG[r.what] || "已排到最前面", 3500);
+    loadSongs();
+  } catch (e: any) { toast(e.message); }
+}
+
+/* 用新版方式只重新分析旋律（歌詞、錄音不受影響） */
+export async function repitch(id: string) {
+  try { await api(`/api/songs/${id}/process`, { json: { steps: ["pitch"] } }); toast("已加入處理佇列，完成後重新開啟這首歌即可看到新的旋律"); }
+  catch (e: any) { toast(e.message); }
+}
+
+export async function setVocalMode(id: string, group: boolean) {
+  await api(`/api/songs/${id}/process`, { json: { steps: ["pitch", "lyrics"], vocal_mode: group ? "all" : "lead" } });
+  toast(group ? "已設為合唱模式，正在用主唱＋合音重新分析旋律、重新辨識歌詞（不用重新分軌，很快）。目前用的線上或匯入歌詞不會被覆蓋"
+              : "已改回只用主唱，正在重新分析旋律、重新辨識歌詞", 6000);
+  loadSongs();
+}
+
+export async function reprocessMax(id: string) {
+  const st = await api("/api/status").catch(() => ({}));
+  await api(`/api/songs/${id}/process`, { json: { steps: ["separate", "pitch", "lyrics"], max_quality: true } });
+  toast(st.modules && !st.modules.cuda
+    ? "已加入處理佇列。沒有顯示卡加速，最高品質分離一首可能要十幾分鐘"
+    : "已加入處理佇列：最高品質分離人聲 → 重新分析旋律 → 重新辨識歌詞。目前用的線上或匯入歌詞不會被覆蓋", 6000);
+}
+
+// shortcut: 練唱畫面還沒移植，只記下開哪首並切過去；移植 openSong 時改成載入完整資料
+export function openSong(id: string) {
+  const s = LIB.songs.find(x => x.id === id);
+  if (!s) return;
+  app.song = s;
+  app.view = "practice";
+}
