@@ -28,7 +28,7 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
   <div v-if="JOBS.pausedNow" id="jobs-paused" class="yt-pause" role="status">
     <div><b>處理已全部暫停。</b>
       <span class="hint">排隊中的歌會等你按「繼續處理」才開始；暫停時做到一半的那首會從頭重做。重開程式後仍維持暫停。錄音評分、KEY 轉換不受影響。</span></div>
-    <button @click="togglePauseAll(false)">繼續處理</button>
+    <button id="jobs-resume" @click="togglePauseAll(false)">繼續處理</button>
   </div>
   <div id="jobs" class="jobs">
     <div v-for="j in jobs" :key="j.id" class="job" :class="{ error: j.status === 'error' }">
