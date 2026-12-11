@@ -54,7 +54,7 @@
 - `--gpu=rocm`：內顯也裝；忽略失敗紀錄。沒有支援的架構時照舊裝 CPU 版。
 - `--gpu=cpu`：記成 `{"gpu": "cpu"}`，之後的修復、更新不自動裝 ROCm 版。
 - 選擇檔 `leihu-gpu.json` 多記：架構、要用的顯示卡編號（`{"gpu": "rocm", "arch": "gfx1201", "device": 0}`）、失敗紀錄（`{"gpu": "cpu", "rocm_failed": "<架構>"}`）。8c 的選擇檔只有 `{"gpu": "rocm"}`，當成 gfx1201。
-- 多張卡：記下要用哪一張（第一張支援架構的獨立顯示卡；`--gpu=rocm` 而且只有內顯支援時用內顯）。不是 0 號時，安裝程式的檢查子程式（`probe`）和練唱台的顯示卡子程式（`worker_setup`）設 `HIP_VISIBLE_DEVICES`（`rocm.visible_env()`，取代 8c 第 8 節決定 4 的提示）。偵測子程式不設，編號才和選擇檔一致；也不寫進安裝程式、練唱台主程式的環境：`--launch` 開的練唱台、它再開的安裝程式會繼承，偵測到的就變成遮罩後的編號。使用者自己設了就照使用者的。
+- 多張卡：記下要用哪一張（第一張支援架構的獨立顯示卡；`--gpu=rocm` 而且只有內顯支援時用內顯）。不是 0 號時，安裝程式的檢查子程式（`probe`）和練唱台的顯示卡子程式（`worker_setup`）設 `HIP_VISIBLE_DEVICES`（`rocm.visible_env()`，取代 8c 第 8 節決定 4 的提示）。偵測子程式不設，編號才和選擇檔一致；也不寫進安裝程式、練唱台主程式的環境：`--launch` 開的練唱台、它再開的安裝程式會繼承，偵測到的就變成遮罩後的編號。使用者自己設了就照使用者的。只用 CPU 的處理程式（`LEIHU_CPU_WORKER`）一律設 `HIP_VISIBLE_DEVICES=-1`：HIP 優先看它，有值時 `CUDA_VISIBLE_DEVICES=-1` 藏不住顯示卡（開發機實測：`CUDA_VISIBLE_DEVICES=-1` 加 `HIP_VISIBLE_DEVICES=1` 仍看得到 1 號）。
 - 訊息拿掉「實驗」字樣：`rocm_install.py` 的安裝、移除、不支援訊息，`rocm.py`、`installer.py` 的註解。
 - 已經是 CPU 版的 AMD 使用者：下一次「修復與更新」或程式內更新就會自動下載約 1.8～1.9 GB、`python` 資料夾多約 4.2 GB（RX 9070 XT 實測）。更新紀錄要寫清楚，並寫怎麼換回 CPU 版。
 

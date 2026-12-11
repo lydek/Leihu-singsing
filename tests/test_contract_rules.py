@@ -122,6 +122,24 @@ def test_leak_front_8d_help_rules_are_whole_lines(key):
         assert C.leak_front(_front([line], path)), line
 
 
+# 上游 v2.4.0 被 8d 改掉的三行（刪除側）。測試不讀 git 標籤：CI 是淺層 clone
+_8D_THEIRS = [
+    "    <tr><td>硬碟空間</td><td>有 NVIDIA 顯示卡約 7 GB；沒有約 4 GB。之後每首歌約 50–100 MB</td></tr>",
+    "    <tr><td>顯示卡</td><td>選配。有 NVIDIA 顯示卡（驅動程式要支援 CUDA 12.6 以上）時，處理速度會快很多；沒有也能用，只是比較慢</td></tr>",
+    "  <p>可以，所有功能都一樣，只是分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>",
+]
+
+
+@pytest.mark.parametrize("theirs", _8D_THEIRS)
+def test_leak_front_8d_help_removed_lines_are_whole_lines(theirs):
+    """8d 的 Codex 再審：刪除側的規則也只能放行上游原本的整行（上游改了 CUDA 需求要報）。"""
+    path = "static/help.html"
+    assert C.leak_front(_front(["-" + theirs], path)) == []
+    for at in range(1, len(theirs)):
+        line = "-" + theirs[:at] + "X" + theirs[at:]
+        assert C.leak_front(_front([line], path)), line
+
+
 def test_leak_front_hunk_lines_that_look_like_headers():
     """Codex 擴大審查 P2：hunk 裡新增 ++x; 或刪掉 --x; 的那一行長得像檔頭（+++、---），不能跳過。"""
     assert C.leak_front(_front(["+++missingPortCounter;"]))
