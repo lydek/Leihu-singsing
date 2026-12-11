@@ -65,7 +65,7 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
       <div class="row">
         <label for="fl-time" class="hint">第一句開始</label>
         <input id="fl-time" type="text" inputmode="decimal" placeholder="0:00.00" aria-label="第一句歌詞的開始時間" :value="LP.flTime"
-          @change="setFirstLine($event.target as HTMLInputElement)" @keydown.enter="($event.target as HTMLInputElement).blur()">
+          @input="LP.flTime = ($event.target as HTMLInputElement).value" @change="setFirstLine($event.target as HTMLInputElement)" @keydown.enter="($event.target as HTMLInputElement).blur()">
         <button id="fl-now" title="把第一句對到目前的播放位置" @click="shiftAllLyrics(cur())">對準目前位置</button>
         <button id="fl-auto" :disabled="LP.flAutoBusy" title="歌詞內容對、但整體早了或晚了好幾秒時：依主唱開口的位置自動找出要移多少秒" @click="autoShift">依歌聲自動校正</button>
       </div>
@@ -105,7 +105,7 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
         <div id="timing" class="timing">
           <span v-if="!LP.rows.length" class="hint">還沒有含時間的歌詞。</span>
           <div v-for="(r, i) in LP.rows" :key="i" class="trow" :class="{ cur: i === LP.timingCur }">
-            <input type="text" aria-label="開始時間" :value="r.t" @change="timingInput(i, $event.target as HTMLInputElement)"><span class="btns">
+            <input type="text" aria-label="開始時間" :value="r.t" @input="r.t = ($event.target as HTMLInputElement).value" @change="timingInput(i, $event.target as HTMLInputElement)"><span class="btns">
               <button title="從這句前 1 秒播放" @click="timingAction(i, 'play')">▶</button>
               <button title="把這句的開始對準目前播放位置" @click="timingAction(i, 'now')">對準</button>
               <button title="提早 0.1 秒" @click="timingAction(i, 'm')">−</button><button title="延後 0.1 秒" @click="timingAction(i, 'p')">＋</button></span><span class="tx">{{ r.text }}</span>
