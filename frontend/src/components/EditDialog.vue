@@ -2,6 +2,7 @@
 // 對照 static/index.html 的 #edit-dlg 與 app.js 的 openEdit：曲名、歌手、預設 KEY
 import { nextTick, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
+import { pollJobs } from "../lib/jobs";
 import { loadSongs } from "../lib/library";
 import type { Song } from "../lib/state";
 import { keyText } from "../lib/util";
@@ -31,7 +32,7 @@ async function save() {
     if (Object.keys(body).length) await api(`/api/songs/${s.id}`, { method: "PATCH", json: body });
     song.value = null;
     if (body.key !== undefined && k) toast(`預設 KEY 改成 ${keyText(k)}，正在準備移調版本`, 2500);
-    loadSongs();
+    loadSongs(); pollJobs();
   } catch (e: any) { toast(e.message); }
 }
 </script>
