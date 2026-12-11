@@ -1,0 +1,69 @@
+// 移植自 static/app.js 的「歌詞」段：LRC 解析與輸出（純函式，不碰畫面）
+/* 歌詞格式：LRC，每句 [分:秒]；逐字時間用 Enhanced LRC 的 <分:秒> 標記（例如 [00:12.00]<00:12.00>是<00:12.40>我） */
+export type Unit = { c: string; sp: boolean; t: number | null };
+export type Line = { t: number; text: string; chars: Unit[] | null; end?: number; autoChars?: boolean };
+
+const CJK = "぀-ヿ㐀-鿿豈-﫿가-힯";
+const UNIT_RE = new RegExp(`[${CJK}]|[^\\s${CJK}]+`, "g");
+export const isPunct = (c: string) => /^[\p{P}\p{S}]+$/u.test(c);
+
+export function splitUnits(text: string): Unit[] {
+  const out: Unit[] = []; let m; UNIT_RE.lastIndex = 0;
+  while ((m = UNIT_RE.exec(text))) {
+    const after = text[m.index + m[0].length];
+    out.push({ c: m[0], sp: after !== undefined && /\s/.test(after), t: null });
+  }
+  return out;
+}
+export const unitsText = (units: Unit[]) => units.map(u => u.c + (u.sp ? " " : "")).join("").trim();
+
+export function parseLrc(text: string) {
+  const out: { t: number | null; text: string; chars: Unit[] | null }[] = [];
+  for (const raw of text.split(/\r?\n/)) {
+    if (/^\[(ti|ar|al|re|by|offset|length):/i.test(raw)) continue;
+    const tags = [...raw.matchAll(/\[(\d+):(\d+(?:\.\d+)?)\]/g)];
+    const body = raw.replace(/\[[^\]]*\]/g, "");
+    let chars: Unit[] | null = null;
+    if (/<\d+:\d+(?:\.\d+)?>/.test(body)) {
+      chars = []; let curT: number | null = null;
+      for (const part of body.split(/(<\d+:\d+(?:\.\d+)?>)/)) {
+        const tm = part.match(/^<(\d+):(\d+(?:\.\d+)?)>$/);
+        if (tm) { curT = +tm[1] * 60 + +tm[2]; continue; }
+        const us = splitUnits(part);
+        us.forEach((u, i) => { u.t = i === 0 ? curT : null; });
+        if (us.length && /\s$/.test(part)) us[us.length - 1].sp = true;
+        chars.push(...us);
+      }
+      if (!chars.length) chars = null;
+    }
+    const plain = body.replace(/<\d+:\d+(?:\.\d+)?>/g, "").trim();
+    if (!tags.length) { if (plain) out.push({ t: null, text: plain, chars: null }); continue; }
+    for (const m of tags) out.push({ t: +m[1] * 60 + +m[2], text: chars ? unitsText(chars) : plain, chars: chars ? chars.map(u => ({ ...u })) : null });
+  }
+  return out;
+}
+
+export function fillCharTimes(l: Line) {
+  const u = l.chars!;
+  if (u[0].t == null) u[0].t = l.t;
+  for (let i = 1; i < u.length; i++) {
+    if (u[i].t != null) continue;
+    let j = i; while (j < u.length && u[j].t == null) j++;
+    const a = u[i - 1].t!, b = j < u.length ? u[j].t! : a + 0.25 * (j - i + 1);
+    for (let k = i; k < j; k++) u[k].t = Math.round((a + ((b - a) * (k - i + 1)) / (j - i + 1)) * 100) / 100;
+  }
+}
+
+/* 2.3.5：歌詞開頭的「歌名 - 歌手」標題行、作詞作曲這類資訊行（線上歌詞常有，例如「五天幾年 - 林凡」在 0:02） */
+const CREDIT_RE = /^\s*(作词|作曲|编曲|作詞|編曲|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|混音|录音|錄音|和声|和聲|吉他|贝斯|貝斯|鼓|弦乐|弦樂|出品|发行|發行|OP|SP|Lyrics|Composer|Arranger|Producer)\s*[:：]/i;
+export function isInfoLine(text: string, song: { title?: string; artist?: string } | null) {
+  const t = (text || "").trim();
+  if (!t) return true;
+  if (CREDIT_RE.test(t)) return true;
+  const sides = t.split(/\s+[-–—]\s+/);
+  if (sides.length !== 2 || !song) return false;
+  const n = (s?: string) => (s || "").replace(/\(.*?\)|（.*?）/g, "").toLowerCase().replace(/[\s\p{P}\p{S}]/gu, "");
+  const T = n(song.title), A = n(song.artist);
+  const hit = (q: string) => !!q && ((T && (T.includes(q) || q.includes(T))) || (A && (A.includes(q) || q.includes(A))));
+  return sides.some(p => hit(n(p)));
+}

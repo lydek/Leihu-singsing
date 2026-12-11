@@ -83,6 +83,18 @@ export function songTitle(id: string) {
   return titles[id] || t || "歌曲";
 }
 
+// 等一個工作做完；onStep 每次輪詢都會收到最新進度（丟出例外可以中途放棄）
+export async function waitJob(jid: string, onStep?: (j: Job) => void): Promise<Job> {
+  for (;;) {
+    const j = await api<Job>(`/api/jobs/${jid}`);
+    onStep && onStep(j);
+    if (j.status === "done") return j;
+    if (j.status === "error") throw new Error(j.error || "處理失敗");
+    if (j.status === "cancelled") throw Object.assign(new Error("已取消"), { cancelled: true });
+    await new Promise(r => setTimeout(r, 700));
+  }
+}
+
 async function jobAction(fn: () => Promise<unknown>) {
   try { await fn(); } catch (e: any) { toast(e.message); }
   pollJobs();

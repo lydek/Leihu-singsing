@@ -2,7 +2,7 @@
 import { reactive } from "vue";
 import { api, toast } from "./api";
 import { JOBS, pollJobs } from "./jobs";
-import { app, type Song } from "./state";
+import { type Song } from "./state";
 import { store } from "./store";
 
 export type Item = Song | { head: string };
@@ -148,10 +148,4 @@ export async function reprocessMax(id: string) {
     : "已加入處理佇列：最高品質分離人聲 → 重新分析旋律 → 重新辨識歌詞。目前用的線上或匯入歌詞不會被覆蓋", 6000);
 }
 
-// shortcut: 練唱畫面還沒移植，只記下開哪首並切過去；移植 openSong 時改成載入完整資料
-export function openSong(id: string) {
-  const s = LIB.songs.find(x => x.id === id);
-  if (!s) return;
-  app.song = s;
-  app.view = "practice";
-}
+export { openSong } from "../practice/engine";

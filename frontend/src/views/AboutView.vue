@@ -1,3 +1,16 @@
+<script setup lang="ts">
+import { toggleMixExport } from "../practice/engine";
+
+/* 隱藏功能：點 LINE Pay 圖片 10 下開啟／關閉「匯出調整後的音訊」（兩下之間超過 2 秒就重新計算） */
+let n = 0, last = 0;
+function payClick() {
+  const now = Date.now();
+  n = now - last > 2000 ? 1 : n + 1;
+  last = now;
+  if (n >= 10) { n = 0; toggleMixExport(); }
+}
+</script>
+
 <template>
   <section id="view-about" class="about">
     <div class="about-card">
@@ -10,7 +23,7 @@
     </div>
     <div class="about-card about-support">
       <p>如果這個練歌工具有確實幫到您，可以透過 LINEPAY 請雷虎喝杯飲料或延續開發。</p>
-      <img src="/static/linepay.png" alt="LINE Pay 斗內 QR Code" class="about-pay" width="600" height="300">
+      <img src="/static/linepay.png" alt="LINE Pay 斗內 QR Code" class="about-pay" width="600" height="300" @click="payClick">
     </div>
   </section>
 </template>
