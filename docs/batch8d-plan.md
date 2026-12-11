@@ -1,4 +1,4 @@
-# 第 8 批 8d：AMD 顯示卡（ROCm）轉正式功能計畫（2026-12-11；已實作，還沒有實機驗收，見第 7 節）
+# 第 8 批 8d：AMD 顯示卡（ROCm）轉正式功能計畫（2026-12-11；已實作，開發機驗收見第 7.1 節）
 
 `batch8c-plan.md` 把 PyTorch ROCm＋CTranslate2 ROCm 做成實驗功能：只支援 RX 9070 系列，要自己執行 `installer.py --repair --gpu=rocm`。這份是把它轉成正式功能的計畫。
 
@@ -82,6 +82,19 @@
   - 把選擇檔改成失敗紀錄後修復，維持 CPU 版、不下載。
 - 其他架構**沒有實機可以測**：只驗證套件清單的 sha256 和偵測邏輯（假資料）。這是正式支援的最大風險，第 8 節決定 2。
 - `pytest`、`-m upstream`、`--leak` 0 項。
+
+### 7.1 驗收結果（2026-12-12，`2289c1c`）
+
+`git archive` 出來的副本放在 `D:\tmp\amd2\app-8d`，`config.json` 的 `models_dir` 指到已安裝練唱台的模型資料夾（模型都在，沒有改到裡面的檔案）。偵測子程式每次都列出 0 號 RX 9070 XT（gfx1201，獨立）、1 號 AMD Radeon(TM) Graphics（gfx1036，內顯）。
+
+| 項目 | 結果 |
+|---|---|
+| 全新安裝，不帶 `--gpu`（`setup/install.ps1 -AppDir`） | **通過**。印「AMD Radeon RX 9070 XT（gfx1201）：安裝 AMD 顯示卡加速版」，選擇檔 `{"gpu": "rocm", "arch": "gfx1201", "device": 0}`；顯示卡運算測試通過，`verify` 全部通過，含「歌詞辨識（顯示卡）：4.9.2 顯示卡 2」，`installed.json` 的 `torch` 是 `rocm`。gfx1201 的套件先放進 `downloads`，`download()` 核對 sha256 後沿用，其他套件從 PyPI 下載 |
+| 選擇檔改成失敗紀錄後修復 | **通過**。印「上次顯示卡運算測試沒有通過，安裝 CPU 版…」，移除 ROCm 套件與 `rocm-ct2`，只下載 CPU 版 PyTorch（約 200 MB），沒有下載 ROCm；失敗紀錄留著，`verify` 全部通過 |
+| `--gpu=cpu` 後不帶 `--gpu` 修復 | **通過**。選擇檔變成 `{"gpu": "cpu"}`；之後的修復印「依先前的選擇（--gpu=cpu）安裝 CPU 版」，不下載 |
+| `--gpu=rocm` 再試 | **通過**。忽略選擇檔裡的 CPU，選回 gfx1201、從 AMD 索引實際下載約 1.8 GB（安裝後 `downloads` 已清掉，預先放的檔案沒有作用），sha256 都相符；顯示卡運算測試與「歌詞辨識（顯示卡）」通過 |
+
+沒有驗到：除了 gfx1201 都沒有實機；內顯排在 0 號（要設 `HIP_VISIBLE_DEVICES`）只有測試；練唱台實際匯入歌曲（8c 第 7.1 節驗過，這次的執行時改動只有 `HIP_VISIBLE_DEVICES`，開發機是 0 號、不會設）。
 
 ## 8. 決定（2026-12-11：A／A／A）
 
