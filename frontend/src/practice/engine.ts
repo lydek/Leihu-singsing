@@ -1,0 +1,846 @@
+// 移植自 static/app.js 的「開啟歌曲」「播放」「混音」「原唱只給我聽」「歌詞」「繪圖」段。
+// 播放、繪圖每秒跑 60 次，照原版直接操作 DOM／canvas；按鈕、選單等畫面狀態放在 S（shallowReactive）讓 Vue 綁定。
+import { reactive, shallowReactive, watch } from "vue";
+import { api, toast } from "../lib/api";
+import { waitJob } from "../lib/jobs";
+import { LIB } from "../lib/library";
+import { app, type Song } from "../lib/state";
+import { store } from "../lib/store";
+import { clamp, fmt, keyText, noteName } from "../lib/util";
+import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, type Line, type Unit } from "./lyrics";
+
+type Note = { s: number; e: number; m: number };
+type Node = { src: AudioBufferSourceNode; g: GainNode };
+
+export const S = shallowReactive({
+  song: null as Song | null,
+  pitch: null as null | { hop: number; midi: Float32Array },
+  notes: [] as Note[],
+  lines: [] as Line[],
+  range: [55, 79] as [number, number],
+  key: 0, speed: 1, dur: 0,
+  bufs: {} as Record<string, AudioBuffer>,
+  guide: null as AudioBuffer | null,
+  // 2.3.4：沿用上次關閉時的音量
+  vol: reactive(Object.assign({ lead: 1, back: 1, inst: 1, guide: 0, take: 0.9 }, store.get("lastVol", {}))) as Record<string, number>,
+  playing: false, wantPlay: false, t: 0, startCtx: 0,
+  nodes: {} as Record<string, Node>,
+  loopA: null as number | null, loopB: null as number | null,
+  zoom: 8, dirty: true, loadingAudio: false, loadingText: "",
+  openReq: 0, audioReq: 0,
+  lrc: "", autoLrc: "",
+  normVol: store.get("normVol", true),
+  masterVol: store.get("masterVol", 1),   // 直播模式的音量
+  leadPrivate: store.get("leadPrivate", false),
+  mixExport: store.get("mixExport", false),
+  autoSkip: store.get("autoSkip", false),
+  melMode: store.get("melMode", "both"),
+  showMel: store.get("showMel", true),
+  lyrSize: store.get("lyrSize", 18),
+  lyrScale: store.get("lyrScale", 1),
+  showLyr: store.get("showLyr", true),
+  editLyr: false,
+  dragLyr: store.get("dragLyr", false),
+  charColor: store.get("charColor", true),
+  bus: null as GainNode | null, master: null as GainNode | null,
+  mon: null as null | { dest: MediaStreamAudioDestinationNode; lead: GainNode; el: HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }; ok: boolean },
+  // shortcut: 麥克風、錄音、評分（子階段 3）還沒移植，以下維持空值讓繪圖照原版判斷
+  mic: null as unknown, live: [] as { t: number; m: number | null }[], liveNow: null as number | null, liveShift: 0,
+  take: null as any, takeBuf: null as AudioBuffer | null,
+  lineHits: [] as { x: number; line: Line }[],
+  charHits: [] as { x0: number; x1: number; y0: number; y1: number; line: Line; i: number }[],
+});
+
+/* ------------------------------------------------------------ 音訊輸出裝置 */
+let ctx: AudioContext | null = null;
+let OUT_LABEL = "", MON_LABEL = "";
+const ac = () => { if (!ctx) { ctx = new AudioContext(); applySink(); } return ctx; };
+// 設定裡的音樂輸出裝置、自己聽的裝置（main.ts 讀 /api/config 後呼叫）
+export function setOutputs(out: string, mon: string) { OUT_LABEL = out || ""; MON_LABEL = mon || ""; applySink(); }
+/* 音樂輸出裝置。記住裝置名稱（裝置 ID 換瀏覽器就會變），找不到時用系統預設 */
+async function outDevices() {
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
+  let list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audiooutput");
+  if (list.length && !list.some(d => d.label)) {   // 還沒允許麥克風時看不到裝置名稱
+    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); } catch {}
+    list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audiooutput");
+  }
+  return list.filter(d => d.label && d.deviceId !== "default" && d.deviceId !== "communications");
+}
+async function applySink() {
+  const c = ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void>; sinkId?: string }) | null;
+  if (!c || typeof c.setSinkId !== "function") return;
+  try {
+    const d = OUT_LABEL ? (await outDevices()).find(x => x.label === OUT_LABEL) : null;
+    if (OUT_LABEL && !d) toast(`找不到輸出裝置「${OUT_LABEL}」，先用系統預設播放`, 4000);
+    const id = d ? d.deviceId : "";
+    if ((c.sinkId || "") !== id) await c.setSinkId(id);
+  } catch (e: any) { toast("切換輸出裝置失敗：" + e.message); }
+}
+
+/* ------------------------------------------------------------ 開啟歌曲 */
+export async function openSong(id: string) {
+  pause();
+  const req = ++S.openReq;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
+  const [song, pitch, lyr] = await Promise.all([
+    api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
+  ]);
+  if (req !== S.openReq) return;
+  pause();
+  S.bufs = {}; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
+  S.song = song; app.song = song;
+  const e = LIB.songs.find(x => x.id === id);
+  // shortcut: 直播模式還沒移植，一律當成非直播
+  if (e && e.lyrics_recheck) toast("這首重新分離後，歌詞和歌聲對不太上，建議重新匯入歌詞（搜尋線上歌詞或重新貼上）", 6000);
+  played = 0; logged = null;
+  S.pitch = { hop: pitch.hop, midi: Float32Array.from(pitch.midi, (v: number | null) => (v == null ? NaN : v)) };
+  S.notes = pitch.notes.map(([s, e, m]: number[]) => ({ s, e, m }));
+  // shortcut: 歌詞面板（來源切換、候選、讀音）是子階段 2，先只保留歌詞文字供顯示
+  S.autoLrc = lyr.auto;
+  S.lrc = lyr.lrc;
+  setLines(lyr.lrc);
+  const saved = store.get<Record<string, any>>(`song:${id}`, {});
+  // 歌曲資料裡的預設 KEY 比這台電腦上次記住的新（例如剛從表單匯入或改了預設 KEY）就用預設 KEY
+  const useDefault = song.key_set_at && !(saved.at > song.key_set_at * 1000);
+  S.key = clamp((useDefault ? song.key : saved.key) || 0, -6, 6); S.speed = useDefault ? 1 : saved.speed || 1;
+  // 2.3.4：音量不再每首各自記，一律沿用上次調的
+  S.t = 0; S.loopA = S.loopB = null; S.live = []; S.take = null; S.takeBuf = null;
+  computeRange();
+  S.editLyr = false; S.dirty = true;
+  app.view = "practice";
+  await loadAudio();
+}
+
+/* 整首歌的音域：用音高曲線的分布（不只音符），避免短促的高音被排除在外 */
+function computeRange() {
+  const vals: number[] = [];
+  // 低於 D2 的多半是貝斯殘留，不算人聲；高音完整保留，低音去掉最低 1% 的雜訊
+  if (S.pitch) for (const v of S.pitch.midi) if (!isNaN(v) && v >= 38) vals.push(v);
+  for (const n of S.notes) if (n.m >= 38) vals.push(n.m);
+  if (!vals.length) { S.range = [55 + S.key, 79 + S.key]; return; }
+  vals.sort((a, b) => a - b);
+  const q = (p: number) => vals[Math.min(vals.length - 1, Math.max(0, Math.floor(p * (vals.length - 1))))];
+  S.range = fitSpan(q(0.01) + S.key - 2, q(0.998) + S.key + 2, 18);
+}
+function fitSpan(lo: number, hi: number, min: number): [number, number] {
+  lo = Math.floor(lo); hi = Math.ceil(hi);
+  if (hi - lo < min) { const c = (hi + lo) / 2; lo = Math.floor(c - min / 2); hi = lo + min; }
+  return [lo, hi];
+}
+
+async function loadAudio() {
+  const id = S.song!.id;
+  const q = `key=${S.key}&speed=${S.speed}`;
+  S.loadingAudio = true;
+  S.loadingText = "載入分軌…";
+  const req = ++S.audioReq;   // 連續切換時，只有最後一次有效
+  try {
+    const v = await api(`/api/songs/${id}/variant`, { json: { key: S.key, speed: S.speed } });
+    if (!v.ready) {
+      const label = `KEY ${keyText(S.key)}、速度 ${Math.round(S.speed * 100)}%`;
+      await waitJob(v.job, j => {
+        if (req !== S.audioReq) throw Object.assign(new Error("已切換"), { cancelled: true });
+        S.loadingText = j.status === "queued"
+          ? `準備 ${label}：等待前面 ${j.ahead || 1} 個工作完成…`
+          : `${j.step}（${Math.round(j.progress * 100)}%）　第一次轉換這個 KEY 需要一點時間，之後會存起來`;
+      });
+    }
+    if (req !== S.audioReq) return;
+    S.loadingText = "解碼音訊…";
+    const c = ac();
+    const stems = await Promise.all(["lead", "back", "inst"].map(async s => {
+      const r = await fetch(`/api/songs/${id}/audio/${s}?${q}`);
+      if (!r.ok) throw new Error("讀不到分軌檔");
+      return c.decodeAudioData(await r.arrayBuffer());
+    }));
+    if (!S.song || S.song.id !== id || req !== S.audioReq) return;
+    S.bufs = { lead: stems[0], back: stems[1], inst: stems[2] };
+    S.dur = S.song.duration || stems[2].duration * S.speed;
+    S.guide = await renderGuide();
+    S.loadingText = "";
+  } catch (e: any) {
+    if (e.cancelled) return;   // 被新的切換取代：交給最新的那次處理
+    S.loadingText = e.message;
+    if (S.wantPlay) { S.wantPlay = false; toast(e.message); }
+  } finally {
+    if (req === S.audioReq) {
+      S.loadingAudio = false; S.dirty = true;
+      if (S.wantPlay && S.bufs.inst) play();   // 載入期間按過播放：現在開始
+    }
+  }
+}
+
+/* 旋律導引音：依音符合成，跟著 KEY 與速度 */
+async function renderGuide() {
+  if (!S.notes.length) return null;
+  const sr = 22050;
+  const len = Math.ceil((S.dur / S.speed + 1) * sr);
+  const oc = new OfflineAudioContext(1, len, sr);
+  const out = oc.createGain(); out.gain.value = 0.5; out.connect(oc.destination);
+  for (const n of S.notes) {
+    const s = n.s / S.speed, e = n.e / S.speed;
+    if (e - s < 0.06) continue;
+    const o = oc.createOscillator();
+    o.type = "triangle";
+    o.frequency.value = 440 * Math.pow(2, (n.m + S.key - 69) / 12);
+    const g = oc.createGain();
+    g.gain.setValueAtTime(0, s);
+    g.gain.linearRampToValueAtTime(0.35, s + 0.02);
+    g.gain.setValueAtTime(0.35, Math.max(s + 0.03, e - 0.04));
+    g.gain.linearRampToValueAtTime(0, e);
+    o.connect(g).connect(out); o.start(s); o.stop(e + 0.01);
+  }
+  return oc.startRendering();
+}
+
+/* ------------------------------------------------------------ 播放 */
+export const TRACKS = [
+  { k: "lead", label: "主唱", color: "--melody" },
+  { k: "back", label: "合音", color: "--muted" },
+  { k: "inst", label: "伴奏", color: "--accent" },
+  { k: "guide", label: "導引音", color: "--melody" },
+  { k: "take", label: "我的錄音", color: "--voice" },
+];
+export function cur() {
+  if (!S.playing) return S.t;
+  return S.t + Math.max(0, ac().currentTime - S.startCtx) * S.speed;
+}
+function stopNodes() {
+  for (const n of Object.values(S.nodes)) { try { n.src.stop(); } catch {} n.src.disconnect(); }
+  S.nodes = {};
+}
+export function play() {
+  if (S.loadingAudio || !S.bufs.inst) {
+    // 1.4.9：剛開歌或換 KEY 時分軌還在載入，先記下來，載入完自動開始播放
+    S.wantPlay = true;
+    toast("音訊載入中，好了會自動開始播放", 2000);
+    return;
+  }
+  S.wantPlay = false;
+  const c = ac(); c.resume();
+  stopNodes();
+  if (S.t >= S.dur - 0.05) S.t = 0;
+  if (S.autoSkip && S.t < 0.05 && S.loopA == null) {   // 從頭播放時自動跳過前奏
+    const t = introSkipTime();
+    if (t != null && t >= 0.5) S.t = t;
+  }
+  const now = c.currentTime + 0.06;
+  const pos = S.t / S.speed;
+  const srcs: Record<string, AudioBuffer | null> = { lead: S.bufs.lead, back: S.bufs.back, inst: S.bufs.inst, guide: S.guide };
+  for (const [k, buf] of Object.entries(srcs)) {
+    if (!buf || pos >= buf.duration) continue;
+    startNode(k, buf, now, pos);
+  }
+  if (S.take && S.takeBuf && S.take.pitch) {
+    if (Math.abs(S.take.speed - S.speed) < 1e-3) {
+      const tau = (S.t - S.take.pitch.t0) / S.speed;
+      if (tau < S.takeBuf.duration) startNode("take", S.takeBuf, now + Math.max(0, -tau), Math.max(0, tau));
+    }
+  }
+  S.startCtx = now; S.playing = true;
+}
+export function pause() {
+  S.wantPlay = false;
+  if (S.playing) S.t = cur();
+  stopNodes(); S.playing = false;
+  // shortcut: 錄音中暫停要停止錄音（stopRecording），錄音移植時補上
+  S.dirty = true;
+}
+export function seek(t: number) {
+  S.t = clamp(t, 0, S.dur || 0);
+  S.live = [];
+  // shortcut: 評分狀態（JG）與錄音中跳轉（splitRecording）在子階段 3 補上
+  if (S.playing) play();
+  S.dirty = true;
+}
+export const togglePlay = () => (S.playing || S.wantPlay ? pause() : play());
+
+/* 1.4.5：音量標準化。主唱／合音／伴奏先經過這條「歌曲」線路：依整首歌的響度加減音量，
+   再過一個只在快爆音時才作用的限幅器。導引音和我的錄音不受影響。 */
+function songBus() {
+  const c = ac();
+  if (!S.bus) {
+    const g = c.createGain();
+    const lim = c.createDynamicsCompressor();
+    lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20;
+    lim.attack.value = 0.002; lim.release.value = 0.15;
+    S.master = c.createGain(); S.master.gain.value = S.masterVol ?? 1;
+    g.connect(lim).connect(S.master).connect(c.destination);
+    S.bus = g;
+  }
+  S.bus.gain.value = Math.pow(10, normGain() / 20);
+  syncMonGain();
+  return S.bus;
+}
+// 開著的音軌（音量 ≥ 50%）組合；「原唱只給我聽」時觀眾聽不到原唱，以沒有原唱的組合為準
+const comboKey = () => ["lead", "back", "inst"].map(k => ((S.vol[k] ?? 1) >= 0.5 && !(k === "lead" && S.leadPrivate) ? "1" : "0")).join("");
+/* 1.6.5：依開著的音軌那一種組合的實際響度計算要加減多少，和伺服器端 norm_gain_db 的算法相同 */
+function songNormDb() {
+  const m = S.song;
+  if (!m) return 0;
+  const lufs = (m.combo_lufs || {})[comboKey()];
+  if (lufs == null || m.norm_target == null) return m.norm_gain_db || 0;
+  const [lo, hi] = m.norm_range || [-15, 12];
+  return Math.min(hi, Math.max(lo, m.norm_target - lufs));
+}
+const normGain = () => (S.normVol && S.song ? songNormDb() : 0);
+export function normText() {
+  const db = songNormDb();
+  const lufs = S.song ? ((S.song.combo_lufs || {})[comboKey()] ?? S.song.lufs) : null;
+  return lufs != null ? `這首 ${lufs.toFixed(1)} LUFS，${S.normVol ? (db >= 0 ? "+" : "") + db.toFixed(1) + " dB" : "未調整"}` : "";
+}
+export function syncNorm() {
+  if (S.bus) S.bus.gain.setTargetAtTime(Math.pow(10, normGain() / 20), S.bus.context.currentTime, 0.12);   // 平滑變化，不會突然跳
+}
+export function setNormVol(on: boolean) { S.normVol = on; store.set("normVol", on); syncNorm(); }
+
+function startNode(k: string, buf: AudioBuffer, when: number, pos: number) {
+  const c = ac();
+  const src = c.createBufferSource(); src.buffer = buf;
+  const g = c.createGain(); g.gain.value = S.vol[k] ?? 1;
+  src.connect(g);
+  const bus = songBus();
+  const mon = monActive() ? S.mon : null;
+  if (S.leadPrivate && k === "lead") {                             // 原唱：只進自己聽的那一路
+    if (mon) g.connect(mon.lead);
+    else ensureMonitor();   // 自己聽的那一路還沒接好（剛開程式）：原唱先不出聲，絕不送到觀眾那邊
+  }
+  else if (["lead", "back", "inst"].includes(k)) g.connect(bus);   // 觀眾聽的混音（自己那一路也會收到一份）
+  else if (mon && k === "guide") g.connect(mon.dest);              // 導引音：只給自己
+  else { g.connect(c.destination); if (mon) g.connect(mon.dest); }
+  src.start(when, pos);
+  S.nodes[k] = { src, g };
+}
+
+/* ------------------------------------------------------------ 原唱只給我聽
+   觀眾：伴奏＋合音，走原本的「音樂輸出裝置」。自己：同一份混音再加上原唱和導引音，經由另一個輸出裝置（耳機）播出。
+   shortcut: 開關按鈕在直播列（子階段 4）；這裡先照原版遵守已存的設定，原唱絕不送到觀眾那邊 */
+const monActive = () => !!(S.leadPrivate && S.mon && S.mon.ok);
+function syncMonGain() {
+  if (S.mon && S.bus) S.mon.lead.gain.value = S.bus.gain.value * (S.masterVol ?? 1);   // 原唱跟著音量標準化和音量拉桿
+}
+async function setupMonitor() {
+  if (!S.leadPrivate) { if (S.mon) { S.mon.ok = false; S.mon.el.pause(); } return false; }
+  if (!MON_LABEL) throw new Error("還沒選「自己聽的裝置」：請到設定選你的耳機");
+  if (MON_LABEL === OUT_LABEL) throw new Error("「自己聽的裝置」和「音樂輸出裝置」是同一個，觀眾也會聽到原唱；請到設定選不同的裝置");
+  const d = (await outDevices()).find(x => x.label === MON_LABEL);
+  if (!d) throw new Error(`找不到自己聽的裝置「${MON_LABEL}」，請確認耳機有接上`);
+  const c = ac();
+  songBus();
+  if (!S.mon) {
+    const dest = c.createMediaStreamDestination(), lead = c.createGain(), el = new Audio();
+    lead.connect(dest); S.master!.connect(dest);
+    el.srcObject = dest.stream;
+    S.mon = { dest, lead, el, ok: false };
+  }
+  if (typeof S.mon.el.setSinkId !== "function") throw new Error("這個視窗不支援指定第二個輸出裝置");
+  await S.mon.el.setSinkId(d.deviceId);
+  await S.mon.el.play();
+  S.mon.ok = true;
+  syncMonGain();
+  return true;
+}
+let monPending = false;
+function ensureMonitor() {
+  if (monPending) return;
+  monPending = true;
+  setupMonitor().then(() => { if (S.playing) { pause(); play(); } })
+    .catch(e => toast(e.message + "。原唱目前靜音（沒有送給觀眾）", 7000))
+    .finally(() => { monPending = false; });
+}
+
+/* 隱藏功能：在「關於開發者」點 LINE Pay 圖片 10 下開啟／關閉「匯出調整後的音訊」 */
+export function toggleMixExport() {
+  S.mixExport = !S.mixExport; store.set("mixExport", S.mixExport);
+  toast(S.mixExport ? "已開啟隱藏功能：「分軌與混音」下方可以匯出調整後的音訊" : "已關閉隱藏功能", 4000);
+}
+
+/* 跳過前奏：跳到第一句歌詞（沒有歌詞就用第一個旋律音）前 5 秒 */
+function introSkipTime() {
+  const first = S.lines.find(l => l.t != null && l.text && !isInfoLine(l.text, S.song));
+  const t = first ? first.t : (S.notes.length ? S.notes[0].s : null);
+  return t == null ? null : Math.max(0, t - 5);
+}
+export function skipIntro() {
+  const t = introSkipTime();
+  if (t == null) return toast("找不到第一句歌詞或旋律");
+  if (t < 0.5) return toast("這首歌的前奏不到 5 秒，不用跳");
+  seek(t);
+  if (S.loopA == null) toast(`已跳到 ${fmt(t, 0)}（第一句前 5 秒）`, 2000);
+}
+export function setA() { S.loopA = cur(); if (S.loopB != null && S.loopB <= S.loopA) S.loopB = null; S.dirty = true; }
+export function setB() { const t = cur(); if (S.loopA != null && t > S.loopA + 0.5) S.loopB = t; else toast("先在較早的位置按 A"); S.dirty = true; }
+export function clearAB() { S.loopA = S.loopB = null; S.dirty = true; }
+
+export async function changeVariant(key: number, speed: number) {
+  const wasPlaying = S.playing;
+  const songT = cur();
+  pause();
+  // shortcut: 換 KEY 時重設「建議 KEY」提示（keyHintReset），麥克風移植時補上
+  S.key = clamp(key, -6, 6); S.speed = speed;
+  saveSongPrefs();
+  computeRange();
+  await loadAudio();
+  S.t = songT;
+  if (wasPlaying) play();
+}
+export function saveSongPrefs() {
+  store.set("lastVol", { lead: S.vol.lead, back: S.vol.back, inst: S.vol.inst, guide: S.vol.guide, take: S.vol.take });
+  if (S.song) store.set(`song:${S.song.id}`, { key: S.key, speed: S.speed, at: Date.now() });
+}
+
+/* 混音 */
+const PRESETS: Record<string, Record<string, number>> = {
+  orig: { lead: 1, back: 1, inst: 1, guide: 0 },
+  karaoke: { lead: 0, back: 1, inst: 1, guide: 0 },
+  practice: { lead: 0.25, back: 0.9, inst: 1, guide: 0.45 },
+  solo: { lead: 1, back: 0, inst: 0, guide: 0 },
+};
+export function setVol(k: string, v: number) {
+  S.vol[k] = v;
+  if (S.nodes[k]) S.nodes[k].g.gain.value = v;
+  syncNorm(); saveSongPrefs();
+}
+export function applyPreset(name: string) {
+  Object.assign(S.vol, PRESETS[name]);
+  for (const k of Object.keys(S.vol)) if (S.nodes[k]) S.nodes[k].g.gain.value = S.vol[k];
+  syncNorm(); saveSongPrefs();
+}
+
+/* ------------------------------------------------------------ 歌詞 */
+/* 依旋律音符把一句的每個字放到音上（動態規劃：字的分界盡量落在音符之間的空隙） */
+function distributeChars(line: Line, limit: number) {
+  const units = line.chars ? line.chars.map(u => ({ ...u })) : splitUnits(line.text);
+  const idx = units.map((u, i) => (isPunct(u.c) ? -1 : i)).filter(i => i >= 0);
+  const U = idx.length;
+  if (!U) return units;
+  const notes = S.notes.filter(n => n.e > line.t - 0.15 && n.s < limit);
+  const N = notes.length;
+  const assign: number[] = [];
+  if (N >= U) {
+    const gap = (k: number) => (k === 0 ? 1 : Math.min(0.4, Math.max(0, notes[k].s - notes[k - 1].e)));
+    const INF = 1e9, dp: number[][] = [], from: number[][] = [];
+    for (let i = 0; i <= U; i++) { dp.push(new Array(N + 1).fill(INF)); from.push(new Array(N + 1).fill(-1)); }
+    dp[0][0] = 0;
+    for (let i = 1; i <= U; i++)
+      for (let j = i; j <= N - (U - i); j++)
+        for (let k = i - 1; k < j; k++) {
+          if (dp[i - 1][k] >= INF) continue;
+          const c = dp[i - 1][k] + 0.3 * (j - k - 1) - 2 * gap(k);
+          if (c < dp[i][j]) { dp[i][j] = c; from[i][j] = k; }
+        }
+    let j = N;
+    for (let i = U; i >= 1; i--) { const k = from[i][j]; assign[i - 1] = notes[Math.max(0, k)].s; j = k; }
+  } else {
+    // 音符比字少：沿著有聲音的時間平均分配
+    const segs = N ? notes.map(n => [Math.max(n.s, line.t - 0.15), n.e]) : [[line.t, Math.max(line.t + 0.5, Math.min(limit, line.end || line.t + 3))]];
+    const total = segs.reduce((a, [s0, e0]) => a + (e0 - s0), 0);
+    for (let i = 0; i < U; i++) {
+      let pos = (i / U) * total;
+      for (const [s0, e0] of segs) { if (pos <= e0 - s0) { assign[i] = s0 + pos; break; } pos -= e0 - s0; }
+      if (assign[i] == null) assign[i] = segs[segs.length - 1][1];
+    }
+  }
+  idx.forEach((ui, k) => (units[ui].t = Math.round(assign[k] * 100) / 100));
+  let last = assign[0];
+  units.forEach(u => { if (u.t == null) u.t = last; else last = u.t; });
+  return units;
+}
+function lineLimit(i: number) {
+  const l = S.lines[i], next = S.lines[i + 1];
+  return next ? next.t : (l.end || l.t + 6) + 0.5;
+}
+export function setLines(text: string) {
+  const timed = parseLrc(text).filter(l => l.t != null && l.text).sort((a, b) => a.t! - b.t!) as Line[];
+  for (let i = 0; i < timed.length; i++) {
+    const next = i + 1 < timed.length ? timed[i + 1].t : timed[i].t + 6;
+    let end = timed[i].t;
+    for (const n of S.notes) if (n.s >= timed[i].t - 0.1 && n.s < next) end = Math.max(end, n.e);
+    timed[i].end = end > timed[i].t + 0.3 ? end : Math.min(next, timed[i].t + 4);
+  }
+  for (const l of timed) if (l.chars) fillCharTimes(l);
+  S.lines = timed;
+  // 沒有逐字時間的句子先自動分配（只用於顯示，不寫回歌詞，除非使用者調整或按「自動分配」）
+  S.lines.forEach((l, i) => { if (!l.chars) { l.chars = distributeChars(l, lineLimit(i)); l.autoChars = true; } });
+  S.dirty = true;
+  // shortcut: 逐句調整清單（renderTiming）、日文讀音（requestFuri）在子階段 2 補上
+}
+function lineIndexAt(t: number) {
+  let k = -1;
+  for (let i = 0; i < S.lines.length; i++) if (S.lines[i].t <= t + 0.05) k = i; else break;
+  return k;
+}
+
+/* ------------------------------------------------------------ 畫面（PracticeView 掛載時提供元素） */
+type Els = {
+  roll: HTMLCanvasElement; hud: HTMLElement; lyr: HTMLElement; lyrNow: HTMLElement; lyrCount: HTMLElement;
+  lyrPrev: HTMLElement; lyrNext: HTMLElement; lyrNext2: HTMLElement; lyrNext3: HTMLElement;
+  time: HTMLElement; seek: HTMLInputElement; view: HTMLElement;
+};
+let E: Els | null = null;
+export function bindEls(els: Els) {
+  E = els;
+  new ResizeObserver(() => (S.dirty = true)).observe(els.roll);
+  new ResizeObserver(() => fitLyrNow()).observe(els.lyr);
+  requestAnimationFrame(frame);
+}
+
+let colors: Record<string, string> = {};
+function readColors() {
+  const cs = getComputedStyle(document.documentElement);
+  for (const k of ["bg", "panel", "ink", "muted", "line", "lane", "lane-k", "melody", "voice", "good", "bad", "accent", "shade"]) colors[k] = cs.getPropertyValue(`--${k}`).trim();
+}
+matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => { readColors(); S.dirty = true; });
+
+const KEYW = 40, TOP = 22;
+type Geom = { W: number; H: number; t: number; left: number; lo: number; hi: number; rowH: number; x: (t: number) => number; tx: (x: number) => number; y: (m: number) => number };
+function geom(): Geom {
+  const cv = E!.roll;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  const span = S.zoom, t = cur();
+  const left = t - span * 0.3;
+  const [lo, hi] = S.range;   // 整首歌固定的音域，不隨播放上下移動
+  const rowH = (H - TOP) / (hi - lo + 1);
+  return {
+    W, H, t, left, lo, hi, rowH,
+    x: tt => KEYW + ((tt - left) / span) * (W - KEYW),
+    tx: x => left + ((x - KEYW) / (W - KEYW)) * span,
+    y: m => TOP + (hi - m + 0.5) * rowH,
+  };
+}
+function refAt(t: number) {
+  if (!S.pitch) return NaN;
+  const i = Math.round(t / S.pitch.hop);
+  return i >= 0 && i < S.pitch.midi.length ? S.pitch.midi[i] + S.key : NaN;
+}
+const fold = (d: number) => d - 12 * Math.round(d / 12);
+
+function draw() {
+  const cv = E!.roll;
+  if (!colors.panel) readColors();
+  const dpr = window.devicePixelRatio || 1;
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const g = cv.getContext("2d")!;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const G = geom(), C = colors;
+  g.fillStyle = C.panel; g.fillRect(0, 0, W, H);
+
+  // 琴鍵列
+  for (let m = Math.floor(G.lo) - 1; m <= Math.ceil(G.hi) + 1; m++) {
+    const y = G.y(m) - G.rowH / 2;
+    const pc = ((m % 12) + 12) % 12;
+    const black = [1, 3, 6, 8, 10].includes(pc);
+    g.fillStyle = black ? C["lane-k"] : C.lane;
+    g.fillRect(KEYW, y, W - KEYW, G.rowH + 0.5);
+    if (pc !== 0 && !black && G.rowH >= 15) {
+      g.fillStyle = C.muted; g.globalAlpha = 0.55; g.font = "10px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
+      g.fillText(noteName(m), 8, G.y(m)); g.globalAlpha = 1;
+    }
+    if (pc === 0) {
+      g.fillStyle = C.line; g.fillRect(KEYW, y + G.rowH - 1, W - KEYW, 1);
+      g.fillStyle = C.muted; g.font = "11px ui-monospace, Consolas, monospace"; g.textBaseline = "middle";
+      g.fillText(noteName(m), 6, G.y(m));
+    }
+  }
+  g.fillStyle = C.panel; g.fillRect(0, 0, KEYW, TOP);
+  g.fillStyle = C.line; g.fillRect(KEYW - 1, TOP, 1, H - TOP);
+
+  // 卷軸區域裁切，避免音符蓋到琴鍵欄
+  g.save(); g.beginPath(); g.rect(KEYW, TOP, W - KEYW, H - TOP); g.clip();
+
+  // 時間格線
+  const t0 = Math.ceil(G.left), t1 = G.left + S.zoom;
+  g.font = "10px ui-monospace, Consolas, monospace"; g.textBaseline = "alphabetic";
+  for (let s = Math.max(0, t0); s <= t1; s++) {
+    const x = G.x(s);
+    g.fillStyle = C.shade; g.fillRect(x, TOP, 1, H - TOP);
+    if (s % 5 === 0) { g.fillStyle = C.muted; g.fillText(fmt(s, 0), x + 3, H - 4); }
+  }
+
+  // A–B 循環
+  if (S.loopA != null) {
+    const xa = G.x(S.loopA), xb = S.loopB != null ? G.x(S.loopB) : G.x(cur());
+    g.fillStyle = C.melody; g.globalAlpha = 0.08; g.fillRect(xa, TOP, xb - xa, H - TOP); g.globalAlpha = 1;
+    g.fillStyle = C.melody; g.fillRect(xa, TOP, 1.5, H - TOP);
+    if (S.loopB != null) g.fillRect(xb, TOP, 1.5, H - TOP);
+  }
+
+  // 原唱音符（區塊）
+  const blocks = S.melMode !== "curve", curveOnly = S.melMode === "curve", blocksOnly = S.melMode === "blocks";
+  if (blocks) for (const n of S.notes) {
+    if (n.e < G.left || n.s > t1) continue;
+    const m = n.m + S.key, x0 = G.x(n.s), x1 = G.x(n.e), y = G.y(m);
+    const active = G.t >= n.s && G.t < n.e;
+    g.fillStyle = C.melody; g.globalAlpha = blocksOnly ? (active ? 0.95 : 0.6) : (active ? 0.5 : 0.22);
+    roundRect(g, x0, y - G.rowH * 0.42, Math.max(2, x1 - x0 - (blocksOnly ? 2 : 0)), G.rowH * 0.84, 3); g.fill();
+    g.globalAlpha = 1;
+    if (x1 - x0 > (blocksOnly ? 20 : 30) && G.rowH > 11) {
+      g.fillStyle = blocksOnly ? C.panel : C.ink; g.font = `${blocksOnly ? "600 " : ""}10px ui-monospace, Consolas, monospace`; g.textBaseline = "middle";
+      g.fillText(noteName(m), x0 + 4, y);
+    }
+  }
+
+  // 原唱音高曲線（原聲）
+  if (S.pitch && !blocksOnly) {
+    const hop = S.pitch.hop, a = Math.max(0, Math.floor(G.left / hop)), b = Math.min(S.pitch.midi.length - 1, Math.ceil(t1 / hop));
+    g.strokeStyle = C.melody; g.lineWidth = curveOnly ? 2.6 : 1.6; g.beginPath();
+    let pen = false;
+    for (let i = a; i <= b; i++) {
+      const v = S.pitch.midi[i];
+      if (isNaN(v)) { pen = false; continue; }
+      const x = G.x(i * hop), y = G.y(v + S.key);
+      pen ? g.lineTo(x, y) : g.moveTo(x, y); pen = true;
+    }
+    g.stroke();
+  }
+
+  // 選取的錄音
+  if (S.take && S.take.pitch && S.take.pitch.midiArr) {
+    const p = S.take.pitch, arr = p.midiArr;
+    const a = Math.max(0, Math.floor((G.left - p.t0) / p.hop)), b = Math.min(arr.length - 1, Math.ceil((t1 - p.t0) / p.hop));
+    drawVoice(g, G, i => p.t0 + i * p.hop, i => arr[i], a, b, 1.8, 0.75, false, S.take.octave || 0);
+  }
+  // 即時麥克風
+  if (S.live.length) drawVoice(g, G, i => S.live[i].t, i => S.live[i].m ?? NaN, 0, S.live.length - 1, 2.6, 1, true);
+
+  // 旋律上的逐字歌詞
+  S.charHits = [];
+  if (S.showLyr) drawCharLyrics(g, G, t1);
+
+  g.restore();
+
+  // 歌詞標記
+  g.fillStyle = C.panel; g.fillRect(KEYW, 0, W - KEYW, TOP);
+  g.fillStyle = C.line; g.fillRect(KEYW, TOP - 1, W - KEYW, 1);
+  g.font = "12px " + getComputedStyle(document.body).fontFamily; g.textBaseline = "middle";
+  S.lineHits = [];
+  for (const l of S.lines) {
+    if (l.end! < G.left || l.t > t1) continue;
+    const x = G.x(l.t);
+    S.lineHits.push({ x, line: l });
+    const handle = S.editLyr || S.dragLyr;
+    g.fillStyle = handle ? C.melody : C.muted;
+    g.fillRect(x - (handle ? 1 : 0), 2, handle ? 3 : 1, TOP - 4);
+    g.fillStyle = C.muted;
+    g.save(); g.beginPath(); g.rect(x, 0, Math.max(0, G.x(l.end!) - x + 40), TOP); g.clip();
+    g.fillText(l.text, x + 4, TOP / 2); g.restore();
+  }
+
+  // 播放線
+  const px = G.x(G.t);
+  g.fillStyle = C.ink; g.fillRect(px - 0.75, 0, 1.5, H);
+
+  updateHud(G.t);
+}
+function noteAt(t: number, near = 0) {
+  let best: Note | null = null, bd = Infinity;
+  for (const n of S.notes) {
+    if (t >= n.s - 0.04 && t < n.e) return n;
+    const d = t < n.s ? n.s - t : t - n.e;
+    if (d < bd) { bd = d; best = n; }
+  }
+  return bd <= near ? best : null;   // 字不在任何音符上時，用附近的音符決定高度
+}
+function drawCharLyrics(g: CanvasRenderingContext2D, G: Geom, t1: number) {
+  const C = colors;
+  const fs = Math.round(S.lyrSize || 18);
+  g.font = `${fs}px ${getComputedStyle(document.documentElement).getPropertyValue("--lyric")}`;
+  g.textBaseline = "alphabetic"; g.textAlign = "center"; g.lineJoin = "round";
+  const placed: { x0: number; x1: number; y: number }[] = [];
+  for (const l of S.lines) {
+    if (!l.chars || l.end! < G.left - 1 || l.t > t1 + 1) continue;
+    l.chars.forEach((u: Unit, i) => {
+      const ut = u.t!;
+      if (isPunct(u.c) || ut < G.left - 1 || ut > t1 + 1) return;
+      const n = noteAt(ut + 0.02, 0.8);
+      const m = n ? n.m + S.key : refAt(ut + 0.05);
+      const x = G.x(ut) + (u.c.length === 1 ? fs * 0.5 : 0);
+      let y = isNaN(m) ? TOP + fs + 4 : Math.max(TOP + fs + 2, G.y(m) - G.rowH * 0.42 - 4);
+      const half = g.measureText(u.c).width / 2 + 1;
+      // 兩個字靠太近會疊在一起：往上錯開，最多疊三層
+      for (let k = 0; k < 3 && placed.some(b => x - half < b.x1 && x + half > b.x0 && Math.abs(b.y - y) < fs * 0.9); k++) y -= fs + 2;
+      placed.push({ x0: x - half, x1: x + half, y });
+      const sung = S.charColor && G.t >= ut;
+      g.lineWidth = 3.5; g.strokeStyle = C.panel; g.strokeText(u.c, x, y);
+      g.fillStyle = sung ? C.melody : C.ink; g.fillText(u.c, x, y);
+      const w = g.measureText(u.c).width;
+      S.charHits.push({ x0: x - w / 2 - 3, x1: x + w / 2 + 3, y0: y - fs, y1: y + 4, line: l, i });
+      if (S.editLyr) { g.fillStyle = C.melody; g.fillRect(G.x(ut) - 0.5, y + 2, 1, 5); }
+    });
+  }
+  g.textAlign = "left";
+}
+function drawVoice(g: CanvasRenderingContext2D, G: Geom, tAt: (i: number) => number, mAt: (i: number) => number, a: number, b: number,
+  width: number, alpha: number, liveMode: boolean, octave = 0) {
+  // 你和原唱可能差八度（例如男生唱女生的 KEY）。有原唱音的地方換算到原唱的八度；
+  // 原唱沒有音的空檔（句尾拖長、換氣前後）沿用上一次的換算，不會掉到畫面外變成垂直線。
+  g.lineWidth = width; g.globalAlpha = alpha; g.lineCap = "round";
+  let shift = liveMode ? (S.liveShift ?? 0) : octave * 12;
+  let prev: { t: number; s: number } | null = null;
+  for (let i = a; i <= b; i++) {
+    const t = tAt(i), m = mAt(i);
+    if (isNaN(m)) { prev = null; continue; }
+    const ref = refAt(t);
+    if (!isNaN(ref)) shift = 12 * Math.round((m - ref) / 12);
+    const shown = m - shift;
+    // 顏色：和評分一樣，前後 0.1 秒內有對到原唱的音（±50 音分）就算準
+    let best = Infinity;
+    for (const dt of [0, -0.05, 0.05, -0.1, 0.1]) {
+      const r = refAt(t + dt);
+      if (!isNaN(r)) best = Math.min(best, Math.abs(fold(m - r)));
+      if (best <= 0.5) break;
+    }
+    const ok = best <= 0.5 || best === Infinity;
+    // 一瞬間跳超過 3 個半音或中斷太久：斷開，不畫垂直的線
+    if (prev && Math.abs(shown - prev.s) <= 3 && !(liveMode && t - prev.t > 0.12)) {
+      g.strokeStyle = ok ? colors.voice : colors.bad;
+      g.beginPath(); g.moveTo(G.x(prev.t), G.y(prev.s)); g.lineTo(G.x(t), G.y(shown)); g.stroke();
+    }
+    prev = { t, s: shown };
+  }
+  if (liveMode) S.liveShift = shift;
+  g.globalAlpha = 1;
+}
+function roundRect(g: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+let hudLast = "";
+function updateHud(t: number) {
+  const ref = refAt(t);
+  const parts = [`<span>目標</span><b>${isNaN(ref) ? "—" : noteName(ref)}</b>`];
+  if (S.mic) {
+    const m = S.liveNow;
+    let txt = "—";
+    if (m != null) {
+      if (!isNaN(ref)) { const d = fold(m - ref) * 100; txt = `${noteName(ref + d / 100)} ${d >= 0 ? "+" : ""}${Math.round(d)}¢`; }
+      else txt = noteName(m);
+    }
+    parts.push(`<span>你</span><b>${txt}</b>`);
+  }
+  const html = parts.join("");   // 內容只有音名和數字，沒有使用者文字
+  if (hudLast !== html) { E!.hud.innerHTML = html; hudLast = html; }
+}
+
+/* 1.6.5：正在唱的那句太長、超出歌詞區寬度時自動縮小字體（視窗變窄、放大字體時也會重算） */
+export function fitLyrNow() {
+  if (!E) return;
+  const el = E.lyrNow, box = E.lyr;
+  el.style.fontSize = "";
+  const cs = getComputedStyle(box);
+  const avail = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 4;
+  const w = el.scrollWidth;
+  if (avail > 40 && w > avail) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * avail / w).toFixed(2) + "px";
+}
+// shortcut: 日文讀音標註（furiHTML）在子階段 2 補上，目前歌詞一律純文字
+const lyrKey = new WeakMap<HTMLElement, string>();
+function setLyrNode(node: HTMLElement, text: string) {
+  if (lyrKey.get(node) === text) return;
+  lyrKey.set(node, text);
+  node.textContent = text;
+}
+function updateLyrics(t: number) {
+  // 三行：上一句、正在唱的、下一句。正在唱的那句會一直留到下一句開始，時間不準時也不會跑掉看不到
+  const i = lineIndexAt(t);
+  const now = i >= 0 ? S.lines[i] : null;
+  const prev = i > 0 ? S.lines[i - 1] : null;
+  const next = S.lines[i + 1] || null;
+  const el = E!.lyrNow;
+  const text = now ? now.text : "";
+  if (lyrKey.get(el) !== text) {
+    lyrKey.set(el, text);
+    for (const c of [el.querySelector<HTMLElement>(".base")!, el.querySelector<HTMLElement>(".fill")!]) c.textContent = text;
+    fitLyrNow();
+  }
+  let p = now ? clamp((t - now.t) / Math.max(0.3, now.end! - now.t), 0, 1) : 0;
+  if (now && now.chars && now.chars.length) {   // 有逐字時間時，跟著每個字變色
+    const u = now.chars, n = u.length;
+    let k = 0; while (k < n && u[k].t! <= t) k++;
+    const nextT = k < n ? u[k].t! : Math.max(now.end!, (u[n - 1].t || now.t) + 0.3);
+    const prevT = k > 0 ? u[k - 1].t! : now.t;
+    p = k === 0 ? 0 : clamp((k - 1 + clamp((t - prevT) / Math.max(0.05, nextT - prevT), 0, 1)) / n, 0, 1);
+  }
+  el.style.setProperty("--p", (S.charColor ? p * 100 : 0).toFixed(1) + "%");
+  // 只看歌詞時一次顯示五行（shortcut: 直播模式也要五行，子階段 4 補上）
+  const five = !S.showMel;
+  const more: [HTMLElement, Line | null][] = five ? [[E!.lyrNext2, S.lines[i + 2] || null], [E!.lyrNext3, S.lines[i + 3] || null]] : [];
+  for (const [node, l] of [[E!.lyrPrev, prev], [E!.lyrNext, next], ...more] as [HTMLElement, Line | null][]) {
+    const ll = l || (node === E!.lyrNext && !now ? S.lines[0] : null);
+    setLyrNode(node, ll ? ll.text : "");
+  }
+}
+
+/* 前奏倒數：第一句前、或長間奏之後，下一句開口前 3 秒顯示 3、2、1 */
+function updateCountdown(t: number) {
+  const el = E!.lyrCount;
+  let show = "";
+  if (S.playing && S.lines.length) {
+    const k = lineIndexAt(t) + 1;
+    if (k < S.lines.length) {
+      const prevEnd = k > 0 ? (S.lines[k - 1].end || S.lines[k - 1].t) : 0;
+      const dt = (S.lines[k].t - t) / (S.speed || 1);
+      if (dt > 0 && dt <= 3 && (k === 0 || S.lines[k].t - prevEnd >= 5)) show = String(Math.ceil(dt));
+    }
+  }
+  if (el.textContent !== show) { el.textContent = show; el.hidden = !show; if (show) { el.classList.remove("pulse"); void el.offsetWidth; el.classList.add("pulse"); } }
+}
+
+/* 直播歌單：不管是不是直播模式，一首歌播放超過 30 秒就記一筆（2.3.0） */
+let played = 0, logged: string | null = null, lastTick = 0;
+function setlistTick() {
+  const now = performance.now();
+  const dt = lastTick ? Math.min(0.5, (now - lastTick) / 1000) : 0;
+  lastTick = now;
+  if (!S.playing || !S.song) return;
+  if (logged === S.song.id) return;
+  played += dt;
+  if (played < 30) return;
+  logged = S.song.id;
+  api("/api/setlist/add", { json: { id: S.song.id, title: S.song.title, artist: S.song.artist || "", key: S.key, played } }).catch(() => {});
+}
+
+let lastTimeText = "";
+function frame() {
+  if (S.playing) {
+    const t = cur();
+    if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; play(); }
+    else if (t >= S.dur) { pause(); S.t = S.dur; }
+    S.dirty = true;
+  }
+  setlistTick();
+  // shortcut: 麥克風（micFrame）、待唱清單預載、直播歌詞同步、逐句調整視窗、拖曳跟隨在後續子階段補上
+  if (S.dirty && app.view === "practice" && E) {
+    S.dirty = false;
+    const t = cur();
+    if (S.showMel) draw();
+    updateLyrics(t); updateCountdown(t);
+    const tt = `${fmt(t)} / ${fmt(S.dur || 0, 0)}`;
+    if (tt !== lastTimeText) { E.time.textContent = tt; lastTimeText = tt; }
+    if (document.activeElement !== E.seek) E.seek.value = String(t);
+  }
+  requestAnimationFrame(frame);
+}
+
+/* 卷軸操作：一般模式點一下跳到該時間（播放中拖曳不跟，暫停時跟著拖）
+   shortcut: 調整模式拖曳句子標記與每個字（hitTest、dragLineTo）在子階段 2 補上 */
+let seeking = false;
+export function rollDown(e: PointerEvent) {
+  E!.roll.setPointerCapture(e.pointerId);
+  seeking = true;
+  seek(geom().tx(e.offsetX));
+}
+export function rollMove(e: PointerEvent) { if (seeking && !S.playing) seek(geom().tx(e.offsetX)); }
+export function rollUp() { seeking = false; }
+
+// 離開練唱畫面就暫停（同原版 show("lib")／show("about")）；歌曲被刪掉時清掉目前的歌
+watch(() => app.view, v => { if (v !== "practice") pause(); S.dirty = true; });
+watch(() => app.song, s => { if (!s) S.song = null; });
+
+document.addEventListener("keydown", e => {
+  if (app.view !== "practice" || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  // shortcut: 跟拍打點時空白鍵是打點（子階段 2）；九宮格 1／2／3 對準歌詞也在子階段 2
+  if (e.code === "Space") { e.preventDefault(); togglePlay(); }
+  else if (e.code === "ArrowLeft") seek(cur() - 3);
+  else if (e.code === "ArrowRight") seek(cur() + 3);
+});

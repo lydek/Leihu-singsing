@@ -1,0 +1,207 @@
+<script setup lang="ts">
+// 對照 static/index.html 的 #view-practice（子階段 1：開歌、播放、混音、旋律卷軸、歌詞顯示）
+import { computed, onMounted, ref, watch } from "vue";
+import { api, toast } from "../lib/api";
+import { waitJob } from "../lib/jobs";
+import { repitch } from "../lib/library";
+import { app } from "../lib/state";
+import { store } from "../lib/store";
+import { clamp } from "../lib/util";
+import {
+  applyPreset, bindEls, changeVariant, clearAB, fitLyrNow, normText, rollDown, rollMove, rollUp, S, seek,
+  setA, setB, setNormVol, setVol, skipIntro, togglePlay, TRACKS,
+} from "../practice/engine";
+
+const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
+const lyr = ref<HTMLElement>(), lyrNow = ref<HTMLElement>(), lyrCount = ref<HTMLElement>();
+const lyrPrev = ref<HTMLElement>(), lyrNext = ref<HTMLElement>(), lyrNext2 = ref<HTMLElement>(), lyrNext3 = ref<HTMLElement>();
+const time = ref<HTMLElement>(), seekEl = ref<HTMLInputElement>();
+onMounted(() => bindEls({
+  view: view.value!, roll: roll.value!, hud: hud.value!, lyr: lyr.value!, lyrNow: lyrNow.value!, lyrCount: lyrCount.value!,
+  lyrPrev: lyrPrev.value!, lyrNext: lyrNext.value!, lyrNext2: lyrNext2.value!, lyrNext3: lyrNext3.value!,
+  time: time.value!, seek: seekEl.value!,
+}));
+
+const playLabel = computed(() => (S.wantPlay ? "載入中…" : S.playing ? "暫停" : "播放"));
+const KEYS = Array.from({ length: 13 }, (_, i) => 6 - i);   // ±6 就涵蓋所有調；再多就等於換八度
+const keyLabel = (k: number) => (k === 0 ? "0（原調）" : (k > 0 ? "+" : "−") + Math.abs(k));
+const SPEEDS = [0.7, 0.8, 0.9, 1, 1.1];
+
+// 偏好設定：改了就記在這台電腦（同原版各個 store.set）
+const remember = (k: string, v: unknown) => { store.set(k, v); S.dirty = true; };
+watch(() => S.autoSkip, v => store.set("autoSkip", v));
+watch(() => S.melMode, v => remember("melMode", v));
+watch(() => S.lyrSize, v => remember("lyrSize", v));
+watch(() => S.zoom, () => (S.dirty = true));
+
+/* 1.4.3：旋律顯示開關。關掉時只顯示歌詞，並增加到五行 */
+function setShowMel(on: boolean) {
+  S.showMel = on; remember("showMel", on);
+  if (on) window.dispatchEvent(new Event("resize"));   // 畫布重新量尺寸
+}
+function onLyrSize() {
+  if (!S.showLyr) { S.showLyr = true; store.set("showLyr", true); }
+}
+function toggleShowLyr() {
+  S.showLyr = !S.showLyr;
+  if (S.showLyr && !S.showMel) setShowMel(true);
+  if (!S.showLyr) S.editLyr = false;
+  remember("showLyr", S.showLyr);
+}
+function toggleColor() {
+  S.charColor = !S.charColor; remember("charColor", S.charColor);
+  toast(S.charColor ? "已開啟逐字上色" : "已關閉逐字上色：只標出正在唱的那一句", 2000);
+}
+function scaleLyr(d: number) {
+  S.lyrScale = clamp(+(S.lyrScale + d).toFixed(1), 0.7, 2);
+  store.set("lyrScale", S.lyrScale);
+  requestAnimationFrame(fitLyrNow);
+}
+
+/* 旋律與歌詞區的高度比例（拖曳分隔條，記在這台電腦） */
+const rollH = ref(store.get("rollH", 0));
+const applyH = (h: number) => { rollH.value = h ? clamp(h, 160, window.innerHeight * 0.8) : 0; S.dirty = true; };
+const curH = () => wrap.value!.getBoundingClientRect().height;
+const saveH = () => store.set("rollH", rollH.value ? Math.round(curH()) : 0);
+let drag: { y: number; h: number } | null = null;
+const splitting = ref(false);
+function splitDown(e: PointerEvent) { drag = { y: e.clientY, h: curH() }; (e.target as Element).setPointerCapture(e.pointerId); splitting.value = true; }
+function splitMove(e: PointerEvent) { if (drag) applyH(drag.h + e.clientY - drag.y); }
+function splitEnd() { if (!drag) return; drag = null; splitting.value = false; saveH(); }
+function splitReset() { applyH(0); store.set("rollH", 0); }
+function splitKey(e: KeyboardEvent) {
+  const d = e.key === "ArrowUp" ? -20 : e.key === "ArrowDown" ? 20 : 0;
+  if (!d) return;
+  e.preventDefault(); applyH(curH() + d); saveH();
+}
+
+const onSeek = (e: Event) => seek(+(e.target as HTMLInputElement).value);
+const onKey = (e: Event) => changeVariant(+(e.target as HTMLSelectElement).value, S.speed);
+const onSpeed = (e: Event) => changeVariant(S.key, +(e.target as HTMLSelectElement).value);
+const onVol = (k: string, e: Event) => setVol(k, +(e.target as HTMLInputElement).value);
+
+/* 匯出調整後的音訊（隱藏功能） */
+const mxFmt = ref("mp3"), mxBusy = ref(false), mxMsg = ref(""), mxPath = ref("");
+const MX_HINT = "依目前的 KEY、速度和主唱／合音／伴奏音量（含音量標準化）匯出；把主唱拉到 0 就是伴奏。不含導引音和你的錄音。";
+async function mixdown() {
+  if (!S.song) return;
+  mxBusy.value = true; mxPath.value = ""; mxMsg.value = "匯出中…";
+  try {
+    const r = await api(`/api/songs/${S.song.id}/mixdown`, { json: {
+      key: S.key, speed: S.speed, fmt: mxFmt.value, norm: S.normVol,
+      vol: { lead: S.vol.lead, back: S.vol.back, inst: S.vol.inst } } });
+    await waitJob(r.job);
+    mxPath.value = r.file; mxMsg.value = `已存到：${r.file}`;
+  } catch (e: any) { mxMsg.value = e.message; }
+  finally { mxBusy.value = false; }
+}
+const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.value } }).catch(e => toast(e.message));
+</script>
+
+<template>
+  <section ref="view" id="view-practice">
+    <div class="p-head">
+      <button id="back" class="ghost" @click="app.view = 'lib'">← 歌曲庫</button>
+      <h1 id="p-title">{{ S.song ? S.song.title + (S.song.artist ? ` — ${S.song.artist}` : "") : "" }}</h1>
+      <span id="p-chips" class="row">
+        <template v-if="S.song">
+          <span class="chip" :class="S.song.separation === 'uvr' ? 'ok' : 'warn'">{{ S.song.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
+          <span v-if="S.song.acapella" class="chip acap">清唱／純人聲</span>
+          <button v-if="S.song.steps?.pitch && !(S.song.pitch_algo >= 2)" class="chip warn chip-btn"
+            title="這首歌的旋律是舊版分析的，重新分析可以補上斷掉的旋律、修正句尾忽然跳高的音" @click="repitch(S.song.id)">更新旋律分析</button>
+        </template>
+      </span>
+    </div>
+
+    <div class="stage" :class="{ nomel: !S.showMel }">
+      <!-- 每句評分（judge）：子階段 3 -->
+      <div ref="wrap" class="roll-wrap" :style="rollH ? { height: rollH + 'px' } : undefined">
+        <canvas ref="roll" id="roll" :class="{ editing: S.editLyr }" aria-label="旋律卷軸，點一下可跳到該時間"
+          @pointerdown="rollDown" @pointermove="rollMove" @pointerup="rollUp" @pointercancel="rollUp"></canvas>
+        <div ref="hud" id="hud" class="hud"></div>
+        <!-- 調整模式提示、逐字修改輸入框：子階段 2 -->
+        <div id="loading" class="loading" v-show="S.loadingText">{{ S.loadingText }}</div>
+      </div>
+      <div id="split" class="split" :class="{ drag: splitting }" role="separator" aria-orientation="horizontal" aria-label="拖曳調整旋律和歌詞的高度比例" tabindex="0"
+        title="拖曳調整旋律區和歌詞區的比例，雙擊還原" @pointerdown="splitDown" @pointermove="splitMove" @pointerup="splitEnd" @pointercancel="splitEnd"
+        @dblclick="splitReset" @keydown="splitKey"><span></span></div>
+      <div ref="lyr" id="lyr" class="lyr" :class="{ nocolor: !S.charColor }" :style="{ '--ls': S.lyrScale }">
+        <div class="lyr-size"><button id="lyr-smaller" class="ghost" aria-label="歌詞縮小" @click="scaleLyr(-0.1)">A−</button><button id="lyr-bigger" class="ghost" aria-label="歌詞放大" @click="scaleLyr(0.1)">A＋</button></div>
+        <div ref="lyrCount" id="lyr-count" class="lyr-count" hidden></div>
+        <div ref="lyrPrev" id="lyr-prev" class="lyr-prev"></div>
+        <div ref="lyrNow" id="lyr-now" class="lyr-now"><span class="base"></span><span class="fill" aria-hidden="true"></span></div>
+        <div ref="lyrNext" id="lyr-next" class="lyr-next"></div>
+        <div ref="lyrNext2" id="lyr-next2" class="lyr-next lyr-more"></div>
+        <div ref="lyrNext3" id="lyr-next3" class="lyr-next lyr-more"></div>
+      </div>
+      <div class="transport">
+        <button id="play" class="primary" @click="togglePlay">{{ playLabel }}</button>
+        <button id="skip-intro" class="ghost" title="跳到第一句歌詞前 5 秒" @click="skipIntro">跳過前奏</button>
+        <label class="hint" title="從頭播放或錄音時，自動從第一句前 5 秒開始"><input id="auto-skip" v-model="S.autoSkip" type="checkbox"> 自動</label>
+        <span ref="time" id="time" class="num">0:00.0 / 0:00</span>
+        <input ref="seekEl" id="seek" class="seek" type="range" min="0" :max="S.dur || 1" step="0.01" value="0" aria-label="播放位置" @input="onSeek">
+        <span class="grp"><label for="key-sel">KEY</label>
+          <select id="key-sel" :value="S.key" title="升降幾個半音；選了才會開始轉換，一次到位" @change="onKey">
+            <option v-for="k in KEYS" :key="k" :value="k">{{ keyLabel(k) }}</option>
+          </select>
+        </span>
+        <span class="grp"><label for="speed">速度</label>
+          <select id="speed" :value="S.speed" @change="onSpeed">
+            <option v-for="v in SPEEDS" :key="v" :value="v">{{ Math.round(v * 100) }}%</option>
+          </select>
+        </span>
+        <span class="grp">
+          <button id="set-a" @click="setA">A</button><button id="set-b" @click="setB">B</button><button id="clear-ab" class="ghost" @click="clearAB">取消循環</button>
+        </span>
+        <span class="grp"><label for="mel-mode">旋律</label>
+          <button id="mel-toggle" :class="{ on: S.showMel }" title="關掉旋律只看歌詞（顯示五行）" @click="setShowMel(!S.showMel)">{{ S.showMel ? "顯示" : "隱藏" }}</button>
+          <select id="mel-mode" v-model="S.melMode" :disabled="!S.showMel" title="旋律的顯示方式">
+            <option value="both">原聲＋區塊</option>
+            <option value="curve">原聲曲線</option>
+            <option value="blocks">音符區塊</option>
+          </select>
+        </span>
+        <span class="grp"><label>歌詞</label>
+          <button id="lyr-show" :class="{ on: S.showLyr }" title="在旋律上方逐字顯示歌詞" @click="toggleShowLyr">字在旋律上</button>
+          <!-- 調整、拖曳歌詞、讀音：子階段 2；旋律譜圖片、歌詞待修、直播歌詞：子階段 4；每句評分：子階段 3 -->
+          <button id="lyr-color" :class="{ on: S.charColor }" title="唱到哪個字就把哪個字上色；歌詞時間沒對準時可以關掉" @click="toggleColor">逐字上色</button>
+          <label for="lyr-size" title="旋律上歌詞的字級">字級</label>
+          <input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" style="width:80px" @input="onLyrSize">
+        </span>
+        <span class="grp"><label for="zoom">視窗</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></span>
+      </div>
+    </div>
+
+    <!-- 直播列：子階段 4 -->
+
+    <div class="panels">
+      <div class="panel">
+        <h2>分軌與混音</h2>
+        <div class="row">
+          <button @click="applyPreset('orig')">原曲</button>
+          <button @click="applyPreset('karaoke')">卡拉OK</button>
+          <button @click="applyPreset('practice')">練唱</button>
+          <button @click="applyPreset('solo')">只聽主唱</button>
+        </div>
+        <div id="faders" class="detail">
+          <label v-for="tr in TRACKS" :key="tr.k" class="fader">
+            <span><i class="sw" :style="{ background: `var(${tr.color})` }"></i>{{ tr.label }}</span>
+            <input :id="`vol-${tr.k}`" type="range" min="0" max="1.5" step="0.05" :value="S.vol[tr.k]" @input="onVol(tr.k, $event)"><span class="num">{{ Math.round(S.vol[tr.k] * 100) }}</span>
+          </label>
+        </div>
+        <label class="row hint" title="每首歌的音量差很多時，自動調到差不多大聲（不會改動原始檔）"><input id="norm-vol" type="checkbox" :checked="S.normVol"
+          @change="setNormVol(($event.target as HTMLInputElement).checked)"> 音量標準化 <span id="norm-db" class="num">{{ normText() }}</span></label>
+        <div v-if="S.mixExport" id="mix-export" class="mix-export">
+          <div class="row">
+            <select id="mx-fmt" v-model="mxFmt" aria-label="匯出格式"><option value="mp3">MP3</option><option value="wav">WAV</option></select>
+            <button id="mx-go" :disabled="mxBusy" @click="mixdown">匯出調整後的音訊</button>
+            <button v-if="mxPath" id="mx-show" class="ghost" @click="reveal">顯示檔案</button>
+          </div>
+          <span id="mx-msg" class="hint">{{ mxMsg || MX_HINT }}</span>
+        </div>
+        <p class="hint">「練唱」會把主唱調小、打開旋律導引音。移調和變速在本機算好後會存起來，下次切換不用再等。</p>
+      </div>
+      <!-- 我的演唱：子階段 3；歌詞面板：子階段 2 -->
+    </div>
+  </section>
+</template>
