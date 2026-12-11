@@ -61,8 +61,10 @@ def _upgrade_ytdlp() -> None:
     if NO_BACKGROUND:
         return
     import subprocess
-    subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "--disable-pip-version-check"],
-                   capture_output=True, timeout=300)
+    # fork（review-refactor-dimensions.md S5）：只裝 wheel（不下載原始碼套件、不執行建置腳本），不連帶更新其他套件；
+    # yt-dlp 有 py3-none-any 的 wheel、沒有必要的相依套件（2026-12 查 PyPI）。仍然信任 PyPI 上的 yt-dlp：它本身就會被執行
+    subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "--only-binary=:all:", "--no-deps",
+                    "--disable-pip-version-check"], capture_output=True, timeout=300)
 
 
 YT_TIMEOUT = 1800   # fork（S8）：yt-dlp 整體逾時（秒），網路卡住時不會一直占著下載佇列
