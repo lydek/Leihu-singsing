@@ -278,7 +278,10 @@ def youtube_job(song_id: str, url: str, after=None):
                                    or (meta.get("steps", {}).get("import") and stem_path(d, "mix").exists())):
                     report("已下載完成", 0.06)
                     if meta.get("dl_state"):   # fork（Codex 審查）：上一次重跑在這裡讓位時標回了排隊下載
-                        set_dl_state(d, None)
+                        # 判斷和清除在同一把鎖：剛按了停止（旗標已設、路由可能已寫「已取消」）就不清，不蓋掉已取消
+                        with _META_LOCK:
+                            if not _cancel_requested() and not read_meta(d).get("dl_cancelled"):
+                                set_dl_state(d, None)
                 elif meta.get("prefetched") and any(d.glob("original.*")):
                     report("已預先下載完成", 0.06)
                     update_meta(d, prefetched=False)

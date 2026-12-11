@@ -244,7 +244,8 @@ def test_compact_skips_songs_with_key_changes(web_q, app_module, monkeypatch):
     fn(lambda *a: None)
     add(common.vjobs, "v", "s1", "queued", kind="variant")
     add(common.jobs, "p", "s2", "queued")
-    assert (seen["busy"]("s1"), seen["busy"]("s2")) == (True, False)   # 看的是 KEY 轉換的佇列
+    add(common.vjobs, "w", "s3", "running", kind="variant", cancel=True)   # 按了停止、還在讀寫分軌
+    assert [seen["busy"](s) for s in ("s1", "s2", "s3")] == [True, False, True]   # 看的是 KEY 轉換的佇列
 
 
 def test_unfinished_scan_skips_touched_songs(web_q, monkeypatch):
@@ -265,3 +266,22 @@ def test_adopt_refused_while_a_job_runs(web_q, app_module):
     add(common.jobs, "r", "s1", "running")
     r = app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"})
     assert r.status_code == 400 and "還有工作在處理" in r.get_json()["error"]
+
+
+def test_adopt_refused_when_a_job_starts_just_before_freezing(web_q, app_module, monkeypatch):
+    """第一道檢查之後、凍結之前剛好開始的工作：凍結後的第二道檢查要擋下，不能接用。"""
+    import pipeline as P
+
+    common, add = web_q
+    real_freeze, adopted = common.jobs.freeze, []
+
+    def freeze(on):
+        if on:
+            add(common.jobs, "late", "s1", "running")
+        real_freeze(on)
+
+    monkeypatch.setattr(common.jobs, "freeze", freeze)
+    monkeypatch.setattr(P, "adopt_storage", lambda path: adopted.append(path) or {})
+    r = app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"})
+    assert r.status_code == 400 and "還有工作在處理" in r.get_json()["error"]
+    assert adopted == [] and not common.jobs.frozen   # 沒有接用，佇列也解凍了
