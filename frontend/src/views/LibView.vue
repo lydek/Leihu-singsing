@@ -6,6 +6,7 @@ import JobsList from "../components/JobsList.vue";
 import SongRow from "../components/SongRow.vue";
 import { api, toast } from "../lib/api";
 import { JOBS, liveOverride, pollJobs, ytResume } from "../lib/jobs";
+import { openBatch } from "../lib/batch";
 import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNeedsFix, setCat, songMatches } from "../lib/library";
 import { app, libShown, type Song } from "../lib/state";
 import { openSong, S } from "../practice/engine";
@@ -106,8 +107,7 @@ async function ytSubmit() {
   ytErr.value = false;
   if (!url) { ytMsg.value = "先貼上 YouTube 影片網址"; ytErr.value = true; return; }
   // 原版：歌單網址或不是網址（歌手＋歌名）交給批次加入
-  // shortcut: 批次加入還沒移植，先提示；移植批次加入時改成打開對話框
-  if (/[?&]list=(?!RD)/.test(url) || !/youtu\.?be/i.test(url)) { ytMsg.value = "歌單網址、歌手＋歌名要用批次加入（新版還沒移植）"; ytErr.value = true; return; }
+  if (/[?&]list=(?!RD)/.test(url) || !/youtu\.?be/i.test(url)) { ytUrl.value = ""; return openBatch(url); }
   ytBusy.value = true; ytMsg.value = "加入佇列…";
   try {
     const r = await api("/api/youtube", { json: { url, category: importCategory() } });
@@ -144,7 +144,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div class="lib-head">
       <h1>歌曲庫</h1>
       <label class="btn primary">音訊匯入<input ref="fileEl" id="import" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
-      <!-- 匯出歌單：和匯出對話框一起移植 -->
+      <button id="export-open" type="button" @click="DLG.export = true">匯出歌單</button>
       <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
       <span class="hint">處理都在這台電腦上進行，第一次使用各模型時需要連網下載。</span>
     </div>
@@ -152,7 +152,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <label for="yt-url" class="yt-label">YouTube</label>
       <input id="yt-url" v-model="ytUrl" type="text" inputmode="url" autocomplete="off" placeholder="https://www.youtube.com/watch?v=…">
       <button id="yt-go" type="submit" :disabled="ytBusy">下載並分析</button>
-      <!-- 批次加入：移植時加回 -->
+      <button id="batch-open" type="button" class="ghost" title="一次加入多首：多個網址、歌單網址、歌手＋歌名，或 Excel 歌單" @click="DLG.batch = true">批次加入</button>
       <span id="yt-msg" class="hint" :class="{ err: ytErr }">{{ ytMsg }}</span>
     </form>
     <div id="drop" class="drop" :class="{ over: dragOver }" role="button" tabindex="0" aria-label="音訊匯入：選擇音訊檔"

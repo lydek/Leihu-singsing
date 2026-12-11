@@ -4,14 +4,18 @@ import { computed, onMounted, ref, watch } from "vue";
 import { api, toast, toastState } from "./lib/api";
 import { JOBS, pollJobs } from "./lib/jobs";
 import { app, applyYt, libShown, practiceShown } from "./lib/state";
-import { LIVE, setLive } from "./practice/live";
+import { initLive, LIVE, setLive } from "./practice/live";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
 import PracticeView from "./views/PracticeView.vue";
+import BatchDialog from "./components/dialogs/BatchDialog.vue";
+import ExportDialog from "./components/dialogs/ExportDialog.vue";
 import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
 import SetlistDialog from "./components/dialogs/SetlistDialog.vue";
+import ShareDialog from "./components/dialogs/ShareDialog.vue";
 import SheetDialog from "./components/dialogs/SheetDialog.vue";
 
+initLive();
 const ytNotice = ref(false);
 onMounted(pollJobs);
 
@@ -92,6 +96,9 @@ async function updClick(e: MouseEvent) {
   <OverlayDialog />
   <SheetDialog />
   <SetlistDialog />
+  <ExportDialog />
+  <BatchDialog />
+  <ShareDialog />
 
   <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
   <div v-show="LIVE.lsDlg" id="ls-dlg" class="modal" @click.self="LIVE.lsDlg = false">
