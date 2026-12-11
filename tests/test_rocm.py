@@ -1009,9 +1009,17 @@ def test_verify_without_ct2_arch_skips_gpu_whisper_check(inst, ri, monkeypatch):
     assert any("歌詞辨識" in m and "CPU" in m for m in msgs)
 
 
-@pytest.mark.parametrize("dev, env, want", [(1, None, "1"), (0, None, None), (2, "0", "0"), (True, None, None)])
-def test_worker_setup_sets_visible_device(on, monkeypatch, tmp_path, dev, env, want):
+@pytest.mark.parametrize("dev, env, cpu, want", [
+    (1, None, False, "1"), (0, None, False, None), (2, "0", False, "0"), (True, None, False, None),
+    # CPU 處理程式：HIP_VISIBLE_DEVICES 有值時 CUDA_VISIBLE_DEVICES=-1 藏不住顯示卡，一律設 -1（Codex 再審）
+    (1, None, True, "-1"), (0, None, True, "-1"), (0, "0,2", True, "-1"),
+])
+def test_worker_setup_sets_visible_device(on, monkeypatch, tmp_path, dev, env, cpu, want):
     """選擇檔記的顯示卡不是 0 號：子程式一開始設 HIP_VISIBLE_DEVICES；使用者自己設了就不蓋掉。"""
+    if cpu:
+        monkeypatch.setenv("LEIHU_CPU_WORKER", "1")
+    else:
+        monkeypatch.delenv("LEIHU_CPU_WORKER", raising=False)
     monkeypatch.setattr(rocm, "CHOICE_FILE", tmp_path / "leihu-gpu.json")
     rocm.CHOICE_FILE.write_text(json.dumps({"gpu": "rocm", "arch": "gfx1100", "device": dev}), "utf-8")
     monkeypatch.setattr(rocm, "CT2_DIR", tmp_path / "none")

@@ -65,7 +65,12 @@ def worker_setup() -> None:
         sys.modules["torch"] = None   # 意外的 import torch 變成 ImportError，不會等到運算時才中止整個行程
     if not active():
         return
-    os.environ.update(visible_env())   # 8d：子程式自己的環境，不會傳回主程式
+    if os.environ.get("LEIHU_CPU_WORKER"):
+        # CPU 處理程式：HIP_VISIBLE_DEVICES 有值時 HIP 優先看它，CUDA_VISIBLE_DEVICES=-1 就藏不住顯示卡
+        # （開發機實測：CUDA=-1 加 HIP=1 看得到 1 號；使用者自己設的也一樣）。直播中的旋律分析會跑到顯示卡上（Codex 再審）
+        os.environ["HIP_VISIBLE_DEVICES"] = "-1"
+    else:
+        os.environ.update(visible_env())   # 8d：子程式自己的環境，不會傳回主程式
     # ROCm 版遇到 cuda_malloc_async 會丟 "The asynchronous CUDA allocator requires CUDA >= 11.2"
     if os.environ.get("CT2_CUDA_ALLOCATOR", "cuda_malloc_async") == "cuda_malloc_async":
         os.environ["CT2_CUDA_ALLOCATOR"] = "cub_caching"
