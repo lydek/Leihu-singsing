@@ -159,6 +159,8 @@ def _ref_lines(body) -> list[str]:
     lines = [l.strip() for l in ref.splitlines() if l.strip()]
     if not lines:
         raise P.UserError("先貼上正確的歌詞")
+    if len(lines) > 400 or sum(map(len, lines)) > 6000:   # fork（2.4.2 同步）：逐字對齊的計算量是字數×辨識字數
+        raise P.UserError("歌詞太長：最多 400 行、6000 字")
     return lines
 
 
@@ -193,6 +195,7 @@ def claude_align(sid):
         + f"\n\n資料二（共 {n} 行）：\n" + "\n".join(f"{i + 1}. {t}" for i, t in enumerate(ref_lines))
     )
     words = P.load_words(d)   # fork：送出前先讀好，等回覆期間歌被刪掉或搬走時，回覆後讀不到
+    P.check_align_size(ref_lines, words)   # fork：太長先擋，不要付了費才失敗
     data, usage = C.ask_tool(prompt, tool, min(16000, 2000 + 12 * n), "align", meta.get("title", ""))
     matches = data.get("matches") or []
     if len(matches) != n:

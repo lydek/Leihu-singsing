@@ -240,6 +240,8 @@ def _global_align(a: list[str], b: list[str], sub_pen=None) -> list[tuple[int, i
     sub_pen：每個 a 的字聽錯時另外的扣分（句子第一個字設高一點：打平時寧可跳過，
     不要把上一句尾巴聽錯的字配給下一句的第一個字）。回傳對上的 (a 的位置, b 的位置, 是否完全相同)，照順序。"""
     n, m = len(a), len(b)
+    if n * m > ALIGN_MAX_CELLS:   # fork（2.4.2 同步）：見 ALIGN_MAX_CELLS
+        raise UserError(ALIGN_TOO_LONG)
     M, S, G = 3.0, -1.0, -1.0
     sp = np.zeros(n) if sub_pen is None else np.asarray(sub_pen, dtype=float)
     score = np.zeros((n + 1, m + 1), dtype=np.float64)
@@ -271,11 +273,24 @@ def _global_align(a: list[str], b: list[str], sub_pen=None) -> list[tuple[int, i
     return out
 
 
+# fork（2.4.2 同步）：_global_align 是 (字數+1)×(辨識字數+1) 的 float64 矩陣、內層是 Python 迴圈，
+# 超過這個格數約 160 MB、要跑數十秒（一般歌約 1e6～3e6 格）
+ALIGN_MAX_CELLS = 2e7
+ALIGN_TOO_LONG = "歌詞或辨識結果太長，沒辦法逐字對齊"
+
+
+def check_align_size(lines: list[str], words) -> None:
+    """fork（2.4.2 同步）：和 align_lines_to_words 一樣算字數，太長先擋（Claude 對齊在送出前檢查，不要付了費才失敗）。"""
+    n = sum(len(u) for line in lines for _, u in _unit_spans(line))
+    m = sum(len(u) for _, _, w in words for _, u in (_unit_spans(w) or []))
+    if n * m > ALIGN_MAX_CELLS:
+        raise UserError(ALIGN_TOO_LONG)
+
+
 def align_lines_to_words(lines: list[str], d: Path, words=None, hints: list | None = None) -> tuple[list[dict], float]:
     """把正確歌詞逐字對到辨識出的字上（動態規劃比對），沒對到的字用前後內插，
     每句開頭再對準主唱開口的位置。hints：Claude 判斷每句大概在哪個時間（沒把握的句子用）。
     回傳 (每句 {t, text, chars:[(位置, 秒)]}, 對到的字的比例)。"""
-    import difflib
     words = load_words(d) if words is None else words
     stream, stimes = [], []
     for a, b, w in words:
@@ -431,13 +446,18 @@ def ensure_words(d: Path, cfg: dict, report) -> None:
     """舊歌沒有存逐字時間：重新辨識一次（只為了取得每個字的時間，不會改掉目前的歌詞）。"""
     if (d / WORDS_FILE).exists():
         return
+    if not module_status()["whisper"]:   # fork（2.4.2 同步）：同 step_lyrics，沒裝時給看得懂的訊息
+        raise UserError("沒有安裝 faster-whisper，無法辨識歌詞")
+    if not stem_path(d, "lead").exists():   # fork（2.4.2 同步）：analysis_vocal 讀不到主唱會丟一般例外
+        raise UserError("這首歌還沒分離好，等處理完再對齊")
     import gpu_worker as G
     meta = read_meta(d)
     song_lang = meta.get("lyrics_language")
     want = song_lang if song_lang is not None else (cfg.get("lyrics_language") or "")
     y16 = analysis_vocal(d)
+    overlapping = getattr(G.CURRENT, "overlapping", None)   # fork（36）：同 step_lyrics，重疊處理時 OOM 交給佇列
     r = G.call("whisper", np.ascontiguousarray(y16, dtype=np.float32), cfg, want, song_lang is not None,
-               progress=report)
+               raise_oom=bool(overlapping and overlapping()), progress=report)
     from types import SimpleNamespace
     save_words(d, [SimpleNamespace(**w) for w in r["words"]])
 
