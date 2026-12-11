@@ -8,15 +8,18 @@ import { app } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp } from "../lib/util";
 import {
-  applyPreset, bindEls, changeVariant, clearAB, fitLyrNow, normText, rollDown, rollMove, rollUp, S, seek,
+  applyPreset, bindEls, changeVariant, clearAB, fitLyrNow, normText, pause, rollDblClick, rollDown, rollMove, rollUp, S, seek,
   setA, setB, setNormVol, setVol, skipIntro, togglePlay, TRACKS,
 } from "../practice/engine";
+import { KANA, kanaClick, setKanaMode } from "../practice/kana";
+import LyricsPanel from "../components/LyricsPanel.vue";
 
 const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
 const lyr = ref<HTMLElement>(), lyrNow = ref<HTMLElement>(), lyrCount = ref<HTMLElement>();
 const lyrPrev = ref<HTMLElement>(), lyrNext = ref<HTMLElement>(), lyrNext2 = ref<HTMLElement>(), lyrNext3 = ref<HTMLElement>();
-const time = ref<HTMLElement>(), seekEl = ref<HTMLInputElement>();
+const time = ref<HTMLElement>(), seekEl = ref<HTMLInputElement>(), charEdit = ref<HTMLInputElement>();
 onMounted(() => bindEls({
+  charEdit: charEdit.value!,
   view: view.value!, roll: roll.value!, hud: hud.value!, lyr: lyr.value!, lyrNow: lyrNow.value!, lyrCount: lyrCount.value!,
   lyrPrev: lyrPrev.value!, lyrNext: lyrNext.value!, lyrNext2: lyrNext2.value!, lyrNext3: lyrNext3.value!,
   time: time.value!, seek: seekEl.value!,
@@ -47,6 +50,17 @@ function toggleShowLyr() {
   if (S.showLyr && !S.showMel) setShowMel(true);
   if (!S.showLyr) S.editLyr = false;
   remember("showLyr", S.showLyr);
+}
+/* 2.3.2：播放中也能拖曳上方的句子標記 */
+function toggleDrag() {
+  S.dragLyr = !S.dragLyr; remember("dragLyr", S.dragLyr);
+  if (S.dragLyr && !S.showMel) setShowMel(true);
+  toast(S.dragLyr ? "拖曳歌詞：練唱中或暫停時，拖曳卷軸上方的句子標記就能調整那一句開始的時間" : "已關閉拖曳歌詞", 3500);
+}
+function toggleEdit() {
+  S.editLyr = !S.editLyr;
+  if (S.editLyr) { if (!S.showMel) setShowMel(true); S.showLyr = true; store.set("showLyr", true); if (S.playing) pause(); }
+  S.dirty = true;
 }
 function toggleColor() {
   S.charColor = !S.charColor; remember("charColor", S.charColor);
@@ -117,15 +131,17 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
       <!-- 每句評分（judge）：子階段 3 -->
       <div ref="wrap" class="roll-wrap" :style="rollH ? { height: rollH + 'px' } : undefined">
         <canvas ref="roll" id="roll" :class="{ editing: S.editLyr }" aria-label="旋律卷軸，點一下可跳到該時間"
-          @pointerdown="rollDown" @pointermove="rollMove" @pointerup="rollUp" @pointercancel="rollUp"></canvas>
+          @pointerdown="rollDown" @pointermove="rollMove" @pointerup="rollUp" @pointercancel="rollUp" @dblclick="rollDblClick"></canvas>
         <div ref="hud" id="hud" class="hud"></div>
-        <!-- 調整模式提示、逐字修改輸入框：子階段 2 -->
+        <div v-show="S.editLyr" id="edit-hint" class="edit-hint">調整模式：拖曳上方的句子標記移動整句，拖曳旋律上的字調整時間，雙擊字可以修改文字</div>
+        <input ref="charEdit" id="char-edit" class="char-edit" type="text" hidden aria-label="修改這個字">
         <div id="loading" class="loading" v-show="S.loadingText">{{ S.loadingText }}</div>
       </div>
       <div id="split" class="split" :class="{ drag: splitting }" role="separator" aria-orientation="horizontal" aria-label="拖曳調整旋律和歌詞的高度比例" tabindex="0"
         title="拖曳調整旋律區和歌詞區的比例，雙擊還原" @pointerdown="splitDown" @pointermove="splitMove" @pointerup="splitEnd" @pointercancel="splitEnd"
         @dblclick="splitReset" @keydown="splitKey"><span></span></div>
-      <div ref="lyr" id="lyr" class="lyr" :class="{ nocolor: !S.charColor }" :style="{ '--ls': S.lyrScale }">
+      <div ref="lyr" id="lyr" class="lyr" :class="{ nocolor: !S.charColor, furi: KANA.on, romaji: KANA.on && KANA.mode === 'romaji' }" :style="{ '--ls': S.lyrScale }"
+        @click.capture="kanaClick">
         <div class="lyr-size"><button id="lyr-smaller" class="ghost" aria-label="歌詞縮小" @click="scaleLyr(-0.1)">A−</button><button id="lyr-bigger" class="ghost" aria-label="歌詞放大" @click="scaleLyr(0.1)">A＋</button></div>
         <div ref="lyrCount" id="lyr-count" class="lyr-count" hidden></div>
         <div ref="lyrPrev" id="lyr-prev" class="lyr-prev"></div>
@@ -163,8 +179,12 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         </span>
         <span class="grp"><label>歌詞</label>
           <button id="lyr-show" :class="{ on: S.showLyr }" title="在旋律上方逐字顯示歌詞" @click="toggleShowLyr">字在旋律上</button>
-          <!-- 調整、拖曳歌詞、讀音：子階段 2；旋律譜圖片、歌詞待修、直播歌詞：子階段 4；每句評分：子階段 3 -->
+          <button id="lyr-edit" :class="{ on: S.editLyr }" title="拖曳調整每句、每個字的時間" @click="toggleEdit">調整</button>
+          <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
+          <!-- 旋律譜圖片、歌詞待修、直播歌詞：子階段 4；每句評分：子階段 3 -->
           <button id="lyr-color" :class="{ on: S.charColor }" title="唱到哪個字就把哪個字上色；歌詞時間沒對準時可以關掉" @click="toggleColor">逐字上色</button>
+          <select v-show="KANA.show" id="lyr-kana" :value="KANA.mode" title="日文歌詞的讀音標註；平假名模式下讀音不對可以點一下修改"
+            @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select>
           <label for="lyr-size" title="旋律上歌詞的字級">字級</label>
           <input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" style="width:80px" @input="onLyrSize">
         </span>
@@ -201,7 +221,8 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         </div>
         <p class="hint">「練唱」會把主唱調小、打開旋律導引音。移調和變速在本機算好後會存起來，下次切換不用再等。</p>
       </div>
-      <!-- 我的演唱：子階段 3；歌詞面板：子階段 2 -->
+      <!-- 我的演唱：子階段 3 -->
+      <LyricsPanel />
     </div>
   </section>
 </template>
