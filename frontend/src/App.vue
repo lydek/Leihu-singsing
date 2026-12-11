@@ -3,7 +3,8 @@
 import { computed, onMounted, ref, watch } from "vue";
 import { api, toast, toastState } from "./lib/api";
 import { JOBS, pollJobs } from "./lib/jobs";
-import { app, applyYt } from "./lib/state";
+import { app, applyYt, libShown, practiceShown } from "./lib/state";
+import { LIVE, setLive } from "./practice/live";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
 import PracticeView from "./views/PracticeView.vue";
@@ -63,7 +64,7 @@ async function updClick(e: MouseEvent) {
       <button id="nav-about" class="tab" :class="{ cur: app.view === 'about' }" @click="app.view = 'about'">關於開發者</button>
     </nav>
     <span class="spacer"></span>
-    <!-- 直播模式：移植直播模式時加回 -->
+    <button id="live-toggle" class="tab" :class="{ cur: app.live }" title="直播時用：只留歌曲清單和大字歌詞，加上播放、KEY、音量和歌詞即時調整" @click="setLive(!app.live)">直播模式</button>
     <a v-if="upd?.latest" id="update-chip" class="chip new" href="https://github.com/LeihuTW/Leihu-singsing/releases/latest"
       :data-ext="updAuto ? undefined : ''" title="更新會保留歌曲庫、錄音和設定" @click="updClick">{{ updText }}</a>
     <!-- Claude 用量、設定：移植設定視窗時加回 -->
@@ -71,8 +72,8 @@ async function updClick(e: MouseEvent) {
 
   <main>
     <!-- v-show 對應原版的 hidden：切換畫面時保留練唱畫面的狀態 -->
-    <LibView v-show="app.view === 'lib'" />
-    <PracticeView v-show="app.view === 'practice'" />
+    <LibView v-show="libShown()" />
+    <PracticeView v-show="practiceShown()" />
     <AboutView v-show="app.view === 'about'" />
   </main>
 
@@ -82,6 +83,15 @@ async function updClick(e: MouseEvent) {
       <p>已開啟「YouTube 下載」與「歌單批次加入」。使用時請遵守 YouTube 的服務條款，只下載你有權使用的內容。</p>
       <p class="hint">這個提醒只會出現這一次；之後功能會一直保持開啟，更新版本也一樣。</p>
       <div class="row" style="justify-content:flex-end"><button class="primary" autofocus @click="ytNotice = false">我知道了</button></div>
+    </div>
+  </div>
+
+  <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
+  <div v-show="LIVE.lsDlg" id="ls-dlg" class="modal" @click.self="LIVE.lsDlg = false">
+    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="lsd-title">
+      <h1 id="lsd-title">搜尋線上歌詞</h1>
+      <div id="lsd-body"></div>
+      <div class="row" style="justify-content:flex-end"><button id="lsd-close" class="ghost" @click="LIVE.lsDlg = false">關閉</button></div>
     </div>
   </div>
 

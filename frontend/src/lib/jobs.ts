@@ -2,7 +2,7 @@
 import { reactive } from "vue";
 import { api, toast } from "./api";
 import { LIB, loadSongs } from "./library";
-import { app, applyYt } from "./state";
+import { app, applyYt, libShown } from "./state";
 import { S } from "../practice/engine";
 import { refreshTakes } from "../practice/mic";
 
@@ -24,8 +24,7 @@ let hqWas: string | null | undefined, hqvWas: string | null = null;
 export async function pollJobs() {
   clearTimeout(jobTimer);
   let st: Record<string, any>;
-  // shortcut: 直播模式還沒移植，不帶 ?live=1；移植直播模式時補上
-  try { st = await api("/api/status"); } catch { jobTimer = window.setTimeout(pollJobs, 3000); return; }
+  try { st = await api(`/api/status${app.live ? "?live=1" : ""}`); } catch { jobTimer = window.setTimeout(pollJobs, 3000); return; }
   JOBS.st = st;
   JOBS.stopping.clear();
   JOBS.pausedNow = !!(st.live && st.live.paused);
@@ -54,11 +53,11 @@ export async function pollJobs() {
   app.hq = st.hq; app.hqModel = st.hq_model;
   if (hqvWas === "downloading" && st.hqv?.state === "ready") toast("高品質人聲分離模型下載完成，之後匯入的歌會自動使用；舊歌可以在設定裡一鍵重做", 6000);
   hqvWas = st.hqv ? st.hqv.state : null;
-  if (hqWas === "downloading" && st.hq?.state === "ready" && app.view === "lib") {
+  if (hqWas === "downloading" && st.hq?.state === "ready" && libShown()) {
     toast("高品質主唱分離模型下載完成，之後匯入的歌會自動使用", 4000); loadSongs();
   }
   hqWas = st.hq ? st.hq.state : null;
-  if (finished && app.view === "lib") loadSongs();
+  if (finished && libShown()) loadSongs();
   const updating = st.update && ["downloading", "installing"].includes(st.update.state);   // 更新時每秒更新進度
   jobTimer = window.setTimeout(pollJobs, busy || updating ? 1000 : 5000);
 }

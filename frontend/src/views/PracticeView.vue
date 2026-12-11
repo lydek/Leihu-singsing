@@ -9,11 +9,13 @@ import { store } from "../lib/store";
 import { clamp } from "../lib/util";
 import {
   applyPreset, bindEls, changeVariant, clearAB, fitLyrNow, normText, pause, rollDblClick, rollDown, rollMove, rollUp, S, seek,
-  setA, setB, setNormVol, setVol, skipIntro, togglePlay, TRACKS,
+  setA, setB, setLeadPrivate, setMasterVol, setNormVol, setVol, skipIntro, togglePlay, TRACKS,
 } from "../practice/engine";
 import { KANA, kanaClick, setKanaMode } from "../practice/kana";
 import LyricsPanel from "../components/LyricsPanel.vue";
 import SingPanel from "../components/SingPanel.vue";
+import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
+import { openTimingPopup } from "../practice/lyricsPanel";
 import { MIC, setJudge } from "../practice/mic";
 
 const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
@@ -118,7 +120,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
   <section ref="view" id="view-practice">
     <div class="p-head">
       <button id="back" class="ghost" @click="app.view = 'lib'">← 歌曲庫</button>
-      <h1 id="p-title">{{ S.song ? S.song.title + (S.song.artist ? ` — ${S.song.artist}` : "") : "" }}</h1>
+      <h1 id="p-title">{{ S.song ? S.song.title + (S.song.artist ? ` — ${S.song.artist}` : "") : app.live ? "從左邊選一首歌" : "" }}</h1>
       <span id="p-chips" class="row">
         <template v-if="S.song">
           <span class="chip" :class="S.song.separation === 'uvr' ? 'ok' : 'warn'">{{ S.song.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
@@ -183,8 +185,9 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
           <button id="lyr-show" :class="{ on: S.showLyr }" title="在旋律上方逐字顯示歌詞" @click="toggleShowLyr">字在旋律上</button>
           <button id="lyr-edit" :class="{ on: S.editLyr }" title="拖曳調整每句、每個字的時間" @click="toggleEdit">調整</button>
           <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
-          <!-- 旋律譜圖片、歌詞待修：子階段 4 -->
           <button id="lyr-color" :class="{ on: S.charColor }" title="唱到哪個字就把哪個字上色；歌詞時間沒對準時可以關掉" @click="toggleColor">逐字上色</button>
+          <!-- 旋律譜圖片（sheet-open2）：和旋律譜對話框一起移植 -->
+          <button id="lyr-flag" :class="{ on: LIVE.flag }" title="歌詞不準先標起來：歌曲庫的「歌詞待修」分類會列出來，下播後一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
           <button id="judge-btn" :class="{ on: MIC.judgeOn }" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button>
           <select v-show="KANA.show" id="lyr-kana" :value="KANA.mode" title="日文歌詞的讀音標註；平假名模式下讀音不對可以點一下修改"
             @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select>
@@ -195,7 +198,28 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
       </div>
     </div>
 
-    <!-- 直播列：子階段 4 -->
+    <div id="live-bar" class="live-bar">
+      <div class="row">
+        <button @click="applyPreset('orig')">原曲</button>
+        <button @click="applyPreset('karaoke')">卡拉OK</button>
+        <button id="lead-private" :class="{ on: S.leadPrivate }" title="原唱和導引音只從「自己聽的裝置」（耳機）播出，觀眾那邊只有伴奏和合音。要先到設定選好兩個不同的裝置" @click="setLeadPrivate(!S.leadPrivate, false)">原唱只給我聽</button>
+        <label class="lv-vol">音量 <input id="live-vol" type="range" min="0" max="1.5" step="0.01" :value="S.masterVol" aria-label="音量" @input="setMasterVol(+($event.target as HTMLInputElement).value)"><span id="live-vol-v" class="num">{{ Math.round(S.masterVol * 100) }}</span></label>
+      </div>
+      <div class="row">
+        <b>歌詞調整</b>
+        <button id="lv-now" title="播放到這句開口時按：目前這句對到現在的位置" @click="liveAction('now')">這句對準</button>
+        <button id="lv-next" title="歌詞慢半拍時用：歌手開口唱、畫面還停在上一句時按，把下一句對到現在的位置" @click="liveAction('next-line')">下一句對準</button>
+        <button id="lv-minus" title="目前這句提早 0.1 秒" @click="liveAction('minus')">−0.1</button>
+        <button id="lv-plus" title="目前這句延後 0.1 秒" @click="liveAction('plus')">＋0.1</button>
+        <label class="hint"><input id="lv-from" v-model="LIVE.from" type="checkbox"> 後面的句子一起移動</label>
+        <button id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
+        <button id="lv-search" class="ghost" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
+        <button id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
+        <span class="spacer"></span>
+        <!-- 直播歌單（lv-setlist）：和直播歌單對話框一起移植 -->
+        <span class="hint">調整會自動儲存</span>
+      </div>
+    </div>
 
     <div class="panels">
       <div class="panel">
