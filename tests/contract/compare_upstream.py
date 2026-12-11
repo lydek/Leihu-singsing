@@ -155,6 +155,10 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("VERSION", r"-2\.4\.0", 1),
     ("VERSION", r"\+2\.4\.0\.\d+", 1),
     ("static/help.html", r"[-+].*2\.4\.0.*", 8),  # 標題、版號、安裝檔名
+    # 第 8 批 8d：AMD 顯示卡加速轉正式（docs/batch8d-plan.md）
+    ("static/help.html", r"[-+]\s*<tr><td>顯示卡</td><td>選配。.*", 2),
+    ("static/help.html", r"\+\s*<h3>有 AMD 顯示卡可以用嗎</h3>", 1),
+    ("static/help.html", r"\+\s*<p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000.*", 1),
     ("static/index.html", r"[-+].*id=\"ver\">2\.4\.0(\.\d+)?<.*", 2),
     # 更新提示改連 fork 的 release（3.15）
     ("static/index.html", r"[-+].*href=\"https://github\.com/(LeihuTW|lydek)/Leihu-singsing/releases/latest\".*", 2),

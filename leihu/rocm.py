@@ -1,5 +1,5 @@
-"""fork（第 8 批 8c，docs/batch8c-plan.md）：AMD 顯示卡實驗（PyTorch ROCm＋CTranslate2 ROCm）。
-裝的是 ROCm 版 PyTorch（版本有 +rocm，安裝時 --gpu=rocm）才有作用；NVIDIA、CPU 版完全照舊。
+"""fork（第 8 批 8c、8d，docs/batch8c-plan.md、batch8d-plan.md）：AMD 顯示卡加速（PyTorch ROCm＋CTranslate2 ROCm）。
+裝的是 ROCm 版 PyTorch（版本有 +rocm，安裝時偵測到支援的 AMD 顯示卡或 --gpu=rocm）才有作用；NVIDIA、CPU 版完全照舊。
 
 規則：ROCm 環境裡，載過 torch 的行程不在 CPU 上跑 CTranslate2。torch 的 libomp140 和 CTranslate2 的
 libiomp5md 衝突，CTranslate2 一用 CPU 運算就是 OMP: Error #15，整個行程中止（docs/batch8b-plan.md 第 5.4 節）。
@@ -8,6 +8,7 @@ CPU 的歌詞辨識交給不載 torch 的處理程式（gpu_worker.WHISPER_CPU_P
 from __future__ import annotations
 
 import functools
+import json
 import os
 import sys
 from pathlib import Path
@@ -15,7 +16,9 @@ from pathlib import Path
 # 放在內嵌 Python 的資料夾裡，不放 ROOT：數值基準的沙盒只複製程式碼，ROOT 底下的找不到；
 # setup/install.ps1 重建 python 資料夾時和 ROCm 版 torch 一起消失、一起重裝
 CT2_DIR = Path(sys.prefix) / "rocm-ct2"            # ROCm 版 CTranslate2 4.9.2（顯示卡子程式用）
-CHOICE_FILE = Path(sys.prefix) / "leihu-gpu.json"  # 安裝時選了 --gpu=rocm（installed.json 安裝中會刪掉，不能靠它）
+# 安裝時的選擇（installed.json 安裝中會刪掉，不能靠它）：{"gpu": "rocm", "arch", "device"}，
+# 或 {"gpu": "cpu"}（--gpu=cpu）、{"gpu": "cpu", "rocm_failed": 架構}（顯示卡運算測試沒過）
+CHOICE_FILE = Path(sys.prefix) / "leihu-gpu.json"
 # 第 8 節決定 5：顯示卡處理程式閒置多久才結束。新的子程式第一次跑旋律多約 40 秒（評分冷 44.6 秒、熱 3.9 秒），
 # 唱一首歌一定超過原本的 30 秒；留著子程式只多佔約 0.7 GB 顯示卡記憶體
 IDLE_EXIT = 600.0
@@ -30,6 +33,14 @@ class CpuWhisperNeeded(Exception):  # noqa: N818  名稱會當成 RemoteError �
 class NoGpuCt2(CpuWhisperNeeded):  # noqa: N818
     """顯示卡子程式的 CTranslate2 看不到顯示卡（rocm-ct2 不見、顯示卡被藏起來）：改派時照一般 CPU 流程，
     不指定 int8（沒有 ROCm 的電腦這時是 device="auto" 選到 CPU，用預設精度）。"""
+
+
+def choice() -> dict:
+    try:
+        c = json.loads(CHOICE_FILE.read_text("utf-8"))
+    except (OSError, ValueError):
+        return {}
+    return c if isinstance(c, dict) else {}
 
 
 @functools.cache
@@ -54,6 +65,10 @@ def worker_setup() -> None:
         sys.modules["torch"] = None   # 意外的 import torch 變成 ImportError，不會等到運算時才中止整個行程
     if not active():
         return
+    # 8d：安裝時選的顯示卡不是 0 號（例如內顯排在前面）：只讓這個子程式看到那張。使用者自己設了就不蓋掉
+    dev = choice().get("device")
+    if type(dev) is int and dev > 0 and "HIP_VISIBLE_DEVICES" not in os.environ:
+        os.environ["HIP_VISIBLE_DEVICES"] = str(dev)
     # ROCm 版遇到 cuda_malloc_async 會丟 "The asynchronous CUDA allocator requires CUDA >= 11.2"
     if os.environ.get("CT2_CUDA_ALLOCATOR", "cuda_malloc_async") == "cuda_malloc_async":
         os.environ["CT2_CUDA_ALLOCATOR"] = "cub_caching"
