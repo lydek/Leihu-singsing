@@ -40,6 +40,9 @@ def overlay_set():
     nums = dict(key=num_arg(d.get("key") or 0, int, "KEY"), t=num_arg(d.get("t") or 0, float, "t"),
                 rate=num_arg(d.get("rate") or 1, float, "rate"))
     with _ov_lock:
+        # fork：if_sid＝只在直播歌詞目前是這首時才更新。視窗離開練唱畫面時帶著，另一個視窗已經換成別首就不清掉它
+        if "if_sid" in d and d["if_sid"] != OVERLAY["sid"]:
+            return jsonify(ok=True)
         if d.get("sid") != OVERLAY["sid"] and "lines" not in d:
             OVERLAY["lines"] = []
         if "lines" in d:

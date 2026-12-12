@@ -158,8 +158,8 @@ export async function shExport() {
     let r: any;
     for (let i = 0; i < 3; i++) {
       r = await api(url, { json: opts() });
+      if (!r.need_job) break;   // 匯出工作已經建立：視窗關掉也照樣等它，做完跳提示
       if (!live()) return;
-      if (!r.need_job) break;
       await waitJob(r.need_job, j => { if (live()) SHR.msg = `先準備伴奏：${Math.round(j.progress * 100)}%`; });
       if (!live()) return;
     }
