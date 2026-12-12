@@ -284,7 +284,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
       </div>
     </div>
 
-    <div class="panels">
+    <div class="panels two-col">
       <div class="panel">
         <h2>分軌與混音</h2>
         <div class="row" hidden>

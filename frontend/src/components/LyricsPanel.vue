@@ -69,7 +69,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
 </script>
 
 <template>
-  <div class="panel">
+  <div class="panel lyr-panel">
     <h2>歌詞</h2>
     <div v-show="LP.warn" id="lyr-warn" class="cand warn-box">
       <b id="lyr-warn-title">{{ LP.warnTitle }}</b>
@@ -126,10 +126,10 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
       </div>
     </details>
     <div class="row lrc-tools">
-      <input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞（Enter 找下一個）" aria-label="搜尋歌詞" @keydown="onFindKey" @input="!($event as InputEvent).isComposing && (findAt = -1, findLrc(1))">
+      <span class="find"><input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞（Enter 找下一個）" aria-label="搜尋歌詞" @keydown="onFindKey" @input="!($event as InputEvent).isComposing && (findAt = -1, findLrc(1))">
       <span id="lrc-find-n" class="hint num">{{ findN }}</span>
       <button id="lrc-find-prev" class="ghost" type="button" aria-label="上一個" title="上一個（Shift+Enter）" @click="findLrc(-1)">▲</button>
-      <button id="lrc-find-next" class="ghost" type="button" aria-label="下一個" title="下一個（Enter）" @click="findLrc(1)">▼</button>
+      <button id="lrc-find-next" class="ghost" type="button" aria-label="下一個" title="下一個（Enter）" @click="findLrc(1)">▼</button></span>
       <span class="spacer"></span>
       <label class="hint" title="打開才會在文字框裡看到每個字的時間標記；平常關著比較好讀，逐字時間一樣會保留"><input id="lrc-raw" v-model="lrcRaw" type="checkbox"> 顯示逐字時間</label>
     </div>
