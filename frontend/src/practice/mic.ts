@@ -27,14 +27,19 @@ export const MIC = reactive({
 });
 
 const nsdf = new Float32Array(4096);
+let nsq = new Float64Array(4097);   // fork（F10）：平方的前綴和
 function detect(buf: Float32Array, sr: number) {
   const W = buf.length;
-  let e = 0; for (let i = 0; i < W; i++) e += buf[i] * buf[i];
+  // fork（F10）：m（兩段的平方和）改用前綴和直接算，每個 lag 只剩一個乘加（原本三個），結果相同
+  if (nsq.length < W + 1) nsq = new Float64Array(W + 1);
+  for (let i = 0; i < W; i++) nsq[i + 1] = nsq[i] + buf[i] * buf[i];
+  const e = nsq[W];
   if (Math.sqrt(e / W) < 0.008) return null;
   const minLag = Math.floor(sr / 1100), maxLag = Math.min(W - 2, Math.ceil(sr / 65));
   for (let t = 0; t <= maxLag + 1; t++) {
-    let r = 0, m = 0;
-    for (let j = 0, n = W - t; j < n; j++) { const a = buf[j], b = buf[j + t]; r += a * b; m += a * a + b * b; }
+    let r = 0;
+    for (let j = 0, n = W - t; j < n; j++) r += buf[j] * buf[j + t];
+    const m = nsq[W - t] + (e - nsq[t]);
     nsdf[t] = m > 0 ? (2 * r) / m : 0;
   }
   let t = 1; while (t < maxLag && nsdf[t] > 0) t++;
@@ -65,12 +70,28 @@ export async function listMics() {
 }
 navigator.mediaDevices?.addEventListener?.("devicechange", listMics);
 listMics();
+let micStarting = false, micRedo = false;
 export async function setMicDev(id: string) {
   MIC.micId = id; store.set("micId", id);
+  if (micStarting) { micRedo = true; return; }   // fork（F12 審查）：開啟中換裝置：開好之後用新的裝置重開
   if (S.mic) { stopMic(); await startMic(); }
 }
-export const toggleMic = () => (S.mic ? stopMic() : startMic());
-async function startMic(): Promise<void> {
+export const toggleMic = () => {
+  if (micStarting) return;   // fork（F12 審查）：開啟中再按不處理；這時關掉，開到一半的還是會把畫面設成已開啟
+  S.mic ? stopMic() : startMic();
+};
+async function startMic() {
+  if (micStarting) return;   // fork（F12）：開啟中再按一次不開第二條串流（第一條會沒人關，麥克風指示燈一直亮）
+  micStarting = true;
+  try {
+    do {
+      micRedo = false;
+      await openMic();
+      if (micRedo && S.mic) stopMic();
+    } while (micRedo);
+  } finally { micStarting = false; }
+}
+async function openMic(): Promise<void> {
   const id = MIC.micId;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({
@@ -97,9 +118,10 @@ async function startMic(): Promise<void> {
     MIC.state = `麥克風已開啟${label ? "（" + label + "）" : ""}。藍線是你現在的音高。`;
     listMics();   // 取得權限後才看得到裝置名稱
   } catch (e: any) {
+    if (micRedo) return;   // fork（F12 審查）：開啟中換了裝置：startMic 會用新選的重開，不退回系統預設、不洗掉新選的
     if (id && e && (e.name === "OverconstrainedError" || e.name === "NotFoundError")) {
       toast("找不到上次選的麥克風，改用系統預設");
-      store.set("micId", ""); MIC.micId = ""; return startMic();
+      store.set("micId", ""); MIC.micId = ""; return openMic();   // fork（F12）：startMic 還在開啟中，直接重開
     }
     toast("無法使用麥克風：請確認 Windows 設定裡允許應用程式使用麥克風");
   }
@@ -378,13 +400,16 @@ export function splitRecording() {
   endRec(r);
   beginRecorder();
 }
+const TAKE_RETRY = [3, 10, 30, 60];   // fork（F5）：上傳失敗後等幾秒再試
+const TAKE_MOVE_WAIT = 30;   // fork（F5 審查）：搬移歌曲庫中（要幾分鐘）每 30 秒再試，搬完就收，不算次數
 async function uploadTake(r: Rec) {
   const gen = libGen;
   try {
-    let ch: Float32Array, sr: number;
+    let ch: Float32Array | null, sr: number;
     if (r.pcm) {   // 無損：直接把收到的原始取樣接起來
       ch = new Float32Array(r.n); sr = r.sr;
       let o = 0; for (const p of r.pcm) { ch.set(p, o); o += p.length; }
+      r.pcm = null;   // fork（F5 審查）：等著重傳時只留 wav 的 Blob，不留原始取樣（5 分鐘約 60 MB）
     } else {
       const blob = new Blob(r.chunks, { type: r.mr.mimeType });
       const buf = await ac().decodeAudioData(await blob.arrayBuffer());
@@ -394,14 +419,27 @@ async function uploadTake(r: Rec) {
     if (dur < 2) return r.quiet ? null : toast("錄音太短，沒有存");
     let pk = 0; for (let i = 0; i < ch.length; i += 4) { const a = Math.abs(ch[i]); if (a > pk) pk = a; }
     if (pk < 0.01) toast("這次錄音幾乎沒有聲音：請確認麥克風選對、唱歌時音量表有動，或按「自動調整」", 6000);
-    const wav = encodeWav(ch, sr);
     const fd = new FormData();
-    fd.append("file", new Blob([wav], { type: "audio/wav" }), "take.wav");
+    fd.append("file", new Blob([encodeWav(ch, sr)], { type: "audio/wav" }), "take.wav");   // fork（Codex 審查）：不另外留著 wav，等著重傳時只有 Blob 一份
+    ch = null;
     fd.append("start", r.start.toFixed(3)); fd.append("key", String(r.key));
     fd.append("speed", String(r.speed)); fd.append("duration", dur.toFixed(2));
-    if (libGen !== gen) throw new Error("錄音沒有存到：錄音之後改用了別的歌曲庫");
+    // 上傳到錄音當時的那首（上傳前換歌也存對地方）
+    // fork（F5）：伺服器暫時連不上或出錯時留著錄音、過一下再傳，不要唱完就沒了；伺服器明確拒絕（4xx）才放棄
+    let res: any;
+    for (let i = 0; ; ) {
+      if (libGen !== gen) throw new Error("錄音沒有存到：錄音之後改用了別的歌曲庫");
+      try { res = await api(`/api/songs/${r.song}/takes`, { method: "POST", body: fd }); break; }
+      catch (e: any) {
+        const why = e instanceof TypeError ? "連不上練唱台" : e.message;
+        const moving = e.status === 400 && e.message.startsWith("正在搬移歌曲庫");   // fork（F5 審查）：搬移中被擋，搬完就會收
+        if (!moving && (i >= TAKE_RETRY.length || (e.status && e.status < 500))) throw new Error(`錄音沒有存到：${why}`);
+        const wait = moving ? TAKE_MOVE_WAIT : TAKE_RETRY[i++];
+        toast(`錄音還沒存到，${wait} 秒後再傳一次（${why}）`, wait * 1000);
+        await new Promise(ok => setTimeout(ok, wait * 1000));
+      }
+    }
     toast("錄音已上傳，正在評分…");
-    const res = await api(`/api/songs/${r.song}/takes`, { method: "POST", body: fd });   // 錄音當下那首：上傳前換歌也存對地方
     if (S.song?.id !== r.song) return;
     await refreshTakes();
     await waitJob(res.job);

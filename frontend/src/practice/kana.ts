@@ -8,7 +8,7 @@ import { resetLyrNodes, S } from "./engine";
 type Tok = { p: [string, string][]; pt?: boolean };
 type Part = [string, string, string | null];
 
-const FURI = { map: new Map<string, Tok[]>(), timer: 0, busy: false, warned: false };
+const FURI = { map: new Map<string, Tok[]>(), timer: 0, busy: false, again: false, warned: false };
 // 畫面要用的狀態（讀音選單、#lyr 的 furi／romaji class）
 export const KANA = reactive({
   mode: store.get<string>("kanaMode", store.get("furigana", true) ? "hira" : "off"),   // hira／romaji／off
@@ -86,7 +86,9 @@ export function roma2hira(s: string) {
   while (i < s.length) {
     const c = s[i];
     if (c === "'") { i++; continue; }
-    if (c === "n" && (s[i + 1] === "n" || s[i + 1] === "'")) { out += "ん"; i += 2; continue; }
+    if (c === "n" && s[i + 1] === "'") { out += "ん"; i += 2; continue; }
+    // fork（Codex r5-7）：nn 後面接母音或 y 時，第二個 n 屬於下一個音節（onna → おんな、konnichiha → こんにちは）
+    if (c === "n" && s[i + 1] === "n") { out += "ん"; i += /[aiueoy]/.test(s[i + 2] || "") ? 1 : 2; continue; }
     if (c === "n" && (i + 1 >= s.length || !/[aiueoy]/.test(s[i + 1]))) { out += "ん"; i++; continue; }
     if (/[bcdfghjkmpqrstvwxyz]/.test(c) && s[i + 1] === c) { out += "っ"; i++; continue; }   // kk → っk
     if (c === "t" && s[i + 1] === "c" && s[i + 2] === "h") { out += "っ"; i++; continue; }   // tch → っch
@@ -168,7 +170,7 @@ export function requestFuri() {
   if (!KANA.on) return;
   clearTimeout(FURI.timer);
   FURI.timer = window.setTimeout(async () => {
-    if (FURI.busy) return;
+    if (FURI.busy) { FURI.again = true; return; }   // fork（F6）：上一批還沒回來：記著，做完補跑（例如讀音還沒回來就切歌）
     const need = [...new Set(S.lines.map(l => l.text))].filter(t => t && !FURI.map.has(t) && JA_RE.test(t));
     if (!need.length) return;
     FURI.busy = true;
@@ -180,7 +182,8 @@ export function requestFuri() {
       else { if (!FURI.warned) toast("第一次使用讀音標註：正在下載日文讀音字典（約 45 MB），好了會自動顯示", 5000); FURI.warned = true; retry = true; }
     } catch { }
     FURI.busy = false;
-    if (retry) setTimeout(requestFuri, 4000);
+    if (FURI.again) { FURI.again = false; requestFuri(); }   // fork（F6）
+    else if (retry) setTimeout(requestFuri, 4000);
   }, 250);
 }
 export function setKanaMode(m: string) {

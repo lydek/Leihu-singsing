@@ -39,14 +39,36 @@ export function commitLines(save: boolean) {
   renderTiming(); S.dirty = true;
   if (save) saveLyricsSoon();
 }
-let saveTimer: number | undefined;
+/* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 */
+let saveTimer: number | undefined, savePending: { id: string; lrc: string } | null = null, saving: Promise<void> = Promise.resolve();
+export const LYR_SAVING = new Map<string, number>();   // fork（F7 審查）：每首歌還沒存完的歌詞次數；openSong 要開的這首還在存就等它
 export function saveLyricsSoon() {
+  const id = S.song!.id;
+  if (savePending && savePending.id !== id) flushLyrics();   // 別首排著的先送出，不要被這次蓋掉
   clearTimeout(saveTimer);
-  const sid = S.song!.id, lrc = S.lrc;   // 700ms 內換歌：存回原來那首，不要把新歌的歌詞存一次
-  saveTimer = window.setTimeout(async () => {
-    try { await api(`/api/songs/${sid}/lyrics`, { method: "PUT", json: { lrc } }); if (S.song?.id === sid) reloadLyrState().catch(() => {}); toast("歌詞已儲存", 1500); }
-    catch (e: any) { toast(e.message); }
-  }, 700);
+  savePending = { id, lrc: S.lrc };
+  saveTimer = window.setTimeout(flushLyrics, 700);
+}
+export function flushLyrics() {
+  clearTimeout(saveTimer);
+  const p = savePending;
+  if (!p) return saving;
+  savePending = null;
+  const lrc = S.song?.id === p.id ? S.lrc : p.lrc;
+  LYR_SAVING.set(p.id, (LYR_SAVING.get(p.id) || 0) + 1);
+  saving = saving.then(async () => {
+    try {
+      // fork（F7 審查）：15 秒沒回應就放棄，後面排著的存檔與開歌才不會一直等
+      await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: { lrc }, signal: AbortSignal.timeout?.(15000) });
+      if (S.song?.id === p.id) reloadLyrState().catch(() => {});
+      toast("歌詞已儲存", 1500);
+    } catch (e: any) { toast(e.name === "TimeoutError" ? "歌詞存檔沒有回應，可能沒有存到" : e.message); }
+    finally {
+      const n = LYR_SAVING.get(p.id)! - 1;
+      if (n) LYR_SAVING.set(p.id, n); else LYR_SAVING.delete(p.id);
+    }
+  });
+  return saving;
 }
 export async function saveLyrics() {
   try { await api(`/api/songs/${S.song!.id}/lyrics`, { method: "PUT", json: { lrc: S.lrc } }); reloadLyrState().catch(() => {}); toast("歌詞已儲存"); }
@@ -536,7 +558,7 @@ export function tpSync() {
   if (!body.lines && p && p.playing === playing && p.rate === rate && drift < 0.15 && now - TP.last < 5000) return;
   Object.assign(body, { t, playing, rate, at: Date.now() });
   TP.sent = { t, playing, rate, at: body.at }; TP.last = now; TP.busy = true;
-  fetch("/api/timing/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) })
+  fetch("/api/timing/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout?.(5000) })   // fork（F14）：卡住的請求不能讓 busy 永遠不清；沒有 timeout 的舊瀏覽器不設
     .catch(() => { TP.lines = ""; }).finally(() => { TP.busy = false; });
 }
 

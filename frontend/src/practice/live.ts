@@ -147,7 +147,7 @@ export function drawSong() {
     setTimeout(() => {
       DRAW.busy = false;
       toast(toastState.msg, 2500);
-      openSong(pick.id);
+      openSong(pick.id).catch(e => toast(e.message));   // fork（F15）
     }, 700);
   };
   spin();

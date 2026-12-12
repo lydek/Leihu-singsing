@@ -21,7 +21,7 @@ export const JOBS = reactive({
 
 const jobSeen: Record<string, string> = {};
 let jobTimer: number | undefined;
-let liveHoldWas: boolean | null = null, ytPauseOn = false, updErr = "";
+let liveHoldWas: boolean | null = null, gpuFbWas = false, gpuErrWas = false, ytPauseOn = false, updErr = "";
 let hqWas: string | null | undefined, hqvWas: string | null = null;
 
 export async function pollJobs() {
@@ -32,6 +32,10 @@ export async function pollJobs() {
   JOBS.stopping.clear();
   JOBS.pausedNow = !!(st.live && st.live.paused);
   syncLiveHold(st.live);
+  // fork（第 7 批）：顯示卡處理程式開不起來、暫時改用 CPU（/api/status 的 gpu_fallback）；處理列的文字在 JobsList.vue
+  const fb = st.gpu_fallback;
+  if (fb && !gpuFbWas) toast(`顯示卡處理程式無法啟動，接下來 10 分鐘改用 CPU 處理：${fb.why}`, 8000);
+  gpuFbWas = !!fb;
   if (!!st.yt !== app.ytOn) applyYt(st.yt);
   syncYtPause(st.yt_pause);
   remoteOpen(st.remote);
@@ -141,6 +145,8 @@ function syncLiveHold(l: any) {
   const on = !!(l && l.hold);
   if (on && liveHoldWas === false) toast(l.gpu ? `${l.reason}：背景工作暫停，新的分離改用 CPU` : `直播中（${l.reason}）：背景工作暫停，匯入改用 CPU 輕量處理`, 4000);
   liveHoldWas = on;
+  if (l && l.gpu_err && !gpuErrWas) toast("讀不到顯示卡用量，不會依顯示卡忙碌暫停背景工作", 6000);   // fork（複審 P3-5）
+  gpuErrWas = !!(l && l.gpu_err);
 }
 export async function liveOverride() {
   if (!confirm("接下來一小時，直播中也照常做分離、分析、辨識？直播畫面和 VTube Studio 可能會掉格。")) return;

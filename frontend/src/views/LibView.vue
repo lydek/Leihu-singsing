@@ -103,10 +103,7 @@ const rows = computed<Row[]>(() => {
 
 // 直播模式的清單不插歌手標題（同原版 renderLiveSongs）
 const liveRows = computed<Row[]>(() => libItems(LIB.songs.filter(songMatches)).map(s => ("head" in s ? { head: s.head, cls: "sim-head" } : { song: s })));
-function liveClick(e: MouseEvent, s: Song) {
-  if ((e.target as HTMLElement).classList.contains("add")) { e.stopPropagation(); return queueAdd(s.id); }
-  openSong(s.id);
-}
+const liveOpen = (id: string) => openSong(id).catch(e => toast(e.message));   // fork（F15）：開不起來要說
 
 /* YouTube 單一網址 */
 const ytUrl = ref(""), ytMsg = ref(""), ytErr = ref(false), ytBusy = ref(false);
@@ -227,11 +224,15 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <!-- 直播模式：精簡清單，點一下開始、＋加進待唱清單 -->
       <template v-for="(r, i) in liveRows" v-else-if="app.live" :key="'song' in r ? r.song.id : 'h' + i">
         <div v-if="'head' in r" class="sim-head">{{ r.head }}</div>
-        <button v-else class="live-song" :class="{ cur: S.song && S.song.id === r.song.id }" :disabled="!r.song.steps?.pitch"
-          :title="r.song.steps?.pitch ? '開始這首' : '還沒處理好'" @click="liveClick($event, r.song)">
-          <span class="t">{{ (lyrNeedsFix(r.song) ? "⚑ " : "") + r.song.title }}</span><span class="a">{{ LIB.q && LIB.snip[r.song.id] ? `「${LIB.snip[r.song.id]}」`
-            : [r.song.artist, r.song.key ? `KEY ${r.song.key > 0 ? "+" : ""}${r.song.key}` : ""].filter(Boolean).join("・") }}</span><span v-if="r.song.steps?.pitch" class="add" role="button" title="加進待唱清單">＋</span>
-        </button>
+        <!-- fork（F15）：「＋」改成並排的按鈕（原本是按鈕裡的 span，鍵盤到不了） -->
+        <div v-else class="live-row">
+          <button class="live-song" :class="{ cur: S.song && S.song.id === r.song.id }" :disabled="!r.song.steps?.pitch"
+            :title="r.song.steps?.pitch ? '開始這首' : '還沒處理好'" @click="liveOpen(r.song.id)">
+            <span class="t">{{ (lyrNeedsFix(r.song) ? "⚑ " : "") + r.song.title }}</span><span class="a">{{ LIB.q && LIB.snip[r.song.id] ? `「${LIB.snip[r.song.id]}」`
+              : [r.song.artist, r.song.key ? `KEY ${r.song.key > 0 ? "+" : ""}${r.song.key}` : ""].filter(Boolean).join("・") }}</span>
+          </button>
+          <button v-if="r.song.steps?.pitch" class="add" title="加進待唱清單" :aria-label="`把「${r.song.title}」加進待唱清單`" @click="queueAdd(r.song.id)">＋</button>
+        </div>
       </template>
       <template v-for="(r, i) in rows" v-else :key="'song' in r ? r.song.id : 'h' + i">
         <div v-if="'head' in r" :class="r.cls">{{ r.head }}</div>

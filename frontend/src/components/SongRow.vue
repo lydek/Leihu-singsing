@@ -100,7 +100,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
     </div>
     <div class="acts">
       <button v-if="!st.pitch" title="把這首排到處理佇列最前面，下一首就處理它" @click="prioritize(s.id)">優先處理</button>
-      <button class="primary" :disabled="!st.pitch" @click="openSong(s.id)">練唱</button>
+      <button class="primary" :disabled="!st.pitch" @click="openSong(s.id).catch(e => toast(e.message))">練唱</button>
       <select class="catsel" aria-label="分類" :hidden="!LIB.cats.length" :value="s.category || ''"
         @change="setCategory(($event.target as HTMLSelectElement).value)">
         <option value="">未分類</option>
