@@ -91,15 +91,15 @@ const songById = (id: string) => LIB.songs.find(s => s.id === id);
 export const queueSongs = () => LIVE.queue.map(id => songById(id)).filter(Boolean) as typeof LIB.songs;
 const serverQueue = async (): Promise<string[]> => { const q = (await api("/api/ui-prefs")).liveQueue; return Array.isArray(q) ? q : []; };
 let opSeq = 0, pending = 0, migrating = false, chain: Promise<unknown> = Promise.resolve();
-// 每次改都先讀伺服器最新的清單再改、存整份；同一個視窗的修改排隊一個一個做
+// 每次改都先讀伺服器最新的清單再改、存整份；同一個視窗的修改（和「下一首」選歌）排隊一個一個做。fn 回傳 null＝只讀不改
 // shortcut: 兩個視窗在同一瞬間改，後存的會蓋掉先存的；要完全避免得讓伺服器提供「加一首」這類操作（會多出路由）
-function queueOp(fn: (q: string[]) => string[]) {
+function queueOp(fn: (q: string[]) => string[] | null) {
   pending++;
   const run = chain.then(async () => {
     try {
-      const q = fn(await serverQueue());
-      await api("/api/ui-prefs", { json: { liveQueue: q } });
-      LIVE.queue = q; return true;
+      const cur = await serverQueue(), q = fn(cur);
+      if (q) await api("/api/ui-prefs", { json: { liveQueue: q } });
+      LIVE.queue = q ?? cur; return true;
     } catch (e: any) { toast(e.message); return false; }
     finally { pending--; opSeq++; }   // 改的途中開始的同步讀到的是舊清單：作廢
   });
@@ -131,8 +131,9 @@ function moveTo(q: string[], id: string, to: number) {   // to：移動前的位
   return r;
 }
 export async function queueAdd(id: string) {
-  if (LIVE.queue.includes(id)) return toast("已經在待唱清單裡了", 1500);
-  if (await queueOp(q => (q.includes(id) ? q : [...q, id]))) toast(`已加入待唱清單（第 ${queueSongs().findIndex(s => s.id === id) + 1} 首）`, 1500);
+  let dup = false;   // 用最新的清單判斷（這個視窗剛按的移除可能還沒存完）
+  if (await queueOp(q => (q.includes(id) ? ((dup = true), null) : [...q, id])))
+    toast(dup ? "已經在待唱清單裡了" : `已加入待唱清單（第 ${queueSongs().findIndex(s => s.id === id) + 1} 首）`, 1500);
 }
 export const queueRemove = (id: string) => queueOp(q => q.filter(x => x !== id));
 export const queueMove = (id: string, to: number) => queueOp(q => moveTo(q, id, to));
@@ -143,16 +144,15 @@ export const queueStep = (id: string, dir: -1 | 1) => queueOp(q => {
 });
 export function queueClear() { if (LIVE.queue.length && confirm("清空待唱清單？")) queueOp(() => []); }
 export async function queueNext() {
-  // 用伺服器上最新的清單選歌：另一個視窗剛改過順序或已經載入過的，這裡可能還沒同步到
-  await chain;
-  try { const q = await serverQueue(); if (!pending) { LIVE.queue = q; opSeq++; } }
-  catch (e: any) { return toast(e.message); }
-  const id = queueSongs()[0]?.id;
+  // 排在這個視窗的修改後面，用伺服器上最新的清單選歌：另一個視窗剛改過順序或已經載入過的，這裡可能還沒同步到
+  let id = undefined as string | undefined;   // 在 queueOp 的回呼裡設
+  if (!(await queueOp(q => ((id = q.find(x => songById(x))), null)))) return;
   if (!id) return toast("待唱清單是空的");
   pause();
   try { await openSong(id); }
   catch (e: any) { return toast("載入失敗，這首還留在待唱清單：" + e.message, 4000); }
-  await queueRemove(id);   // 載入成功才從清單拿掉
+  // 載入成功才從清單拿掉
+  if (!(await queueRemove(id))) return toast("已經載入，但沒能從待唱清單拿掉，下次按「下一首」會再載入這首", 5000);
   if (S.song && S.song.id === id) toast(`已載入：${S.song.title}，按播放開始`, 3000);
 }
 /* 快唱完時先在背景準備下一首的 KEY 版本，切歌不用等轉換 */
