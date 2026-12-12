@@ -1,5 +1,6 @@
 // 移植自 static/app.js 的「直播歌詞（/overlay）同步」與設定：把目前的歌、歌詞和播放時間送給本機伺服器，直播畫面再來讀
 import { reactive } from "vue";
+import { api, toast } from "../lib/api";
 import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { cur, S } from "./engine";
@@ -34,8 +35,26 @@ export function overlaySync() {
 
 /* 直播歌詞設定視窗 */
 export const OVO = reactive(Object.assign({ info: "off" }, store.get("overlayOpts", { lines: "2", size: 56, pos: "bottom", align: "center", font: "huninn", color: "#f0a04a", bg: "none" })) as Record<string, any>);
-export function overlayUrl() {
-  const q = new URLSearchParams({ lines: OVO.lines, size: OVO.size, pos: OVO.pos, align: OVO.align, font: OVO.font || "huninn", color: OVO.color.replace("#", ""), bg: OVO.bg, info: OVO.info || "off" });
-  return `${location.origin}/overlay?${q}`;
+// fork：樣式存伺服器，網址不帶參數：/overlay 每 2 秒重讀，改了設定 OBS 自動套用，網址只要貼一次。
+// 這台電腦的瀏覽器資料留一份，伺服器還沒存過時拿來補上
+const ovoStyle = () => ({ lines: OVO.lines, size: OVO.size, pos: OVO.pos, align: OVO.align, font: OVO.font || "huninn", color: OVO.color.replace("#", ""), bg: OVO.bg, info: OVO.info || "off" });
+export const overlayUrl = () => `${location.origin}/overlay`;
+let saveT: number | undefined;
+function saveOvo() {
+  clearTimeout(saveT); saveT = undefined;
+  return api("/api/ui-prefs", { json: { overlayStyle: ovoStyle() } }).catch((e: Error) => toast(e.message));
 }
-export function setOvo(k: string, v: string) { OVO[k] = k === "size" ? +v : v; store.set("overlayOpts", { ...OVO }); }
+export async function loadOvo() {
+  if (saveT) return;   // 還有沒送出的修改：不拿伺服器上的舊值蓋掉
+  try {
+    const s = (await api("/api/ui-prefs")).overlayStyle || {};
+    if (saveT) return;   // 等回應時又改了設定
+    if (!Object.keys(s).length) return void saveOvo();
+    Object.assign(OVO, s, { size: +s.size || OVO.size, color: s.color ? `#${s.color}` : OVO.color });
+    store.set("overlayOpts", { ...OVO });
+  } catch (e: any) { toast(e.message); }
+}
+export function setOvo(k: string, v: string) {
+  OVO[k] = k === "size" ? +v : v; store.set("overlayOpts", { ...OVO });
+  clearTimeout(saveT); saveT = window.setTimeout(saveOvo, 300);   // 拉字級拉桿時不要每格都寫檔
+}

@@ -35,11 +35,13 @@ const text = computed(() => {
   const r = SL.data;
   if (!r || !r.items.length) return "這場還沒有唱過的歌。";
   if (mode.value === "chapters") {
-    const st = slStart(), lines = ["00:00 開場"];
+    const st = slStart(), lines: string[] = [];
     let last = 0;
     for (const x of r.items) {
       const off = songStart(x) - st;
-      if (off < 10 || off - last < 10) continue;   // YouTube：第一段 00:00、每段至少 10 秒
+      // YouTube：第一段 00:00、每段至少 10 秒。fork：第一首離開台不到 10 秒就當 00:00，不被併進「開場」
+      if (!lines.length) { lines.push(off < 10 ? `00:00 ${name(x)}` : "00:00 開場"); if (off < 10) continue; }
+      if (off - last < 10) continue;
       lines.push(`${hms(off)} ${name(x)}`); last = off;
     }
     return lines.join("\n");
@@ -57,7 +59,8 @@ async function slLoad(file: string) {
   const same = SL.data && SL.loaded === f;   // 同一場重新讀（例如刪了幾首）：保留改過的開台時間
   SL.data = data; SL.loaded = f;
   const it = SL.data!.items[0];
-  if (it && !same) { const d = new Date(songStart(it) * 1000); start.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`; }
+  // 預設開台時間＝第一首開始的時間（fork：保留秒數，第一首就是 00:00）
+  if (it && !same) { const d = new Date(songStart(it) * 1000); start.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:${pad2(d.getSeconds())}`; }
   picked.value = [];
 }
 async function openSetlist() {

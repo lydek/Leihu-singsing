@@ -12,7 +12,7 @@ import { applyPreset, changeVariant, fitLyrNow, openSong, pause, play, resetLyrN
 import { liveAdjust, LP, searchLyrics } from "./lyricsPanel";
 
 export const LIVE = reactive({
-  queue: store.get<string[]>("liveQueue", []),
+  queue: [] as string[],   // 待唱清單的歌曲編號（伺服器那份，loadQueue 同步）
   from: store.get("liveFrom", true),   // 直播列的「後面的句子一起移動」（記住，免得每次開都回到勾起來）
   flag: false,        // 這首標了「歌詞待修」
   lsDlg: false,       // 線上歌詞搜尋對話框
@@ -28,8 +28,7 @@ export function initLive() {
     setTimeout(fitLyrNow, 50);
   }, { immediate: true });
   watch(() => LIVE.from, v => store.set("liveFrom", v));
-  // 清單裡已經被刪掉的歌拿掉（歌曲庫還沒載入時先不動）
-  watch(() => LIB.songs, list => { if (list.length) LIVE.queue = LIVE.queue.filter(id => songById(id)); });
+  loadQueue(); setInterval(loadQueue, 3000);
 }
 export function setLive(on: boolean) {
   app.live = on; store.set("liveMode", on);
@@ -86,25 +85,64 @@ export function liveAction(act: string) {
 // 桌面版的全域快捷鍵（hotkeys.py）呼叫這個
 (window as any).liveHotkey = (act: string) => { try { liveAction(act); } catch (e) { console.error(e); } };
 
-/* 待唱清單：存在這台電腦的瀏覽器資料裡 */
+/* 待唱清單：fork 改存在伺服器（/api/ui-prefs 的 liveQueue），同一台電腦的每個視窗（例如直播分享用視窗）看到同一份，每 3 秒同步。
+   已經刪掉的歌留在清單裡但不顯示、不會載入 */
 const songById = (id: string) => LIB.songs.find(s => s.id === id);
-function saveQueue() { store.set("liveQueue", LIVE.queue); }
 export const queueSongs = () => LIVE.queue.map(id => songById(id)).filter(Boolean) as typeof LIB.songs;
-export function queueAdd(id: string) {
-  if (LIVE.queue.includes(id)) return toast("已經在待唱清單裡了", 1500);
-  LIVE.queue.push(id); saveQueue();
-  toast(`已加入待唱清單（第 ${LIVE.queue.length} 首）`, 1500);
+const serverQueue = async (): Promise<string[]> => { const q = (await api("/api/ui-prefs")).liveQueue; return Array.isArray(q) ? q : []; };
+let opSeq = 0, chain: Promise<unknown> = Promise.resolve();
+// 每次改都先讀伺服器最新的清單再改、存整份；同一個視窗的修改排隊一個一個做
+// shortcut: 兩個視窗在同一瞬間改，後存的會蓋掉先存的；要完全避免得讓伺服器提供「加一首」這類操作（會多出路由）
+function queueOp(fn: (q: string[]) => string[]) {
+  opSeq++;
+  const run = chain.then(async () => {
+    try {
+      const q = fn(await serverQueue());
+      await api("/api/ui-prefs", { json: { liveQueue: q } });
+      LIVE.queue = q; return true;
+    } catch (e: any) { toast(e.message); return false; }
+  });
+  chain = run;
+  return run;
 }
-export function queueRemove(i: number) { LIVE.queue.splice(i, 1); saveQueue(); }
-export function queueClear() { if (LIVE.queue.length && confirm("清空待唱清單？")) { LIVE.queue = []; saveQueue(); } }
+export async function loadQueue() {
+  // 第一次：這個視窗以前存在瀏覽器裡的清單併上去（只做一次；舊版前端的清單照舊留著）
+  if (!store.get("liveQueueMoved", false)) {
+    store.set("liveQueueMoved", true);
+    const old = store.get<string[]>("liveQueue", []).filter(id => /^[a-z0-9]{6,16}$/.test(id));
+    if (old.length) return void queueOp(q => [...q, ...old.filter(id => !q.includes(id))]);
+  }
+  const seq = opSeq;
+  try {
+    const ids = await serverQueue();
+    if (seq === opSeq && ids.join() !== LIVE.queue.join()) LIVE.queue = ids;   // 等回應時這個視窗改過：用改完的結果
+  } catch {}   // 下一輪再試
+}
+function moveTo(q: string[], id: string, to: number) {   // to：移動前的位置（0＝最前面）
+  if (!q.includes(id)) return q;
+  const r = q.filter(x => x !== id);
+  r.splice(clamp(to, 0, r.length), 0, id);
+  return r;
+}
+export async function queueAdd(id: string) {
+  if (LIVE.queue.includes(id)) return toast("已經在待唱清單裡了", 1500);
+  if (await queueOp(q => (q.includes(id) ? q : [...q, id]))) toast(`已加入待唱清單（第 ${queueSongs().findIndex(s => s.id === id) + 1} 首）`, 1500);
+}
+export const queueRemove = (id: string) => queueOp(q => q.filter(x => x !== id));
+export const queueMove = (id: string, to: number) => queueOp(q => moveTo(q, id, to));
+// 跟畫面上的前一首／後一首換位置（清單裡可能夾著已刪掉的歌，位置要換算）
+export const queueStep = (id: string, dir: -1 | 1) => queueOp(q => {
+  const vis = q.filter(x => songById(x)), k = vis.indexOf(id), other = vis[k + dir];
+  return k < 0 || !other ? q : moveTo(q, id, q.indexOf(other));
+});
+export function queueClear() { if (LIVE.queue.length && confirm("清空待唱清單？")) queueOp(() => []); }
 export async function queueNext() {
-  const id = LIVE.queue[0];
+  const id = queueSongs()[0]?.id;
   if (!id) return toast("待唱清單是空的");
   pause();
   try { await openSong(id); }
   catch (e: any) { return toast("載入失敗，這首還留在待唱清單：" + e.message, 4000); }
-  LIVE.queue = LIVE.queue.filter(x => x !== id);   // 載入成功才從清單拿掉
-  saveQueue();
+  await queueRemove(id);   // 載入成功才從清單拿掉
   if (S.song && S.song.id === id) toast(`已載入：${S.song.title}，按播放開始`, 3000);
 }
 /* 快唱完時先在背景準備下一首的 KEY 版本，切歌不用等轉換 */
@@ -114,14 +152,14 @@ function songKeyFor(s: Record<string, any>) {
   return { key: clamp((useDefault ? s.key : saved.key) || 0, -6, 6), speed: useDefault ? 1 : saved.speed || 1 };
 }
 export function queuePrefetch(t: number) {
-  const id = LIVE.queue[0];
+  const id = queueSongs()[0]?.id;
   if (!app.live || !id || prefetched === id || !S.dur || S.dur - t > 45) return;
   prefetched = id;
   const s = songById(id); if (!s) return;
   api(`/api/songs/${id}/variant`, { json: songKeyFor(s) }).catch(() => {});
 }
 export function queueAtEnd() {   // 一首唱完：自動載入清單的下一首（不自動播放）
-  if (!app.live || !LIVE.queue.length) return;
+  if (!app.live || !queueSongs().length) return;
   setTimeout(() => { if (!S.playing) queueNext(); }, 1500);
 }
 
