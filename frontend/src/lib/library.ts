@@ -9,6 +9,11 @@ import { syncGroupBtn } from "../practice/lyricsPanel";
 
 export type Item = Song | { head: string };
 
+// fork（Codex 審查）：這個視窗接用過幾次別的歌曲庫。等回應或等錄音上傳時變了就不套用、不傳：同編號的不一定是同一首
+// shortcut: 只認這個視窗做的接用，別的分頁接用時擋不到；要擋得讓伺服器回傳歌曲庫世代、上傳時一起送
+export let libGen = 0;
+export const bumpLibGen = () => { libGen++; };
+
 export const LIB = reactive({
   songs: [] as Song[],
   cats: [] as string[],

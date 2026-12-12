@@ -3,7 +3,7 @@
 import { reactive } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs, waitJob } from "../lib/jobs";
-import { reprocessMax, setVocalMode } from "../lib/library";
+import { libGen, reprocessMax, setVocalMode } from "../lib/library";
 import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { fmt } from "../lib/util";
@@ -82,9 +82,9 @@ export function applyLyrState(lyr: Record<string, any>) {
     : "相似度是和自動辨識結果比對的程度，越高越可能是同一首歌、同一個版本。";
 }
 async function reloadLyrState() {
-  const sid = S.song!.id;
+  const sid = S.song!.id, gen = libGen;
   const lyr = await api(`/api/songs/${sid}/lyrics`);
-  if (S.song?.id !== sid) return lyr;   // 回應前已換歌
+  if (S.song?.id !== sid || libGen !== gen) return lyr;   // 回應前已換歌，或改用了別的歌曲庫
   S.autoLrc = lyr.auto; applyLyrState(lyr);
   return lyr;
 }
@@ -436,8 +436,9 @@ export async function align() {
   if (!text) return toast("先貼上正確的歌詞");
   LP.alignBusy = true; LP.alignState = "Claude 判斷每句的位置中…";
   try {
-    const sid = S.song!.id;
+    const sid = S.song!.id, gen = libGen;
     const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
+    if (libGen !== gen) { LP.alignState = ""; return toast("對齊結果沒有套用：等待期間改用了別的歌曲庫"); }
     if (S.song?.id !== sid) { LP.alignState = ""; return; }   // 伺服器已存進原來那首，不要套到新歌
     afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。可以打開「調整歌詞」微調`);
     LP.alignCost = usageLine(r.usage); pollJobs();
@@ -447,7 +448,7 @@ export async function align() {
 export async function alignLocal() {
   const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
-  const sid = S.song!.id, here = () => S.song?.id === sid;   // 每次等待後都要還是同一首，才套用、自動存檔
+  const sid = S.song!.id, gen = libGen, here = () => S.song?.id === sid && libGen === gen;   // 每次等待後都要還是同一首、同一個歌曲庫，才套用、自動存檔
   LP.alignBusy = true; LP.alignState = "本機對齊中…";
   try {
     const { job } = await api(`/api/songs/${sid}/align/local`, { json: { text } });
