@@ -61,6 +61,10 @@ async function del() {
   } catch (e: any) { toast(e.message); }
 }
 // 2.4.0：舊說明裡的選單名稱改成現在的位置
+const dismissNote = (text: string) => run(async () => {
+  await api(`/api/songs/${props.s.id}/notes/dismiss`, { json: { texts: [text] } });
+  props.s.notes = (props.s.notes || []).filter((x: string) => x !== text);
+});
 const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多…) → 只重新辨識歌詞」/g, "練唱畫面歌詞面板的「重新辨識歌詞」")
   // 2.4.0 起「用最高品質人聲分離重新辨識」「合唱模式」按鈕已藏起來；後端（v2.3.5 的 SPLIT_NOTE）還是舊名稱，改成上游 401d932 的說法
   .replace("「用最高品質人聲分離重新辨識」", "「重新分離… → 高品質分離」").replace("可以開「合唱模式」", "可以選「合唱歌分離」");
@@ -111,6 +115,8 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
       </select>
       <button class="ghost danger" @click="del">刪除</button>
     </div>
-    <div v-for="(n, i) in s.notes || []" :key="i" class="note">{{ noteText(n) }}</div>
+    <!-- 2.4.1（上游 2b390f3）：說明可以按 ✕ 收掉；「已自動…」只是說明做了什麼，用灰字 -->
+    <div v-for="(n, i) in s.notes || []" :key="i" class="note" :class="{ info: /^已自動|已自動改用合唱模式/.test(n) }">
+      <span>{{ noteText(n) }}</span><button type="button" class="note-x" aria-label="關閉這則說明" title="關閉這則說明" @click="dismissNote(n)">✕</button></div>
   </div>
 </template>

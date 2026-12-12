@@ -23,8 +23,8 @@
 | 2.4.0 | bcea326 | 「歌詞待修」搬到播放列「調整歌詞」右邊；直播模式才顯示 `#lv-flag` | 新功能 | 移植 | `PracticeView.vue`、CSS | 否 | 小 |
 | 2.4.0 | 401d932 | 主唱很多句被分到合音時自動改用合唱模式（使用者選過的不動） | 自動化 | 待決定 | 前端不用動 | 是（`app.py`、`pipeline.py` 的 `auto_group_old`） | 中 |
 | 2.4.0 | 330a40a | 版號、help.html | 版號／文案 | 不要 | — | — | — |
-| 2.4.1 | 2b390f3 | 歌曲說明加 ✕ 單則收掉；「歌曲庫⋯」加「清除所有說明」 | 新功能 | 待決定 | `SongRow.vue`、`LibView.vue` | 是（`POST /api/songs/<id>/notes/dismiss`、`POST /api/notes/dismiss-all`） | 小 |
-| 2.4.1 | 2b390f3 | 告知類說明（「已自動…」）用灰字 `.note.info`；打開練唱後自動收掉 | 新功能 | 待決定 | `SongRow.vue`、CSS | 自動收掉要（`GET /api/songs/<id>` 呼叫 `dismiss_notes`） | 小 |
+| 2.4.1 | 2b390f3 | 歌曲說明加 ✕ 單則收掉；「歌曲庫⋯」加「清除所有說明」 | 新功能 | 移植 | `SongRow.vue`、`LibView.vue` 的 `#notes-clear`；後端 refactor 已有（`leihu/web/library.py`、`leihu/core/lyrics_search.py`），`notes/dismiss` 沒給 `texts` 時回 400 | 是（refactor 已有） | 小 |
+| 2.4.1 | 2b390f3 | 告知類說明（「已自動…」）用灰字 `.note.info`；打開練唱後自動收掉 | 新功能 | 移植 | `SongRow.vue`；CSS 放 `src/styles/upstream-241.css` | 是（refactor 已有：`GET /api/songs/<id>` 呼叫 `dismiss_notes`） | 小 |
 | 2.4.1 | 2b390f3, 96eea6f | Claude 未設定時不顯示右上角 Claude chip | bug 修正 | 移植 | `App.vue` 的 `#claude-chip` 用 `v-if` | 否 | 小 |
 | 2.4.1 | c7a8d20 | 版號、help.html | 版號／文案 | 不要 | — | — | — |
 | 2.4.2 | 14b2db1, 7e15e06 | 本機逐字對齊（免費）；Claude 對齊改成只判斷每句位置、秒數由程式對準歌聲並回傳 `ratio`；辨識時存逐字時間；對齊演算法修正；`aligned` 來源不顯示「建議找線上歌詞」；對齊後沒有逐字時間的句子標 `autoChars = true` | 新功能＋bug 修正 | 待決定（整包一起做或都不做） | `LyricsPanel.vue`、`lyricsPanel.ts`（`alignLocal`、`afterAlign`）、`SongRow.vue:17` | 是（`POST /api/songs/<id>/align/local`、`claude_align` 改寫，`pipeline.py` 約 250 行） | 大 |
