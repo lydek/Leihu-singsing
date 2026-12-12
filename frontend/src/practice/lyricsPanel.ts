@@ -32,8 +32,8 @@ export const LP = reactive({
 
 /* ------------------------------------------------------------ 儲存 */
 /* 把畫面上的歌詞（含逐字時間）寫回文字框；沒有時間的句子保留在最後 */
-export function commitLines(save: boolean) {
-  pushUndo();   // 這時 S.lrc 還是改動前的內容（S.lines 已經改了）
+export function commitLines(save: boolean, undo = true) {
+  if (undo) pushUndo();   // 這時 S.lrc 還是改動前的內容（S.lines 已經改了）
   const untimed = parseLrc(S.lrc).filter(l => l.t == null);
   S.lines.sort((a, b) => a.t - b.t);
   S.lrc = toLrc([...S.lines, ...untimed]);
@@ -71,9 +71,11 @@ export function flushLyrics() {
   });
   return saving;
 }
-export async function saveLyrics() {
-  try { await api(`/api/songs/${S.song!.id}/lyrics`, { method: "PUT", json: { lrc: S.lrc } }); reloadLyrState().catch(() => {}); toast("歌詞已儲存"); }
-  catch (e: any) { toast(e.message); }
+// 按「儲存歌詞」也走同一條存檔佇列：直接送 PUT 的話，較晚抵達的舊內容可能蓋掉之後的自動儲存或復原，openSong 也等不到它
+export function saveLyrics() {
+  if (!S.song) return Promise.resolve();
+  saveLyricsSoon();
+  return flushLyrics();
 }
 // 文字框打字也自動儲存：停手 2 秒後存（每打一個字就存會一直跳「歌詞已儲存」）
 export function onLrcInput(v: string) { S.lrc = v; setLines(v); if (S.song) saveLyricsSoon(2000); }
@@ -82,12 +84,12 @@ export function onLrcInput(v: string) { S.lrc = v; setLines(v); if (S.song) save
 /* 歌詞改動前的內容（時間調整、對齊、套用線上歌詞、匯入、跟拍打點），Ctrl+Z 或「復原」一步一步退回；換歌就清空
    shortcut: 只記在記憶體，重新整理或關掉視窗就沒了；要跨次開啟復原得在後端留歷史版本 */
 const UNDO_MAX = 30;
-let undoStack: { id: string; lrc: string }[] = [];
+let undoStack: { id: string; gen: number; lrc: string }[] = [];   // gen：改用別的歌曲庫後，同 ID 的歌不能拿來復原
 export const UNDO = reactive({ n: 0 });
 function pushUndo() {
   const id = S.song?.id;
   if (!id || (undoStack.length && undoStack[undoStack.length - 1].lrc === S.lrc)) return;
-  undoStack.push({ id, lrc: S.lrc });
+  undoStack.push({ id, gen: libGen, lrc: S.lrc });
   if (undoStack.length > UNDO_MAX) undoStack.shift();
   UNDO.n = undoStack.length;
 }
@@ -95,7 +97,7 @@ export function clearUndo() { undoStack = []; UNDO.n = 0; }
 export function undoLyrics() {
   const p = undoStack.pop();
   UNDO.n = undoStack.length;
-  if (!p || p.id !== S.song?.id) return toast("沒有可以復原的歌詞修改");
+  if (!p || p.id !== S.song?.id || p.gen !== libGen) { clearUndo(); return toast("沒有可以復原的歌詞修改"); }
   stopTap();
   S.lrc = p.lrc; setLines(p.lrc); renderTiming(); S.dirty = true;
   saveLyricsSoon();
@@ -451,6 +453,7 @@ export const tapping = () => !!tap;
 export function tapStart() {
   const lines = parseLrc(S.lrc).map(l => l.text).filter(Boolean);
   if (!lines.length) return toast("先在上面貼上歌詞，每行一句");
+  flushLyrics();   // 打字排著的自動儲存先送出：不然打點中途存到的是只打了一半的版本
   tap = { lines, i: 0, out: [], orig: S.lrc };
   LP.tapOn = true; LP.tapNext = lines[0];
   seek(S.loopA ?? 0); if (!S.playing) play();
@@ -489,7 +492,7 @@ function afterAlign(lrc: string, msg: string) {
   S.lines.forEach((l, i) => {   // 有逐字時間就用；沒有的句子才依旋律分配
     if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = true; }
   });
-  setLineEnds(); commitLines(true);
+  setLineEnds(); commitLines(true, false);   // 復原點在最上面已經記過（對齊前的歌詞），這裡再記會多一步對齊後的內容
   LP.alignState = msg;
   showLyrOnRoll();
 }
