@@ -101,7 +101,9 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
 
 <template>
   <div ref="rowEl" class="song" :class="{ picking: !!LIB.pick, similar }">
-    <input v-if="LIB.pick" type="checkbox" class="pick" :checked="LIB.pick.has(s.id)" :aria-label="`選取「${s.title}」`"
+    <!-- 相近的歌不在搜尋結果裡，不能勾（批次只處理搜尋結果）；留空位對齊 -->
+    <span v-if="LIB.pick && similar" aria-hidden="true"></span>
+    <input v-else-if="LIB.pick" type="checkbox" class="pick" :checked="LIB.pick.has(s.id)" :aria-label="`選取「${s.title}」`"
       @change="LIB.pick.has(s.id) ? LIB.pick.delete(s.id) : LIB.pick.add(s.id)">
     <div>
       <div class="t" :title="s.yt_title && s.yt_title !== s.title ? `YouTube 標題：${s.yt_title}` : undefined">{{ s.title }}</div>

@@ -14,6 +14,8 @@ export const app = reactive({
   live: store.get("liveMode", false),  // 直播模式：歌曲清單和練唱畫面一起顯示
 });
 // 練唱畫面看得到的時候（直播模式下除了「關於開發者」都看得到）
+// fork（B25 審查）：批次刪除中的歌；openSong 不開、也不套用這些歌（刪到一半打開會留下播放狀態）
+export const DELETING = new Set<string>();
 export const practiceShown = () => (app.live ? app.view !== "about" : app.view === "practice");
 export const libShown = () => (app.live ? app.view !== "about" : app.view === "lib");
 
