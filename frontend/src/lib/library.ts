@@ -2,7 +2,7 @@
 import { reactive } from "vue";
 import { api, toast } from "./api";
 import { JOBS, pollJobs } from "./jobs";
-import { app, type Song } from "./state";
+import { app, DELETING, type Song } from "./state";
 import { store } from "./store";
 import { S } from "../practice/engine";
 import { syncGroupBtn } from "../practice/lyricsPanel";
@@ -150,16 +150,16 @@ export async function batchSongs(ids: string[], fn: (id: string) => Promise<unkn
   if (LIB.busy) return;
   LIB.busy = true;
   const gen = libGen;
-  let ok = 0, fail = 0, err = "", note = "";
+  let ok = 0, fail = 0, skipped = 0, stopped = 0, err = "";
   try {
-    for (const id of ids) {
-      if (gen !== libGen) { note = "，歌曲庫換了位置，後面的沒有做"; break; }
-      try { if ((await fn(id)) === SKIP) continue; ok++; } catch (e: any) { fail++; err = e.message; }
+    for (const [i, id] of ids.entries()) {
+      if (gen !== libGen) { stopped = ids.length - i; break; }
+      try { if ((await fn(id)) === SKIP) skipped++; else ok++; } catch (e: any) { fail++; err = e.message; }
     }
   } finally { LIB.busy = false; }
-  const skip = ids.length - ok - fail;
-  toast(fail ? `${verb}：成功 ${ok} 首，失敗 ${fail} 首（${err}）${note}` : `已${verb}（${ok} 首）${note}`
-    + (skip && !note ? `；練唱畫面開著的歌沒有刪（${skip} 首）` : ""), fail || skip ? 6000 : 3000);
+  toast((fail ? `${verb}：成功 ${ok} 首，失敗 ${fail} 首（${err}）` : `已${verb}（${ok} 首）`)
+    + (skipped ? `；練唱畫面開著的歌沒有刪（${skipped} 首）` : "")
+    + (stopped ? `；歌曲庫換了位置，後面 ${stopped} 首沒有做` : ""), fail || skipped || stopped ? 6000 : 3000);
   loadSongs(); pollJobs();
 }
 const SKIP = Symbol("skip");
@@ -171,7 +171,8 @@ export const batchPrioritize = (ids: string[]) =>
 // 練唱畫面開著的那首不批次刪（正在播放或錄音時刪會留下播放狀態），要刪請用那首歌的「⋯ › 刪除」
 export const batchDelete = (ids: string[]) => batchSongs(ids, async id => {
   if (app.song?.id === id) return SKIP;
-  await api(`/api/songs/${id}`, { method: "DELETE" });
+  DELETING.add(id);
+  try { await api(`/api/songs/${id}`, { method: "DELETE" }); } finally { DELETING.delete(id); }
   LIB.pick?.delete(id);
 }, "刪除");
 

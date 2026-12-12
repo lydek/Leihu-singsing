@@ -6,7 +6,7 @@ import { DLG } from "../lib/dialogs";
 import { closePops } from "../lib/pops";
 import { waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
-import { app, practiceShown, type Song } from "../lib/state";
+import { app, DELETING, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, keyText, noteName } from "../lib/util";
 import { closeFineTune, FT } from "./fineTune";
@@ -90,6 +90,7 @@ async function applySink() {
 
 /* ------------------------------------------------------------ 開啟歌曲 */
 export async function openSong(id: string) {
+  if (DELETING.has(id)) throw new Error("這首歌正在刪除");
   pause();
   stopTap();
   const req = ++S.openReq;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
@@ -101,6 +102,7 @@ export async function openSong(id: string) {
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
   ]);
   if (req !== S.openReq) return;
+  if (DELETING.has(id)) throw new Error("這首歌正在刪除");
   pause();
   closeFineTune();   // 逐字微調視窗開著時換歌，先關掉（還原的循環點下面會清掉）
   S.bufs = {}; S.guide = null; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首

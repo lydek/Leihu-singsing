@@ -39,7 +39,7 @@ async function adopt() {
   if (!confirm2("adopt")) return;
   try {
     const r = await api("/api/storage/adopt", { json: { path } });
-    bumpLibGen();
+    bumpLibGen(); LIB.pick = null;   // 換了一份歌曲庫：舊的勾選（和刪除確認）不能沿用到同 ID 的歌
     toast(`已改用：${r.library}（${r.songs} 首）`, 5000);
     DLG.storage = false; loadSongs(); loadStorage();
   } catch (e: any) { toast(e.message); }
