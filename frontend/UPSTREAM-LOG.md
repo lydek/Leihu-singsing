@@ -27,7 +27,7 @@
 | 2.4.1 | 2b390f3 | 告知類說明（「已自動…」）用灰字 `.note.info`；打開練唱後自動收掉 | 新功能 | 移植 | `SongRow.vue`；樣式在 `static/style.css`（refactor 已有） | 是（refactor 已有：`GET /api/songs/<id>` 呼叫 `dismiss_notes`） | 小 |
 | 2.4.1 | 2b390f3, 96eea6f | Claude 未設定時不顯示右上角 Claude chip | bug 修正 | 移植 | `App.vue` 的 `#claude-chip` 用 `v-if` | 否 | 小 |
 | 2.4.1 | c7a8d20 | 版號、help.html | 版號／文案 | 不要 | — | — | — |
-| 2.4.2 | 14b2db1, 7e15e06 | 本機逐字對齊（免費）；Claude 對齊改成只判斷每句位置、秒數由程式對準歌聲並回傳 `ratio`；辨識時存逐字時間；對齊演算法修正；`aligned` 來源不顯示「建議找線上歌詞」；對齊後沒有逐字時間的句子標 `autoChars = true` | 新功能＋bug 修正 | 待決定（整包一起做或都不做） | `LyricsPanel.vue`、`lyricsPanel.ts`（`alignLocal`、`afterAlign`）、`SongRow.vue:17` | 是（`POST /api/songs/<id>/align/local`、`claude_align` 改寫，`pipeline.py` 約 250 行） | 大 |
+| 2.4.2 | 14b2db1, 7e15e06 | 本機逐字對齊（免費）；Claude 對齊改成只判斷每句位置、秒數由程式對準歌聲並回傳 `ratio`；辨識時存逐字時間；對齊演算法修正；`aligned` 來源不顯示「建議找線上歌詞」；對齊後沒有逐字時間的句子標 `autoChars = true` | 新功能＋bug 修正 | 移植 | `LyricsPanel.vue`、`lyricsPanel.ts`（`alignLocal`、`afterAlign`）、`SongRow.vue:17`；後端本分支已有（`leihu/web/lyrics.py`、`leihu/core/voice_align.py`） | 是（本分支已有） | 大 |
 | 2.4.2 | 2237533 | 旋律上的字太擠時往下放，不會被推出畫面 | bug 修正 | 移植 | `engine.ts` 的 `drawCharLyrics` | 否 | 小 |
 | 2.4.2 | 7e15e06 | 「這個字對準」（`#lv-char`、九宮格 5） | 新功能 | 待決定（有逐字時間才有用） | `PracticeView.vue`、`lyricsPanel.ts`、`engine.ts` 快捷鍵、`SettingsDialog.vue` 說明 | 否 | 中 |
 | 2.4.2 | bf19b65 | 逐字調整拖不動一句的第一個／最後一個字 | bug 修正 | 已有 | `engine.ts:918` 用 `S.lines.indexOf(l)`，修法等效 | 否 | — |

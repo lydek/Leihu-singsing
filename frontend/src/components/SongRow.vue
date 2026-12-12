@@ -14,7 +14,7 @@ const snip = computed(() => (LIB.q && LIB.snip[props.s.id]) || "");
 const similar = computed(() => !!LIB.q && !(LIB.hits ? LIB.hits.has(props.s.id) : true));
 const hqUpgrade = computed(() => st.value.separate && props.s.separation === "uvr" && app.hq?.state === "ready"
   && (props.s.karaoke || "") !== app.hqModel);
-const lyricsWeak = computed(() => props.s.lyrics_unreliable && !["online", "import", "manual", "claude"].includes(props.s.lyrics_source));
+const lyricsWeak = computed(() => props.s.lyrics_unreliable && !["online", "import", "manual", "claude", "aligned"].includes(props.s.lyrics_source));
 
 async function run(fn: () => Promise<unknown>) {
   try { await fn(); } catch (e: any) { toast(e.message); }

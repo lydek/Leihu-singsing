@@ -2,7 +2,7 @@
 // 跟拍打點、線上歌詞候選與搜尋、Claude 對齊、自動分配逐字時間、逐句調整視窗（/timing）
 import { reactive } from "vue";
 import { api, toast } from "../lib/api";
-import { pollJobs } from "../lib/jobs";
+import { pollJobs, waitJob } from "../lib/jobs";
 import { reprocessMax, setVocalMode } from "../lib/library";
 import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
@@ -56,7 +56,7 @@ export function onLrcInput(v: string) { S.lrc = v; setLines(v); }
 
 /* ------------------------------------------------------------ 歌詞來源 */
 /* 1.4.7：辨識結果和線上歌詞各自保存，可以切換；辨識不可靠時留白並建議找線上歌詞 */
-const SRC_NAMES: Record<string, string> = { whisper: "自動辨識結果", online: "線上歌詞", import: "匯入的歌詞檔", manual: "手動編輯的歌詞", claude: "Claude 對齊的歌詞" };
+const SRC_NAMES: Record<string, string> = { whisper: "自動辨識結果", online: "線上歌詞", import: "匯入的歌詞檔", manual: "手動編輯的歌詞", claude: "Claude 對齊的歌詞", aligned: "本機對齊的歌詞" };
 let lyrState: Record<string, any> | null = null;
 export function applyLyrState(lyr: Record<string, any>) {
   lyrState = lyr;
@@ -381,25 +381,51 @@ export function tapHit() {
 }
 export function stopTap() { tap = null; LP.tapOn = false; }
 
-/* ------------------------------------------------------------ Claude 對齊 */
+/* ------------------------------------------------------------ 對齊歌詞 */
 export const usd = (v: number | null | undefined) => v == null ? "—" : "US$" + (v < 0.01 ? v.toFixed(4) : v.toFixed(2));
 export const num = (v: number) => (v || 0).toLocaleString("en-US");
 export const usageLine = (u: any) => u ? `這次用了 ${num(u.input_tokens + u.output_tokens)} tokens（輸入 ${num(u.input_tokens)}、輸出 ${num(u.output_tokens)}），約 ${usd(u.cost_usd)}` : "";
+/* 2.4.2：對齊歌詞。本機對齊：逐字對到歌聲（免費）；Claude 對齊：Claude 判斷每句對到哪一段，秒數由程式對準歌聲 */
+function afterAlign(lrc: string, msg: string) {
+  S.lrc = lrc; setLines(lrc);
+  S.lines.forEach((l, i) => {   // 有逐字時間就用；沒有的句子才依旋律分配
+    if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = true; }
+  });
+  setLineEnds(); commitLines(true);
+  LP.alignState = msg;
+  showLyrOnRoll();
+}
+const pct = (r: number | null | undefined) => r == null ? "" : `，對到 ${Math.round(r * 100)}% 的字`;
 export async function align() {
   const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
-  LP.alignBusy = true; LP.alignState = "Claude 對齊中…";
+  LP.alignBusy = true; LP.alignState = "Claude 判斷每句的位置中…";
   try {
     const sid = S.song!.id;
     const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
-    if (S.song?.id !== sid) return;   // 伺服器已存進原來那首，不要套到新歌
-    S.lrc = r.lrc; setLines(r.lrc);
-    S.lines.forEach((l, i) => { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = false; });
-    setLineEnds(); commitLines(true);
-    LP.alignState = "對齊完成，已儲存。每個字也依旋律放好了，可以按上方「調整」微調";
-    showLyrOnRoll();
+    if (S.song?.id !== sid) { LP.alignState = ""; return; }   // 伺服器已存進原來那首，不要套到新歌
+    afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。可以打開「調整歌詞」微調`);
     LP.alignCost = usageLine(r.usage); pollJobs();
   } catch (e: any) { LP.alignState = e.message; }
+  finally { LP.alignBusy = false; }
+}
+export async function alignLocal() {
+  const text = LP.ref.trim();
+  if (!text) return toast("先貼上正確的歌詞");
+  const sid = S.song!.id, here = () => S.song?.id === sid;   // 每次等待後都要還是同一首，才套用、自動存檔
+  LP.alignBusy = true; LP.alignState = "本機對齊中…";
+  try {
+    const { job } = await api(`/api/songs/${sid}/align/local`, { json: { text } });
+    pollJobs();
+    await waitJob(job, j => { if (here()) LP.alignState = j.step || "本機對齊中…"; });
+    if (!here()) return;
+    const lyr = await reloadLyrState();
+    if (!lyr || !here()) return;
+    const m = await api(`/api/songs/${sid}`);
+    if (!here()) return;
+    afterAlign(lyr.lrc || S.lrc, `對齊完成，已儲存${pct(m.align_ratio)}。可以打開「調整歌詞」微調`);
+    LP.alignCost = "";
+  } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消" : e.message; }
   finally { LP.alignBusy = false; }
 }
 

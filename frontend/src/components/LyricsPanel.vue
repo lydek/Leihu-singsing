@@ -3,7 +3,7 @@
 import { nextTick, ref, watch } from "vue";
 import { S } from "../practice/engine";
 import {
-  align, applyCandidate, autoShift, candHead, candKeep, candPreview, distributeAll, exportLyrics, fromCur, fromNext,
+  align, alignLocal, applyCandidate, autoShift, candHead, candKeep, candPreview, distributeAll, exportLyrics, fromCur, fromNext,
   importLrcFile, LP, nudgeFirst, onLrcInput, openTimingPopup, redoLyrics, redoMax, revealExport, saveLyrics,
   searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, simCls, tapHit, tapStart, stopTap, timingAction, timingInput,
   toggleGroup, useLyrics,
@@ -193,10 +193,13 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
       <div class="row"><button id="tap-hit" class="primary" @click="tapHit">這句開始</button><button id="tap-stop" class="ghost" @click="stopTap">結束打點</button></div>
     </div>
     <details>
-      <summary>貼上正確歌詞，用 Claude 對齊時間（需連網）</summary>
+      <summary>貼上正確歌詞，自動對齊時間</summary>
       <div class="detail" style="margin-top:8px">
         <textarea id="ref-lyrics" v-model="LP.ref" placeholder="每行一句，照演唱順序貼上" style="min-height:120px"></textarea>
-        <div class="row"><button id="align" :disabled="LP.alignBusy" @click="align">用 Claude 對齊</button><span id="align-state" class="hint">{{ LP.alignState }}</span></div>
+        <div class="row">
+          <button id="align-local" class="primary" :disabled="LP.alignBusy" title="在這台電腦上把每個字對到歌聲上，連逐字時間都有，不花 API 費用。舊歌第一次要重新聽一次（約 1 分鐘）" @click="alignLocal">本機對齊（免費）</button>
+          <button id="align" :disabled="LP.alignBusy" title="辨識錯字很多、或歌詞是假名／漢字寫法不同時用：Claude 判斷每句對到哪一段，秒數仍由程式對準歌聲（需連網、會花一點 API 費用）" @click="align">用 Claude 對齊</button>
+          <span id="align-state" class="hint">{{ LP.alignState }}</span></div>
         <span id="align-cost" class="hint">{{ LP.alignCost }}</span>
       </div>
     </details>
