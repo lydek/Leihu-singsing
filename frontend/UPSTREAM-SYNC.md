@@ -4,7 +4,8 @@
 
 - `static/index.html`、`static/app.js`、`static/style.css` 是上游前端的鏡像。
   - 它們照 `docs/refactor-port-plan.md` 3.21 的流程跟上游同步。
-  - 和上游比只能剩 `OWN_CHANGES`（`compare_upstream.py --leak` 檢查）。
+  - 和上游比只能剩 `OWN_CHANGES`（`tests/contract/compare_upstream.py --leak` 檢查）。
+  - 這份流程文件和下面提到的 `tests/contract/compare_upstream.py`、`tests/tools/upstream_map.py` 目前只在 `claude/sync-upstream-2.4.2` 分支，這個分支還沒有；同步前先合併那個分支，或用 `git show claude/sync-upstream-2.4.2:<路徑>` 讀。
   - 新前端不改這三個檔。
 - 新前端 `frontend/src` 是 `static/app.js` 的移植，移植基準是上游 **v2.3.5**：`git diff v2.3.5 HEAD -- static/` 沒有差異。
 - 樣式不必移植：`main.ts` 直接 `import "../../static/style.css"`，`static/style.css` 同步後重新建置就生效。
@@ -20,14 +21,16 @@
 `frontend/UPSTREAM`（已建立，目前是 `v2.3.5`）只寫一行：新前端最後移植到的上游版本，例如 `v2.3.5`。
 
 - 每次新前端同步完就改這一行。
-- 下一次的範圍是 `$(cat frontend/UPSTREAM)..<新版本>`，不依賴記憶或 commit 訊息。
+- 下一次的範圍是 `"$(cat frontend/UPSTREAM)..<新版本>"`，不依賴記憶或 commit 訊息。
 
 ### 2.2 列出要移植的改動
 
+```bash
+git diff "$(cat frontend/UPSTREAM)..<新版本>" -- static/index.html static/app.js
+git log --reverse --format="%h %s" "$(cat frontend/UPSTREAM)..<新版本>" -- static/
 ```
-git diff $(cat frontend/UPSTREAM)..<新版本> -- static/index.html static/app.js
-git log --reverse --format="%h %s" $(cat frontend/UPSTREAM)..<新版本> -- static/
-```
+
+範圍要加引號：PowerShell 不加引號時會把它拆成兩個參數，`git diff` 以 exit 129 失敗。
 
 以「上游 commit」為單位逐個處理，不要一次看整包 diff。同一功能連續幾個 commit 時，以最後的狀態為準。
 
@@ -94,8 +97,8 @@ renderQueue      → views/LibView.vue（#live-queue）
 
 ## 3. 版號
 
-- `lib/jobs.ts` 的 `JOBS.version` 現在寫死 `"2.3.5"`，同步時要跟著改。
-- 比較好的做法是開機時讀 `/api/status` 回傳的版本，或建置時從 `VERSION` 帶入，不必每次手改。
+- `lib/jobs.ts` 的 `pollJobs` 已從 `/api/status` 的 `version` 更新 `JOBS.version` 和頁面標題，`App.vue` 掛載時就開始輪詢，不必另外實作。
+- `JOBS.version` 的 `"2.3.5"` 只是第一次輪詢回來前顯示的初始值；同步時順手改成新版本即可。
 
 ## 4. 第一次同步：v2.3.5 → v2.4.2
 
@@ -110,7 +113,7 @@ renderQueue      → views/LibView.vue（#live-queue）
 
 建議順序：
 
-1. 先同步舊前端（3.21），讓 `static/` 到 v2.4.2.1。
+1. 先同步舊前端（3.21），讓 `static/` 跟上游 `v2.4.2` 一致（fork 的版號是 `2.4.2.1`，上游沒有這個 tag；`frontend/UPSTREAM` 寫上游的 `v2.4.2`）。
 2. 新前端照上游的 commit 順序做，每個版本一個 commit：2.3.6 → 2.4.0 → 2.4.1 → 2.4.2。
 3. 2.4.0 的介面精簡會重排播放列，最好先做，後面 2.4.2 的歌詞功能才不會改兩次。
 
