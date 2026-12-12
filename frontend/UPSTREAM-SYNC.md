@@ -8,7 +8,8 @@
   - 結論記在 `frontend/UPSTREAM-LOG.md`（見 2.5），下次不必重看。
 - 上游的版本用上游的 tag 看（例如 `v2.3.5`、`v2.4.2`），不依賴這個分支的 `static/` 是否和上游一致。
   - 新前端 `frontend/src` 是 `static/app.js` 的移植，起點是上游 **v2.3.5**。
-  - 原版的流程文件 `docs/refactor-port-plan.md` 3.21 和工具 `tests/contract/compare_upstream.py`、`tests/tools/upstream_map.py` 目前只在 `claude/sync-upstream-2.4.2` 分支；要參考時用 `git show claude/sync-upstream-2.4.2:<路徑>` 讀。
+  - 這個分支從 `origin/refactor` 開：後端與 `static/`（舊前端）已同步到上游 2.4.2，再加上 fork 的修正。上游 tag 用來列出上游改了什麼；實際移植照這個分支的 `static/app.js` 寫，fork 的修正才會一起帶過來。
+  - 舊前端的同步流程在 `docs/refactor-port-plan.md` 3.21，工具是 `tests/contract/compare_upstream.py`、`tests/tools/upstream_map.py`。
 - 新前端需要的後端改動：`leihu/web/__init__.py` 的 `create_app()` 裡的 `mimetypes.add_type("text/javascript", ".js")`（ES module 在 Windows 登錄檔把 `.js` 設成 `text/plain` 時會被拒絕執行）。同步上游時不要蓋掉這行。
 - 樣式：`main.ts` 直接 `import "../../static/style.css"`。上游改了 `style.css`，要拿的規則照樣改進 `static/style.css`，重新建置就生效。
   - 給新元素用的規則，要等那個元素移植過來才會套用。
