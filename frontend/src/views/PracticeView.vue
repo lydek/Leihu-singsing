@@ -207,13 +207,13 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
           </select>
         </span>
         <span class="seg" role="group" aria-label="聲音模式">
-          <button v-for="[k, label, tip] in SEG" :key="k" type="button" :data-preset-seg="k" :class="{ on: segOn(k) }" :title="tip" @click="applyPreset(k)">{{ label }}</button>
+          <button v-for="[k, label, tip] in SEG" :key="k" type="button" :data-preset-seg="k" :class="{ on: segOn(k) }" :aria-pressed="segOn(k)" :title="tip" @click="applyPreset(k)">{{ label }}</button>
         </span>
         <button id="loop-btn" type="button" :class="{ on: S.loopA != null }" title="按一下設循環起點 A，再按一下設終點 B，第三下取消循環" @click="loopClick">{{ loopLabel }}</button>
         <span class="spacer"></span>
-        <span class="pop-wrap">
+        <span class="pop-wrap" @keydown.esc="POP.open === 'disp' && popEsc('disp-btn')">
           <button id="disp-btn" type="button" :aria-expanded="POP.open === 'disp'" aria-controls="disp-pop" @click.stop="togglePop('disp')">顯示 ▾</button>
-          <div v-show="POP.open === 'disp'" id="disp-pop" class="pop" @click.stop @keydown.esc="popEsc('disp-btn')">
+          <div v-show="POP.open === 'disp'" id="disp-pop" class="pop" @click.stop>
             <div class="pop-row"><span>旋律</span><span class="row"><button id="mel-toggle" :class="{ on: S.showMel }" title="關掉旋律只看歌詞（顯示五行）" @click="setShowMel(!S.showMel)">{{ S.showMel ? "顯示" : "隱藏" }}</button>
               <select id="mel-mode" v-model="S.melMode" :disabled="!S.showMel" title="旋律的顯示方式" aria-label="旋律的顯示方式">
                 <option value="both">原聲＋區塊</option>
@@ -233,10 +233,10 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         </span>
         <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、±0.1 秒、拖曳歌詞、逐字調整" @click="toggleAdj">調整歌詞</button>
         <button id="lyr-flag" type="button" :class="{ on: LIVE.flag }" title="歌詞不準先標起來：歌曲庫的「歌詞待修」分類會列出來，下播後一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
-        <span class="pop-wrap">
+        <span class="pop-wrap" @keydown.esc="POP.open === 'more' && popEsc('more-btn')">
           <button id="more-btn" type="button" :aria-expanded="POP.open === 'more'" aria-controls="more-pop" aria-label="更多功能" title="更多功能" @click.stop="togglePop('more')">⋯</button>
           <!-- 選單裡的按鈕按了就關掉選單 -->
-          <div v-show="POP.open === 'more'" id="more-pop" class="pop menu" @click.stop="($event.target as Element).closest('button') && closePops()" @keydown.esc="popEsc('more-btn')">
+          <div v-show="POP.open === 'more'" id="more-pop" class="pop menu" @click.stop="($event.target as Element).closest('button') && closePops()">
             <button id="ov-open" title="給 OBS 等直播軟體用的去背歌詞畫面" @click="DLG.overlay = true">直播歌詞視窗</button>
             <button id="more-setlist" title="這段時間唱過的歌（播放超過 30 秒就會自動記下來）" @click="DLG.setlist = true">直播歌單</button>
             <hr>
