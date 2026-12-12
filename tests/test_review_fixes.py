@@ -11,7 +11,7 @@ import threading
 from types import SimpleNamespace
 
 import pytest
-from test_upstream_242 import heard
+from test_upstream_242 import claude_reply, heard
 
 SID = "reviewfix001"
 
@@ -136,7 +136,7 @@ def test_claude_align_keeps_steps_written_meanwhile(client, song, monkeypatch):
     import claude_api as C
     import pipeline as P
 
-    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"matches": [1, 2]}, {}))
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
 
     def other_writer():
         with P._META_LOCK:

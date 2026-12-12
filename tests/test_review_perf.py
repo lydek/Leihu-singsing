@@ -6,7 +6,7 @@ import json
 import shutil
 
 import pytest
-from test_upstream_242 import heard
+from test_upstream_242 import claude_reply, heard
 
 SID = "perfrev01"
 
@@ -143,7 +143,7 @@ def test_claude_align_does_not_hold_library_writer(song, monkeypatch, app_module
 
     base, seen = _writers(), []
     wrote = _spy_writers(monkeypatch, "atomic_write_text")
-    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (seen.append(_writers()), ({"matches": [1, 2]}, {}))[1])
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (seen.append(_writers()), (claude_reply(), {}))[1])
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert seen == [base]
@@ -198,7 +198,7 @@ def test_claude_align_writes_to_moved_library(song, monkeypatch, app_module, tmp
     def ask_tool(*a, **k):
         shutil.copytree(P.LIB, new_lib)
         monkeypatch.setattr(P, "LIB", new_lib)
-        return {"matches": [1, 2]}, {}
+        return claude_reply(), {}
 
     monkeypatch.setattr(C, "ask_tool", ask_tool)
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
@@ -219,7 +219,7 @@ def test_claude_reply_not_written_after_adopting_another_library(take, monkeypat
         P.STORAGE["adopt_gen"] += 1
 
     if kind == "align":
-        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (adopted(), ({"matches": [1, 2]}, {}))[1])
+        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (adopted(), (claude_reply(), {}))[1])
         r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
         assert r.status_code == 200, r.get_data(as_text=True)
         assert r.get_json()["lrc"]
@@ -253,7 +253,7 @@ def test_claude_align_reply_survives_song_deleted_meanwhile(song, monkeypatch, a
 
     def ask_tool(*a, **k):
         shutil.rmtree(song)
-        return {"matches": [1, 2]}, {}
+        return claude_reply(), {}
 
     monkeypatch.setattr(C, "ask_tool", ask_tool)
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
@@ -288,7 +288,7 @@ def test_claude_align_reply_survives_song_deleted_after_the_check(song, monkeypa
         return real_write(path, *a, **k)
 
     monkeypatch.setattr(P, "atomic_write_text", atomic_write_text)
-    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"matches": [1, 2]}, {}))
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["lrc"]
