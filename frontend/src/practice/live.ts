@@ -142,7 +142,7 @@ export const queueStep = (id: string, dir: -1 | 1) => queueOp(q => {
   const vis = q.filter(x => songById(x)), k = vis.indexOf(id), other = vis[k + dir];
   return k < 0 || !other ? q : moveTo(q, id, q.indexOf(other));
 });
-export function queueClear() { if (LIVE.queue.length && confirm("清空待唱清單？")) queueOp(() => []); }
+export function queueClear() { if (LIVE.queue.length) queueOp(() => []); }   // 確認在按鈕上（LibView 的 lq-clear）
 export async function queueNext() {
   // 排在這個視窗的修改後面，用伺服器上最新的清單選歌：另一個視窗剛改過順序或已經載入過的，這裡可能還沒同步到
   let id = undefined as string | undefined;   // 在 queueOp 的回呼裡設

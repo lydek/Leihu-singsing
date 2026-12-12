@@ -23,7 +23,8 @@ function place(pop: HTMLElement, btn: HTMLElement) {
 /** 選單的 @click.capture：按了裡面的按鈕就關掉選單，焦點先還給開選單的按鈕。要在選項自己的 @click 之前做：
  *  選項開的對話框在那之後的 microtask 就 showModal()，記下的「打開前的焦點」要是按鈕，關掉後焦點才回得來 */
 export function popPick(e: Event) {
-  if (!(e.target as Element).closest("button")) return;
+  const b = (e.target as Element).closest("button");
+  if (!b || b.hasAttribute("data-stay")) return;   // data-stay：按兩次確認的按鈕，第一次按不收（自己收）
   const pop = e.currentTarget as HTMLElement;
   document.querySelector<HTMLElement>(`[popovertarget="${pop.id}"]`)?.focus();
   pop.hidePopover();

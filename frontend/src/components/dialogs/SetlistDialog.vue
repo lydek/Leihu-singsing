@@ -5,12 +5,15 @@ import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { resetSetlistLog } from "../../practice/engine";
 import ModalDialog from "../ModalDialog.vue";
+import { useArm } from "../../lib/arm";
 
 type Item = { t: number; s?: number; title: string; artist?: string; key?: number };
 // file：選單選的場次；loaded：畫面上清單所屬的場次（刪除、匯出都用它，載入中或載入失敗時兩者不同）
 const SL = reactive({ file: "", loaded: "", data: null as null | { items: Item[]; started?: number }, hist: [] as { file: string; started: number; count: number; current?: boolean }[] });
 const mode = ref("list"), start = ref(""), picked = ref<number[]>([]);
 const textEl = ref<HTMLTextAreaElement>();
+const { armed, confirm2, reset } = useArm();
+watch([() => SL.loaded, picked, () => DLG.setlist], reset, { deep: true });   // 換了場次、勾選或關掉視窗，要重新確認
 
 const pad2 = (n: number) => String(n).padStart(2, "0");
 const hhmm = (t: number) => { const d = new Date(t * 1000); return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`; };
@@ -82,7 +85,7 @@ const allOn = computed({ get: () => !!items.value.length && picked.value.length 
 async function del() {
   const file = SL.loaded, idx = [...picked.value];   // 勾選的序號屬於畫面上那場
   if (!idx.length) return toast("請先勾選要刪除的歌");
-  if (!confirm(`刪除勾選的 ${idx.length} 首？刪除後無法復原。`)) return;
+  if (!confirm2("del")) return;
   try {
     const r = await api("/api/setlist/remove", { json: { file, idx } });
     toast(`已刪除 ${idx.length} 首`, 2000);
@@ -92,7 +95,7 @@ async function del() {
 }
 async function drop() {
   const file = SL.loaded;
-  if (!confirm(file ? "刪除這一場的紀錄？刪除後無法復原。" : "清空本場的紀錄（不保存）？刪除後無法復原。")) return;
+  if (!confirm2("drop")) return;
   try { await api("/api/setlist/delete", { json: { file } }); toast("已刪除", 2000); resetSetlistLog(); openSetlist(); }
   catch (e: any) { toast(e.message); }
 }
@@ -109,7 +112,7 @@ async function xlsx() {
   catch (e: any) { toast(e.message); }
 }
 async function newSession() {
-  if (!confirm("結束這一場，開始新的一場？（這一場會保存起來，之後還能回顧）")) return;
+  if (!confirm2("new")) return;
   await api("/api/setlist/clear", { json: {} }).catch(e => toast(e.message));
   resetSetlistLog(); openSetlist();
 }
@@ -128,15 +131,15 @@ async function newSession() {
       </div>
       <div class="sl-items-head row"><label class="row"><input id="sl-all" v-model="allOn" type="checkbox" :disabled="!items.length"> 全選</label>
         <span class="spacer"></span>
-        <button id="sl-del" class="ghost danger" type="button" :disabled="!items.length" @click="del">刪除勾選的歌</button>
-        <button id="sl-drop" class="ghost danger" type="button" :disabled="!items.length" @click="drop">刪除這一場</button></div>
+        <button id="sl-del" class="ghost danger" type="button" :disabled="!items.length" @click="del">{{ armed === "del" ? `確定刪除 ${picked.length} 首？` : "刪除勾選的歌" }}</button>
+        <button id="sl-drop" class="ghost danger" type="button" :disabled="!items.length" @click="drop">{{ armed === "drop" ? (SL.loaded ? "確定刪除這一場？" : "確定清空本場？") : "刪除這一場" }}</button></div>
       <div id="sl-items" class="sl-items">
         <label v-for="(x, i) in items" :key="i"><input v-model="picked" type="checkbox" :value="i"><span class="num">{{ i + 1 }}. {{ hhmm(songStart(x)) }}</span><span>{{ name(x) }}{{ keyTxt(x) }}</span></label>
       </div>
       <p v-show="mode === 'chapters'" id="sl-hint" class="hint">開台時間是影片的 00:00。預設是第一首歌開始的時間，請改成實際開台（影片開始）的時間；YouTube 要至少 3 段、每段 10 秒以上才會顯示章節。</p>
       <textarea ref="textEl" id="sl-text" rows="8" readonly :value="text"></textarea>
       <div class="row"><button id="sl-copy" class="primary" @click="copy">複製文字</button><button id="sl-save" class="ghost" @click="save">存成文字檔</button><button id="sl-xlsx" class="ghost" @click="xlsx">匯出 Excel</button>
-        <button id="sl-new" class="ghost danger" @click="newSession">開始新的一場</button>
+        <button id="sl-new" class="ghost danger" @click="newSession">{{ armed === "new" ? "確定開始新的一場？" : "開始新的一場" }}</button>
         <span class="spacer"></span><button id="sl-close" class="ghost" @click="DLG.setlist = false">關閉</button></div>
   </ModalDialog>
 </template>

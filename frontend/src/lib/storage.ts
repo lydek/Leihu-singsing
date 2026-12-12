@@ -10,7 +10,6 @@ export async function loadStorage() {
   catch (e: any) { STORE.err = e.message; }
 }
 export async function deleteOld(p: string) {
-  if (!confirm(`確定新位置一切正常了嗎？\n將永久刪除舊位置：\n${p}\n刪除後無法復原。`)) return;
   try { await api("/api/storage/delete-old", { json: { path: p } }); toast("已刪除舊位置", 2500); loadStorage(); }
   catch (e: any) { toast(e.message); }
 }

@@ -2,7 +2,7 @@
 import { reactive } from "vue";
 import { api, toast } from "./api";
 import { JOBS, pollJobs } from "./jobs";
-import { type Song } from "./state";
+import { app, type Song } from "./state";
 import { store } from "./store";
 import { S } from "../practice/engine";
 import { syncGroupBtn } from "../practice/lyricsPanel";
@@ -19,6 +19,7 @@ export const LIB = reactive({
   cats: [] as string[],
   cur: store.get("libCat", "__all__"),
   q: "",
+  pick: null as Set<string> | null,   // fork（B25）：多選模式選到的歌；null＝不在多選模式
   hits: null as Set<string> | null,
   similar: [] as string[],
   kind: {} as Record<string, string>,
@@ -141,6 +142,24 @@ export async function prioritize(id: string) {
     loadSongs(); pollJobs();
   } catch (e: any) { toast(e.message); }
 }
+
+// fork（UX 審查 B25）：多選批次操作。沒有批次 API（路由數固定），逐首呼叫現有的 API，做完重讀一次清單
+export async function batchSongs(ids: string[], fn: (id: string) => Promise<unknown>, verb: string) {
+  let fail = 0, err = "";
+  for (const id of ids) { try { await fn(id); } catch (e: any) { fail++; err = e.message; } }
+  toast(fail ? `${verb}：成功 ${ids.length - fail} 首，失敗 ${fail} 首（${err}）` : `已${verb}（${ids.length} 首）`, fail ? 6000 : 3000);
+  loadSongs(); pollJobs();
+}
+export const batchCategory = (ids: string[], cat: string) =>
+  batchSongs(ids, id => api(`/api/songs/${id}`, { method: "PATCH", json: { category: cat || null } }), cat ? `移到「${cat}」` : "移到未分類");
+// 倒著排：每首都排到最前面，最後排的會最先處理，這樣處理順序和畫面上一樣
+export const batchPrioritize = (ids: string[]) =>
+  batchSongs([...ids].reverse(), id => api(`/api/songs/${id}/prioritize`, { method: "POST", json: {} }), "排到最前面處理");
+export const batchDelete = (ids: string[]) => batchSongs(ids, async id => {
+  await api(`/api/songs/${id}`, { method: "DELETE" });
+  if (app.song?.id === id) app.song = null;
+  LIB.pick?.delete(id);
+}, "刪除");
 
 /* 用新版方式只重新分析旋律（歌詞、錄音不受影響） */
 export async function repitch(id: string) {
