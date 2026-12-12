@@ -10,7 +10,7 @@ mkdir -p payload/static/fonts && cp ../static/fonts/* payload/static/fonts/
 # 新前端（frontend/）：打包的電腦需要 Node.js，安裝的人不需要
 (cd ../frontend && npm ci && npm run build)
 cp -r ../static/v2 payload/static/
-cp ../static/help.html payload/使用說明.html
+cp ../static/v2/help.html payload/使用說明.html   # 說明頁由 frontend/src/help 預先輸出成不需要 JS 的靜態頁
 cp ../setup/install.ps1 payload/setup/
 cp license.txt payload/版權與使用聲明.txt
 # -INPUTCHARSET UTF8：leihu.nsi 是不含 BOM 的 UTF-8；Windows 版 makensis 不指定時用系統的 ANSI 編碼讀（Bad text encoding）

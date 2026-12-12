@@ -1,0 +1,58 @@
+/* 和程式本體同一套色彩：冷色控台底、琥珀色是原唱旋律、藍色是你的聲音 */
+:root {
+  --bg: #eef1f4; --panel: #fbfcfd; --ink: #172029; --muted: #5b6672; --line: #d5dbe2;
+  --melody: #c06a14; --voice: #1d78bb; --accent: #0f6f73; --bad: #cc4237; --code: #e4e9ee;
+  --sans: "Noto Sans TC", "PingFang TC", "Microsoft JhengHei", "Heiti TC", system-ui, sans-serif;
+  --lyric: "LXGW WenKai TC", "Kaiti TC", "BiauKai", "DFKai-SB", "Noto Serif TC", serif;
+  --mono: ui-monospace, "SF Mono", Consolas, "Cascadia Mono", monospace;
+  color-scheme: light;
+}
+@media (prefers-color-scheme: dark) {
+  :root { --bg: #0e1318; --panel: #151c23; --ink: #e5eaef; --muted: #91a0ae; --line: #26313b;
+    --melody: #f0a04a; --voice: #5cb2ef; --accent: #3cb6ad; --bad: #f06a5f; --code: #1d262f; color-scheme: dark; }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.75 var(--sans); }
+.wrap { max-width: 860px; margin: 0 auto; padding: 24px 20px 64px; }
+.top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
+.top a { color: var(--accent); text-decoration: none; font-size: 14px; }
+h1 { font-family: var(--lyric); font-size: 34px; font-weight: 500; letter-spacing: .12em; margin: 8px 0 0; text-wrap: balance; }
+.ver { font-family: var(--mono); font-size: 13px; color: var(--muted); }
+.lede { color: var(--muted); max-width: 62ch; margin: 6px 0 22px; }
+nav.toc { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
+nav.toc div { display: flex; flex-direction: column; gap: 2px; }
+nav.toc b { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .08em; }
+nav.toc a { color: var(--ink); text-decoration: none; }
+nav.toc a:hover { color: var(--accent); }
+/* 寬螢幕：目錄固定在左邊，捲到哪裡都看得到 */
+@media (min-width: 1300px) {
+  nav.toc { position: fixed; top: 24px; left: max(16px, calc(50% - 640px)); width: 190px; max-height: calc(100vh - 48px); overflow-y: auto; grid-template-columns: 1fr; }
+}
+h2 { font-size: 22px; margin: 56px 0 10px; padding-top: 12px; border-top: 1px solid var(--line); text-wrap: balance; }
+h3 { font-size: 17px; margin: 28px 0 6px; }
+[id] { scroll-margin-top: 16px; }
+.totop { position: fixed; right: 16px; bottom: 16px; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; color: var(--accent); text-decoration: none; font-size: 13px; }
+.grp { margin: 32px 0 6px; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: .08em; }
+details.qa { border-bottom: 1px solid var(--line); }
+details.qa > summary { padding: 8px 0; color: var(--ink); list-style-position: outside; margin-left: 1.1em; }
+details.qa > summary h4 { display: inline; font-size: 15px; margin: 0; }
+details.qa[open] > summary h4 { color: var(--accent); }
+details.qa > :not(summary) { margin-left: 1.1em; }
+p, li { max-width: 68ch; }
+ol, ul { padding-left: 1.4em; }
+li { margin: 4px 0; }
+kbd, code { font-family: var(--mono); font-size: 13px; background: var(--code); border-radius: 5px; padding: 1px 6px; }
+.legal h2 { margin: 4px 0 8px; font-size: 18px; border-top: 0; padding-top: 0; }
+.legal ol { margin: 0; padding-left: 1.4em; line-height: 1.8; }
+.note { border-left: 3px solid var(--melody); padding: 8px 14px; background: var(--panel); border-radius: 0 8px 8px 0; margin: 12px 0; }
+.warn { border-left-color: var(--bad); }
+table { border-collapse: collapse; width: 100%; font-size: 14px; }
+.tw { overflow-x: auto; }
+th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.6; }
+th { color: var(--muted); font-weight: 600; font-size: 13px; }
+th.tab { padding-top: 16px; color: var(--ink); }
+.legend { display: grid; grid-template-columns: auto 1fr; gap: 6px 12px; align-items: center; margin: 10px 0; }
+.sw { width: 34px; height: 10px; border-radius: 3px; }
+summary { cursor: pointer; color: var(--accent); }
+.num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+@media (max-width: 560px) { h1 { font-size: 28px; } .wrap { padding: 16px; } }

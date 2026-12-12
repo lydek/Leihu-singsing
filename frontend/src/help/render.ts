@@ -1,0 +1,42 @@
+// 說明頁預先輸出：scripts/build-help.mts（建置）和 vite.config.ts（開發伺服器）都用這裡產生整頁 HTML。
+// 輸出的是不需要 JS 的靜態頁：安裝程式也把它複製成「使用說明.html」，直接從檔案開啟
+import { createSSRApp } from "vue";
+import { renderToString } from "vue/server-renderer";
+import VERSION_RAW from "../../../VERSION?raw";
+import CSS from "./help.css?raw";
+import HelpPage from "./HelpPage.vue";
+
+export async function renderPage(): Promise<string> {
+  const body = await renderToString(createSSRApp(HelpPage));
+  return `<!doctype html>
+<html lang="zh-Hant-TW">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>雷虎練唱台 ${VERSION_RAW.trim()} 使用說明</title>
+<link rel="icon" href="/static/icon.ico">
+<style>
+${CSS}</style>
+<style>.yt-only { display: none !important; } body.yt-on .yt-only { display: revert !important; }</style>
+<script>fetch("/api/status").then(r => r.json()).then(s => { if (s.yt) document.body.classList.add("yt-on"); }).catch(() => {});</script>
+</head>
+<body>
+${body}
+<script>
+  // 直接用瀏覽器開啟這份說明時，隱藏「回到程式」的連結
+  if (location.protocol === "file:") document.getElementById("back").hidden = true;
+</script>
+<script>
+// 在雷虎練唱台程式裡看說明時，外部網站用系統的瀏覽器開啟，不要把程式視窗帶走
+if (location.hostname === "127.0.0.1") document.addEventListener("click", e => {
+  const a = e.target.closest('a[href^="http"]');
+  if (!a) return;
+  e.preventDefault();
+  fetch("/api/open-url", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ url: a.href }) })
+    .then(r => { if (!r.ok) window.open(a.href, "_blank"); });
+});
+</script>
+</body>
+</html>
+`;
+}
