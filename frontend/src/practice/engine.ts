@@ -164,7 +164,9 @@ async function loadAudio() {
     if (!S.song || S.song.id !== id || req !== S.audioReq) return;
     S.bufs = { lead: stems[0], back: stems[1], inst: stems[2] };
     S.dur = S.song.duration || stems[2].duration * S.speed;
-    S.guide = await renderGuide();
+    const guide = await renderGuide();
+    if (req !== S.audioReq) return;
+    S.guide = guide;
     S.loadingText = "";
   } catch (e: any) {
     if (e.cancelled) return;   // 被新的切換取代：交給最新的那次處理
@@ -402,7 +404,9 @@ export async function changeVariant(key: number, speed: number) {
   S.key = clamp(key, -6, 6); S.speed = speed;
   saveSongPrefs();
   computeRange();
+  const sid = S.song?.id;
   await loadAudio();
+  if (S.song?.id !== sid) return;   // 轉調中已換歌：位置和播放狀態不要套到新歌
   S.t = songT;
   if (wasPlaying) play();
 }

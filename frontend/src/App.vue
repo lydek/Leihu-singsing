@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html 的外框與 static/app.js 的「導覽」段
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, toast, toastState } from "./lib/api";
 import { DLG } from "./lib/dialogs";
 import { JOBS, pollJobs } from "./lib/jobs";
@@ -11,6 +11,7 @@ import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
 import PracticeView from "./views/PracticeView.vue";
 import BatchDialog from "./components/dialogs/BatchDialog.vue";
+import EditDialog from "./components/EditDialog.vue";
 import ExportDialog from "./components/dialogs/ExportDialog.vue";
 import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
 import SetlistDialog from "./components/dialogs/SetlistDialog.vue";
@@ -35,7 +36,7 @@ async function logoClick() {
   clicks = clicks.filter(t => now - t < 3000); clicks.push(now);
   if (clicks.length < 5 || app.ytOn) return;
   clicks = [];
-  try { await api("/api/yt-unlock", { json: {} }); applyYt(true); ytNotice.value = true; }
+  try { await api("/api/yt-unlock", { json: {} }); applyYt(true); ytNotice.value = true; nextTick(() => document.getElementById("ytn-ok")?.focus()); }
   catch (e: any) { toast(e.message); }
 }
 
@@ -99,7 +100,7 @@ async function updClick(e: MouseEvent) {
       <h1 id="ytn-title">務必留意 YouTube 平台使用規範</h1>
       <p>已開啟「YouTube 下載」與「歌單批次加入」。使用時請遵守 YouTube 的服務條款，只下載你有權使用的內容。</p>
       <p class="hint">這個提醒只會出現這一次；之後功能會一直保持開啟，更新版本也一樣。</p>
-      <div class="row" style="justify-content:flex-end"><button id="ytn-ok" class="primary" autofocus @click="ytNotice = false">我知道了</button></div>
+      <div class="row" style="justify-content:flex-end"><button id="ytn-ok" class="primary" @click="ytNotice = false">我知道了</button></div>
     </div>
   </div>
 
@@ -111,6 +112,7 @@ async function updClick(e: MouseEvent) {
   <ShareDialog />
   <SettingsDialog />
   <StorageDialog />
+  <EditDialog v-model="DLG.edit" />
 
   <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
   <div v-show="LIVE.lsDlg" id="ls-dlg" class="modal" @click.self="LIVE.lsDlg = false">

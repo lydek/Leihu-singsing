@@ -48,8 +48,10 @@ const text = computed(() => {
   return [head, ...r.items.map((x, i) => `${i + 1}. ${hhmm(songStart(x))} ${name(x)}${keyTxt(x)}`)].join("\n");
 });
 async function slLoad(file: string) {
-  SL.file = file || "";
-  SL.data = await api(`/api/setlist${SL.file ? `?file=${encodeURIComponent(SL.file)}` : ""}`);
+  const f = SL.file = file || "";
+  const data = await api(`/api/setlist${f ? `?file=${encodeURIComponent(f)}` : ""}`);
+  if (SL.file !== f) return;   // 回應前又換了場次：舊的清單不要蓋上來（勾選刪除會刪錯場次）
+  SL.data = data;
   const it = SL.data!.items[0];
   if (it) { const d = new Date(songStart(it) * 1000); start.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`; }
   picked.value = [];
