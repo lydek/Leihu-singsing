@@ -90,32 +90,38 @@ export function liveAction(act: string) {
 const songById = (id: string) => LIB.songs.find(s => s.id === id);
 export const queueSongs = () => LIVE.queue.map(id => songById(id)).filter(Boolean) as typeof LIB.songs;
 const serverQueue = async (): Promise<string[]> => { const q = (await api("/api/ui-prefs")).liveQueue; return Array.isArray(q) ? q : []; };
-let opSeq = 0, chain: Promise<unknown> = Promise.resolve();
+let opSeq = 0, pending = 0, migrating = false, chain: Promise<unknown> = Promise.resolve();
 // 每次改都先讀伺服器最新的清單再改、存整份；同一個視窗的修改排隊一個一個做
 // shortcut: 兩個視窗在同一瞬間改，後存的會蓋掉先存的；要完全避免得讓伺服器提供「加一首」這類操作（會多出路由）
 function queueOp(fn: (q: string[]) => string[]) {
-  opSeq++;
+  pending++;
   const run = chain.then(async () => {
     try {
       const q = fn(await serverQueue());
       await api("/api/ui-prefs", { json: { liveQueue: q } });
       LIVE.queue = q; return true;
     } catch (e: any) { toast(e.message); return false; }
+    finally { pending--; opSeq++; }   // 改的途中開始的同步讀到的是舊清單：作廢
   });
   chain = run;
   return run;
 }
 export async function loadQueue() {
-  // 第一次：這個視窗以前存在瀏覽器裡的清單併上去（只做一次；舊版前端的清單照舊留著）
+  // 第一次：這個視窗以前存在瀏覽器裡的清單併上去（存成功才算做過；舊版前端的清單照舊留著）
   if (!store.get("liveQueueMoved", false)) {
-    store.set("liveQueueMoved", true);
     const old = store.get<string[]>("liveQueue", []).filter(id => /^[a-z0-9]{6,16}$/.test(id));
-    if (old.length) return void queueOp(q => [...q, ...old.filter(id => !q.includes(id))]);
+    if (!old.length) store.set("liveQueueMoved", true);
+    else if (!migrating) {
+      migrating = true;
+      // 沒存成功的話下次開視窗再試（不每 3 秒重試、一直跳錯誤）
+      queueOp(q => [...q, ...old.filter(id => !q.includes(id))]).then(ok => { if (ok) store.set("liveQueueMoved", true); });
+    }
   }
+  if (pending) return;   // 這個視窗正在改：改完的結果就是最新的
   const seq = opSeq;
   try {
     const ids = await serverQueue();
-    if (seq === opSeq && ids.join() !== LIVE.queue.join()) LIVE.queue = ids;   // 等回應時這個視窗改過：用改完的結果
+    if (seq === opSeq && !pending && ids.join() !== LIVE.queue.join()) LIVE.queue = ids;
   } catch {}   // 下一輪再試
 }
 function moveTo(q: string[], id: string, to: number) {   // to：移動前的位置（0＝最前面）
@@ -137,6 +143,10 @@ export const queueStep = (id: string, dir: -1 | 1) => queueOp(q => {
 });
 export function queueClear() { if (LIVE.queue.length && confirm("清空待唱清單？")) queueOp(() => []); }
 export async function queueNext() {
+  // 用伺服器上最新的清單選歌：另一個視窗剛改過順序或已經載入過的，這裡可能還沒同步到
+  await chain;
+  try { const q = await serverQueue(); if (!pending) { LIVE.queue = q; opSeq++; } }
+  catch (e: any) { return toast(e.message); }
   const id = queueSongs()[0]?.id;
   if (!id) return toast("待唱清單是空的");
   pause();

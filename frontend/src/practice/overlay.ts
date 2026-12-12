@@ -39,22 +39,25 @@ export const OVO = reactive(Object.assign({ info: "off" }, store.get("overlayOpt
 // 這台電腦的瀏覽器資料留一份，伺服器還沒存過時拿來補上
 const ovoStyle = () => ({ lines: OVO.lines, size: OVO.size, pos: OVO.pos, align: OVO.align, font: OVO.font || "huninn", color: OVO.color.replace("#", ""), bg: OVO.bg, info: OVO.info || "off" });
 export const overlayUrl = () => `${location.origin}/overlay`;
-let saveT: number | undefined;
+let saveT: number | undefined, rev = 0, saving = 0;   // rev：這個視窗改過幾次設定；saving：還在送的儲存
 function saveOvo() {
   clearTimeout(saveT); saveT = undefined;
-  return api("/api/ui-prefs", { json: { overlayStyle: ovoStyle() } }).catch((e: Error) => toast(e.message));
+  saving++;
+  return api("/api/ui-prefs", { json: { overlayStyle: ovoStyle() } }).catch((e: Error) => toast(e.message)).finally(() => saving--);
 }
 export async function loadOvo() {
-  if (saveT) return;   // 還有沒送出的修改：不拿伺服器上的舊值蓋掉
+  if (saveT || saving) return;   // 還有沒存完的修改：這個視窗的就是最新的
+  const r = rev;
   try {
     const s = (await api("/api/ui-prefs")).overlayStyle || {};
-    if (saveT) return;   // 等回應時又改了設定
+    if (r !== rev) return;   // 等回應時改過設定（已經或正要存上去）：不拿這份舊的蓋掉
     if (!Object.keys(s).length) return void saveOvo();
     Object.assign(OVO, s, { size: +s.size || OVO.size, color: s.color ? `#${s.color}` : OVO.color });
     store.set("overlayOpts", { ...OVO });
   } catch (e: any) { toast(e.message); }
 }
 export function setOvo(k: string, v: string) {
+  rev++;
   OVO[k] = k === "size" ? +v : v; store.set("overlayOpts", { ...OVO });
   clearTimeout(saveT); saveT = window.setTimeout(saveOvo, 300);   // 拉字級拉桿時不要每格都寫檔
 }
