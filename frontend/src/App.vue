@@ -90,7 +90,7 @@ async function updClick(e: MouseEvent) {
     </nav>
     <span class="spacer"></span>
     <button id="live-toggle" class="tab" :class="{ cur: app.live }" title="直播時用：只留歌曲清單和大字歌詞，加上播放、KEY、音量和歌詞即時調整" @click="setLive(!app.live)">直播模式</button>
-    <a v-if="upd?.latest" id="update-chip" class="chip new" href="https://github.com/LeihuTW/Leihu-singsing/releases/latest"
+    <a v-if="upd?.latest" id="update-chip" class="chip new" :href="upd.url"
       :data-ext="updAuto ? undefined : ''" title="更新會保留歌曲庫、錄音和設定" @click="updClick">{{ updText }}</a>
     <!-- 2.3.7（上游 96eea6f、2b390f3）：沒設定 Claude 就不佔位置（設定 › Claude 可以設定） -->
     <button v-if="JOBS.st?.claude_ready" id="claude-chip" class="chip ok" title="查看 Claude 用量" @click="openSettings(true)">{{ claudeChip() }}</button>

@@ -13,7 +13,7 @@ import { liveAdjust, LP, searchLyrics } from "./lyricsPanel";
 
 export const LIVE = reactive({
   queue: store.get<string[]>("liveQueue", []),
-  from: true,         // 直播列的「後面的句子一起移動」
+  from: store.get("liveFrom", true),   // 直播列的「後面的句子一起移動」（記住，免得每次開都回到勾起來）
   flag: false,        // 這首標了「歌詞待修」
   lsDlg: false,       // 線上歌詞搜尋對話框
 });
@@ -27,6 +27,7 @@ export function initLive() {
     resetLyrNodes();
     setTimeout(fitLyrNow, 50);
   }, { immediate: true });
+  watch(() => LIVE.from, v => store.set("liveFrom", v));
   // 清單裡已經被刪掉的歌拿掉（歌曲庫還沒載入時先不動）
   watch(() => LIB.songs, list => { if (list.length) LIVE.queue = LIVE.queue.filter(id => songById(id)); });
 }

@@ -247,8 +247,8 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
       </div>
       <div id="adj-row" class="adj-row" role="toolbar" aria-label="歌詞微調">
         <b>歌詞調整</b>
-        <button id="lv-now" title="播放到這句開口時按：目前這句對到現在的位置（九宮格 2）" @click="liveAction('now')">這句對準</button>
-        <button id="lv-next" title="歌詞慢半拍時用：歌手開口唱、畫面還停在上一句時按，把下一句對到現在的位置（九宮格 3）" @click="liveAction('next-line')">下一句對準</button>
+        <button id="lv-now" title="播放到這句開口時按：目前這句對到現在的位置。勾「後面的句子一起移動」時後面跟著移；九宮格 2 只移這一句" @click="liveAction('now')">這句對準</button>
+        <button id="lv-next" title="歌詞慢半拍時用：歌手開口唱、畫面還停在上一句時按，把下一句對到現在的位置。勾「後面的句子一起移動」時後面跟著移；九宮格 3 只移這一句" @click="liveAction('next-line')">下一句對準</button>
         <button id="lv-char" title="單一個字對準：聽到某個字開口時按，把離現在最近的字移到現在的位置（九宮格 5）。只有用對齊分析出逐字時間的句子才能用" @click="charAdjust(LIVE.from)">這個字對準</button>
         <button id="lv-minus" title="目前這句提早 0.1 秒" @click="liveAction('minus')">−0.1</button>
         <button id="lv-plus" title="目前這句延後 0.1 秒" @click="liveAction('plus')">＋0.1</button>
