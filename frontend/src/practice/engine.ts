@@ -11,7 +11,7 @@ import { closeFineTune } from "./fineTune";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
 import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
 import {
-  applyLyrState, charAdjust, commitLines, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
+  applyLyrState, charAdjust, commitLines, flushLyrics, LYR_SAVING, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
 } from "./lyricsPanel";
 import { LIVE, queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
 import { overlaySync } from "./overlay";
@@ -90,6 +90,10 @@ export async function openSong(id: string) {
   pause();
   stopTap();
   const req = ++S.openReq;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
+  // 還沒送出的歌詞時間先存好，下面讀到的才是新的；fork（F7）：存歌詞卡住時最多等 2 秒，按了不會沒反應（沒存完的在背景繼續送）。
+  // fork（F7 審查）：要開的就是還在存的那首時等存完（每次最多 15 秒）：不然讀到舊的，改完再存會蓋掉剛才的修改
+  const flush = flushLyrics();
+  await (LYR_SAVING.has(id) ? flush : Promise.race([flush, new Promise(ok => setTimeout(ok, 2000))]));
   const [song, pitch, lyr] = await Promise.all([
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
   ]);
@@ -520,6 +524,7 @@ export function bindEls(els: Els) {
   new ResizeObserver(() => (S.dirty = true)).observe(els.roll);
   new ResizeObserver(() => fitLyrNow()).observe(els.lyr);
   requestAnimationFrame(frame);
+  setInterval(playbackTick, 250);   // fork（F2）
 }
 
 export let colors: Record<string, string> = {};
@@ -650,7 +655,7 @@ function draw() {
   // 歌詞標記
   g.fillStyle = C.panel; g.fillRect(KEYW, 0, W - KEYW, TOP);
   g.fillStyle = C.line; g.fillRect(KEYW, TOP - 1, W - KEYW, 1);
-  g.font = "12px " + getComputedStyle(document.body).fontFamily; g.textBaseline = "middle";
+  g.font = "12px " + fonts().body; g.textBaseline = "middle";
   S.lineHits = [];
   for (const l of S.lines) {
     if (l.end! < G.left || l.t > t1) continue;
@@ -684,7 +689,7 @@ function noteAt(t: number, near = 0) {
 function drawCharLyrics(g: CanvasRenderingContext2D, G: Geom, t1: number) {
   const C = colors;
   const fs = Math.round(S.lyrSize || 18);
-  g.font = `${fs}px ${getComputedStyle(document.documentElement).getPropertyValue("--lyric")}`;
+  g.font = `${fs}px ${fonts().lyric}`;
   g.textBaseline = "alphabetic"; g.textAlign = "center"; g.lineJoin = "round";
   const placed: { x0: number; x1: number; y: number }[] = [];
   for (const l of S.lines) {
@@ -844,7 +849,8 @@ let played = 0, logged: string | null = null, lastTick = 0;
 export function resetSetlistLog() { logged = null; }
 function setlistTick() {
   const now = performance.now();
-  const dt = lastTick ? Math.min(0.5, (now - lastTick) / 1000) : 0;
+  // fork（Codex 全面審查）：上限 1.5 秒：視窗藏起來又靜音時計時器每秒才一次，原本的 0.5 秒會少算一半；睡眠喚醒的大跳躍照樣不算
+  const dt = lastTick ? Math.min(1.5, (now - lastTick) / 1000) : 0;
   lastTick = now;
   if (!S.playing || !S.song) return;
   if (logged === S.song.id) return;
@@ -854,18 +860,34 @@ function setlistTick() {
   api("/api/setlist/add", { json: { id: S.song.id, title: S.song.title, artist: S.song.artist || "", key: S.key, played } }).catch(() => {});
 }
 
+// fork（F9）：字型只在切換字型時重讀；每幀讀 getComputedStyle，又緊接在改畫面之後，會強制重算樣式
+const FONTS = { key: null as string | null, body: "", lyric: "" };
+function fonts() {
+  const k = document.documentElement.dataset.font || "";
+  if (FONTS.key !== k) {
+    FONTS.key = k; FONTS.body = getComputedStyle(document.body).fontFamily;
+    FONTS.lyric = getComputedStyle(document.documentElement).getPropertyValue("--lyric");
+  }
+  return FONTS;
+}
+
 let lastTimeText = "";
-function frame() {
+// fork（F2）：歌曲結束、A-B 循環、直播歌單、預先準備下一首、直播歌詞同步不能只靠畫面更新：視窗被蓋住時畫面更新會暫停，啟動時另外每 250 ms 跑一次
+function playbackTick() {
   if (S.playing) {
     const t = cur();
     if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; judgeLoop(); play(); if (recording()) splitRecording(); }
     else if (t >= S.dur) { pause(); S.t = S.dur; queueAtEnd(); }
     S.dirty = true;
   }
-  micFrame();
   setlistTick();
   if (S.playing) queuePrefetch(cur());
   overlaySync();
+}
+function frame() {
+  requestAnimationFrame(frame);   // fork（F1）：先排下一幀：中間任何一步丟一次例外，畫面、A-B 循環、歌曲結束偵測、直播歌詞同步都不會停住
+  playbackTick();
+  micFrame();
   tpSync();
   dragFollow();
   if (S.dirty && practiceShown() && E) {
@@ -877,7 +899,6 @@ function frame() {
     if (tt !== lastTimeText) { E.time.textContent = tt; lastTimeText = tt; }
     if (document.activeElement !== E.seek) E.seek.value = String(t);
   }
-  requestAnimationFrame(frame);
 }
 
 /* 卷軸操作：一般模式點一下跳到該時間；調整模式可拖曳句子標記與每個字 */
@@ -992,6 +1013,8 @@ watch(() => app.song, s => { if (!s) S.song = null; });
 
 document.addEventListener("keydown", e => {
   if (!practiceShown() || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if ([...document.querySelectorAll(".modal")].some(m => m.getClientRects().length)) return;   // fork（F3）：對話框開著時不跳歌、不播放（v-show 藏起來的沒有外框）
+  if (e.code === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);

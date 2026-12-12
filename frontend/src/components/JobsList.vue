@@ -10,6 +10,10 @@ const running = computed(() => proc.value.filter(j => j.status === "running").le
 // 2.3.7（上游 96eea6f）：排隊的歌平常收起來，按「展開排隊清單」才列出
 const open = ref<boolean>(store.get("jobsOpen", false));
 const queued = computed(() => proc.value.length - running.value);
+// fork（第 7 批）：顯示卡處理程式開不起來、暫時改用 CPU；沒有處理中的歌也看得到，這時不顯示「全部暫停」
+const fb = computed(() => st.value?.gpu_fallback || null);
+const showBar = computed(() => proc.value.length > 0 || (!!fb.value && !JOBS.pausedNow));
+const sum = computed(() => [proc.value.length ? `處理中 ${running.value} 首、排隊 ${queued.value} 首` : "", fb.value ? "顯示卡處理程式無法啟動，暫時改用 CPU" : ""].filter(Boolean).join("；"));
 function toggleQueue() { open.value = !open.value; store.set("jobsOpen", open.value); }
 const jobs = computed(() => visibleJobs().filter(j => j.status !== "queued" || open.value));
 const pct = (p: number) => Math.round(p * 100) + "%";
@@ -26,10 +30,11 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
 </script>
 
 <template>
-  <div v-if="!JOBS.pausedNow && proc.length" id="jobs-bar" class="row jobs-bar">
-    <span id="jobs-sum" class="hint">處理中 {{ running }} 首、排隊 {{ queued }} 首</span>
+  <!-- fork（2.4.0 審查）：暫停時也留著，才能展開、整理排隊清單；「全部暫停」在暫停中改用下面的「繼續處理」 -->
+  <div v-if="showBar" id="jobs-bar" class="row jobs-bar">
+    <span id="jobs-sum" class="hint" :title="fb ? `原因：${fb.why}` : ''">{{ sum }}</span>
     <button v-show="queued" id="jobs-toggle" class="ghost" :aria-expanded="open" @click="toggleQueue">{{ open ? "收起排隊清單 ▴" : `展開排隊清單（${queued} 首）▾` }}</button><span class="spacer"></span>
-    <button id="jobs-pause" class="ghost" title="處理中的那首在下一個進度點停下、讓出顯示卡；錄音評分、KEY 轉換照常（Ctrl+Alt+P）" @click="togglePauseAll(true)">全部暫停</button>
+    <button v-if="proc.length && !JOBS.pausedNow" id="jobs-pause" class="ghost" title="處理中的那首在下一個進度點停下、讓出顯示卡；錄音評分、KEY 轉換照常（Ctrl+Alt+P）" @click="togglePauseAll(true)">全部暫停</button>
   </div>
   <div v-if="JOBS.pausedNow" id="jobs-paused" class="yt-pause" role="status">
     <div><b>處理已全部暫停。</b>

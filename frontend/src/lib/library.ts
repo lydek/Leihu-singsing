@@ -28,8 +28,11 @@ export const LIB = reactive({
   sort: store.get("libSort", "new"),
 });
 
+let loadSongsSeq = 0;   // fork（F8）：慢的舊回應不能蓋掉新的（例如刪歌後被刪的歌又出現）
 export async function loadSongs() {
+  const seq = ++loadSongsSeq;
   const [songs, cats] = await Promise.all([api<Song[]>("/api/songs"), api<string[]>("/api/categories")]);
+  if (seq !== loadSongsSeq) return;
   LIB.songs = songs; LIB.cats = cats;
   if (!["__all__", "__none__", "__flag__"].includes(LIB.cur) && !cats.includes(LIB.cur)) LIB.cur = "__all__";   // 只改畫面，不存：外接硬碟接回來後回到原本的分類（同原版）
   if (LIB.q) libSearch();

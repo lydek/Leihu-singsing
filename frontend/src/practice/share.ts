@@ -76,6 +76,7 @@ export async function shPrepare(withBalance: boolean) {
     if (wasPlaying) shPlay();
   } catch (e: any) { if (req === SH.req) SHR.pvMsg = e.message; }
 }
+let shRaf = 0;
 function shPlay() {
   const c = ac(); c.resume(); shStop(true);   // 保留剛設定的位置（不要被停止時的播放位置蓋掉）
   const lim = c.createDynamicsCompressor();   // 和匯出時一樣加限幅
@@ -94,7 +95,7 @@ function shPlay() {
   SH.nodes = nodes; shApplyGains();
   SHR.playing = true; SH.t0 = c.currentTime + 0.05 - SHR.pos;
   pause();   // 練唱畫面的播放先停掉
-  requestAnimationFrame(shTick);
+  cancelAnimationFrame(shRaf); shRaf = requestAnimationFrame(shTick);   // fork（F11）：重播時先取消舊的那條，連按跳轉才不會一按多一條
 }
 function shStop(keepPos = false) {
   if (SH.nodes) {
@@ -130,7 +131,7 @@ function shTick() {
   const t = shTime();
   if (!SH.drag) posShown.v = t;   // 拖曳中不要把拉桿拉回播放位置
   if (t >= (SHR.max || 0)) { shStop(); SHR.pos = 0; return; }
-  requestAnimationFrame(shTick);
+  shRaf = requestAnimationFrame(shTick);   // fork（F11）
 }
 // 拉桿顯示的位置（播放中跟著走；拖曳時只更新時間顯示，放開後才從新位置播放）
 export const posShown = reactive({ v: 0 });
