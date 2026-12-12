@@ -476,7 +476,7 @@ _QUEUE_READY = threading.Event()
 # fork（A4）：直播中暫停的背景工作裡，只有這兩種不存進 queue.json：整理歌曲庫不屬於哪首歌；主唱檢查重開後由掃描自己接續。
 # 其他的從 LIVE_BACKGROUND 算出來，不另外抄一份名單；新加的背景工作沒有 _resubmit 分支，測試會失敗
 _NOT_RESTORED = {"compact", "leadfix"}
-_RESTORED = {"all"} | (P.LIVE_BACKGROUND - _NOT_RESTORED)
+_RESTORED = {"all", "back"} | (P.LIVE_BACKGROUND - _NOT_RESTORED)   # back：指定段落當合音（2.4.3）
 
 
 def _restorable(label: str) -> bool:
@@ -526,6 +526,9 @@ def _resubmit(sid: str, label: str) -> None:
     if not P.song_dir(sid).exists() or jobs.find("process", sid, label):
         return
     meta = P.read_meta(P.song_dir(sid))
+    if label == "back":
+        jobs.submit("process", sid, P.back_ranges_job(sid), label=label)
+        return
     if label == "fine":
         if not meta.get("fine_done"):
             queue_fine(sid)

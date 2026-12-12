@@ -1208,6 +1208,7 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
         notes.append("沒有安裝 audio-separator，使用聲像分離（品質較差）")
         separate_dsp(d, report)
     invalidate_variants(d)   # fork：分離期間做好的 KEY 版本（移調在分離之前就開始了）也是舊的
+    apply_back_ranges(d)
     acap = is_acapella(d)   # 要讀音訊，先在鎖外面算好
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
         meta = read_meta(d)
@@ -1217,3 +1218,52 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
         meta["notes"] = meta.get("notes", []) + notes
         write_meta(d, meta)
     return light or method == "dsp"   # 聲像分離不算做到要求的品質：live_light 要留著
+
+
+def apply_back_ranges(d: Path) -> bool:
+    """2.4.3：使用者指定「這段整段當合音」（meta["back_ranges"] = [[開始秒, 結束秒], ...]）：
+    主唱軌在這段的聲音全部搬到合音軌。例如〈醉清風〉男聲 RAP：卡拉OK（伴奏＋合音）要聽得到、主唱軌和旋律線不要有。
+    每次重新分離後都會自動再做一次。"""
+    rs = [r for r in (read_meta(d).get("back_ranges") or []) if isinstance(r, (list, tuple)) and len(r) == 2]
+    if not rs:
+        return False
+    lp, bp = stem_path(d, "lead"), stem_path(d, "back")
+    if not lp.exists():
+        return False
+    lead = read_audio(lp, fallback=False)   # fork（70）：讀自己的分軌不退回 audioread
+    back = read_audio(bp, fallback=False) if bp.exists() else np.zeros_like(lead)
+    n = min(lead.shape[-1], back.shape[-1])
+    lead, back = lead[..., :n], back[..., :n]
+    sr = SR
+    mask = np.zeros(n)
+    fade = int(0.08 * sr)
+    for a, b in rs:
+        i, j = max(0, int(float(a) * sr)), min(n, int(float(b) * sr))
+        if j <= i:
+            continue
+        m = np.ones(j - i)
+        f = min(fade, (j - i) // 2)
+        if f:
+            m[:f] = np.linspace(0, 1, f)
+            m[-f:] = np.linspace(1, 0, f)
+        mask[i:j] = np.maximum(mask[i:j], m)
+    moved = lead * mask.astype(np.float32)
+    # fork（69、70）：和主唱補回一樣，改分軌前先讓 KEY 版本失效、標記旋律待重做，兩軌一起換
+    invalidate_variants(d)
+    update_meta(d, pitch_stale=True)
+    _replace_stems(d, {"lead": lead - moved, "back": back + moved})
+    invalidate_variants(d)   # 換的期間做好的 KEY 版本也是舊的
+    print(f"[separate] {d.name}：{len(rs)} 段指定為合音，主唱搬到合音軌", flush=True)
+    return True
+
+
+def back_ranges_job(song_id: str):
+    """fork：上游寫在路由裡的工作搬到這裡，重開後排回佇列（_resubmit）也用得到。"""
+    def run(report):
+        d = song_dir(song_id)
+        report("把指定的段落搬到合音", 0.1)
+        applied = apply_back_ranges(d)
+        getattr(report, "stems_done", lambda: None)()   # 之後只分析旋律
+        if applied or read_meta(d).get("pitch_stale"):
+            step_pitch(d, load_config(), report)
+    return run
