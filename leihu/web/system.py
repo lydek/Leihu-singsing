@@ -23,6 +23,11 @@ bp = Blueprint("system", __name__)
 
 @bp.get("/")
 def index():
+    # fork：預設開新前端（frontend/ 建置成 static/v2）；/?classic=1 開舊前端。
+    # 沒建置過（從原始碼直接跑、沒裝 Node.js）就照舊開舊前端，不會開出空白頁
+    v2 = Path(current_app.static_folder) / "v2"
+    if not request.args.get("classic") and (v2 / "index.html").is_file():
+        return send_from_directory(v2, "index.html")
     return send_from_directory(current_app.static_folder, "index.html")
 
 
