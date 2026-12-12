@@ -145,9 +145,9 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div class="lib-head">
       <h1>歌曲庫</h1>
       <label class="btn primary">音訊匯入<input ref="fileEl" id="import" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
-      <span class="pop-wrap">
+      <span class="pop-wrap" @keydown.esc="POP.open === 'lib' && popEsc('lib-more-btn')">
         <button id="lib-more-btn" type="button" :aria-expanded="POP.open === 'lib'" aria-controls="lib-more-pop" aria-label="更多功能" title="更多功能" @click.stop="togglePop('lib')">⋯</button>
-        <div v-show="POP.open === 'lib'" id="lib-more-pop" class="pop menu down" @click.stop="($event.target as Element).closest('button') && closePops()" @keydown.esc="popEsc('lib-more-btn')">
+        <div v-show="POP.open === 'lib'" id="lib-more-pop" class="pop menu down" @click.stop="($event.target as Element).closest('button') && closePops()">
           <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
           <button id="export-open" type="button" @click="DLG.export = true">匯出歌單</button>
         </div>
