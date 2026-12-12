@@ -4,11 +4,14 @@ import { computed, ref, watch } from "vue";
 import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { LIB } from "../../lib/library";
+import { app } from "../../lib/state";
 import { store } from "../../lib/store";
 
 const fmt = ref("html"), scope = ref("all"), title = ref(""), ready = ref(true), showKey = ref(true);
 const curName = computed(() => (LIB.cur === "__all__" || LIB.cur === "__flag__" ? "全部" : LIB.cur === "__none__" ? "未分類" : LIB.cur));
 const noCur = computed(() => LIB.cur === "__all__" || LIB.cur === "__flag__");
+// 關掉 YouTube 功能時 CSV 選項會藏起來：選著的 CSV 改回網頁（原版 applyYt）
+watch(() => app.ytOn, on => { if (!on && fmt.value === "csv") fmt.value = "html"; }, { immediate: true });
 watch(() => DLG.export, on => {
   if (!on) return;
   if (noCur.value) scope.value = "all";

@@ -42,8 +42,9 @@ export function commitLines(save: boolean) {
 let saveTimer: number | undefined;
 export function saveLyricsSoon() {
   clearTimeout(saveTimer);
+  const sid = S.song!.id, lrc = S.lrc;   // 700ms 內換歌：存回原來那首，不要把新歌的歌詞存一次
   saveTimer = window.setTimeout(async () => {
-    try { await api(`/api/songs/${S.song!.id}/lyrics`, { method: "PUT", json: { lrc: S.lrc } }); reloadLyrState().catch(() => {}); toast("歌詞已儲存", 1500); }
+    try { await api(`/api/songs/${sid}/lyrics`, { method: "PUT", json: { lrc } }); if (S.song?.id === sid) reloadLyrState().catch(() => {}); toast("歌詞已儲存", 1500); }
     catch (e: any) { toast(e.message); }
   }, 700);
 }
@@ -81,13 +82,17 @@ export function applyLyrState(lyr: Record<string, any>) {
     : "相似度是和自動辨識結果比對的程度，越高越可能是同一首歌、同一個版本。";
 }
 async function reloadLyrState() {
-  const lyr = await api(`/api/songs/${S.song!.id}/lyrics`);
+  const sid = S.song!.id;
+  const lyr = await api(`/api/songs/${sid}/lyrics`);
+  if (S.song?.id !== sid) return lyr;   // 回應前已換歌
   S.autoLrc = lyr.auto; applyLyrState(lyr);
   return lyr;
 }
 export async function useLyrics(which: "auto" | "online") {
   try {
-    const r = await api(`/api/songs/${S.song!.id}/lyrics/use`, { json: { which } });
+    const sid = S.song!.id;
+    const r = await api(`/api/songs/${sid}/lyrics/use`, { json: { which } });
+    if (S.song?.id !== sid) return;
     S.lrc = r.lrc; setLines(r.lrc);
     await reloadLyrState();
     toast(which === "online" ? "已改用線上歌詞" : "已改用辨識結果", 2000);
@@ -119,14 +124,16 @@ export async function importLrcFile(f: File) {
   if (f.size > 2e6) return toast("檔案太大，不像是歌詞檔");
   const buf = await f.arrayBuffer();
   let text = new TextDecoder("utf-8").decode(buf);
-  if (text.includes("�")) {
+  if (text.includes("\ufffd")) {
     // 不是 UTF-8：試繁體（Big5）和簡體（GBK），取亂碼最少的
     const tries = ["big5", "gbk"].map(enc => { try { return new TextDecoder(enc).decode(buf); } catch { return ""; } });
-    const bad = (t: string) => (t ? (t.match(/�/g) || []).length + (t.match(/[一-鿿]/g) ? 0 : 50) : 1e9);
+    const bad = (t: string) => (t ? (t.match(/\ufffd/g) || []).length + (t.match(/[\u4e00-\u9fff]/g) ? 0 : 50) : 1e9);
     text = [text, ...tries].sort((a, b) => bad(a) - bad(b))[0];
   }
   try {
-    const r = await api(`/api/songs/${S.song!.id}/lyrics/import`, { json: { text, name: f.name } });
+    const sid = S.song!.id;
+    const r = await api(`/api/songs/${sid}/lyrics/import`, { json: { text, name: f.name } });
+    if (S.song?.id !== sid) return;
     S.lrc = r.lrc; setLines(r.lrc); S.dirty = true;
     LP.candOpen = false; reloadLyrState().catch(() => {});
     toast(`已匯入「${f.name}」：${r.how}`, 5000);
@@ -254,8 +261,10 @@ export const nudgeFirst = (d: number) => S.lines.length && shiftAllLyrics(S.line
 export async function autoShift() {
   if (!S.song || S.lines.length < 3) return toast("含時間的歌詞太少，沒辦法自動校正");
   LP.flAutoBusy = true;
+  const sid = S.song.id;
   try {
-    const r = await api(`/api/songs/${S.song.id}/lyrics/autoshift`, { json: { times: S.lines.map(l => l.t) } });
+    const r = await api(`/api/songs/${sid}/lyrics/autoshift`, { json: { times: S.lines.map(l => l.t) } });
+    if (S.song?.id !== sid) return;   // 位移是照原來那首算的
     if (r.scale === 1 && !r.offset) return toast("歌詞時間和歌聲已經對得上，不需要調整", 3000);
     if (S.lines.length && S.lines[0].t * r.scale + r.offset < -0.3) return toast("自動校正會把開頭幾句移到 0 秒以前，已略過；請改用「對準目前位置」", 5000);
     const f = (t: number) => Math.max(0, Math.round((t * r.scale + r.offset) * 100) / 100);
@@ -307,7 +316,9 @@ export function candHead(it: Cand) {
 export const candPreview = (it: Cand) => it.preview || (it.plain || "").split(/\n/).filter(Boolean).slice(0, 3).join("\n");
 export async function applyCandidate(it: Cand) {
   try {
-    const r = await api(`/api/songs/${S.song!.id}/lyrics/apply`, { json: { candidate: it } });
+    const sid = S.song!.id;
+    const r = await api(`/api/songs/${sid}/lyrics/apply`, { json: { candidate: it } });
+    if (S.song?.id !== sid) return;
     S.lrc = r.lrc; setLines(r.lrc);
     LP.candOpen = false;
     reloadLyrState().catch(() => {});
@@ -333,7 +344,9 @@ export async function candKeep() {
 export async function searchLyrics(q: string) {
   LP.lsMsg = "搜尋中（LRCLIB、網易雲、酷狗，原文與簡體各搜一次）…"; LP.lsResults = [];
   try {
-    const r = await api(`/api/songs/${S.song!.id}/lyrics/search?q=${encodeURIComponent(q || "")}`);
+    const sid = S.song!.id;
+    const r = await api(`/api/songs/${sid}/lyrics/search?q=${encodeURIComponent(q || "")}`);
+    if (S.song?.id !== sid) return;   // 換歌後舊的搜尋結果不要填回來
     if (!q) LP.lsQ = r.query;
     if (!r.results.length) { LP.lsMsg = `找不到「${r.queries.join("」、「")}」的歌詞，可以改用歌名＋歌手再搜尋。`; return; }
     LP.lsMsg = `找到 ${r.results.length} 筆${lyrState && !lyrState.unreliable && lyrState.auto ? "，依歌名、長度和辨識結果的相似度排序" : "，依歌名和歌曲長度排序"}：`;
@@ -372,7 +385,9 @@ export async function align() {
   if (!text) return toast("先貼上正確的歌詞");
   LP.alignBusy = true; LP.alignState = "Claude 對齊中…";
   try {
-    const r = await api(`/api/songs/${S.song!.id}/claude/align`, { json: { text } });
+    const sid = S.song!.id;
+    const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
+    if (S.song?.id !== sid) return;   // 伺服器已存進原來那首，不要套到新歌
     S.lrc = r.lrc; setLines(r.lrc);
     S.lines.forEach((l, i) => { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = false; });
     setLineEnds(); commitLines(true);

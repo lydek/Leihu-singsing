@@ -289,7 +289,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           <div><button v-show="compactShown" id="storage-compact" @click="compact">轉成 FLAC 節省空間</button></div></div>
         <div class="field"><span>儲存位置（歌曲庫、模型）</span>
           <div id="loc-info" class="storage-info hint">
-            <template v-if="STORE.loc"><div v-for="l in locLines()" :key="l">{{ l }}</div>
+            <template v-if="STORE.loc && !STORE.err"><div v-for="l in locLines()" :key="l">{{ l }}</div>
               <div v-if="STORE.loc.library_missing" class="warn">找不到歌曲庫的資料夾（外接硬碟沒接上？）</div></template>
             <template v-else>{{ STORE.err || "讀取中…" }}</template>
           </div>

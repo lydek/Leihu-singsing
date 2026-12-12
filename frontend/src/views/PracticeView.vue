@@ -78,8 +78,9 @@ function scaleLyr(d: number) {
 }
 
 /* 旋律與歌詞區的高度比例（拖曳分隔條，記在這台電腦） */
-const rollH = ref(store.get("rollH", 0));
+const rollH = ref(0);
 const applyH = (h: number) => { rollH.value = h ? clamp(h, 160, window.innerHeight * 0.8) : 0; S.dirty = true; };
+applyH(store.get("rollH", 0));   // 上次在大視窗拖的高度，到矮視窗也要夾住（同原版）
 const curH = () => wrap.value!.getBoundingClientRect().height;
 const saveH = () => store.set("rollH", rollH.value ? Math.round(curH()) : 0);
 let drag: { y: number; h: number } | null = null;
@@ -126,7 +127,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <template v-if="S.song">
           <span class="chip" :class="S.song.separation === 'uvr' ? 'ok' : 'warn'">{{ S.song.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
           <span v-if="S.song.acapella" class="chip acap">清唱／純人聲</span>
-          <button v-if="S.song.steps?.pitch && !(S.song.pitch_algo >= 2)" class="chip warn chip-btn"
+          <button v-if="S.song.steps?.pitch && !(S.song.pitch_algo >= 2)" id="p-repitch" class="chip warn chip-btn"
             title="這首歌的旋律是舊版分析的，重新分析可以補上斷掉的旋律、修正句尾忽然跳高的音" @click="repitch(S.song.id)">更新旋律分析</button>
         </template>
       </span>

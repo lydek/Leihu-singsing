@@ -58,7 +58,7 @@ export async function shPrepare(withBalance: boolean) {
     if (withBalance) setBalance(r.balance);
     // 合音、伴奏：和練唱畫面是同一個 KEY／速度就直接共用，不必重新載入
     const same = S.key === r.key && Math.abs(S.speed - r.speed) < 1e-3 && S.bufs.back;
-    const key = `${r.key}:${r.speed}`;
+    const key = `${S.song!.id}:${r.key}:${r.speed}`;   // 含歌曲 id：換一首同 KEY/速度的歌時要重新載入
     if (SH.bufs.key !== key) {
       SH.bufs = { key, back: same ? S.bufs.back : await fetchBuf(r.back), inst: same ? S.bufs.inst : await fetchBuf(r.inst) };
     }

@@ -76,6 +76,7 @@ async function startMic(): Promise<void> {
       audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false,
                ...(id ? { deviceId: { exact: id } } : {}) },
     });
+    if (S.mic) { stream.getTracks().forEach(t => t.stop()); return; }   // 等權限時連按兩次：第二條不用，關掉才不會一直佔著麥克風
     const c = mc(); c.resume();
     const src = c.createMediaStreamSource(stream);
     // 麥克風 → (原始音量表) → 增益 → (音量表、音高) → 限幅器 → 錄音
@@ -308,7 +309,7 @@ async function recTap(c: AudioContext, from: AudioNode) {
     return node;
   } catch (e) { console.warn("AudioWorklet 無法使用，改用 MediaRecorder", e); return null; }
 }
-type Rec = Record<string, any> & { start: number; key: number; speed: number; t0: number; keep: boolean; quiet: boolean };
+type Rec = Record<string, any> & { song: string; start: number; key: number; speed: number; t0: number; keep: boolean; quiet: boolean };
 let rec: Rec | null = null;
 export const recording = () => !!rec;
 let recs: Rec[] = [];   // 正在錄或正在收尾的錄音
@@ -335,13 +336,13 @@ function beginRecorder() {
   const M = S.mic as any;
   if (M.tap) {
     const sr = mc().sampleRate;
-    const r: Rec = { pcm: [], n: 0, sr, f0: Math.round(mc().currentTime * sr), f1: null, start: cur() - 0.06 * S.speed,
+    const r: Rec = { pcm: [], n: 0, sr, f0: Math.round(mc().currentTime * sr), f1: null, song: S.song!.id, start: cur() - 0.06 * S.speed,
                      key: S.key, speed: S.speed, t0: performance.now(), keep: true, quiet: false };
     recs.push(r); rec = r;
     return;
   }
   const mr = new MediaRecorder(M.dest.stream);   // 錄的是調過增益、防爆音後的聲音
-  const r: Rec = { mr, chunks: [], start: cur() - 0.06 * S.speed, key: S.key, speed: S.speed,
+  const r: Rec = { mr, chunks: [], song: S.song!.id, start: cur() - 0.06 * S.speed, key: S.key, speed: S.speed,
                    t0: performance.now(), keep: true, quiet: false };
   mr.ondataavailable = e => e.data.size && r.chunks.push(e.data);
   mr.onstop = () => { if (r.keep) uploadTake(r); };
@@ -397,10 +398,11 @@ async function uploadTake(r: Rec) {
     fd.append("start", r.start.toFixed(3)); fd.append("key", String(r.key));
     fd.append("speed", String(r.speed)); fd.append("duration", dur.toFixed(2));
     toast("錄音已上傳，正在評分…");
-    const res = await api(`/api/songs/${S.song!.id}/takes`, { method: "POST", body: fd });
+    const res = await api(`/api/songs/${r.song}/takes`, { method: "POST", body: fd });   // 錄音當下那首：上傳前換歌也存對地方
+    if (S.song?.id !== r.song) return;
     await refreshTakes();
     await waitJob(res.job);
-    await refreshTakes(res.id);
+    if (S.song?.id === r.song) await refreshTakes(res.id);
   } catch (e: any) { toast(e.message); }
 }
 export function encodeWav(x: Float32Array, sr: number) {
@@ -417,7 +419,9 @@ export function encodeWav(x: Float32Array, sr: number) {
 /* 錄音列表與評分 */
 export async function refreshTakes(selectId?: string) {
   if (!S.song) return;
-  const song = await api(`/api/songs/${S.song.id}`);
+  const sid = S.song.id;
+  const song = await api(`/api/songs/${sid}`);
+  if (S.song?.id !== sid) return;   // 回應前已換歌
   renderTakes(song.takes);
   if (selectId) selectTake(selectId);
 }
@@ -451,7 +455,9 @@ export async function rescoreTake(id: string, quiet?: boolean) {
 }
 const rescored: Record<string, boolean> = {};
 export async function selectTake(id: string) {
-  const t = await api(`/api/songs/${S.song!.id}/takes/${id}`);
+  const sid = S.song!.id;
+  const t = await api(`/api/songs/${sid}/takes/${id}`);
+  if (S.song?.id !== sid) return;
   if (t.status === "done" && (t.algo || 1) < 5 && !rescored[id]) {
     // 1.2 以前的錄音：用新的分析方式（去掉音頭音尾往下掉的雜訊）自動重新評分一次
     rescored[id] = true;
@@ -463,8 +469,10 @@ export async function selectTake(id: string) {
   if (t.pitch) t.pitch.midiArr = Float32Array.from(t.pitch.midi, (v: number | null) => (v == null ? NaN : v));
   if (S.vol.take === 0) S.vol.take = 0.9;
   try {
-    const r = await fetch(`/api/songs/${S.song!.id}/takes/${id}/audio`);
-    S.takeBuf = await ac().decodeAudioData(await r.arrayBuffer());
+    const r = await fetch(`/api/songs/${sid}/takes/${id}/audio`);
+    const buf = await ac().decodeAudioData(await r.arrayBuffer());
+    if (S.song?.id !== sid || S.take?.id !== id) return;   // 解碼時又選了別筆：不要把這筆的聲音配到那筆
+    S.takeBuf = buf;
   } catch {}
   if (t.status === "done" && Math.abs(t.speed - S.speed) > 1e-3) toast(`這次錄音用 ${Math.round(t.speed * 100)}% 速度，切換到相同速度才能一起播放`);
   if (t.pitch && !S.playing) seek(Math.max(0, t.pitch.t0 - 1));

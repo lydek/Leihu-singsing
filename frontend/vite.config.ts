@@ -1,7 +1,16 @@
 import { defineConfig } from "vite";
 import vue from "@vitejs/plugin-vue";
 
-// 建置結果放進 Flask 已經在 serve 的 static/，網址是 http://127.0.0.1:8765/static/v2/
+// 建置結果放進 Flask 已經在 serve 的 static/，網址是 http://127.0.0.1:8765/static/v2/index.html
+// （Flask 的 static 不會自動給資料夾的 index，/static/v2/ 是 404）
+const SERVER = "http://127.0.0.1:8765";
+// app.py 的 _local_only 只接受自己的 Origin：開發伺服器自己頁面送出的請求改成伺服器的 Origin，其他網站的照樣被擋
+const api = {
+  target: SERVER,
+  configure: (proxy: any) => proxy.on("proxyReq", (req: any, inReq: any) => {
+    if (inReq.headers.origin === `http://${inReq.headers.host}`) req.setHeader("origin", SERVER);
+  }),
+};
 export default defineConfig({
   // /static/... 的圖片沿用 Flask 提供的原檔，不打包進 v2
   plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
@@ -14,8 +23,8 @@ export default defineConfig({
     // 開發時 API 轉給本機的練唱台伺服器（app.py，預設 8765）
     // 原版的字型、圖片、說明頁也在 static/ 底下（v2 自己除外）
     proxy: {
-      "/api": "http://127.0.0.1:8765",
-      "^/static/(?!v2/)": "http://127.0.0.1:8765",
+      "/api": api,
+      "^/static/(?!v2/)": SERVER,
     },
   },
 });

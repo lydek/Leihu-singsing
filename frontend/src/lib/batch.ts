@@ -13,7 +13,7 @@ const pick = (items: Record<string, any>[]) => items.map(it => ({ ...it, on: !it
 /* 單一網址欄貼了歌單網址或歌手＋歌名：交給批次加入 */
 export function openBatch(text: string) {
   BATCH.text = text; DLG.batch = true;
-  resolveBatch();
+  if (!BATCH.busy) resolveBatch();   // 原版是點「查詢」按鈕，查詢中按鈕停用，不會同時查兩次
 }
 
 export async function resolveBatch() {
