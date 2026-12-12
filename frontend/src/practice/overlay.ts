@@ -23,12 +23,13 @@ export function overlaySync() {
     if (lines !== OV.lines) { body.lines = JSON.parse(lines); OV.lines = lines; }
   } else OV.lines = "";
   OV.busy = true; OV.last = now; OV.sent = { ...st, t, at: now };
-  const post = () => fetch("/api/overlay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout?.(5000) });   // fork（F14）
-  // 離開練唱畫面時：伺服器上的歌還是這個視窗送的才清掉，另一個視窗已經在播別首就不動
+  // 離開練唱畫面時帶 if_sid：伺服器上的歌還是這個視窗送的才清掉，另一個視窗已經在播別首就不動
   // shortcut: 兩個視窗播同一首時仍會被清掉（要等換歌），要完全避免得讓伺服器分辨是哪個視窗送的
-  (active ? post() : fetch("/api/overlay", { cache: "no-store", signal: AbortSignal.timeout?.(5000) })
-    .then(r => r.json()).then(d => (d.sid === prev!.sid ? post() : undefined)))
-    .catch(() => { OV.lines = ""; }).finally(() => { OV.busy = false; });
+  if (!active) body.if_sid = prev!.sid;
+  fetch("/api/overlay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout?.(5000) })   // fork（F14）
+    .then(r => { if (!r.ok) throw new Error(String(r.status)); })
+    .catch(() => { OV.lines = ""; if (!active) OV.sent = prev; })   // 清除沒送到：留著原本的 sid，下一輪再試
+    .finally(() => { OV.busy = false; });
 }
 
 /* 直播歌詞設定視窗 */

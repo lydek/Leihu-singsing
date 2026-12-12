@@ -210,6 +210,21 @@ def test_rejected_overlay_update_changes_nothing(app_module, monkeypatch):
         assert before == live.OVERLAY, bad   # 數字不對整個不收：歌詞、版本、歌都沒換
 
 
+def test_overlay_if_sid_only_clears_own_song(app_module, monkeypatch):
+    """視窗離開練唱畫面時帶 if_sid：直播歌詞已經換成別的視窗的歌就不清掉"""
+    import copy
+
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "OVERLAY", copy.deepcopy(live.OVERLAY))
+    client = app_module.app.test_client()
+    client.post("/api/overlay", json={"sid": "b", "lines": [{"t": 1}]})
+    assert client.post("/api/overlay", json={"sid": None, "if_sid": "a"}).status_code == 200
+    assert live.OVERLAY["sid"] == "b" and live.OVERLAY["lines"] == [{"t": 1}]
+    client.post("/api/overlay", json={"sid": None, "if_sid": "b"})
+    assert live.OVERLAY["sid"] is None and live.OVERLAY["lines"] == []
+
+
 # ---------------------------------------------------------------- A2：web 層不直接拿 _META_LOCK、_TAKE_LOCK
 
 

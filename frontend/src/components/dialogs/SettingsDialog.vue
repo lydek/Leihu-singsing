@@ -46,7 +46,9 @@ const MODS = [["uvr", "AI 人聲分離"], ["crepe", "CREPE 音高"], ["whisper",
 const parallelNote = () => st.value.parallel_ok === false
   ? (st.value.vram ? `這台電腦的顯示卡記憶體是 ${(st.value.vram / 1073741824).toFixed(0)} GB，不到 10 GB，同時分離反而比較慢，所以不啟用。` : "需要 10 GB 以上記憶體的顯示卡才能啟用。") : "";
 
+let openReq = 0;
 async function openSettings(focusUsage: boolean) {
+  const req = ++openReq;
   setTab(focusUsage ? "claude" : store.get("setTab", "general"));
   let c: Record<string, any>;
   try { [c, st.value] = await Promise.all([api("/api/config"), api("/api/status")]); }
@@ -58,7 +60,8 @@ async function openSettings(focusUsage: boolean) {
   cfg.tw = !!c.convert_to_taiwan; cfg.autorec = !!c.auto_recognize_lyrics; cfg.hotkeys = c.global_hotkeys !== false;
   renderHotkeys();
   cfg.font = c.font || "huninn";
-  fillOutDevices(c.audio_out || "", c.monitor_out || "");
+  await fillOutDevices(c.audio_out || "", c.monitor_out || "");   // 等裝置清單填好才顯示、記快照：不然之後回填會蓋掉剛改的選擇
+  if (req !== openReq || !DLG.settings) return;   // 等待中已經關掉，或關掉又重開（交給新的那次）
   cfg.sep = c.separation_model; cfg.kara = c.karaoke_model;
   // 2.4.0（上游 96eea6f）：品質選單拿掉，一律自動（有顯示卡用高品質；舊設定的 high／standard 存檔時改回 auto）
   cfg.kq = "auto"; cfg.vq = "auto";
@@ -68,7 +71,6 @@ async function openSettings(focusUsage: boolean) {
   cfg.autofine = c.auto_fine !== false;
   cfg.lowmem = !!c.low_memory;   // fork：省記憶體模式
   cfg.pitch = c.pitch_model;
-  cfg.out = c.audio_out || ""; cfg.mon = c.monitor_out || "";   // 先填好，下面的快照才不會拿到上次的裝置（fillOutDevices 是非同步）
   shown.value = true;
   snap = JSON.stringify(cfg);
   loadStorage();
