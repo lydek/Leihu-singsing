@@ -5,7 +5,7 @@ import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { DLG } from "../lib/dialogs";
 import { LIB, loadSongs, openSong, prioritize, repitch } from "../lib/library";
-import { closePops, POP, popEsc, togglePop } from "../lib/pops";
+import { popToggle } from "../lib/pops";
 import { app, type Song } from "../lib/state";
 import { fmt, keyText } from "../lib/util";
 
@@ -67,12 +67,12 @@ const todos = computed(() => {
     tip: `重新分離後，目前歌詞和歌聲的位置對不太上（吻合度 ${Math.round((s.lyrics_recheck.fit || 0) * 100)}%）。重新搜尋線上歌詞或重新貼上後，這個提醒會自動消失` });
   return t;
 });
-const todoPop = computed(() => `todo:${props.s.id}`), morePop = computed(() => `row:${props.s.id}`);
+const todoPop = ref<HTMLElement>(), morePop = ref<HTMLElement>();
 const moreBtn = ref<HTMLElement>();
 // 處理完「待處理」可能變成單一提醒、按鈕跟著換掉，焦點給一定在的「⋯」
-const doTodo = (x: Todo) => { closePops(); moreBtn.value?.focus(); x.act?.(); };
+const doTodo = (x: Todo) => { todoPop.value?.hidePopover(); moreBtn.value?.focus(); x.act?.(); };
 // 選單跟著關掉，先把焦點給「⋯」，對話框關掉後才回得來
-const fromMore = (fn: () => void) => { closePops(); moreBtn.value?.focus(); fn(); };
+const fromMore = (fn: () => void) => { morePop.value?.hidePopover(); moreBtn.value?.focus(); fn(); };
 // 這一列被拿掉（刪除、改名後不在搜尋結果）時焦點在列裡，交給搜尋框，不掉到頁面上
 const rowEl = ref<HTMLElement>();
 onBeforeUnmount(() => { clearTimeout(armT); if (rowEl.value?.contains(document.activeElement)) document.getElementById("lib-q")?.focus(); });
@@ -81,13 +81,13 @@ const todoWrap = ref<HTMLElement>();
 watch(() => todos.value.length < 2, few => {
   if (!few) return;
   if (todoWrap.value?.contains(document.activeElement)) moreBtn.value?.focus();
-  if (POP.open === todoPop.value) closePops();
+  todoPop.value?.hidePopover();
 });
-// 選單關掉就取消「確定刪除？」，再打開不會一按就刪
-watch(() => POP.open, v => { if (v !== morePop.value) { clearTimeout(armT); armed.value = false; } });
-// 用 Tab 離開選單就收起來，不留一個開著、Esc 也關不掉的選單
-const leave = (name: string, e: FocusEvent) => {
-  if (POP.open === name && !(e.currentTarget as Element).contains(e.relatedTarget as Node | null)) closePops();
+// 選單開關就取消「確定刪除？」，再打開不會一按就刪（很快關了又開時瀏覽器只發一次 newState 為 open 的 toggle）
+const moreToggle = (e: Event) => { popToggle(e); clearTimeout(armT); armed.value = false; };
+// 用 Tab 離開選單就收起來，不留一個開著的選單
+const leave = (pop: HTMLElement | undefined, e: FocusEvent) => {
+  if (!(e.currentTarget as Element).contains(e.relatedTarget as Node | null)) pop?.hidePopover();
 };
 // 2.4.0：舊說明裡的選單名稱改成現在的位置
 const dismissNote = (text: string) => run(async () => {
@@ -100,7 +100,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
 </script>
 
 <template>
-  <div ref="rowEl" class="song" :class="{ similar, 'pop-open': POP.open === todoPop || POP.open === morePop }">
+  <div ref="rowEl" class="song" :class="{ similar }">
     <div>
       <div class="t" :title="s.yt_title && s.yt_title !== s.title ? `YouTube 標題：${s.yt_title}` : undefined">{{ s.title }}</div>
       <div class="sub" :hidden="!s.artist && !s.key">{{ s.artist }}<span v-if="s.key" class="k">KEY {{ keyText(s.key) }}</span></div>
@@ -117,10 +117,10 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
           <button v-if="todos[0].act" class="chip warn chip-btn" :title="todos[0].tip" @click="todos[0].act">{{ todos[0].text }}</button>
           <span v-else class="chip warn" :title="todos[0].tip">{{ todos[0].text }}</span>
         </template>
-        <span v-else-if="todos.length" ref="todoWrap" class="pop-wrap" @focusout="leave(todoPop, $event)" @keydown.esc="POP.open === todoPop && popEsc(`todo-btn-${s.id}`)">
-          <button :id="`todo-btn-${s.id}`" type="button" class="chip warn chip-btn" :aria-expanded="POP.open === todoPop"
-            :aria-controls="`todo-pop-${s.id}`" @click.stop="togglePop(todoPop)">待處理 {{ todos.length }} <span aria-hidden="true">▾</span></button>
-          <div v-show="POP.open === todoPop" :id="`todo-pop-${s.id}`" class="pop menu down todo-pop" @click.stop>
+        <span v-else-if="todos.length" ref="todoWrap" class="pop-wrap" @focusout="leave(todoPop, $event)">
+          <button :id="`todo-btn-${s.id}`" type="button" class="chip warn chip-btn" :popovertarget="`todo-pop-${s.id}`"
+            aria-expanded="false">待處理 {{ todos.length }} <span aria-hidden="true">▾</span></button>
+          <div :id="`todo-pop-${s.id}`" ref="todoPop" popover="auto" class="pop menu down todo-pop" @toggle="popToggle">
             <template v-for="x in todos" :key="x.text">
               <button v-if="x.act" type="button" @click="doTodo(x)">{{ x.text }}<small v-if="x.tip">{{ x.tip }}</small></button>
               <div v-else class="todo-note">{{ x.text }}<small v-if="x.tip">{{ x.tip }}</small></div>
@@ -140,10 +140,10 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
       </select>
       <!-- fork：編輯資訊、重新分離…、刪除收進「⋯」；重新分離跟練唱畫面「⋯ › 重新分離…」開同一個對話框 -->
-      <span class="pop-wrap" @focusout="leave(morePop, $event)" @keydown.esc="POP.open === morePop && popEsc(`row-more-${s.id}`)">
-        <button :id="`row-more-${s.id}`" ref="moreBtn" type="button" :aria-expanded="POP.open === morePop" :aria-controls="`row-pop-${s.id}`"
-          aria-label="更多操作" title="更多操作" @click.stop="togglePop(morePop)">⋯</button>
-        <div v-show="POP.open === morePop" :id="`row-pop-${s.id}`" class="pop menu down" @click.stop>
+      <span class="pop-wrap" @focusout="leave(morePop, $event)">
+        <button :id="`row-more-${s.id}`" ref="moreBtn" type="button" :popovertarget="`row-pop-${s.id}`" aria-expanded="false"
+          aria-label="更多操作" title="更多操作">⋯</button>
+        <div :id="`row-pop-${s.id}`" ref="morePop" popover="auto" class="pop menu down" @toggle="moreToggle">
           <button type="button" @click="fromMore(() => emit('edit', s))">編輯資訊</button>
           <button type="button" data-a="redo" @click="fromMore(() => (DLG.rp = s))">重新分離…</button>
           <button type="button" class="danger" @click="del">{{ armed ? (s.takes ? `確定刪除？含 ${s.takes} 筆錄音` : "確定刪除？") : "刪除" }}</button>

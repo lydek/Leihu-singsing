@@ -9,6 +9,7 @@ import { gb, deleteOld, loadStorage, STORE } from "../../lib/storage";
 import { applyFont, store } from "../../lib/store";
 import { outDevices, S, setLeadPrivate, setOutputs } from "../../practice/engine";
 import { num, usd } from "../../practice/lyricsPanel";
+import ModalDialog from "../ModalDialog.vue";
 
 const TABS = [["general", "一般"], ["audio", "聲音輸出"], ["live", "直播"], ["lyrics", "歌詞"], ["process", "處理品質"], ["storage", "儲存空間"], ["claude", "Claude"]];
 const tab = ref("general");
@@ -223,8 +224,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
 </script>
 
 <template>
-  <div v-if="DLG.settings && shown" id="settings" class="modal" @click.self="closeSettings">
-    <div class="sheet set-sheet" role="dialog" aria-modal="true" aria-labelledby="set-title">
+  <ModalDialog id="settings" class="set-sheet" :open="DLG.settings && shown" closedby="any" aria-labelledby="set-title" @close="closeSettings">
       <h1 id="set-title">設定</h1>
       <div class="set-tabs" role="tablist"><button v-for="[k, l] in TABS" :key="k" type="button" role="tab" :data-tab="k" :class="{ cur: tab === k }" :aria-selected="tab === k" @click="setTab(k)">{{ l }}</button></div>
       <div :hidden="tab !== 'general'" class="set-pane" data-pane="general" role="tabpanel" aria-label="一般">
@@ -334,6 +334,5 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <button id="cfg-save" class="primary" @click="saveSettings()">儲存</button>
         <button id="cfg-close" class="ghost" @click="closeSettings">關閉</button>
       </div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>

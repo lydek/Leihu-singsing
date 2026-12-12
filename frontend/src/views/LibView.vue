@@ -10,7 +10,7 @@ import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNe
 import { app, libShown, type Song } from "../lib/state";
 import { openSong, S } from "../practice/engine";
 import { DLG } from "../lib/dialogs";
-import { closePops, POP, popEsc, togglePop } from "../lib/pops";
+import { popPick, popToggle } from "../lib/pops";
 import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueMove, queueNext, queueRemove, queueSongs, queueStep } from "../practice/live";
 import { store } from "../lib/store";
 
@@ -150,9 +150,9 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div class="lib-head">
       <h1>歌曲庫</h1>
       <label class="btn primary">音訊匯入<input ref="fileEl" id="import" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
-      <span class="pop-wrap" @keydown.esc="POP.open === 'lib' && popEsc('lib-more-btn')">
-        <button id="lib-more-btn" type="button" :aria-expanded="POP.open === 'lib'" aria-controls="lib-more-pop" aria-label="更多功能" title="更多功能" @click.stop="togglePop('lib')">⋯</button>
-        <div v-show="POP.open === 'lib'" id="lib-more-pop" class="pop menu down" @click.stop="($event.target as Element).closest('button') && closePops()">
+      <span class="pop-wrap">
+        <button id="lib-more-btn" type="button" popovertarget="lib-more-pop" aria-expanded="false" aria-label="更多功能" title="更多功能">⋯</button>
+        <div id="lib-more-pop" popover="auto" class="pop menu down" @toggle="popToggle" @click.capture="popPick">
           <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
           <button id="export-open" type="button" @click="DLG.export = true">匯出歌單</button>
           <button id="notes-clear" type="button" title="把所有歌曲下方的說明文字（已自動套用歌詞、分離提醒…）一次收掉" @click="clearNotes">清除所有說明</button>

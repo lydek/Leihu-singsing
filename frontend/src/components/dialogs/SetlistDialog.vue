@@ -4,6 +4,7 @@ import { computed, reactive, ref, watch } from "vue";
 import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { resetSetlistLog } from "../../practice/engine";
+import ModalDialog from "../ModalDialog.vue";
 
 type Item = { t: number; s?: number; title: string; artist?: string; key?: number };
 // file：選單選的場次；loaded：畫面上清單所屬的場次（刪除、匯出都用它，載入中或載入失敗時兩者不同）
@@ -115,8 +116,7 @@ async function newSession() {
 </script>
 
 <template>
-  <div v-if="DLG.setlist && SL.data" id="setlist-dlg" class="modal" @click.self="DLG.setlist = false">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sl-title">
+  <ModalDialog id="setlist-dlg" :open="!!(DLG.setlist && SL.data)" closedby="any" aria-labelledby="sl-title" @close="DLG.setlist = false">
       <h1 id="sl-title">直播歌單</h1>
       <p class="hint">不管是不是直播模式，一首歌播放超過 30 秒就記下來；距離上一首超過 6 小時會自動當成新的一場，同一段時間唱的歌都在同一場。過去的場次也能在這裡回顧、匯出。</p>
       <div class="row sl-opts">
@@ -138,6 +138,5 @@ async function newSession() {
       <div class="row"><button id="sl-copy" class="primary" @click="copy">複製文字</button><button id="sl-save" class="ghost" @click="save">存成文字檔</button><button id="sl-xlsx" class="ghost" @click="xlsx">匯出 Excel</button>
         <button id="sl-new" class="ghost danger" @click="newSession">開始新的一場</button>
         <span class="spacer"></span><button id="sl-close" class="ghost" @click="DLG.setlist = false">關閉</button></div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>

@@ -3,6 +3,7 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { BATCH, batchAdd, batchFile, batchMove, batchTemplate, resolveBatch } from "../../lib/batch";
 import { DLG } from "../../lib/dialogs";
+import ModalDialog from "../ModalDialog.vue";
 
 const textEl = ref<HTMLTextAreaElement>();
 watch(() => DLG.batch, on => { if (on) nextTick(() => textEl.value?.focus()); });
@@ -37,8 +38,7 @@ const addLabel = computed(() => {
 </script>
 
 <template>
-  <div v-if="DLG.batch" id="batch-dlg" class="modal">
-    <div class="sheet batch-sheet" role="dialog" aria-modal="true" aria-labelledby="batch-title">
+  <ModalDialog id="batch-dlg" class="batch-sheet" :open="DLG.batch" aria-labelledby="batch-title" @close="DLG.batch = false">
       <h1 id="batch-title">批次加入歌曲</h1>
       <p class="hint">每行一首，可以混著輸入：YouTube 影片網址、歌單網址（會加入歌單裡的每一首），或「歌手 歌名」（會到 YouTube 搜尋第一筆結果）。也可以直接從 Excel 複製「歌手、曲名」兩欄貼上，或匯入 .xlsx／.csv 檔：匯入檔案時會一起讀「歌手」「曲名」「KEY（或備註）」「語言」和 YouTube 網址欄，有網址的直接用、不另外搜尋；歌曲庫已經有的歌只會更新這些資訊，不會重新下載。格式可以參考「下載範本」或說明頁的「建議的匯入表格格式」。</p>
       <textarea ref="textEl" id="batch-text" v-model="BATCH.text" rows="7" placeholder="https://www.youtube.com/watch?v=…&#10;https://www.youtube.com/playlist?list=…&#10;周杰倫 晴天&#10;YOASOBI 夜に駆ける"></textarea>
@@ -61,6 +61,5 @@ const addLabel = computed(() => {
         <span class="hint">依清單順序下載與處理，之後也可以在歌曲庫上方展開排隊清單，用 ▲▼ 調整順序。請只下載你有權使用的內容。</span>
       </div>
       <div class="row" style="justify-content:flex-end"><button id="batch-close" class="ghost" @click="DLG.batch = false">關閉</button></div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>

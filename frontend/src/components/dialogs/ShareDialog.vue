@@ -6,6 +6,7 @@ import {
   posChange, posDown, posInput, posShown, reveal, setReverb, shApplyGains, shClose, shCopy, shExport, shJump, shLabel,
   shPrepare, shPublish, SHR, shToggle, shToMe,
 } from "../../practice/share";
+import ModalDialog from "../ModalDialog.vue";
 
 const capEl = ref<HTMLTextAreaElement>();
 const mix = [["sh-vocal", "你的歌聲", "vocal", -24, 12], ["sh-back", "合音", "back", -40, 6], ["sh-inst", "伴奏", "inst", -40, 6]] as const;
@@ -16,8 +17,7 @@ const val = (e: Event) => +(e.target as HTMLInputElement).value;
 </script>
 
 <template>
-  <div v-if="DLG.share" id="share" class="modal" @click.self="SHR.busy || shClose()">
-    <div class="sheet share-sheet" role="dialog" aria-modal="true" aria-labelledby="share-title">
+  <ModalDialog id="share" class="share-sheet" :open="DLG.share" closedby="any" aria-labelledby="share-title" @close="SHR.busy || shClose()">
       <h1 id="share-title">匯出／分享這次演唱</h1>
       <p class="hint">把你的歌聲和合音、伴奏混在一起（不含原唱與導引音），用的是錄音當時的 KEY 和速度。音量已自動平衡成建議值，可以邊聽邊調。</p>
       <div class="share-mix">
@@ -70,6 +70,5 @@ const val = (e: Event) => +(e.target as HTMLInputElement).value;
         </div>
       </div>
       <div class="row" style="justify-content:flex-end"><button id="sh-close" class="ghost" @click="shClose">關閉</button></div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>

@@ -127,8 +127,6 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .song .m { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
 .song .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .song .acts select[data-a="redo"] { flex: 0 0 auto; width: 8.5em; }
-.song .acts .pop.down { left: auto; right: 0; }
-.song.pop-open { position: relative; z-index: 1; }   /* 選單蓋過後面的歌曲列（.similar 有 opacity，自成疊放層）；不高過頂端列和對話框 */
 .pop.menu.todo-pop { min-width: 300px; max-width: 360px; font-size: 13px; color: var(--ink); }
 .todo-pop button { display: block; }
 .todo-pop small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: normal; }
@@ -209,6 +207,19 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .pop.menu button:hover { background: var(--shade); }
 .pop.menu button.on { background: var(--shade); color: var(--ink); font-weight: 600; }
 .pop.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+/* fork：新前端的選單是原生 popover（頂層，點外面、Esc 由瀏覽器關閉），用 anchor positioning 貼著按鈕，
+   放不下就翻到另一邊；舊前端的 .pop 沒有 popover 屬性，不受影響 */
+.pop[popover] { color: var(--ink); }
+.pop[popover]:not(:popover-open) { display: none; }   /* .pop 設了 display: grid，關著時要蓋回去 */
+@supports (position-area: block-end) {
+  .pop[popover] { position: fixed; inset: auto; margin: 6px 0; position-area: block-start span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+  .pop.down[popover] { position-area: block-end span-inline-end; }
+  .song .acts .pop[popover] { position-area: block-end span-inline-start; }   /* 歌曲列右邊的「⋯」往下、對齊按鈕右緣 */
+}
+@supports not (position-area: block-end) {
+  .pop[popover] { position: fixed; inset: auto; margin: 0; }   /* lib/pops.ts 的 place() 照按鈕位置設 left、top */
+}
 .adj-row { display: none; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--shade); }
 body.adj .adj-row, body.live .adj-row { display: flex; }
 body:not(.live) #lv-flag { display: none; }   /* 平常用播放列上的「歌詞待修」，直播模式才用微調列這顆 */
@@ -297,6 +308,12 @@ a.tab { text-decoration: none; font-size: 14px; }
 /* 設定 */
 .modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; place-items: center; z-index: 20; padding: 16px; }
 .sheet { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); width: min(560px, 100%); max-height: 90vh; overflow: auto; padding: 18px; display: grid; gap: 12px; }
+/* fork：新前端的對話框是原生 <dialog class="sheet">（showModal），舊前端照舊用 .modal 外框 */
+dialog.sheet { color: var(--ink); margin: auto; max-width: calc(100% - 32px); }
+dialog.sheet:not([open]) { display: none; }   /* .sheet 和 .set-sheet 設了 display，關著時要蓋回去 */
+dialog.sheet::backdrop { background: rgba(0,0,0,.4); overflow: hidden; overscroll-behavior: contain; }
+dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不帶動後面的頁面 */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .field { display: grid; gap: 4px; }
 .field > span { font-size: 12px; color: var(--muted); }
 .mods { display: flex; gap: 6px; flex-wrap: wrap; }
@@ -304,6 +321,7 @@ a.tab { text-decoration: none; font-size: 14px; }
   position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 70;   /* fork（2.4.2 同步）：蓋在逐字微調視窗（.ft 60）上面，存檔失敗看得到 */
   background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; max-width: min(90vw, 560px);
 }
+.toast[popover] { inset: auto auto 20px 50%; margin: 0; border: 0; overflow: visible; }   /* fork：新前端的 toast 是 popover（頂層，蓋過對話框） */
 
 @media (max-width: 640px) {
   main { padding: 12px; }
@@ -311,10 +329,6 @@ a.tab { text-decoration: none; font-size: 14px; }
   .logo small, #claude-chip { display: none; }
   .song { grid-template-columns: 1fr; }
   .song .acts { justify-content: flex-start; }
-  /* 窄視窗：選單從整排的左邊展開，不跟著按鈕跑出畫面 */
-  .song .acts, .song .m { position: relative; }
-  .song .acts .pop-wrap, .song .m .pop-wrap { position: static; }
-  .song .acts .pop.down { left: 0; right: auto; }
   .pop.menu.todo-pop { min-width: 0; width: min(360px, 100%); }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }

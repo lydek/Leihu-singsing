@@ -1,30 +1,18 @@
 <script setup lang="ts">
 // fork：練唱畫面的快捷鍵一覽（「⋯ › 快捷鍵」或按 ?）。按鍵本身在 practice/engine.ts 的 keydown
-import { nextTick, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import { DLG } from "../../lib/dialogs";
 import { store } from "../../lib/store";
+import ModalDialog from "../ModalDialog.vue";
 
-const sheet = ref<HTMLElement>();
 const numLyr = ref(true);
-let back: HTMLElement | null = null;
-// 開啟時焦點移進對話框，關閉後還給原本的按鈕（從「⋯」選單開的話給「⋯」）
-watch(() => DLG.keys, (on, old) => {
-  if (on && !old) {
-    numLyr.value = store.get("numLyr", true);
-    back = document.activeElement as HTMLElement | null;
-    nextTick(() => sheet.value?.querySelector<HTMLButtonElement>("#keys-close")?.focus());
-  } else if (!on && old) {
-    if (back?.offsetParent) back.focus(); else document.getElementById("more-btn")?.focus();
-    back = null;
-  }
-});
+// 焦點由原生對話框處理：打開時給唯一能按的「關閉」，關掉後還給原本的按鈕（從「⋯」選單開的話是「⋯」）
+watch(() => DLG.keys, on => { if (on) numLyr.value = store.get("numLyr", true); });
 </script>
 
 <template>
-  <!-- 鍵盤事件不往外傳：在這裡按的鍵不會觸發練唱畫面的快捷鍵 -->
-  <!-- 能按的只有「關閉」：Tab 不讓焦點跑到背後的畫面；點文字或背景也不讓焦點掉到 body（不然之後的鍵盤事件不經過這裡） -->
-  <div v-if="DLG.keys" id="keys-dlg" class="modal" @keydown.stop @keydown.esc="DLG.keys = false" @keydown.tab.prevent @mousedown.prevent>
-    <div ref="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="keys-title">
+  <!-- 鍵盤事件不往外傳：在這裡按的鍵不會觸發練唱畫面的快捷鍵（Esc 也不經過 lib/dialogs.ts，由原生 cancel 關閉） -->
+  <ModalDialog id="keys-dlg" :open="DLG.keys" fallback-focus="#more-btn" aria-labelledby="keys-title" @keydown.stop @close="DLG.keys = false">
       <h1 id="keys-title">快捷鍵</h1>
       <table class="keys-tbl">
         <tr><td><kbd>空白鍵</kbd></td><td>播放／暫停（跟拍打點時是打點）</td></tr>
@@ -42,6 +30,5 @@ watch(() => DLG.keys, (on, old) => {
       <div class="row">
         <button id="keys-close" class="primary" @click="DLG.keys = false">關閉</button>
       </div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>

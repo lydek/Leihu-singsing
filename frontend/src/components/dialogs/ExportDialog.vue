@@ -6,6 +6,7 @@ import { DLG } from "../../lib/dialogs";
 import { LIB } from "../../lib/library";
 import { app } from "../../lib/state";
 import { store } from "../../lib/store";
+import ModalDialog from "../ModalDialog.vue";
 
 const fmt = ref("html"), scope = ref("all"), title = ref(""), ready = ref(true), showKey = ref(true);
 const curName = computed(() => (LIB.cur === "__all__" || LIB.cur === "__flag__" ? "全部" : LIB.cur === "__none__" ? "未分類" : LIB.cur));
@@ -31,8 +32,7 @@ async function go() {
 </script>
 
 <template>
-  <div v-if="DLG.export" id="export-dlg" class="modal">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ex-title-h">
+  <ModalDialog id="export-dlg" :open="DLG.export" aria-labelledby="ex-title-h" @close="DLG.export = false">
       <h1 id="ex-title-h">匯出歌單</h1>
       <div class="field"><span>格式</span>
         <label class="row"><input v-model="fmt" type="radio" name="ex-fmt" value="html"> 網頁：給觀眾看，可以搜尋、依分類切換</label>
@@ -47,6 +47,5 @@ async function go() {
         <label v-show="fmt !== 'csv'" id="ex-key-f" class="row"><input id="ex-key" v-model="showKey" type="checkbox"> 顯示 KEY</label></div>
       <p class="hint">檔案會存到「下載\雷虎練唱台」，存好會在檔案總管裡顯示。</p>
       <div class="row"><button id="ex-go" class="primary" @click="go">匯出</button><span class="spacer"></span><button id="ex-close" class="ghost" @click="DLG.export = false">關閉</button></div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>
