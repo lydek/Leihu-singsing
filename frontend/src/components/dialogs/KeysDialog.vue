@@ -22,7 +22,8 @@ watch(() => DLG.keys, (on, old) => {
 
 <template>
   <!-- 鍵盤事件不往外傳：在這裡按的鍵不會觸發練唱畫面的快捷鍵 -->
-  <div v-if="DLG.keys" id="keys-dlg" class="modal" @keydown.stop @keydown.esc="DLG.keys = false">
+  <!-- 能按的只有「關閉」：Tab 不讓焦點跑到背後的畫面 -->
+  <div v-if="DLG.keys" id="keys-dlg" class="modal" @keydown.stop @keydown.esc="DLG.keys = false" @keydown.tab.prevent>
     <div ref="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="keys-title">
       <h1 id="keys-title">快捷鍵</h1>
       <table class="keys-tbl">
