@@ -66,7 +66,7 @@ const dismissNote = (text: string) => run(async () => {
   props.s.notes = (props.s.notes || []).filter((x: string) => x !== text);
 });
 const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多…) → 只重新辨識歌詞」/g, "練唱畫面歌詞面板的「重新辨識歌詞」")
-  // 2.4.0 起「用最高品質人聲分離重新辨識」「合唱模式」按鈕已藏起來；後端（v2.3.5 的 SPLIT_NOTE）還是舊名稱，改成上游 401d932 的說法
+  // 2.4.0 起「用最高品質人聲分離重新辨識」「合唱模式」按鈕已藏起來；舊版寫進歌曲資料的說明還是舊名稱，改成上游 401d932 的說法
   .replace("「用最高品質人聲分離重新辨識」", "「重新分離… → 高品質分離」").replace("可以開「合唱模式」", "可以選「合唱歌分離」");
 </script>
 

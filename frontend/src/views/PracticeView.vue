@@ -170,8 +170,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <canvas ref="roll" id="roll" :class="{ editing: S.editLyr }" aria-label="旋律卷軸，點一下可跳到該時間"
           @pointerdown="rollDown" @pointermove="rollMove" @pointerup="rollUp" @pointercancel="rollUp" @dblclick="rollDblClick"></canvas>
         <div ref="hud" id="hud" class="hud"></div>
-        <!-- static/style.css 的 .edit-hint 是 pointer-events: none（舊前端不能點）；這裡要能點一下收起 -->
-        <div v-show="editHint" id="edit-hint" class="edit-hint" style="pointer-events: auto; cursor: pointer" @click="editHint = false">調整模式：拖曳上方的句子標記移動整句，拖曳旋律上的字調整時間，雙擊字可以修改文字；要換播放位置請點上方的句子列</div>
+        <div v-show="editHint" id="edit-hint" class="edit-hint" @click="editHint = false">調整模式：拖曳上方的句子標記移動整句，拖曳旋律上的字調整時間，雙擊字可以修改文字；要換播放位置請點上方的句子列</div>
         <input ref="charEdit" id="char-edit" class="char-edit" type="text" hidden aria-label="修改這個字">
         <div id="loading" class="loading" v-show="S.loadingText">{{ S.loadingText }}</div>
       </div>
