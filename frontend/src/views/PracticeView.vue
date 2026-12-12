@@ -17,7 +17,7 @@ import LyricsPanel from "../components/LyricsPanel.vue";
 import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
 import { openFineTune } from "../practice/fineTune";
-import { openTimingPopup } from "../practice/lyricsPanel";
+import { charAdjust, openTimingPopup } from "../practice/lyricsPanel";
 import { MIC, setJudge } from "../practice/mic";
 import { DLG } from "../lib/dialogs";
 
@@ -249,6 +249,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <b>歌詞調整</b>
         <button id="lv-now" title="播放到這句開口時按：目前這句對到現在的位置（九宮格 2）" @click="liveAction('now')">這句對準</button>
         <button id="lv-next" title="歌詞慢半拍時用：歌手開口唱、畫面還停在上一句時按，把下一句對到現在的位置（九宮格 3）" @click="liveAction('next-line')">下一句對準</button>
+        <button id="lv-char" title="單一個字對準：聽到某個字開口時按，把離現在最近的字移到現在的位置（九宮格 5）。只有用對齊分析出逐字時間的句子才能用" @click="charAdjust(LIVE.from)">這個字對準</button>
         <button id="lv-minus" title="目前這句提早 0.1 秒" @click="liveAction('minus')">−0.1</button>
         <button id="lv-plus" title="目前這句延後 0.1 秒" @click="liveAction('plus')">＋0.1</button>
         <label class="hint"><input id="lv-from" v-model="LIVE.from" type="checkbox"> 後面的句子一起移動</label>
