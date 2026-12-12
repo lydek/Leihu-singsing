@@ -8,6 +8,7 @@
   - 這份流程文件和下面提到的 `tests/contract/compare_upstream.py`、`tests/tools/upstream_map.py` 目前只在 `claude/sync-upstream-2.4.2` 分支，這個分支還沒有；同步前先合併那個分支，或用 `git show claude/sync-upstream-2.4.2:<路徑>` 讀。
   - 新前端不改這三個檔。
 - 新前端 `frontend/src` 是 `static/app.js` 的移植，移植基準是上游 **v2.3.5**：`git diff v2.3.5 HEAD -- static/` 沒有差異。
+- 新前端唯一需要的後端改動：`leihu/web/__init__.py` 的 `create_app()` 裡的 `mimetypes.add_type("text/javascript", ".js")`（ES module 在 Windows 登錄檔把 `.js` 設成 `text/plain` 時會被拒絕執行）。這是 fork 自己的改動，同步上游時要保留，並登記進 `OWN_CHANGES`。
 - 樣式不必移植：`main.ts` 直接 `import "../../static/style.css"`，`static/style.css` 同步後重新建置就生效。
   - 上游新增的 CSS 規則如果是給新元素用的，要等那個元素移植過來才會套用。
 - 新前端保留原版的元素 id，每個模組開頭都寫「移植自 static/app.js 的「○○」段」。這兩點就是找對應位置的線索。
