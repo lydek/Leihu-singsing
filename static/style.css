@@ -544,7 +544,9 @@ body:not(.yt-on) .yt-only { display: none !important; }
 /* 2.4.2：歌詞逐字微調視窗（一次看三句） */
 .ft { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column; gap: 10px; padding: 0 0 10px; }
 .ft[hidden] { display: none; }
-.ft-head { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.ft-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.ft-head > * { white-space: nowrap; }   /* 窄螢幕時整顆換行，不要把按鈕字擠成一字一行 */
+#ft-song { max-width: 100%; overflow: hidden; text-overflow: ellipsis; }
 .ft-bar, .ft-sel, .ft-keys { padding: 0 18px; }
 .ft-legend { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .ft-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-left: 8px; }
