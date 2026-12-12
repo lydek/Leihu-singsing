@@ -210,7 +210,7 @@ export function ftMoveAcross(dir: number) {   // 句首的字移到上一句結�
 }
 export function ftPlay() { if (S.playing) pause(); else { if (cur() < ftRange()[0] || cur() > ftRange()[1]) seek(ftRange()[0]); play(); } }
 export function ftToggleLoop() { FT.loop = !FT.loop; ftSetLoop(); }
-export function ftSpeed(v: number) { changeVariant(S.key, v); }
+export function ftSpeed(v: number) { changeVariant(S.key, v).catch(e => toast(e.message)); }
 export function ftNow() { if (FT.sel) { ftMove(FT.sel.li, FT.sel.i, cur() - 0.08 * S.speed); ftChanged(FT.sel.li); } }
 export function ftRedist() { const l = S.lines[FT.k]; l.chars = distributeChars({ ...l, chars: null }, lineLimit(FT.k)); ftChanged(FT.k); }
 

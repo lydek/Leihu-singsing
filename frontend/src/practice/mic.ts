@@ -440,10 +440,9 @@ async function uploadTake(r: Rec) {
       }
     }
     toast("錄音已上傳，正在評分…");
-    if (S.song?.id !== r.song) return;
-    await refreshTakes();
+    await refreshTakes();   // 換歌了也照常：refreshTakes 讀的是現在這首，評分完再刷新一次
     await waitJob(res.job);
-    if (S.song?.id === r.song) await refreshTakes(res.id);
+    await refreshTakes(S.song?.id === r.song ? res.id : undefined);   // 還是同一首才選取剛錄的
   } catch (e: any) { toast(e.message); }
 }
 export function encodeWav(x: Float32Array, sr: number) {

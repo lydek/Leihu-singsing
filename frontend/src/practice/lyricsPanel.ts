@@ -458,10 +458,10 @@ export async function align() {
   if (!text) return toast("先貼上正確的歌詞");
   LP.alignBusy = true; LP.alignState = "Claude 判斷每句的位置中…";
   try {
-    const sid = S.song!.id, gen = libGen;
+    const sid = S.song!.id, title = S.song!.title || sid, gen = libGen;
     const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
     if (libGen !== gen) { LP.alignState = ""; return toast("對齊結果沒有套用：等待期間改用了別的歌曲庫"); }
-    if (S.song?.id !== sid) { LP.alignState = ""; return; }   // 伺服器已存進原來那首，不要套到新歌
+    if (S.song?.id !== sid) { LP.alignState = ""; return toast(`「${title}」對齊完成，已儲存`); }   // 伺服器已存進原來那首，不要套到新歌
     afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。可以打開「調整歌詞」微調`);
     LP.alignCost = usageLine(r.usage); pollJobs();
   } catch (e: any) { LP.alignState = e.message; }
