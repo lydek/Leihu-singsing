@@ -12,7 +12,7 @@ import { shClose } from "./share";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
 import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
 import {
-  applyLyrState, charAdjust, commitLines, flushLyrics, LYR_SAVING, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
+  applyLyrState, charAdjust, commitLines, undoLyrics, flushLyrics, LYR_SAVING, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
 } from "./lyricsPanel";
 import { LIVE, queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
 import { overlaySync } from "./overlay";
@@ -1020,6 +1020,7 @@ document.addEventListener("keydown", e => {
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);
+  else if (e.code === "KeyZ" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); undoLyrics(); }   // 文字框裡的 Ctrl+Z 是文字框自己的（上面已經跳過）
   // 2.3.3：九宮格 1／2／3 ＝ 上一句／這一句／下一句「從現在開始」（播放中邊聽邊對，暫停時也可以）
   // 只移那一句（後面的句子不跟著平移；撞到相鄰的句子才把它推開、間隔不變）；不管 NumLock 有沒有開都可以用
   else if (/^Numpad[123]$/.test(e.code) && !e.ctrlKey && !e.altKey && !e.metaKey && store.get("numLyr", true)) {
