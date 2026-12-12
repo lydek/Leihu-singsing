@@ -3,7 +3,8 @@
 import { computed, ref } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
-import { LIB, loadSongs, openSong, prioritize, repitch, reprocessMax, setVocalMode } from "../lib/library";
+import { DLG } from "../lib/dialogs";
+import { LIB, loadSongs, openSong, prioritize, repitch } from "../lib/library";
 import { app, type Song } from "../lib/state";
 import { fmt, keyText } from "../lib/util";
 
@@ -32,18 +33,6 @@ const redl = () => run(async () => {
 const fine = () => run(async () => {
   await api(`/api/songs/${props.s.id}/fine`, { method: "POST", json: {} }); toast("已排入精細處理（排在佇列最後）"); loadSongs(); pollJobs();
 });
-function redo(e: Event) {
-  const sel = e.target as HTMLSelectElement, v = sel.value;
-  sel.value = "";
-  if (!v) return;
-  if (v === "prio") return prioritize(props.s.id);
-  run(async () => {
-    if (v === "max") await reprocessMax(props.s.id);
-    else if (v === "group" || v === "solo") await setVocalMode(props.s.id, v === "group");
-    else { await api(`/api/songs/${props.s.id}/process`, { json: { steps: v.split(",") } }); toast("已加入處理佇列"); }
-    pollJobs();
-  });
-}
 // 2.4.0（上游 96eea6f、9b4d245）：刪除要按兩次，3 秒內再按一次才刪
 // fork：第一次按改按鈕文字（同刪除分類），寫出錄音也會一起刪；只跳 toast 容易沒看到
 const armed = ref(false);
@@ -83,7 +72,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <span v-if="s.acapella" class="chip acap">清唱</span>
         <button v-if="['failed', 'cancelled', 'paused'].includes(s.dl_state)" class="chip warn chip-btn" title="重新排隊從 YouTube 下載" @click="redl">重新下載</button>
         <span class="chip" :class="{ ok: st.pitch }">{{ st.pitch ? "旋律" : "旋律未完成" }}</span>
-        <button v-if="hqUpgrade" class="chip warn chip-btn" title="用高品質模型重新分離主唱與合音，並重新分析旋律（歌詞不變）" @click="hqsep">用高品質重新分軌</button>
+        <button v-if="hqUpgrade" class="chip warn chip-btn" title="用高品質模型重新分離主唱與合音，並重新分析旋律（歌詞不變）" @click="hqsep">升級高品質分離</button>
         <span v-if="s.fine_queued" class="chip" title="用最精細的方式重新分主唱與合音，排在佇列最後">精細處理排隊中</span>
         <button v-else-if="s.fine_suggest && !s.fine_done && st.separate" class="chip warn chip-btn"
           :title="`這首合音比較多（合音約是主唱的 ${Math.round((s.harmony || 0) * 100)}%），用最精細的方式重新分主唱與合音，旋律會更準（歌詞不變）`" @click="fine">建議精細處理</button>
@@ -108,12 +97,8 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
       </select>
       <button @click="emit('edit', s)">編輯資訊</button>
-      <select data-a="redo" aria-label="重新分離" @change="redo">
-        <option value="">重新分離…</option>
-        <option value="max">高品質分離</option>
-        <option v-if="s.vocal_mode === 'all'" value="solo">改回一般歌（只用主唱分析）</option>
-        <option v-else value="group">合唱歌分離（多人輪流唱）</option>
-      </select>
+      <!-- fork：跟練唱畫面「⋯ › 重新分離…」開同一個對話框，每個選項有說明 -->
+      <button data-a="redo" @click="DLG.rp = s">重新分離…</button>
       <button class="ghost danger" @click="del">{{ armed ? (s.takes ? `確定刪除？含 ${s.takes} 筆錄音` : "確定刪除？") : "刪除" }}</button>
     </div>
     <!-- 2.4.1（上游 2b390f3）：說明可以按 ✕ 收掉；「已自動…」只是說明做了什麼，用灰字 -->
