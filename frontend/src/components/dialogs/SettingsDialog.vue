@@ -233,7 +233,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
       </div>
       <div :hidden="tab !== 'live'" class="set-pane" data-pane="live" role="tabpanel" aria-label="直播">
         <div class="field">
-          <label class="row"><input id="cfg-numlyr" type="checkbox" :checked="numLyr" @change="setNumLyr(($event.target as HTMLInputElement).checked)"> 九宮格數字鍵對準歌詞：<b>1</b>＝上一句、<b>2</b>＝這一句、<b>3</b>＝下一句，改成從「現在」開始</label>
+          <label class="row"><input id="cfg-numlyr" type="checkbox" :checked="numLyr" @change="setNumLyr(($event.target as HTMLInputElement).checked)"> 九宮格數字鍵對準歌詞：<b>1</b>＝上一句、<b>2</b>＝這一句、<b>3</b>＝下一句，改成從「現在」開始；<b>5</b>＝離現在最近的那個字對準（有逐字時間的句子才能用）</label>
           <span class="hint">練唱畫面在最前面時可用（播放中邊聽邊按最方便，暫停時也可以）。每次只移那一句，後面的句子不會跟著平移；只有撞到相鄰的句子時才會把它推開（推開的距離和原本的間隔相同）。練唱台不在最前面時，可以在下方全域快捷鍵設定「上一句對準」「這句對準」「下一句對準」。</span>
         </div>
         <div class="field hk-field">

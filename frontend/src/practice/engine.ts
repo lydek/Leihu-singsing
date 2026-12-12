@@ -11,9 +11,9 @@ import { closeFineTune } from "./fineTune";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
 import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
 import {
-  applyLyrState, commitLines, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
+  applyLyrState, charAdjust, commitLines, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
 } from "./lyricsPanel";
-import { queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
+import { LIVE, queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
 import { overlaySync } from "./overlay";
 import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, resetMic, splitRecording, stopRecording } from "./mic";
 
@@ -1000,5 +1000,8 @@ document.addEventListener("keydown", e => {
   else if (/^Numpad[123]$/.test(e.code) && !e.ctrlKey && !e.altKey && !e.metaKey && store.get("numLyr", true)) {
     e.preventDefault();
     liveAdjust(({ Numpad1: "prev", Numpad2: "cur", Numpad3: "next" } as const)[e.code as "Numpad1"], null, false);   // 一句一句分別移動
+  }
+  else if (e.code === "Numpad5" && !e.ctrlKey && !e.altKey && !e.metaKey && store.get("numLyr", true)) {   // 2.4.2：九宮格 5 ＝ 這個字對準
+    e.preventDefault(); charAdjust(LIVE.from);
   }
 });

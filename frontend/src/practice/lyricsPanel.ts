@@ -9,7 +9,7 @@ import { store } from "../lib/store";
 import { fmt } from "../lib/util";
 import { cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
 import { KS, requestFuri } from "./kana";
-import { lrcTime, parseLrc, toLrc, type Line } from "./lyrics";
+import { isPunct, lrcTime, parseLrc, toLrc, type Line } from "./lyrics";
 
 export type Cand = Record<string, any> & { track?: string; artist?: string; source?: string };
 
@@ -244,6 +244,41 @@ export function liveAdjust(which: "prev" | "cur" | "next", d: number | null, fro
   const nt = d == null ? t - 0.08 * S.speed : l.t + d;
   if (from) shiftFrom(k, nt);
   else { shiftLine(l, nt); saveLyricsSoon(); toast(`「${l.text.slice(0, 14)}」→ ${fmt(l.t)}`, 1800); }
+}
+/* 2.4.2 這個字對準（九宮格 5、直播列的按鈕）：只用在有逐字時間（本機對齊或手動排過）的句子。
+   找出離現在最近的字（這句或下一句），把它移到現在；from：這句後面的字一起平移 */
+export function charAdjust(from: boolean) {
+  if (!S.song || !S.lines.length) return toast("這首歌還沒有含時間的歌詞");
+  const t = cur();
+  const k0 = Math.max(0, lineIndexAt(t));
+  let best: { l: Line; k: number; i: number; dist: number } | null = null;
+  for (const k of [k0, k0 + 1]) {
+    const l = S.lines[k];
+    if (!l || !l.chars || l.autoChars) continue;
+    l.chars.forEach((u, i) => {
+      if (isPunct(u.c) || u.t == null) return;
+      const dist = Math.abs(u.t - t);
+      if (dist <= 2 && (!best || dist < best.dist)) best = { l, k, i, dist };
+    });
+  }
+  if (!best) {
+    const l = S.lines[k0];
+    return toast(l && l.chars && !l.autoChars ? "附近 2 秒內沒有字可以對準" : "這句還沒有逐字時間：先用「本機對齊」或「逐字調整」排好每個字，才能單字對準", 3000);
+  }
+  const { l, k, i } = best as { l: Line; k: number; i: number }, cs = l.chars!, u = cs[i];
+  const prevT = i > 0 ? cs[i - 1].t! : (S.lines[k - 1] ? S.lines[k - 1].t : -1);
+  const nextLine = S.lines[k + 1] ? S.lines[k + 1].t : Infinity;
+  const nt = Math.max(t - 0.08 * S.speed, prevT + 0.05);
+  const delta = nt - u.t!;
+  u.t = Math.round(nt * 100) / 100;
+  for (let j = i + 1; j < cs.length; j++) {   // 後面的字：一起平移，或只在被超過時推開
+    if (cs[j].t == null) continue;
+    if (from) cs[j].t! += delta;
+    cs[j].t = Math.round(Math.min(Math.max(cs[j].t!, cs[j - 1].t! + 0.05), nextLine - 0.05) * 100) / 100;
+  }
+  if (i === 0 || u.t < l.t) l.t = u.t;   // 第一個字就是這句的開頭
+  setLineEnds(); commitLines(true);
+  toast(`「${u.c}」→ ${fmt(u.t)}`, 1500);
 }
 
 // 輸入框在打字時把草稿寫回 LP.flTime／LP.rows（Vue 每次重繪都會套用 :value，不寫回會蓋掉正在打的字）
