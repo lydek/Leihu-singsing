@@ -18,7 +18,7 @@ import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
 import { openFineTune } from "../practice/fineTune";
 import { charAdjust, openTimingPopup } from "../practice/lyricsPanel";
-import { MIC, setJudge } from "../practice/mic";
+import { MIC } from "../practice/mic";
 import { DLG } from "../lib/dialogs";
 
 const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
@@ -89,7 +89,7 @@ function loopClick() {
   if (S.loopA == null) S.loopA = t;
   else if (S.loopB == null) {
     if (t > S.loopA + 0.5) S.loopB = t;
-    else { toast("B 要比 A 晚，往後播一點再按；要重設請再按一次"); S.loopA = null; }
+    else return toast("B 要比 A 晚，往後播一點再按（A 保留著）");
   } else S.loopA = S.loopB = null;
   S.dirty = true;
 }
@@ -209,7 +209,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <span class="seg" role="group" aria-label="聲音模式">
           <button v-for="[k, label, tip] in SEG" :key="k" type="button" :data-preset-seg="k" :class="{ on: segOn(k) }" :aria-pressed="segOn(k)" :title="tip" @click="applyPreset(k)">{{ label }}</button>
         </span>
-        <button id="loop-btn" type="button" :class="{ on: S.loopA != null }" title="按一下設循環起點 A，再按一下設終點 B，第三下取消循環" @click="loopClick">{{ loopLabel }}</button>
+        <button id="loop-btn" type="button" :class="{ on: S.loopA != null }" title="按一下設循環起點 A，再按一下設終點 B，第三下取消循環。L 鍵：循環目前這一句" @click="loopClick">{{ loopLabel }}</button>
         <span class="spacer"></span>
         <span class="pop-wrap" @keydown.esc="POP.open === 'disp' && popEsc('disp-btn')">
           <button id="disp-btn" type="button" :aria-expanded="POP.open === 'disp'" aria-controls="disp-pop" @click.stop="togglePop('disp')">顯示 ▾</button>
@@ -228,7 +228,6 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
                 @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select></div>
             <div class="pop-row"><label for="lyr-size">旋律上的字級</label><input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" @input="onLyrSize"></div>
             <div class="pop-row"><label for="zoom">旋律視窗長度</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></div>
-            <div class="pop-row"><span>每句評分</span><button id="judge-btn" :class="{ on: MIC.judgeOn }" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button></div>
           </div>
         </span>
         <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、±0.1 秒、拖曳歌詞、逐字調整" @click="toggleAdj">調整歌詞</button>
@@ -259,16 +258,17 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <span class="spacer"></span>
         <button id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
         <button id="lv-search" class="ghost" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
-        <button id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
-        <button id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
+        <!-- 歌詞待修、直播歌單：一般版面在上面那排和「⋯」已經有，只在直播模式（上面那排藏起來）顯示 -->
+        <button v-if="app.live" id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
+        <button v-if="app.live" id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
         <span class="hint">調整會自動儲存</span>
       </div>
     </div>
 
     <div id="live-bar" class="live-bar">
       <div class="row">
-        <button @click="applyPreset('orig')">原曲</button>
-        <button @click="applyPreset('karaoke')">卡拉OK</button>
+        <button :class="{ on: segOn('orig') }" :aria-pressed="segOn('orig')" @click="applyPreset('orig')">原曲</button>
+        <button :class="{ on: segOn('karaoke') }" :aria-pressed="segOn('karaoke')" @click="applyPreset('karaoke')">卡拉OK</button>
         <button id="lead-private" :class="{ on: S.leadPrivate }" title="原唱和導引音只從「自己聽的裝置」（耳機）播出，觀眾那邊只有伴奏和合音。要先到設定選好兩個不同的裝置" @click="setLeadPrivate(!S.leadPrivate, false)">原唱只給我聽</button>
         <label class="lv-vol">音量 <input id="live-vol" type="range" min="0" max="1.5" step="0.01" :value="S.masterVol" aria-label="音量" @input="setMasterVol(+($event.target as HTMLInputElement).value)"><span id="live-vol-v" class="num">{{ Math.round(S.masterVol * 100) }}</span></label>
       </div>

@@ -86,7 +86,6 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
         <option v-for="[v, n] in LANGS" :key="v" :value="v">{{ n }}</option>
       </select>
       <button id="lyr-redo" class="ghost" title="用選的語言重新辨識；目前用的線上或匯入的歌詞不會被覆蓋" @click="redoLyrics">重新辨識歌詞</button>
-      <button id="lyr-rp" class="ghost" title="重新分離這首：高品質，或合唱歌（多人輪流唱）" @click="DLG.rp = S.song">重新分離…</button>
       <!-- 2.4.0：改由「重新分離…」對話框處理，保留按鈕但不顯示（同上游） -->
       <button id="lyr-group" class="ghost" hidden :class="{ on: LP.group }" title="多人輪流唱的歌（例如 S.H.E）：分離常把某位成員的句子歸到合音，旋律斷斷續續。開啟後旋律分析與歌詞辨識改用主唱＋合音（不用重新分軌，很快）"
         @click="toggleGroup">{{ LP.group ? "改回只用主唱分析" : "合唱模式（多人輪流唱）" }}</button>
@@ -149,14 +148,14 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
       </select>
       <button id="exp-go" @click="exportLyrics">匯出歌詞</button>
       <button v-show="LP.expPath" id="exp-show" class="ghost" @click="revealExport">顯示檔案</button>
-      <button id="sheet-open" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），只能看圖片的時候也能對著練" @click="S.song && (DLG.sheet = true)">匯出旋律譜圖片…</button>
+      <button id="sheet-open" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），只能看圖片的時候也能對著練" @click="S.song && (DLG.sheet = true)">旋律譜圖片…</button>
     </div>
     <span id="exp-msg" class="hint">{{ LP.expMsg }}</span>
     <details id="timing-box" :open="LP.timingOpen" @toggle="LP.timingOpen = ($event.target as HTMLDetailsElement).open">
       <summary>逐句調整開始時間</summary>
       <div class="detail" style="margin-top:8px">
         <span class="hint">播放到某句開頭時按「對準」，或用 ±0.1 秒微調。改完會自動儲存。</span>
-        <div class="row"><button id="timing-pop" @click="openTimingPopup">開新視窗逐句調整</button><span class="hint">另開一個可以縮放的視窗，邊唱邊調</span></div>
+        <div class="row"><button id="timing-pop" @click="openTimingPopup">逐句調整視窗</button><span class="hint">另開一個可以縮放的視窗，邊唱邊調</span></div>
         <div id="timing" class="timing">
           <span v-if="!LP.rows.length" class="hint">還沒有含時間的歌詞。</span>
           <div v-for="(r, i) in LP.rows" :key="i" class="trow" :class="{ cur: i === LP.timingCur }">
