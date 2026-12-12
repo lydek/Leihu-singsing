@@ -44,13 +44,14 @@ function redo(e: Event) {
     pollJobs();
   });
 }
-// 2.4.0（上游 96eea6f、9b4d245）：刪除要按兩次，第一次跳提示，3 秒內再按一次才刪
+// 2.4.0（上游 96eea6f、9b4d245）：刪除要按兩次，3 秒內再按一次才刪
+// fork：第一次按改按鈕文字（同刪除分類），寫出錄音也會一起刪；只跳 toast 容易沒看到
 const armed = ref(false);
 let armT: number | undefined;
 async function del() {
   if (!armed.value) {
     armed.value = true; armT = window.setTimeout(() => (armed.value = false), 3000);
-    return toast(`要刪除「${props.s.title}」嗎？3 秒內再按一次「刪除」就會刪除`, 3000);
+    return;
   }
   clearTimeout(armT); armed.value = false;
   try {
@@ -113,7 +114,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <option v-if="s.vocal_mode === 'all'" value="solo">改回一般歌（只用主唱分析）</option>
         <option v-else value="group">合唱歌分離（多人輪流唱）</option>
       </select>
-      <button class="ghost danger" @click="del">刪除</button>
+      <button class="ghost danger" @click="del">{{ armed ? (s.takes ? `確定刪除？含 ${s.takes} 筆錄音` : "確定刪除？") : "刪除" }}</button>
     </div>
     <!-- 2.4.1（上游 2b390f3）：說明可以按 ✕ 收掉；「已自動…」只是說明做了什麼，用灰字 -->
     <div v-for="(n, i) in s.notes || []" :key="i" class="note" :class="{ info: /^已自動|已自動改用合唱模式/.test(n) }">

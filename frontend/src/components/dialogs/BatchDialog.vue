@@ -58,7 +58,7 @@ const addLabel = computed(() => {
       <div v-show="BATCH.items.length" id="batch-actions" class="row">
         <label class="hint"><input id="batch-all" type="checkbox" :checked="allOn" @change="setAll(($event.target as HTMLInputElement).checked)"> 全選</label>
         <button id="batch-add" class="primary" :disabled="!sel.length" @click="batchAdd">{{ addLabel }}</button>
-        <span class="hint">依清單順序下載與處理，之後也可以在歌曲庫上方用 ▲▼ 調整順序。請只下載你有權使用的內容。</span>
+        <span class="hint">依清單順序下載與處理，之後也可以在歌曲庫上方展開排隊清單，用 ▲▼ 調整順序。請只下載你有權使用的內容。</span>
       </div>
       <div class="row" style="justify-content:flex-end"><button id="batch-close" class="ghost" @click="DLG.batch = false">關閉</button></div>
     </div>

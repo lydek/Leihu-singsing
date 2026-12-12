@@ -397,7 +397,7 @@ export function distributeAll() {
   S.lines.forEach((l, i) => { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = false; });
   setLineEnds(); commitLines(true);
   showLyrOnRoll();
-  toast("已依旋律分配每個字的時間，可以按「調整」拖曳微調");
+  toast("已依旋律分配每個字的時間，可以用「調整歌詞 › 逐字調整」拖曳微調");
 }
 
 /* ------------------------------------------------------------ 線上歌詞：候選清單（自動比對的結果與手動搜尋共用） */
