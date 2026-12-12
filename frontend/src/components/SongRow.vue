@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/app.js renderSongs() 裡每一首歌的那一列
-import { computed, onBeforeUnmount, ref } from "vue";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { DLG } from "../lib/dialogs";
@@ -75,7 +75,20 @@ const doTodo = (x: Todo) => { closePops(); moreBtn.value?.focus(); x.act?.(); };
 const fromMore = (fn: () => void) => { closePops(); moreBtn.value?.focus(); fn(); };
 // 這一列被拿掉（刪除、改名後不在搜尋結果）時焦點在列裡，交給搜尋框，不掉到頁面上
 const rowEl = ref<HTMLElement>();
-onBeforeUnmount(() => { if (rowEl.value?.contains(document.activeElement)) document.getElementById("lib-q")?.focus(); });
+onBeforeUnmount(() => { clearTimeout(armT); if (rowEl.value?.contains(document.activeElement)) document.getElementById("lib-q")?.focus(); });
+// 背景處理完提醒剩不到兩項時，「待處理」會被換掉：焦點在裡面就先給「⋯」，選單也收起來
+const todoWrap = ref<HTMLElement>();
+watch(() => todos.value.length < 2, few => {
+  if (!few) return;
+  if (todoWrap.value?.contains(document.activeElement)) moreBtn.value?.focus();
+  if (POP.open === todoPop.value) closePops();
+});
+// 選單關掉就取消「確定刪除？」，再打開不會一按就刪
+watch(() => POP.open, v => { if (v !== morePop.value) { clearTimeout(armT); armed.value = false; } });
+// 用 Tab 離開選單就收起來，不留一個開著、Esc 也關不掉的選單
+const leave = (name: string, e: FocusEvent) => {
+  if (POP.open === name && !(e.currentTarget as Element).contains(e.relatedTarget as Node | null)) closePops();
+};
 // 2.4.0：舊說明裡的選單名稱改成現在的位置
 const dismissNote = (text: string) => run(async () => {
   await api(`/api/songs/${props.s.id}/notes/dismiss`, { json: { texts: [text] } });
@@ -104,9 +117,9 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
           <button v-if="todos[0].act" class="chip warn chip-btn" :title="todos[0].tip" @click="todos[0].act">{{ todos[0].text }}</button>
           <span v-else class="chip warn" :title="todos[0].tip">{{ todos[0].text }}</span>
         </template>
-        <span v-else-if="todos.length" class="pop-wrap" @keydown.esc="POP.open === todoPop && popEsc(`todo-btn-${s.id}`)">
+        <span v-else-if="todos.length" ref="todoWrap" class="pop-wrap" @focusout="leave(todoPop, $event)" @keydown.esc="POP.open === todoPop && popEsc(`todo-btn-${s.id}`)">
           <button :id="`todo-btn-${s.id}`" type="button" class="chip warn chip-btn" :aria-expanded="POP.open === todoPop"
-            :aria-controls="`todo-pop-${s.id}`" @click.stop="togglePop(todoPop)">待處理 {{ todos.length }} ▾</button>
+            :aria-controls="`todo-pop-${s.id}`" @click.stop="togglePop(todoPop)">待處理 {{ todos.length }} <span aria-hidden="true">▾</span></button>
           <div v-show="POP.open === todoPop" :id="`todo-pop-${s.id}`" class="pop menu down todo-pop" @click.stop>
             <template v-for="x in todos" :key="x.text">
               <button v-if="x.act" type="button" @click="doTodo(x)">{{ x.text }}<small v-if="x.tip">{{ x.tip }}</small></button>
@@ -127,7 +140,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
       </select>
       <!-- fork：編輯資訊、重新分離…、刪除收進「⋯」；重新分離跟練唱畫面「⋯ › 重新分離…」開同一個對話框 -->
-      <span class="pop-wrap" @keydown.esc="POP.open === morePop && popEsc(`row-more-${s.id}`)">
+      <span class="pop-wrap" @focusout="leave(morePop, $event)" @keydown.esc="POP.open === morePop && popEsc(`row-more-${s.id}`)">
         <button :id="`row-more-${s.id}`" ref="moreBtn" type="button" :aria-expanded="POP.open === morePop" :aria-controls="`row-pop-${s.id}`"
           aria-label="更多操作" title="更多操作" @click.stop="togglePop(morePop)">⋯</button>
         <div v-show="POP.open === morePop" :id="`row-pop-${s.id}`" class="pop menu down" @click.stop>
