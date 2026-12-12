@@ -64,7 +64,8 @@ function onFindKey(e: KeyboardEvent) { if (e.key === "Enter") { e.preventDefault
 watch(() => S.lrc, v => { if (v !== ownLrc) renderView(); ownLrc = null; }, { immediate: true });
 watch(lrcRaw, v => { store.set("lrcRaw", v); renderView(); });
 const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], ["ja", "日文"], ["en", "英文"], ["ko", "韓文"], ["yue", "粵語"]];
-const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 秒"]] as const;
+// B11：步長統一 0.1（逐字微調視窗的精細步長 0.05）；差很多直接輸入時間或用「依歌聲自動校正」
+const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
 </script>
 
 <template>
@@ -105,7 +106,8 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
       </div>
       <div class="row"><button id="cand-keep" class="ghost" @click="candKeep">都不用</button></div>
     </div>
-    <div class="first-line">
+    <details class="first-line">
+      <summary>整首平移：第一句開始時間</summary>
       <div class="row">
         <label for="fl-time" class="hint">第一句開始</label>
         <input id="fl-time" type="text" inputmode="decimal" placeholder="0:00.00" aria-label="第一句歌詞的開始時間" :value="LP.flTime"
@@ -122,7 +124,7 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
         <button id="from-cur" title="把目前顯示的這句對到播放位置，這句和後面每一句一起移動" @click="fromCur">這句以後對準目前位置</button>
         <button id="from-next" title="把還沒出現的下一句對到播放位置（歌詞慢半拍時用），下一句和後面每一句一起移動" @click="fromNext">下一句以後對準目前位置</button>
       </div>
-    </div>
+    </details>
     <div class="row lrc-tools">
       <input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞（Enter 找下一個）" aria-label="搜尋歌詞" @keydown="onFindKey" @input="!($event as InputEvent).isComposing && (findAt = -1, findLrc(1))">
       <span id="lrc-find-n" class="hint num">{{ findN }}</span>

@@ -62,7 +62,7 @@ function toggleShowLyr() {
 function toggleDrag() {
   S.dragLyr = !S.dragLyr; remember("dragLyr", S.dragLyr);
   if (S.dragLyr && !S.showMel) setShowMel(true);
-  toast(S.dragLyr ? "拖曳歌詞：練唱中或暫停時，拖曳卷軸上方的句子標記就能調整那一句開始的時間" : "已關閉拖曳歌詞", 3500);
+  toast(S.dragLyr ? "播放中拖句子：練唱中或暫停時，拖曳卷軸上方的句子標記就能調整那一句開始的時間" : "已關閉播放中拖句子", 3500);
 }
 function toggleEdit() {
   S.editLyr = !S.editLyr;
@@ -230,7 +230,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
             <div class="pop-row"><label for="zoom">旋律視窗長度</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></div>
           </div>
         </span>
-        <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、±0.1 秒、拖曳歌詞、逐字調整" @click="toggleAdj">調整歌詞</button>
+        <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、下一句對準、這個字對準、±0.1 秒、逐字調整" @click="toggleAdj">調整歌詞</button>
         <button id="lyr-flag" type="button" :class="{ on: LIVE.flag }" title="歌詞不準先標起來：歌曲庫的「歌詞待修」分類會列出來，下播後一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
         <span class="pop-wrap">
           <button id="more-btn" type="button" popovertarget="more-pop" aria-expanded="false" aria-label="更多功能" title="更多功能">⋯</button>
@@ -254,16 +254,24 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <button id="lv-minus" title="目前這句提早 0.1 秒" @click="liveAction('minus')">−0.1</button>
         <button id="lv-plus" title="目前這句延後 0.1 秒" @click="liveAction('plus')">＋0.1</button>
         <label class="hint"><input id="lv-from" v-model="LIVE.from" type="checkbox"> 後面的句子一起移動</label>
-        <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
-        <button id="lyr-edit" :class="{ on: S.editLyr }" title="暫停後拖曳每句、每個字的時間，雙擊字可以修改文字" @click="toggleEdit">逐字調整</button>
-        <button id="ft-open" title="開一個專用的大畫面，一次看三句、逐字拖曳調整時間" @click="openFineTune">逐字微調視窗</button>
-        <span class="spacer"></span>
-        <button id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
-        <button id="lv-search" class="ghost" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
-        <!-- 歌詞待修、直播歌單：一般版面在上面那排和「⋯」已經有，只在直播模式（上面那排藏起來）顯示 -->
+        <button id="lyr-edit" :class="{ on: S.editLyr }" :aria-pressed="S.editLyr" title="暫停後拖曳每句、每個字的時間，雙擊字可以修改文字" @click="toggleEdit">逐字調整</button>
+        <!-- 歌詞待修：一般版面在上面那排已經有，只在直播模式（上面那排藏起來）顯示 -->
         <button v-if="app.live" id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
-        <button v-if="app.live" id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
+        <span class="spacer"></span>
         <span class="hint">調整會自動儲存</span>
+        <!-- B11：少用的調整方式收進「⋯」，這一排只留常用的 -->
+        <span class="pop-wrap">
+          <button id="adj-more-btn" type="button" popovertarget="adj-pop" aria-expanded="false" aria-label="更多歌詞調整" title="更多歌詞調整">⋯</button>
+          <div id="adj-pop" popover="auto" class="pop menu" @toggle="popToggle" @click.capture="popPick">
+            <button id="lyr-drag" :class="{ on: S.dragLyr }" :aria-pressed="S.dragLyr" title="開著時（會記住），練唱中或暫停時都可以直接用滑鼠拖曳卷軸上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">播放中拖句子</button>
+            <button id="ft-open" title="開一個專用的大畫面，一次看三句、逐字拖曳調整時間" @click="openFineTune">逐字微調視窗</button>
+            <button id="lv-pop" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
+            <hr>
+            <button id="lv-search" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
+            <!-- 直播歌單：一般版面在上面那排的「⋯」已經有，直播模式上面那排藏起來 -->
+            <button v-if="app.live" id="lv-setlist" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
+          </div>
+        </span>
       </div>
     </div>
 
