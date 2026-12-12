@@ -19,7 +19,7 @@
 
 ### 2.1 記錄看到哪一版
 
-`frontend/UPSTREAM`（目前是 `v2.3.5`）只寫一行：上游最後**看過**的版本（不是「完全同步到」的版本）。
+`frontend/UPSTREAM`（目前是 `v2.4.2`）只寫一行：上游最後**看過**的版本（不是「完全同步到」的版本）。
 
 - 每看完一版就改這一行。
 - 下一次的範圍是 `"$(cat frontend/UPSTREAM)..<新版本>"`，不依賴記憶或 commit 訊息。
@@ -108,7 +108,7 @@ renderQueue      → views/LibView.vue（#live-queue）
 ## 3. 版號
 
 - `lib/jobs.ts` 的 `pollJobs` 已從 `/api/status` 的 `version` 更新 `JOBS.version` 和頁面標題，`App.vue` 掛載時就開始輪詢，不必另外實作。
-- `JOBS.version` 的 `"2.3.5"` 只是第一次輪詢回來前顯示的初始值。
+- `JOBS.version` 的 `"2.4.2.1"` 只是第一次輪詢回來前顯示的初始值。
 
 ## 4. 第一次跟進：v2.3.5 → v2.4.2
 
