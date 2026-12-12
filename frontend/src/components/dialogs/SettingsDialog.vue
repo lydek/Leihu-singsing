@@ -68,9 +68,17 @@ async function openSettings(focusUsage: boolean) {
   cfg.autofine = c.auto_fine !== false;
   cfg.lowmem = !!c.low_memory;   // fork：省記憶體模式
   cfg.pitch = c.pitch_model;
+  cfg.out = c.audio_out || ""; cfg.mon = c.monitor_out || "";   // 先填好，下面的快照才不會拿到上次的裝置（fillOutDevices 是非同步）
   shown.value = true;
+  snap = JSON.stringify(cfg);
   loadStorage();
   renderStorage();
+}
+/* 點背景、按 Esc、按「關閉」：有沒存的修改先問，免得不小心丟掉 */
+let snap = "";
+function closeSettings() {
+  if (shown.value && JSON.stringify(cfg) !== snap && !confirm("設定改了還沒儲存，要放棄這些修改嗎？")) return;
+  DLG.settings = false;
 }
 watch(() => DLG.settings, on => {
   if (on) { shown.value = false; openSettings(DLG.setUsage); DLG.setUsage = false; }
@@ -212,7 +220,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
 </script>
 
 <template>
-  <div v-if="DLG.settings && shown" id="settings" class="modal" @click.self="DLG.settings = false">
+  <div v-if="DLG.settings && shown" id="settings" class="modal" @click.self="closeSettings">
     <div class="sheet set-sheet" role="dialog" aria-modal="true" aria-labelledby="set-title">
       <h1 id="set-title">設定</h1>
       <div class="set-tabs" role="tablist"><button v-for="[k, l] in TABS" :key="k" type="button" role="tab" :data-tab="k" :class="{ cur: tab === k }" :aria-selected="tab === k" @click="setTab(k)">{{ l }}</button></div>
@@ -222,7 +230,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <div class="field"><span>已安裝的離線功能</span><div id="mods" class="mods">
           <span v-for="[k, l] in MODS" :key="k" class="chip" :class="{ ok: st.modules?.[k] }">{{ st.modules?.[k] ? "✓" : "✕" }} {{ l }}</span>
           <div v-if="st.cuda_note" id="cuda-note" class="hint">{{ st.cuda_note }}</div></div></div>
-        <div class="field"><span>關於</span><div class="row"><button id="cfg-about" type="button" @click="DLG.settings = false; app.view = 'about'">關於開發者</button></div></div>
+        <div class="field"><span>關於</span><div class="row"><button id="cfg-about" type="button" @click="closeSettings(); if (!DLG.settings) app.view = 'about'">關於開發者</button></div></div>
       </div>
       <div :hidden="tab !== 'audio'" class="set-pane" data-pane="audio" role="tabpanel" aria-label="聲音輸出">
         <div id="out-field" class="field"><span>音樂輸出裝置（練唱、試聽的聲音從這裡播出）</span>
@@ -321,7 +329,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
       </div>
       <div class="row">
         <button id="cfg-save" class="primary" @click="saveSettings()">儲存</button>
-        <button id="cfg-close" class="ghost" @click="DLG.settings = false">關閉</button>
+        <button id="cfg-close" class="ghost" @click="closeSettings">關閉</button>
       </div>
     </div>
   </div>

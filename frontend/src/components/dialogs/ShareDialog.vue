@@ -16,7 +16,7 @@ const val = (e: Event) => +(e.target as HTMLInputElement).value;
 </script>
 
 <template>
-  <div v-if="DLG.share" id="share" class="modal" @click.self="shClose">
+  <div v-if="DLG.share" id="share" class="modal" @click.self="SHR.busy || shClose()">
     <div class="sheet share-sheet" role="dialog" aria-modal="true" aria-labelledby="share-title">
       <h1 id="share-title">匯出／分享這次演唱</h1>
       <p class="hint">把你的歌聲和合音、伴奏混在一起（不含原唱與導引音），用的是錄音當時的 KEY 和速度。音量已自動平衡成建議值，可以邊聽邊調。</p>

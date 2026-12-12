@@ -164,11 +164,11 @@ export async function shExport() {
       if (!live()) return;
     }
     await waitJob(r.job, j => { if (live()) SHR.msg = `${j.step}（${Math.round(j.progress * 100)}%）`; });
-    if (!live()) return;
+    if (!live()) return toast("匯出完成，檔案在「下載\\雷虎練唱台」", 6000);   // 視窗已經關掉：背景還是做完了，要讓人知道
     SHR.msg = "匯出完成，檔案在「下載\\雷虎練唱台」";
     SHR.files = r.files;
     SHR.done = true;
-  } catch (e: any) { if (live()) SHR.msg = e.message; }
+  } catch (e: any) { if (live()) SHR.msg = e.message; else toast(e.message); }
   finally { if (live()) SHR.busy = false; }
 }
 export const reveal = (f: string) => api("/api/reveal", { json: { path: f } }).catch(e => toast(e.message));
