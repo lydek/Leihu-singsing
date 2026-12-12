@@ -1050,7 +1050,7 @@ document.addEventListener("keydown", e => {
   else if (e.code === "ArrowRight") seek(cur() + 3);
   // 循環目前這一句／取消循環；按住不放不會一直切換；逐字微調視窗有自己的循環，開著時不動主畫面的
   else if (e.code === "KeyL" && !e.repeat && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) toggleLoopLine();
-  else if (e.key === "?" && !e.ctrlKey && !e.altKey && !e.metaKey) DLG.keys = true;   // 快捷鍵一覽（KeysDialog）
+  else if (e.key === "?" && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey) DLG.keys = true;   // 快捷鍵一覽（KeysDialog）；逐字微調視窗疊在上面，開著時不開
   else if (e.code === "KeyZ" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); undoLyrics(); }   // 文字框裡的 Ctrl+Z 是文字框自己的（上面已經跳過）
   // 2.3.3：九宮格 1／2／3 ＝ 上一句／這一句／下一句「從現在開始」（播放中邊聽邊對，暫停時也可以）
   // 只移那一句（後面的句子不跟著平移；撞到相鄰的句子才把它推開、間隔不變）；不管 NumLock 有沒有開都可以用
