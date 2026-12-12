@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html #view-practice 的「歌詞」面板
-import { ref } from "vue";
+import { nextTick, ref, watch } from "vue";
 import { S } from "../practice/engine";
 import {
   align, applyCandidate, autoShift, candHead, candKeep, candPreview, distributeAll, exportLyrics, fromCur, fromNext,
@@ -11,6 +11,8 @@ import {
 import { cur } from "../practice/engine";
 import { LIVE } from "../practice/live";
 import { DLG } from "../lib/dialogs";
+import { store } from "../lib/store";
+import { lrcClean, lrcMerge } from "../practice/lyrics";
 
 const lrcFile = ref<HTMLInputElement>(), lsBox = ref<HTMLDetailsElement>();
 function pickLrc() { if (!S.song) return; lrcFile.value!.value = ""; lrcFile.value!.click(); }
@@ -20,6 +22,48 @@ function warnSearch() {
   lsBox.value!.scrollIntoView({ behavior: "smooth", block: "center" });
   searchLyrics("");
 }
+/* 2.4.2（上游 b18d838）：畫面上編輯的是 #lrc-view（平常不顯示逐字時間標記），真正的歌詞是 S.lrc（隱藏的 #lrc） */
+const lrcRaw = ref<boolean>(store.get("lrcRaw", false));
+const viewText = ref(""), viewEl = ref<HTMLTextAreaElement>();
+let fromView = false;
+function renderView() {
+  const show = lrcRaw.value ? S.lrc : lrcClean(S.lrc);
+  if (viewText.value !== show) viewText.value = show;
+  findLrc(0, true);
+}
+function onViewInput(v: string) {
+  viewText.value = v;
+  fromView = true;
+  onLrcInput(lrcRaw.value ? v : lrcMerge(v, S.lrc));
+  nextTick(() => { fromView = false; });
+  findLrc(0, true);
+}
+/* 搜尋歌詞：Enter 下一個、Shift+Enter 上一個，找到的地方選起來並捲到看得到的位置 */
+const findQ = ref(""), findN = ref(""), findEl = ref<HTMLInputElement>();
+let findAt = -1;
+function findLrc(dir: number, quiet = false) {
+  const q = findQ.value.trim(), box = viewEl.value, text = viewText.value;
+  if (!q) { findN.value = ""; findAt = -1; return; }
+  const hits: number[] = [];
+  const low = text.toLowerCase(), ql = q.toLowerCase();
+  for (let i = low.indexOf(ql); i >= 0; i = low.indexOf(ql, i + 1)) hits.push(i);
+  if (!hits.length) { findN.value = "找不到"; findAt = -1; return; }
+  if (quiet || !box) { findN.value = `共 ${hits.length} 處`; return; }
+  let k = hits.findIndex(h => h > findAt);
+  if (dir < 0) { k = -1; for (let i = hits.length - 1; i >= 0; i--) if (hits[i] < findAt) { k = i; break; } if (k < 0) k = hits.length - 1; }
+  else if (k < 0) k = 0;
+  findAt = hits[k];
+  findN.value = `${k + 1} / ${hits.length}`;
+  box.focus(); box.setSelectionRange(findAt, findAt + q.length);
+  const line = text.slice(0, findAt).split("\n").length - 1;
+  const lh = parseFloat(getComputedStyle(box).lineHeight) || 20;
+  box.scrollTop = Math.max(0, line * lh - box.clientHeight / 3);
+  findEl.value?.focus();
+}
+function onFindKey(e: KeyboardEvent) { if (e.key === "Enter") { e.preventDefault(); findLrc(e.shiftKey ? -1 : 1); } e.stopPropagation(); }
+// S.lrc 從別的地方改（開歌、套用線上歌詞、拖曳時間…）才重畫；自己打字改的不重畫，游標才不會跳走
+watch(() => S.lrc, () => { if (!fromView) renderView(); }, { immediate: true });
+watch(lrcRaw, v => { store.set("lrcRaw", v); renderView(); });
 const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], ["ja", "日文"], ["en", "英文"], ["ko", "韓文"], ["yue", "粵語"]];
 const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 秒"]] as const;
 </script>
@@ -81,7 +125,16 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
         <button id="from-next" title="把還沒出現的下一句對到播放位置（歌詞慢半拍時用），下一句和後面每一句一起移動" @click="fromNext">下一句以後對準目前位置</button>
       </div>
     </div>
-    <textarea id="lrc" spellcheck="false" aria-label="歌詞（LRC 格式）" :value="S.lrc" @input="onLrcInput(($event.target as HTMLTextAreaElement).value)"></textarea>
+    <div class="row lrc-tools">
+      <input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞（Enter 找下一個）" aria-label="搜尋歌詞" @keydown="onFindKey" @input="findAt = -1; findLrc(1)">
+      <span id="lrc-find-n" class="hint num">{{ findN }}</span>
+      <button id="lrc-find-prev" class="ghost" type="button" aria-label="上一個" title="上一個（Shift+Enter）" @click="findLrc(-1)">▲</button>
+      <button id="lrc-find-next" class="ghost" type="button" aria-label="下一個" title="下一個（Enter）" @click="findLrc(1)">▼</button>
+      <span class="spacer"></span>
+      <label class="hint" title="打開才會在文字框裡看到每個字的時間標記；平常關著比較好讀，逐字時間一樣會保留"><input id="lrc-raw" v-model="lrcRaw" type="checkbox"> 顯示逐字時間</label>
+    </div>
+    <textarea ref="viewEl" id="lrc-view" spellcheck="false" aria-label="歌詞（LRC 格式）" :value="viewText" @input="onViewInput(($event.target as HTMLTextAreaElement).value)"></textarea>
+    <textarea id="lrc" hidden aria-hidden="true" :value="S.lrc"></textarea>
     <div class="row">
       <button id="lrc-save" @click="saveLyrics">儲存歌詞</button>
       <button id="tap-start" @click="tapStart">跟拍打點</button>

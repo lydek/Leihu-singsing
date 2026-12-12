@@ -44,6 +44,32 @@ export function parseLrc(text: string) {
 }
 
 export const lrcTime = (t: number) => { t = Math.max(0, t); const m = Math.floor(t / 60); return `${String(m).padStart(2, "0")}:${(t - m * 60).toFixed(2).padStart(5, "0")}`; };
+/* 2.4.2（上游 b18d838）：歌詞文字框平常不顯示逐字時間標記（<01:23.45>），改字或改句子時間時逐字時間自動保留 */
+const LRC_TAG = /<\d+:\d+(?:\.\d+)?>/g;
+const LINE_RE = /^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/;
+const hasTag = (s: string) => /<\d+:\d+(?:\.\d+)?>/.test(s);
+const tagT = (m: string, s: string) => +m * 60 + +s;
+export const lrcClean = (text: string) => text.split(/\r?\n/).map(r => r.replace(LRC_TAG, "")).join("\n");
+// 文字框改過以後，把舊的逐字時間接回去：同一句（文字一樣）就沿用，句子時間改了就一起平移；文字改了的句子不保留
+export function lrcMerge(viewText: string, oldText: string) {
+  const pool: { t: number; body: string; text: string; used: boolean }[] = [];
+  for (const raw of oldText.split(/\r?\n/)) {
+    const m = raw.match(LINE_RE);
+    if (m && hasTag(m[3])) pool.push({ t: tagT(m[1], m[2]), body: m[3], text: m[3].replace(LRC_TAG, "").trim(), used: false });
+  }
+  return viewText.split(/\r?\n/).map(raw => {
+    const m = raw.match(LINE_RE);
+    if (!m || hasTag(m[3])) return raw;
+    const t = tagT(m[1], m[2]), text = m[3].trim();
+    let best: (typeof pool)[number] | null = null;
+    for (const p of pool) if (!p.used && p.text === text && (!best || Math.abs(p.t - t) < Math.abs(best.t - t))) best = p;
+    if (!best) return raw;
+    best.used = true;
+    const d = t - best.t;
+    const body = best.body.replace(/<(\d+):(\d+(?:\.\d+)?)>/g, (_, a, b) => `<${lrcTime(tagT(a, b) + d)}>`);
+    return `[${m[1]}:${m[2]}]${body}`;
+  }).join("\n");
+}
 export function lineToLrc(l: { t: number | null; text: string; chars: Unit[] | null; autoChars?: boolean }) {
   const head = l.t != null ? `[${lrcTime(l.t)}]` : "";
   if (l.chars && !l.autoChars && l.chars.every(u => u.t != null || isPunct(u.c)))
