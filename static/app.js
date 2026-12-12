@@ -6,6 +6,8 @@ const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
 const noteName = m => NAMES[((Math.round(m) % 12) + 12) % 12] + (Math.floor(Math.round(m) / 12) - 1);
 const fmt = (t, dec = 1) => { t = Math.max(0, t); const m = Math.floor(t / 60); const s = t - m * 60; return `${m}:${s.toFixed(dec).padStart(dec ? dec + 3 : 2, "0")}`; };
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+/* 輸入法選字中（注音、日文按 Enter 確定、Esc 取消選字）不能當成完成或取消；229 涵蓋 Safari 先送出 compositionend 的情況 */
+const imeBusy = e => e.isComposing || e.keyCode === 229;
 /* 2.3.4：音量類設定另外存在練唱台資料夾（ui_prefs.json）。瀏覽器的儲存空間跟著連接埠走，
    連接埠一換（例如 8765 被別的程式占用）或用獨立視窗開，就會回到預設音量。 */
 const SERVER_PREFS = ["masterVol", "micGain", "lastVol"];
@@ -60,6 +62,36 @@ let toastTimer;
 function toast(msg, ms = 3500) {
   const t = $("#toast"); t.textContent = msg; t.hidden = false;
   clearTimeout(toastTimer); toastTimer = setTimeout(() => (t.hidden = true), ms);
+}
+/* 對話框（原生 <dialog>）和 toast（popover）放在最上層：對話框開著時背後的頁面不能點、Tab 不會跑出去、Esc 可以關，
+   toast 才蓋得過對話框。程式各處照舊用 el.hidden = true／false 開關，這裡把 hidden 接到 showModal()／showPopover() */
+function topLayerHidden(el, show, hide, isOpen) {
+  Object.defineProperty(el, "hidden", { get: () => !isOpen(), set: v => { if (!v) show(); else if (isOpen()) hide(); } });
+}
+const MODALS = [];   // 依開啟順序排；最後一個還開著的就是最上層
+for (const d of $$("dialog.modal")) {
+  topLayerHidden(d, () => {
+    if (d.open) return;
+    d.showModal();
+    const i = MODALS.indexOf(d); if (i >= 0) MODALS.splice(i, 1);
+    MODALS.push(d);
+  }, () => d.close(), () => d.open);
+  d.addEventListener("cancel", e => {   // Esc：走「關閉」按鈕，收尾（停止分享、放開快捷鍵、搬回搜尋區）照常做
+    const b = $("[data-close]", d);
+    if (b.disabled) e.preventDefault(); else b.click();
+  });
+}
+{
+  const t = $("#toast");
+  if (t.showPopover) topLayerHidden(t, () => {
+    if (t.matches(":popover-open")) t.hidePopover();   // 先收再開：排到剛打開的對話框上面
+    // 對話框開著時，對話框以外都是 inert，報讀軟體讀不到：toast 放進最上層的對話框裡
+    const home = MODALS.filter(x => x.open).at(-1) || document.body;
+    if (t.parentNode !== home) home.append(t);
+    t.showPopover();
+  },
+    () => t.hidePopover(), () => t.matches(":popover-open"));
+  else t.hidden = true;   // 不支援 popover 的瀏覽器：照舊用 hidden 屬性
 }
 
 /* ------------------------------------------------------------ 狀態 */
@@ -142,7 +174,7 @@ async function loadSongs() {
 // 歌詞待修：直播中手動標記的，或重新分離後歌詞和歌聲對不太上的（2.1.0）
 const lyrNeedsFix = s => !!(s.lyrics_flag || s.lyrics_recheck);
 function renderCats() {
-  const box = $("#cats"); box.innerHTML = "";
+  const box = $("#cats"); box.replaceChildren();
   const count = c => LIB.songs.filter(s => c === "__all__" || (c === "__flag__" ? lyrNeedsFix(s) : c === "__none__" ? !s.category : s.category === c)).length;
   const items = [["__all__", "全部"], ...LIB.cats.map(c => [c, c]), ["__none__", "未分類"]];
   if (LIB.songs.some(lyrNeedsFix) || LIB.cur === "__flag__") items.push(["__flag__", "歌詞待修"]);
@@ -169,7 +201,7 @@ function renderCats() {
       }
       renderCats(); renderSongs();
     };
-    inp.onkeydown = e => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+    inp.onkeydown = e => { if (imeBusy(e)) return; if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
     inp.onblur = () => done(true);
   };
   box.appendChild(add);
@@ -252,7 +284,7 @@ $("#cat-rename").onclick = async () => {
     }
     loadSongs();
   };
-  inp.onkeydown = e => { if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
+  inp.onkeydown = e => { if (imeBusy(e)) return; if (e.key === "Enter") done(true); if (e.key === "Escape") done(false); };
   inp.onblur = () => done(true);
 };
 $("#cat-del").onclick = async () => {
@@ -319,14 +351,6 @@ document.addEventListener("keydown", e => {
   if (open) { closePops(); $(open[0]).focus(); }
 });
 document.addEventListener("click", () => closePops());
-// fork（F15）：對話框按 Esc 關閉：按最上層那個對話框自己的「關閉／取消」，收尾和按按鈕一樣。
-// 最上層看 DOM 順序：會疊在別的對話框上面的，打開時要搬到 body 最後（像 storage-dlg）
-document.addEventListener("keydown", e => {
-  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;   // isComposing：輸入法組字中按 Esc 是取消組字
-  const top = $$(".modal:not([hidden])").pop();
-  const x = top && $('[id$="-close"], #ytn-ok', top);
-  if (x && !x.disabled) { e.preventDefault(); x.click(); }
-});
 $("#more-pop").addEventListener("click", e => { if (e.target.closest("button") && !e.target.closest("#lyr-flag")) closePops(); });
 $("#lib-more-pop").addEventListener("click", e => { if (e.target.closest("button")) closePops(); });
 /* 2.4.1：全部歌曲下方的說明一次收掉（3 秒內按兩次） */
@@ -490,7 +514,7 @@ function ftDraw() {
   g.font = "11px system-ui, sans-serif"; g.fillStyle = C.muted; g.fillText("旋律", 8, G.melTop - 4);
   for (const n of S.notes) {
     if (n.e < G.t0 || n.s > G.t1) continue;
-    const owner = G.ks.slice().reverse().find(i => S.lines[i].t <= n.s + 0.05);
+    const owner = G.ks.findLast(i => S.lines[i].t <= n.s + 0.05);
     g.fillStyle = owner == null ? C.line : ftColor(owner);
     g.globalAlpha = 0.85; g.fillRect(G.x(n.s), G.y(n.m + S.key) - 4, Math.max(3, (n.e - n.s) * G.px), 8); g.globalAlpha = 1;
   }
@@ -586,7 +610,7 @@ function ftSyncSel() {
   $("#ft-sel-c").textContent = f ? f.c : "—";
   $("#ft-sel-t").textContent = f && f.t != null ? fmt(f.t, 2) : "";
   $("#ft-sel-o").textContent = f ? `屬於：${{ prev: "上一句", cur: "這一句", next: "下一句" }[ftRole(FT.sel.li)]}` : "點一個字來選取";
-  const l = f && S.lines[FT.sel.li], first = l && l.chars.findIndex(u => !isPunct(u.c)), last = l && l.chars.length - 1 - [...l.chars].reverse().findIndex(u => !isPunct(u.c));
+  const l = f && S.lines[FT.sel.li], first = l && l.chars.findIndex(u => !isPunct(u.c)), last = l && l.chars.findLastIndex(u => !isPunct(u.c));
   $("#ft-to-prev").disabled = !f || FT.sel.i !== first || FT.sel.li === 0 || l.chars.filter(u => !isPunct(u.c)).length < 2;
   $("#ft-to-next").disabled = !f || FT.sel.i !== last || FT.sel.li >= S.lines.length - 1 || l.chars.filter(u => !isPunct(u.c)).length < 2;
 }
@@ -692,7 +716,7 @@ let HK = null, hkCapture = null;
 async function renderHotkeys() {
   try { HK = await api("/api/hotkeys"); } catch (e) { $("#hk-msg").textContent = e.message; return; }
   const box = $("#hk-list");
-  box.innerHTML = "";
+  box.replaceChildren();
   const failed = new Set(HK.status?.failed || []);
   for (const a of HK.actions) {
     const row = document.createElement("div");
@@ -805,7 +829,7 @@ function songById(id) { return LIB.songs.find(s => s.id === id); }
 function renderQueue() {
   LIVE.queue = LIVE.queue.filter(id => songById(id) || !LIB.songs.length);
   const box = $("#lq-list");
-  box.innerHTML = "";
+  box.replaceChildren();
   LIVE.queue.forEach((id, i) => {
     const s = songById(id); if (!s) return;
     const row = document.createElement("div");
@@ -905,7 +929,7 @@ function slStart() {   // 開台時間（epoch 秒）：同一天的時:分:秒
   return t;
 }
 function slItems() {   // 每首歌一列，可以勾選刪除
-  const box = $("#sl-items"); box.innerHTML = "";
+  const box = $("#sl-items"); box.replaceChildren();
   const items = (SL.data && SL.data.items) || [];
   items.forEach((x, i) => {
     const l = document.createElement("label");
@@ -947,7 +971,7 @@ async function slLoad(file) {
 async function openSetlist() {
   try {
     const hist = await api("/api/setlist/history");
-    const sel = $("#sl-session"); sel.innerHTML = "";
+    const sel = $("#sl-session"); sel.replaceChildren();
     if (!hist.some(h => h.current)) hist.unshift({ file: "", started: Date.now() / 1000, count: 0, current: true });
     for (const h of hist) {
       const o = document.createElement("option"); o.value = h.file;
@@ -1143,7 +1167,7 @@ async function delSong(s) {
 function renderSongs() {
   const box = $("#songs");
   const keepTop = box.scrollTop;
-  box.innerHTML = "";
+  box.replaceChildren();
   if (!LIB.songs.length) {
     box.innerHTML = `<div class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>`;
     return;
@@ -1323,7 +1347,7 @@ $("#yt-form").addEventListener("submit", async e => {
 const BATCH = { items: [] };
 function fmtDur(v) { return v ? `${Math.floor(v / 60)}:${String(Math.round(v % 60)).padStart(2, "0")}` : ""; }
 function renderBatch() {
-  const box = $("#batch-list"); box.innerHTML = "";
+  const box = $("#batch-list"); box.replaceChildren();
   BATCH.items.forEach((it, i) => {
     const el = document.createElement("div");
     el.className = "batch-item" + (it.error ? " bad" : "");
@@ -1729,14 +1753,14 @@ async function renderUsage() {
   ];
   if (u.last) cells.unshift(["最近一次", u.last.cost_usd, `${num(u.last.input_tokens + u.last.output_tokens)} tokens・${purpose[u.last.purpose] || ""}`]);
   if (u.balance) cells.push(["估計剩餘餘額", u.balance.estimated_usd, `填入 ${usd(u.balance.entered_usd)} 後用了 ${usd(u.balance.spent_since_usd)}`]);
-  const grid = $("#usage-grid"); grid.innerHTML = "";
+  const grid = $("#usage-grid"); grid.replaceChildren();
   for (const [label, v, sub] of cells) {
     const el = document.createElement("div");
     el.innerHTML = `<span></span><b></b><span></span>`;
     const sp = $$("span", el); sp[0].textContent = label; sp[1].textContent = sub; $("b", el).textContent = usd(v);
     grid.appendChild(el);
   }
-  const rec = $("#usage-recent"); rec.innerHTML = "";
+  const rec = $("#usage-recent"); rec.replaceChildren();
   for (const c of u.recent || []) {
     const d = new Date(c.time * 1000), el = document.createElement("div");
     el.innerHTML = "<span></span><span></span>";
@@ -1794,7 +1818,7 @@ async function openSong(id) {
     + (song.acapella ? `<span class="chip acap">清唱／純人聲</span>` : "")
     + (song.steps?.pitch && !(song.pitch_algo >= 2) ? `<button class="chip warn chip-btn" id="p-repitch" title="這首歌的旋律是舊版分析的，重新分析可以補上斷掉的旋律、修正句尾忽然跳高的音">更新旋律分析</button>` : "");
   if ($("#p-repitch")) $("#p-repitch").onclick = () => repitch(id);
-  $("#ls-results").innerHTML = ""; $("#ls-msg").textContent = ""; $("#ls-q").value = "";
+  $("#ls-results").replaceChildren(); $("#ls-msg").textContent = ""; $("#ls-q").value = "";
   S.editLyr = false; syncLyrButtons();
   checkCandidates(id);
 
@@ -1804,7 +1828,7 @@ async function openSong(id) {
   renderFaders();
   syncNormUi();
   renderTakes(song.takes);
-  $("#take-detail").innerHTML = "";
+  $("#take-detail").replaceChildren();
   $("#exp-msg").textContent = ""; $("#exp-show").hidden = true; $("#align-cost").textContent = ""; $("#align-state").textContent = "";
   show("practice");
   await loadAudio();
@@ -2223,7 +2247,7 @@ const PRESETS = {
 };
 function renderFaders() {
   setTimeout(syncPresetSeg, 0);
-  const box = $("#faders"); box.innerHTML = "";
+  const box = $("#faders"); box.replaceChildren();
   for (const tr of TRACKS) {
     const row = document.createElement("label");
     row.className = "fader";
@@ -2483,7 +2507,7 @@ function findLrc(dir, quiet) {
   box.scrollTop = Math.max(0, line * lh - box.clientHeight / 3);
   $("#lrc-find").focus();
 }
-$("#lrc-find").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); findLrc(e.shiftKey ? -1 : 1); } e.stopPropagation(); });
+$("#lrc-find").addEventListener("keydown", e => { if (e.key === "Enter" && !imeBusy(e)) { e.preventDefault(); findLrc(e.shiftKey ? -1 : 1); } e.stopPropagation(); });
 $("#lrc-find").addEventListener("input", () => { findAt = -1; findLrc(1); });
 $("#lrc-find-next").onclick = () => findLrc(1);
 $("#lrc-find-prev").onclick = () => findLrc(-1);
@@ -2899,7 +2923,7 @@ $("#lyr").addEventListener("click", e => {
         : (v ? `這個「${base}」改唸「${v}」（只改這一處）` : `這個「${base}」恢復原本的讀音`), 2500);
     } catch (err) { toast(err.message); }
   };
-  box.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); };
+  box.onkeydown = ev => { ev.stopPropagation(); if (imeBusy(ev)) return; if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); };
   pop.addEventListener("focusout", () => setTimeout(() => { if (!pop.contains(document.activeElement)) finish(true); }, 0));
   all.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); };
 }, true);
@@ -2946,7 +2970,7 @@ function romaEdit(rb) {
       toast(hira ? `「${word}」改唸「${romaji(hira)}」${whole ? "，整首歌都會套用" : "（只改這一處）"}` : `「${word}」恢復原本的讀音`, 2500);
     } catch (err) { toast(err.message); }
   };
-  box.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); };
+  box.onkeydown = ev => { ev.stopPropagation(); if (imeBusy(ev)) return; if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); };
   pop.addEventListener("focusout", () => setTimeout(() => { if (!pop.contains(document.activeElement)) finish(true); }, 0));
   all.onkeydown = ev => { ev.stopPropagation(); if (ev.key === "Enter") finish(true); else if (ev.key === "Escape") finish(false); };
 }
@@ -3086,7 +3110,7 @@ function renderTiming() {
   syncFirstLine();
   const box = $("#timing");
   if (!box || $("#timing-box").open === false && box.childElementCount) { /* 收合時不必重繪 */ }
-  box.innerHTML = "";
+  box.replaceChildren();
   if (!S.lines.length) { box.innerHTML = `<span class="hint">還沒有含時間的歌詞。</span>`; return; }
   S.lines.forEach((l, i) => {
     const row = document.createElement("div");
@@ -3124,7 +3148,7 @@ $("#lyr-dist").onclick = () => {
 
 /* 線上歌詞：候選清單（自動比對的結果與手動搜尋共用） */
 function renderCandidates(box, results) {
-  box.innerHTML = "";
+  box.replaceChildren();
   for (const it of results) {
     const el = document.createElement("div");
     el.className = "ls-item";
@@ -3171,7 +3195,7 @@ $("#cand-keep").onclick = async () => {
 };
 async function searchLyrics(q) {
   const msg = $("#ls-msg"), box = $("#ls-results");
-  msg.textContent = "搜尋中（LRCLIB、網易雲、酷狗，原文與簡體各搜一次）…"; box.innerHTML = "";
+  msg.textContent = "搜尋中（LRCLIB、網易雲、酷狗，原文與簡體各搜一次）…"; box.replaceChildren();
   try {
     const r = await api(`/api/songs/${S.song.id}/lyrics/search?q=${encodeURIComponent(q || "")}`);
     if (!q) $("#ls-q").value = r.query;
@@ -3181,7 +3205,7 @@ async function searchLyrics(q) {
   } catch (e) { msg.textContent = e.message; }
 }
 $("#ls-go").onclick = () => searchLyrics($("#ls-q").value.trim());
-$("#ls-q").addEventListener("keydown", e => { if (e.key === "Enter") { e.preventDefault(); searchLyrics($("#ls-q").value.trim()); } });
+$("#ls-q").addEventListener("keydown", e => { if (e.key === "Enter" && !imeBusy(e)) { e.preventDefault(); searchLyrics($("#ls-q").value.trim()); } });
 
 /* 跟拍打點 */
 $("#tap-start").onclick = () => {
@@ -3411,7 +3435,7 @@ function setJudge(on, say) {
 setJudge(JG.on, false);
 $("#judge-on").onchange = e => setJudge(e.target.checked, false);
 $("#judge-btn").onclick = () => setJudge(!JG.on, true);
-function judgeReset() { JG.done.clear(); JG.combo = 0; JG.tally = { perfect: 0, great: 0, good: 0, miss: 0 }; $("#judge").innerHTML = ""; }
+function judgeReset() { JG.done.clear(); JG.combo = 0; JG.tally = { perfect: 0, great: 0, good: 0, miss: 0 }; $("#judge").replaceChildren(); }
 function judgePhrases() {   // 有歌詞用每一句；沒有歌詞用旋律的樂句
   const key = S.lines.length ? S.lines.map(l => l.t + ":" + l.end).join(",") : "n" + S.notes.length;
   if (JG.phrKey === key && JG.phr) return JG.phr;
@@ -3743,7 +3767,7 @@ $("#tk-del").onclick = async () => {
   try {
     const ids = [...TK.picked];
     await api(`/api/songs/${S.song.id}/takes/delete`, { json: { ids } });
-    if (S.take && ids.includes(S.take.id)) { S.take = null; S.takeBuf = null; $("#take-detail").innerHTML = ""; }
+    if (S.take && ids.includes(S.take.id)) { S.take = null; S.takeBuf = null; $("#take-detail").replaceChildren(); }
     TK.on = false; TK.picked.clear();
     toast(`已刪除 ${ids.length} 筆錄音`);
     refreshTakes();
@@ -3753,7 +3777,7 @@ function renderTakes(takes) {
   S.takes = takes || [];
   for (const id of [...TK.picked]) if (!S.takes.some(t => t.id === id)) TK.picked.delete(id);
   syncTakeTools();
-  const box = $("#takes"); box.innerHTML = "";
+  const box = $("#takes"); box.replaceChildren();
   if (!S.takes.length) { box.innerHTML = `<p class="hint">還沒有錄音。開啟麥克風後按「錄一次」，唱完按停止就會自動評分。</p>`; return; }
   for (const t of S.takes) {
     const el = document.createElement("div");
@@ -3812,7 +3836,7 @@ async function selectTake(id) {
 }
 function renderTakeDetail() {
   const t = S.take, box = $("#take-detail");
-  if (!t) { box.innerHTML = ""; return; }
+  if (!t) { box.replaceChildren(); return; }
   if (t.acc == null) {
     // 評分中、失敗，或沒有偵測到歌聲：都要能刪除或重新評分，不會卡住
     const msg = t.status === "scoring" ? "評分中…（如果一直停在這裡，可以按「重新評分」）"
@@ -3823,7 +3847,7 @@ function renderTakeDetail() {
     bindDelete(t, box);
     return;
   }
-  const worst = (t.lines || []).slice().sort((a, b) => a.acc - b.acc).slice(0, 3);
+  const worst = (t.lines || []).toSorted((a, b) => a.acc - b.acc).slice(0, 3);
   const kh = t.key_hint;
   const khHtml = kh && kh.shift ? `<div class="key-hint warn"><span>這次錄音大多比 KEY ${fmtKey(t.key)} ${kh.shift > 0 ? "高" : "低"} ${Math.abs(kh.shift)} 個半音（已排除八度差，佔 ${Math.round(kh.share * 100)}%），建議改成 KEY ${fmtKey(kh.suggest)}。</span><button class="primary" id="take-key">改用 KEY ${fmtKey(kh.suggest)}</button></div>` : "";
   box.innerHTML = khHtml + `<div class="hint">命中率是落在原唱 ±50 音分內的比例（換音時早晚 0.1 秒內都算對）。已自動對齊 ${t.offset > 0 ? "+" : ""}${Number(t.offset)}s 的錄音延遲${t.octave ? "，並換算八度" : ""}。</div>
@@ -3857,7 +3881,7 @@ function bindDelete(t, box) {
   del.onclick = async () => {
     if (!del.dataset.armed) { del.dataset.armed = "1"; del.textContent = "確定刪除？"; setTimeout(() => { delete del.dataset.armed; del.textContent = "刪除這次錄音"; }, 3000); return; }
     await api(`/api/songs/${S.song.id}/takes/${t.id}`, { method: "DELETE" });
-    S.take = null; S.takeBuf = null; box.innerHTML = ""; refreshTakes();
+    S.take = null; S.takeBuf = null; box.replaceChildren(); refreshTakes();
   };
 }
 
@@ -4025,7 +4049,7 @@ $("#sh-go").onclick = async () => {
     }
     await waitJob(r.job, j => (msg.textContent = `${j.step}（${Math.round(j.progress * 100)}%）`));
     msg.textContent = "匯出完成，檔案在「下載\\雷虎練唱台」";
-    const box = $("#sh-files"); box.innerHTML = "";
+    const box = $("#sh-files"); box.replaceChildren();
     for (const f of r.files) {
       const row = document.createElement("div"); row.className = "file";
       row.innerHTML = `<button class="ghost">顯示檔案</button><span></span>`;
@@ -4575,7 +4599,7 @@ cv.addEventListener("dblclick", e => {
     hit.line.text = unitsText(hit.line.chars); hit.line.autoChars = false;
     commitLines(true);
   };
-  inp.onkeydown = ev => { if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); ev.stopPropagation(); };
+  inp.onkeydown = ev => { ev.stopPropagation(); if (imeBusy(ev)) return; if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); };
   inp.onblur = () => done(true);
 });
 function setLineEnds() {
@@ -4590,7 +4614,7 @@ function setLineEnds() {
 
 document.addEventListener("keydown", e => {
   if ($("#view-practice").hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
-  if ($(".modal:not([hidden])")) return;   // fork（F3）：對話框開著時不跳歌、不播放
+  if ($("dialog.modal[open]")) return;   // 對話框開著：空白鍵、方向鍵是給對話框裡的按鈕用的，不要動到背後的播放
   if (e.code === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放／暫停
   if (e.code === "Space") { e.preventDefault(); S.tap ? tapHit() : (S.playing || S.wantPlay ? pause() : play()); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
@@ -4613,14 +4637,14 @@ let STORE = null;
 async function loadStorage() {
   try {
     STORE = await api("/api/storage/location");
-    const box = $("#loc-info"); box.innerHTML = "";
+    const box = $("#loc-info"); box.replaceChildren();
     for (const [k, name] of [["library", "歌曲庫"], ["models", "模型"]]) {
       const d = document.createElement("div");
       d.textContent = `${name}：${STORE[k]}（${gb(STORE[k + "_size"])}${STORE[k + "_free"] != null ? `，所在磁碟剩 ${gb(STORE[k + "_free"])}` : ""}）`;
       box.append(d);
     }
     if (STORE.library_missing) { const d = document.createElement("div"); d.className = "warn"; d.textContent = "找不到歌曲庫的資料夾（外接硬碟沒接上？）"; box.append(d); }
-    const old = $("#storage-old"); old.innerHTML = "";
+    const old = $("#storage-old"); old.replaceChildren();
     for (const p of STORE.old) {
       const r = document.createElement("div"); r.className = "row";
       r.innerHTML = `<span class="hint"></span><button type="button" class="ghost danger">刪除舊位置</button>`;
@@ -4646,7 +4670,7 @@ $("#st-open").onclick = async () => {
   if (!STORE) return;
   $("#st-lib-l").textContent = `歌曲庫（${gb(STORE.library_size)}）`;
   $("#st-models-l").textContent = `模型（${gb(STORE.models_size)}，可選；分離、辨識用的 AI 模型）`;
-  const box = $("#st-drives"); box.innerHTML = "";
+  const box = $("#st-drives"); box.replaceChildren();
   for (const d of STORE.drives) {
     const b = document.createElement("button"); b.type = "button"; b.className = "ghost";
     b.textContent = `${d.path}（剩 ${gb(d.free)}）`;
@@ -4655,7 +4679,6 @@ $("#st-open").onclick = async () => {
   }
   $("#st-pick").hidden = !(window.pywebview && window.pywebview.api && window.pywebview.api.pick_folder);
   stNeed();
-  document.body.appendChild($("#storage-dlg"));   // 疊在設定視窗上面
   $("#storage-dlg").hidden = false;
 };
 $("#st-pick").onclick = async () => {
@@ -4772,7 +4795,7 @@ async function fillOutDevices(saved, savedMon = "") {
   for (const [sel, val, none] of [[$("#cfg-out"), saved, "系統預設"], [$("#cfg-mon"), savedMon, "（未設定）"]]) {
     const opts = [["", none], ...list.map(d => [d.label, d.label])];
     if (val && !list.some(d => d.label === val)) opts.push([val, `${val}（目前沒有連接）`]);
-    sel.innerHTML = "";
+    sel.replaceChildren();
     for (const [v, t] of opts) { const o = document.createElement("option"); o.value = v; o.textContent = t; sel.append(o); }
     sel.value = val;
   }

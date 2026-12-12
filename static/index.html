@@ -394,8 +394,8 @@
   </section>
 </main>
 
-<div id="share" class="modal" hidden>
-  <div class="sheet share-sheet" role="dialog" aria-modal="true" aria-labelledby="share-title">
+<dialog id="share" class="modal" aria-labelledby="share-title">
+  <div class="sheet share-sheet">
     <h1 id="share-title">匯出／分享這次演唱</h1>
     <p class="hint">把你的歌聲和合音、伴奏混在一起（不含原唱與導引音），用的是錄音當時的 KEY 和速度。音量已自動平衡成建議值，可以邊聽邊調。</p>
     <div class="share-mix">
@@ -451,12 +451,12 @@
         <span class="hint">IG、Threads、FB 的 Reels 建議用直式影片；只想分享聲音可以用 MP3；成績卡圖片適合一般貼文和限時動態。平台可能會因為伴奏的版權把影片靜音或限制觀看。</span>
       </div>
     </div>
-    <div class="row" style="justify-content:flex-end"><button id="sh-close" class="ghost">關閉</button></div>
+    <div class="row" style="justify-content:flex-end"><button id="sh-close" data-close class="ghost">關閉</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="batch-dlg" class="modal" hidden>
-  <div class="sheet batch-sheet" role="dialog" aria-modal="true" aria-labelledby="batch-title">
+<dialog id="batch-dlg" class="modal" aria-labelledby="batch-title">
+  <div class="sheet batch-sheet">
     <h1 id="batch-title">批次加入歌曲</h1>
     <p class="hint">每行一首，可以混著輸入：YouTube 影片網址、歌單網址（會加入歌單裡的每一首），或「歌手 歌名」（會到 YouTube 搜尋第一筆結果）。也可以直接從 Excel 複製「歌手、曲名」兩欄貼上，或匯入 .xlsx／.csv 檔：匯入檔案時會一起讀「歌手」「曲名」「KEY（或備註）」「語言」和 YouTube 網址欄，有網址的直接用、不另外搜尋；歌曲庫已經有的歌只會更新這些資訊，不會重新下載。格式可以參考「下載範本」或說明頁的「建議的匯入表格格式」。</p>
     <textarea id="batch-text" rows="7" placeholder="https://www.youtube.com/watch?v=…&#10;https://www.youtube.com/playlist?list=…&#10;周杰倫 晴天&#10;YOASOBI 夜に駆ける"></textarea>
@@ -472,12 +472,12 @@
       <button id="batch-add" class="primary">加入下載佇列</button>
       <span class="hint">依清單順序下載與處理，之後也可以在歌曲庫上方用 ▲▼ 調整順序。請只下載你有權使用的內容。</span>
     </div>
-    <div class="row" style="justify-content:flex-end"><button id="batch-close" class="ghost">關閉</button></div>
+    <div class="row" style="justify-content:flex-end"><button id="batch-close" data-close class="ghost">關閉</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="edit-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+<dialog id="edit-dlg" class="modal" aria-labelledby="edit-title">
+  <div class="sheet">
     <h1 id="edit-title">編輯歌曲資訊</h1>
     <label class="field"><span>曲名</span><input id="ed-title" type="text" maxlength="120"></label>
     <label class="field"><span>歌手</span><input id="ed-artist" type="text" maxlength="80"></label>
@@ -486,10 +486,10 @@
     <p class="hint" id="ed-yt"></p>
     <div class="row">
       <button id="ed-save" class="primary">儲存</button>
-      <button id="ed-close" class="ghost">取消</button>
+      <button id="ed-close" data-close class="ghost">取消</button>
     </div>
   </div>
-</div>
+</dialog>
 
 <div id="ft" class="ft" hidden role="dialog" aria-modal="true" aria-labelledby="ft-title">
   <header class="ft-head">
@@ -532,8 +532,8 @@
   </div>
 </div>
 
-<div id="rp-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rp-title">
+<dialog id="rp-dlg" class="modal" aria-labelledby="rp-title">
+  <div class="sheet">
     <h1 id="rp-title">重新處理這首</h1>
     <p class="hint" id="rp-song"></p>
     <fieldset class="rp-opts">
@@ -545,13 +545,13 @@
     </fieldset>
     <div class="row">
       <button id="rp-go" class="primary">開始處理</button>
-      <button id="rp-close" class="ghost">取消</button>
+      <button id="rp-close" data-close class="ghost">取消</button>
     </div>
   </div>
-</div>
+</dialog>
 
-<div id="overlay-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ov-title">
+<dialog id="overlay-dlg" class="modal" aria-labelledby="ov-title">
+  <div class="sheet">
     <h1 id="ov-title">直播歌詞（去背）</h1>
     <p class="hint">只顯示歌詞、背景透明的畫面，會跟著這裡的播放同步。在 OBS 新增「瀏覽器」來源，貼上下面的網址即可；練唱台要保持開著。</p>
     <div class="ov-opts">
@@ -575,12 +575,12 @@
     <label class="field"><span>網址</span><input id="ov-url" type="text" readonly></label>
     <div class="row"><button id="ov-copy" class="primary">複製網址</button><button id="ov-preview" class="ghost">在瀏覽器開啟預覽</button></div>
     <span class="hint">OBS 瀏覽器來源建議寬 1920、高 1080。改了字級、行數等設定後，要重新複製網址貼到 OBS。</span>
-    <div class="row" style="justify-content:flex-end"><button id="ov-close" class="ghost">關閉</button></div>
+    <div class="row" style="justify-content:flex-end"><button id="ov-close" data-close class="ghost">關閉</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="sheet-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sd-title">
+<dialog id="sheet-dlg" class="modal" aria-labelledby="sd-title">
+  <div class="sheet">
     <h1 id="sd-title">匯出旋律譜圖片</h1>
     <p class="hint">把旋律和歌詞畫成一頁頁的圖片：每句一列，方塊越高音越高、橫向是時間，方塊上標簡譜或音名，下面是歌詞。存成 PNG，手機相簿、平板或印出來都能看。</p>
     <div class="ov-opts">
@@ -595,20 +595,20 @@
     </div>
     <span class="hint">旋律是從原唱自動分析的，沒有節拍資訊，所以用時間位置排版，不是正式的五線譜或簡譜節奏。</span>
     <div class="row"><button id="sd-go" class="primary">匯出</button><button id="sd-show" class="ghost" hidden>顯示檔案</button><span id="sd-msg" class="hint"></span></div>
-    <div class="row" style="justify-content:flex-end"><button id="sd-close" class="ghost">關閉</button></div>
+    <div class="row" style="justify-content:flex-end"><button id="sd-close" data-close class="ghost">關閉</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="ls-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="lsd-title">
+<dialog id="ls-dlg" class="modal" aria-labelledby="lsd-title">
+  <div class="sheet">
     <h1 id="lsd-title">搜尋線上歌詞</h1>
     <div id="lsd-body"></div>
-    <div class="row" style="justify-content:flex-end"><button id="lsd-close" class="ghost">關閉</button></div>
+    <div class="row" style="justify-content:flex-end"><button id="lsd-close" data-close class="ghost">關閉</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="setlist-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sl-title">
+<dialog id="setlist-dlg" class="modal" aria-labelledby="sl-title">
+  <div class="sheet">
     <h1 id="sl-title">直播歌單</h1>
     <p class="hint">不管是不是直播模式，一首歌播放超過 30 秒就記下來；距離上一首超過 6 小時會自動當成新的一場，同一段時間唱的歌都在同一場。過去的場次也能在這裡回顧、匯出。</p>
     <div class="row sl-opts">
@@ -625,21 +625,21 @@
     <textarea id="sl-text" rows="8" readonly></textarea>
     <div class="row"><button id="sl-copy" class="primary">複製文字</button><button id="sl-save" class="ghost">存成文字檔</button><button id="sl-xlsx" class="ghost">匯出 Excel</button>
       <button id="sl-new" class="ghost danger">開始新的一場</button>
-      <span class="spacer"></span><button id="sl-close" class="ghost">關閉</button></div>
+      <span class="spacer"></span><button id="sl-close" data-close class="ghost">關閉</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="yt-notice" class="modal" hidden>
-  <div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="ytn-title">
+<dialog id="yt-notice" class="modal" role="alertdialog" aria-labelledby="ytn-title">
+  <div class="sheet">
     <h1 id="ytn-title">務必留意 YouTube 平台使用規範</h1>
     <p>已開啟「YouTube 下載」與「歌單批次加入」。使用時請遵守 YouTube 的服務條款，只下載你有權使用的內容。</p>
     <p class="hint">這個提醒只會出現這一次；之後功能會一直保持開啟，更新版本也一樣。</p>
-    <div class="row" style="justify-content:flex-end"><button id="ytn-ok" class="primary">我知道了</button></div>
+    <div class="row" style="justify-content:flex-end"><button id="ytn-ok" data-close class="primary">我知道了</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="export-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ex-title-h">
+<dialog id="export-dlg" class="modal" aria-labelledby="ex-title-h">
+  <div class="sheet">
     <h1 id="ex-title-h">匯出歌單</h1>
     <div class="field"><span>格式</span>
       <label class="row"><input type="radio" name="ex-fmt" value="html" checked> 網頁：給觀眾看，可以搜尋、依分類切換</label>
@@ -653,12 +653,12 @@
       <label class="row"><input id="ex-ready" type="checkbox" checked> 只列處理好、能唱的歌</label>
       <label class="row" id="ex-key-f"><input id="ex-key" type="checkbox" checked> 顯示 KEY</label></div>
     <p class="hint">檔案會存到「下載\雷虎練唱台」，存好會在檔案總管裡顯示。</p>
-    <div class="row"><button id="ex-go" class="primary">匯出</button><span class="spacer"></span><button id="ex-close" class="ghost">關閉</button></div>
+    <div class="row"><button id="ex-go" class="primary">匯出</button><span class="spacer"></span><button id="ex-close" data-close class="ghost">關閉</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="storage-dlg" class="modal" hidden>
-  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="st-title">
+<dialog id="storage-dlg" class="modal" aria-labelledby="st-title">
+  <div class="sheet">
     <h1 id="st-title">搬移歌曲庫</h1>
     <p class="hint">空間不夠或換電腦時，把處理好的歌（和可選的模型）搬到別的磁碟。會先<b>複製</b>到新位置並逐一核對，沒問題才改用新位置；舊的那份會留著，你確認新位置正常後再到設定裡刪除。搬移期間處理佇列會暫停、暫時不能練唱，搬完自動恢復。</p>
     <div class="field"><span>要搬的東西</span>
@@ -672,12 +672,12 @@
     <p id="st-need" class="hint"></p>
     <div class="row"><button id="st-go" class="primary">開始搬移</button>
       <button id="st-adopt" class="ghost" title="換電腦、外接硬碟：選一個已經有歌曲庫的資料夾（例如從舊電腦整個複製過來的），直接改用它，不複製檔案">改用這裡現有的歌曲庫</button>
-      <span class="spacer"></span><button id="st-close" class="ghost">取消</button></div>
+      <span class="spacer"></span><button id="st-close" data-close class="ghost">取消</button></div>
   </div>
-</div>
+</dialog>
 
-<div id="settings" class="modal" hidden>
-  <div class="sheet set-sheet" role="dialog" aria-modal="true" aria-labelledby="set-title">
+<dialog id="settings" class="modal" aria-labelledby="set-title">
+  <div class="sheet set-sheet">
     <h1 id="set-title">設定</h1>
     <div class="set-tabs" role="tablist"><button type="button" role="tab" data-tab="general">一般</button><button type="button" role="tab" data-tab="audio">聲音輸出</button><button type="button" role="tab" data-tab="live">直播</button><button type="button" role="tab" data-tab="lyrics">歌詞</button><button type="button" role="tab" data-tab="process">處理品質</button><button type="button" role="tab" data-tab="storage">儲存空間</button><button type="button" role="tab" data-tab="claude">Claude</button></div>
     <div class="set-pane" data-pane="general" role="tabpanel" aria-label="一般" hidden>
@@ -765,11 +765,11 @@
     </div>
     <div class="row">
       <button id="cfg-save" class="primary">儲存</button>
-      <button id="cfg-close" class="ghost">關閉</button>
+      <button id="cfg-close" data-close class="ghost">關閉</button>
     </div>
   </div>
-</div>
-<div id="toast" class="toast" role="status" hidden></div>
+</dialog>
+<div id="toast" class="toast" role="status" popover="manual"></div>
 <script src="/static/app.js"></script>
 </body>
 </html>

@@ -65,7 +65,7 @@ function lineCmd(a, i, extra = {}) {
 }
 function render() {
   const box = $("#list");
-  box.innerHTML = "";
+  box.replaceChildren();
   if (!ST.lines.length) { box.innerHTML = `<div class="empty">這首歌還沒有含時間的歌詞。</div>`; return; }
   ST.lines.forEach(([t, text], i) => {
     const row = document.createElement("div");
