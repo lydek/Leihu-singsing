@@ -13,7 +13,7 @@ export type Job = Record<string, any> & { id: string; kind: string; status: stri
 
 export const JOBS = reactive({
   st: null as null | Record<string, any>,   // 最近一次的 /api/status
-  version: "2.3.5",
+  version: "2.4.2.1",
   hidden: new Set<string>(),                // 使用者按掉的失敗訊息
   stopping: new Set<string>(),              // 按了停止、等下一次輪詢的
   pausedNow: false,
