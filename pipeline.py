@@ -421,8 +421,32 @@ def _replace_retry(src: Path, dst: Path) -> None:
             time.sleep(0.05 * (i + 1))
 
 
+def _lyrics_backup(path: Path, text: str) -> None:
+    """2.4.3：歌詞被改寫前先留一份舊的在 lyrics_history/（每 2 分鐘最多一份，保留最近 40 份），
+    不管是誰改的（手動調整、重新處理、對齊），都能找回來。"""
+    try:
+        if not path.exists():
+            return
+        old = path.read_text("utf-8")
+        if not old.strip() or old == text:
+            return
+        h = path.parent / "lyrics_history"
+        h.mkdir(exist_ok=True)
+        prev = sorted(h.glob("lyrics_*.lrc"))
+        now = time.time()
+        if prev and now - prev[-1].stat().st_mtime < 120 and text.strip():
+            return   # 連續調整中：2 分鐘內已經留過一份
+        (h / (time.strftime("lyrics_%Y%m%d_%H%M%S") + f"_{int(now * 1000) % 1000:03d}.lrc")).write_text(old, "utf-8")
+        for f in prev[:-39]:
+            f.unlink(missing_ok=True)
+    except Exception as e:
+        print(f"[lyrics] 備份舊歌詞失敗：{e}", flush=True)
+
+
 def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
     """先寫到自己專用的暫存檔，再一次取代正式檔：寫到一半當機或同時寫入，都不會留下壞掉的檔案。"""
+    if path.name == "lyrics.lrc":
+        _lyrics_backup(path, text)
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         tmp.write_text(text, encoding)
@@ -1653,12 +1677,10 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
         meta = read_meta(d)
         current = _read_lyrics(d)
         source = meta.get("lyrics_source")
-        # 手動版本只保護等待期間存的（內容變了，或按過儲存；清空也算）；重新辨識照舊覆蓋舊的。
-        # 重開後排回來的工作分不出是不是等待期間存的：有內容就保留（辨識結果另存，可以切換）
-        manual = source == "manual"
-        edited = manual and (current != lrc_before or MANUAL_SAVES.get(d.name, 0) != saves_before)
-        kept_after_restart = manual and cfg.get("_keep_manual") and current.strip()
-        keep_user = edited or kept_after_restart or (source in ("online", "import", "claude", "aligned") and current.strip())
+        # 2.4.3：除了「辨識結果」以外的歌詞都是使用者的（含自己調整過的 manual）：重新辨識絕不覆蓋。
+        # fork：等待期間手動儲存成空的（清空）也算使用者的
+        edited = source == "manual" and (current != lrc_before or MANUAL_SAVES.get(d.name, 0) != saves_before)
+        keep_user = edited or (source not in (None, "whisper") and current.strip())
         notes = [x for x in meta.get("notes", []) if "歌詞" not in x and "辨識" not in x]
         if lang_note:
             notes.append(lang_note + "。")
