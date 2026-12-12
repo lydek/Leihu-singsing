@@ -41,13 +41,13 @@ export function commitLines(save: boolean, undo = true) {
   if (save) saveLyricsSoon();
 }
 /* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 */
-let saveTimer: number | undefined, savePending: { id: string; lrc: string } | null = null, saving: Promise<void> = Promise.resolve();
+let saveTimer: number | undefined, savePending: { id: string; gen: number; lrc: string } | null = null, saving: Promise<void> = Promise.resolve();
 export const LYR_SAVING = new Map<string, number>();   // fork（F7 審查）：每首歌還沒存完的歌詞次數；openSong 要開的這首還在存就等它
 export function saveLyricsSoon(ms = 700) {
   const id = S.song!.id;
   if (savePending && savePending.id !== id) flushLyrics();   // 別首排著的先送出，不要被這次蓋掉
   clearTimeout(saveTimer);
-  savePending = { id, lrc: S.lrc };
+  savePending = { id, gen: libGen, lrc: S.lrc };   // gen：等待中改用別的歌曲庫時，不能存進新歌曲庫裡同 ID 的歌
   saveTimer = window.setTimeout(flushLyrics, ms);
 }
 export function flushLyrics() {
@@ -59,6 +59,7 @@ export function flushLyrics() {
   LYR_SAVING.set(p.id, (LYR_SAVING.get(p.id) || 0) + 1);
   saving = saving.then(async () => {
     try {
+      if (p.gen !== libGen) return toast("已改用別的歌曲庫，上一個歌曲庫還沒存的歌詞沒有存到", 4000);
       // fork（F7 審查）：15 秒沒回應就放棄，後面排著的存檔與開歌才不會一直等
       await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: { lrc }, signal: AbortSignal.timeout?.(15000) });
       if (S.song?.id === p.id) reloadLyrState().catch(() => {});
@@ -141,6 +142,7 @@ async function reloadLyrState() {
 export async function useLyrics(which: "auto" | "online") {
   try {
     const sid = S.song!.id;
+    await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const r = await api(`/api/songs/${sid}/lyrics/use`, { json: { which } });
     if (S.song?.id !== sid) return;
     S.lrc = r.lrc; setLines(r.lrc);
@@ -185,6 +187,7 @@ export async function importLrcFile(f: File) {
   }
   try {
     const sid = S.song!.id;
+    await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const r = await api(`/api/songs/${sid}/lyrics/import`, { json: { text, name: f.name } });
     if (S.song?.id !== sid) return;
     pushUndo();
@@ -407,6 +410,7 @@ export const candPreview = (it: Cand) => it.preview || (it.plain || "").split(/\
 export async function applyCandidate(it: Cand) {
   try {
     const sid = S.song!.id;
+    await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const r = await api(`/api/songs/${sid}/lyrics/apply`, { json: { candidate: it } });
     if (S.song?.id !== sid) return;
     pushUndo();
@@ -503,6 +507,7 @@ export async function align() {
   LP.alignBusy = true; LP.alignState = "Claude 判斷每句的位置中…";
   try {
     const sid = S.song!.id, title = S.song!.title || sid, gen = libGen;
+    await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
     if (libGen !== gen) { LP.alignState = ""; return toast("對齊結果沒有套用：等待期間改用了別的歌曲庫"); }
     if (S.song?.id !== sid) { LP.alignState = ""; return toast(`「${title}」對齊完成，已儲存`); }   // 伺服器已存進原來那首，不要套到新歌
@@ -517,6 +522,7 @@ export async function alignLocal() {
   const sid = S.song!.id, gen = libGen, here = () => S.song?.id === sid && libGen === gen;   // 每次等待後都要還是同一首、同一個歌曲庫，才套用、自動存檔
   LP.alignBusy = true; LP.alignState = "本機對齊中…";
   try {
+    await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const { job } = await api(`/api/songs/${sid}/align/local`, { json: { text } });
     pollJobs();
     await waitJob(job, j => { if (here()) LP.alignState = j.step || "本機對齊中…"; });
