@@ -392,9 +392,6 @@ export function skipIntro() {
   seek(t);
   if (S.loopA == null) toast(`已跳到 ${fmt(t, 0)}（第一句前 5 秒）`, 2000);
 }
-export function setA() { S.loopA = cur(); if (S.loopB != null && S.loopB <= S.loopA) S.loopB = null; S.dirty = true; }
-export function setB() { const t = cur(); if (S.loopA != null && t > S.loopA + 0.5) S.loopB = t; else toast("先在較早的位置按 A"); S.dirty = true; }
-export function clearAB() { S.loopA = S.loopB = null; S.dirty = true; }
 
 export async function changeVariant(key: number, speed: number) {
   const wasPlaying = S.playing;
