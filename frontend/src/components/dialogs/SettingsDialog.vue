@@ -7,7 +7,8 @@ import { app } from "../../lib/state";
 import { pollJobs } from "../../lib/jobs";
 import { gb, deleteOld, loadStorage, STORE } from "../../lib/storage";
 import { useArm } from "../../lib/arm";
-const { armed, confirm2 } = useArm();
+const { armed, confirm2, reset } = useArm();
+watch(() => DLG.settings, reset);   // 元件一直掛著：關掉設定就取消「確定永久刪除？」
 import { applyFont, store } from "../../lib/store";
 import { outDevices, S, setLeadPrivate, setOutputs } from "../../practice/engine";
 import { num, usd } from "../../practice/lyricsPanel";
