@@ -238,6 +238,11 @@ body:not(.live) #lv-flag { display: none; }   /* 平常用播放列上的「歌�
 #play { min-width: 64px; justify-content: center; }
 
 .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 14px; align-items: start; }
+/* C26（新前端）：寬螢幕兩欄，左欄混音＋演唱上下疊，右欄歌詞；1fr 那一列吃掉歌詞比較長多出來的高度，左欄不會被拉開 */
+@media (min-width: 900px) {
+  .panels.two-col { grid-template-columns: minmax(300px, 2fr) minmax(360px, 3fr); grid-template-rows: auto 1fr; }
+  .panels.two-col > .lyr-panel { grid-column: 2; grid-row: 1 / span 2; }
+}
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .fader { display: grid; grid-template-columns: 70px minmax(0, 1fr) 36px; align-items: center; gap: 8px; }
@@ -573,6 +578,7 @@ body:not(.yt-on) .yt-only { display: none !important; }
 /* 2.4.2：歌詞文字框上方的搜尋列 */
 .lrc-tools { gap: 6px; }
 .lrc-tools input[type=search] { flex: 0 1 220px; min-width: 120px; }
+.lrc-tools .find { display: flex; gap: 6px; align-items: center; flex: 0 1 auto; min-width: 0; }   /* C26：搜尋框和 ▲▼ 不拆行 */
 .lrc-tools button { padding: 2px 8px; }
 #lrc-view { min-height: 260px; }
 
