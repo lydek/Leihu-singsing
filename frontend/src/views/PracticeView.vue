@@ -16,6 +16,7 @@ import { KANA, kanaClick, setKanaMode } from "../practice/kana";
 import LyricsPanel from "../components/LyricsPanel.vue";
 import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
+import { openFineTune } from "../practice/fineTune";
 import { openTimingPopup } from "../practice/lyricsPanel";
 import { MIC, setJudge } from "../practice/mic";
 import { DLG } from "../lib/dialogs";
@@ -253,6 +254,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <label class="hint"><input id="lv-from" v-model="LIVE.from" type="checkbox"> 後面的句子一起移動</label>
         <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
         <button id="lyr-edit" :class="{ on: S.editLyr }" title="暫停後拖曳每句、每個字的時間，雙擊字可以修改文字" @click="toggleEdit">逐字調整</button>
+        <button id="ft-open" title="開一個專用的大畫面，一次看三句、逐字拖曳調整時間" @click="openFineTune">逐字微調視窗</button>
         <span class="spacer"></span>
         <button id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
         <button id="lv-search" class="ghost" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>

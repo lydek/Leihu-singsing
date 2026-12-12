@@ -13,6 +13,7 @@ import LibView from "./views/LibView.vue";
 import PracticeView from "./views/PracticeView.vue";
 import BatchDialog from "./components/dialogs/BatchDialog.vue";
 import EditDialog from "./components/EditDialog.vue";
+import FineTuneDialog from "./components/FineTuneDialog.vue";
 import ExportDialog from "./components/dialogs/ExportDialog.vue";
 import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
 import ReprocessDialog from "./components/dialogs/ReprocessDialog.vue";
@@ -122,6 +123,7 @@ async function updClick(e: MouseEvent) {
   <StorageDialog />
   <ReprocessDialog />
   <EditDialog v-model="DLG.edit" />
+  <FineTuneDialog />
 
   <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
   <div v-show="LIVE.lsDlg" id="ls-dlg" class="modal" @click.self="LIVE.lsDlg = false">
