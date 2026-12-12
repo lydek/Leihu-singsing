@@ -11,7 +11,7 @@ import { fmtKey } from "./mic";
 
 const BRAND = "雷虎練唱工具";
 // 音訊節點、緩衝區不放進 reactive
-const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, t0: 0, start: 0, req: 0, master: 0, drag: false };
+const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, t0: 0, start: 0, req: 0, exp: 0, master: 0, drag: false };
 export const SHR = reactive({
   vocal: 0, back: 0, inst: 0, polish: true, reverb: store.get("share:reverb", "light"), range: "full",
   formats: ["mp3", "mp4", "png"] as string[],
@@ -141,6 +141,7 @@ export function posChange(v: number) { SH.drag = false; shSeek(v); }
 
 export function openShare(t: any) {
   SH.take = t; SHR.pos = 0; posShown.v = 0;
+  SH.exp++; SHR.busy = false;   // 上一次還沒跑完的匯出作廢，按鈕不跟著卡住
   DLG.share = true;
   SHR.done = false; SHR.msg = ""; SHR.files = [];
   const title = S.song ? S.song.title : "";
@@ -149,20 +150,26 @@ export function openShare(t: any) {
 }
 export async function shExport() {
   if (!SHR.formats.length) return toast("至少選一種格式");
+  // 關掉視窗、換歌、改分享別段錄音後，這次匯出的進度和結果不再寫進視窗（SH.req 調殘響也會動，不能共用）
+  const my = ++SH.exp, live = () => my === SH.exp;
+  const url = `/api/songs/${S.song!.id}/takes/${SH.take.id}/export`;   // 先記下：等待中換歌也不會拿新歌配舊錄音
   SHR.busy = true; SHR.msg = "準備中…"; SHR.done = false;
   try {
     let r: any;
     for (let i = 0; i < 3; i++) {
-      r = await api(`/api/songs/${S.song!.id}/takes/${SH.take.id}/export`, { json: opts() });
+      r = await api(url, { json: opts() });
+      if (!live()) return;
       if (!r.need_job) break;
-      await waitJob(r.need_job, j => (SHR.msg = `先準備伴奏：${Math.round(j.progress * 100)}%`));
+      await waitJob(r.need_job, j => { if (live()) SHR.msg = `先準備伴奏：${Math.round(j.progress * 100)}%`; });
+      if (!live()) return;
     }
-    await waitJob(r.job, j => (SHR.msg = `${j.step}（${Math.round(j.progress * 100)}%）`));
+    await waitJob(r.job, j => { if (live()) SHR.msg = `${j.step}（${Math.round(j.progress * 100)}%）`; });
+    if (!live()) return;
     SHR.msg = "匯出完成，檔案在「下載\\雷虎練唱台」";
     SHR.files = r.files;
     SHR.done = true;
-  } catch (e: any) { SHR.msg = e.message; }
-  finally { SHR.busy = false; }
+  } catch (e: any) { if (live()) SHR.msg = e.message; }
+  finally { if (live()) SHR.busy = false; }
 }
 export const reveal = (f: string) => api("/api/reveal", { json: { path: f } }).catch(e => toast(e.message));
 export async function shCopy(el?: HTMLTextAreaElement) {
@@ -173,4 +180,4 @@ export function shPublish(url: string) {
   if (SHR.files.length) reveal(SHR.files[SHR.files.length - 1]);   // 同時打開檔案位置，方便拖進網頁
   api("/api/open-url", { json: { url } }).catch(() => window.open(url, "_blank"));
 }
-export function shClose() { shStop(); SH.req++; DLG.share = false; }
+export function shClose() { shStop(); SH.req++; SH.exp++; DLG.share = false; }
