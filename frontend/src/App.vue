@@ -17,6 +17,7 @@ import FineTuneDialog from "./components/FineTuneDialog.vue";
 import ExportDialog from "./components/dialogs/ExportDialog.vue";
 import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
 import KeysDialog from "./components/dialogs/KeysDialog.vue";
+import ModalDialog from "./components/ModalDialog.vue";
 import ReprocessDialog from "./components/dialogs/ReprocessDialog.vue";
 import SetlistDialog from "./components/dialogs/SetlistDialog.vue";
 import ShareDialog from "./components/dialogs/ShareDialog.vue";
@@ -105,14 +106,12 @@ async function updClick(e: MouseEvent) {
     <AboutView v-show="app.view === 'about'" />
   </main>
 
-  <div id="yt-notice" class="modal" v-if="ytNotice">
-    <div class="sheet" role="alertdialog" aria-modal="true" aria-labelledby="ytn-title">
+  <ModalDialog id="yt-notice" :open="ytNotice" role="alertdialog" aria-labelledby="ytn-title" @close="ytNotice = false">
       <h1 id="ytn-title">務必留意 YouTube 平台使用規範</h1>
       <p>已開啟「YouTube 下載」與「歌單批次加入」。使用時請遵守 YouTube 的服務條款，只下載你有權使用的內容。</p>
       <p class="hint">這個提醒只會出現這一次；之後功能會一直保持開啟，更新版本也一樣。</p>
       <div class="row" style="justify-content:flex-end"><button id="ytn-ok" class="primary" @click="ytNotice = false">我知道了</button></div>
-    </div>
-  </div>
+  </ModalDialog>
 
   <OverlayDialog />
   <SheetDialog />
@@ -128,13 +127,11 @@ async function updClick(e: MouseEvent) {
   <FineTuneDialog />
 
   <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
-  <div v-show="LIVE.lsDlg" id="ls-dlg" class="modal" @click.self="LIVE.lsDlg = false">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="lsd-title">
+  <ModalDialog id="ls-dlg" :open="LIVE.lsDlg" keep closedby="any" aria-labelledby="lsd-title" @close="LIVE.lsDlg = false">
       <h1 id="lsd-title">搜尋線上歌詞</h1>
       <div id="lsd-body"></div>
       <div class="row" style="justify-content:flex-end"><button id="lsd-close" class="ghost" @click="LIVE.lsDlg = false">關閉</button></div>
-    </div>
-  </div>
+  </ModalDialog>
 
-  <div id="toast" class="toast" role="status" v-show="toastState.shown">{{ toastState.msg }}</div>
+  <div id="toast" class="toast" popover="manual" role="status" v-show="toastState.shown">{{ toastState.msg }}</div>
 </template>

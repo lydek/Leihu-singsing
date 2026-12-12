@@ -1044,14 +1044,14 @@ watch(() => app.song, s => { if (!s) S.song = null; });
 
 document.addEventListener("keydown", e => {
   if (!practiceShown() || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
-  if ([...document.querySelectorAll(".modal")].some(m => m.getClientRects().length)) return;   // fork（F3）：對話框開著時不跳歌、不播放（v-show 藏起來的沒有外框）
+  if (document.querySelector("dialog:modal")) return;   // fork（F3）：對話框開著時不跳歌、不播放
   if (e.code === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);
   // 循環目前這一句／取消循環；按住不放不會一直切換；逐字微調視窗有自己的循環，開著時不動主畫面的
   else if (e.code === "KeyL" && !e.repeat && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) toggleLoopLine();
-  // 快捷鍵一覽（KeysDialog）；逐字微調視窗疊在上面，開著時不開；「⋯」「顯示 ▾」選單疊得比對話框高，先收起來
+  // 快捷鍵一覽（KeysDialog）；逐字微調視窗疊在上面，開著時不開；「⋯」「顯示 ▾」選單先收起來，焦點回到按鈕，對話框關掉後回得來
   else if (e.key === "?" && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey) { closePops(); DLG.keys = true; }
   else if (e.code === "KeyZ" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); undoLyrics(); }   // 文字框裡的 Ctrl+Z 是文字框自己的（上面已經跳過）
   // 2.3.3：九宮格 1／2／3 ＝ 上一句／這一句／下一句「從現在開始」（播放中邊聽邊對，暫停時也可以）

@@ -6,18 +6,16 @@ import { pollJobs } from "../lib/jobs";
 import { loadSongs } from "../lib/library";
 import type { Song } from "../lib/state";
 import { keyText } from "../lib/util";
+import ModalDialog from "./ModalDialog.vue";
 
 const song = defineModel<Song | null>({ required: true });
 const title = ref(""), artist = ref(""), key = ref(0);
 const titleEl = ref<HTMLInputElement>();
 const KEYS = Array.from({ length: 13 }, (_, i) => 6 - i);
 
-// 關掉後焦點還給原本的按鈕（歌曲庫每首歌的「⋯」），按鈕不在了就給搜尋框
-let back: HTMLElement | null = null;
-const focusBack = () => { if (back?.isConnected && back.offsetParent) back.focus(); else document.getElementById("lib-q")?.focus(); };
-watch(song, async (s, old) => {
-  if (!s) { if (old) focusBack(); return; }
-  if (!old) back = document.activeElement as HTMLElement | null;
+// 關掉後焦點由瀏覽器還給原本的按鈕（歌曲庫每首歌的「⋯」），按鈕不在了 ModalDialog 給搜尋框
+watch(song, async s => {
+  if (!s) return;
   title.value = s.title || ""; artist.value = s.artist || ""; key.value = s.key || 0;
   await nextTick();
   titleEl.value?.focus();
@@ -42,8 +40,7 @@ async function save() {
 </script>
 
 <template>
-  <div id="edit-dlg" class="modal" v-if="song">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="edit-title">
+  <ModalDialog id="edit-dlg" :open="!!song" fallback-focus="#lib-q" aria-labelledby="edit-title" @close="song = null">
       <h1 id="edit-title">編輯歌曲資訊</h1>
       <label class="field"><span>曲名</span><input ref="titleEl" id="ed-title" v-model="title" type="text" maxlength="120"></label>
       <label class="field"><span>歌手</span><input id="ed-artist" v-model="artist" type="text" maxlength="80"></label>
@@ -51,11 +48,10 @@ async function save() {
         <select id="ed-key" v-model.number="key">
           <option v-for="k in KEYS" :key="k" :value="k">{{ k ? keyText(k) : "0（原調）" }}</option>
         </select></label>
-      <p id="ed-yt" class="hint">{{ song.yt_title ? `YouTube 標題：${song.yt_title}` : "" }}</p>
+      <p id="ed-yt" class="hint">{{ song?.yt_title ? `YouTube 標題：${song.yt_title}` : "" }}</p>
       <div class="row">
         <button id="ed-save" class="primary" @click="save">儲存</button>
         <button id="ed-close" class="ghost" @click="song = null">取消</button>
       </div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>

@@ -20,6 +20,9 @@ let toastTimer: number | undefined;
 export function toast(msg: string, ms = 3500) {
   toastState.msg = msg;
   toastState.shown = true;
+  // #toast 是 popover：在頂層才蓋得過 showModal() 的對話框；每次重新顯示，排到最新打開的對話框上面
+  const el = document.getElementById("toast");
+  el?.hidePopover?.(); el?.showPopover?.();
   clearTimeout(toastTimer);
-  toastTimer = window.setTimeout(() => (toastState.shown = false), ms);
+  toastTimer = window.setTimeout(() => { toastState.shown = false; el?.hidePopover?.(); }, ms);
 }

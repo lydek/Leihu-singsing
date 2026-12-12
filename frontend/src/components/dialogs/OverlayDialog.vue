@@ -4,6 +4,7 @@ import { computed, watch } from "vue";
 import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { loadOvo, overlayUrl, OVO, setOvo } from "../../practice/overlay";
+import ModalDialog from "../ModalDialog.vue";
 
 const url = computed(() => overlayUrl());
 watch(() => DLG.overlay, on => { if (on) loadOvo(); }, { immediate: true });   // 另一個視窗可能改過
@@ -20,8 +21,7 @@ async function preview() {
 </script>
 
 <template>
-  <div v-if="DLG.overlay" id="overlay-dlg" class="modal" @click.self="DLG.overlay = false">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="ov-title">
+  <ModalDialog id="overlay-dlg" :open="DLG.overlay" closedby="any" aria-labelledby="ov-title" @close="DLG.overlay = false">
       <h1 id="ov-title">直播歌詞（去背）</h1>
       <p class="hint">只顯示歌詞、背景透明的畫面，會跟著這裡的播放同步。在 OBS 新增「瀏覽器」來源，貼上下面的網址即可；練唱台要保持開著。</p>
       <div class="ov-opts">
@@ -46,6 +46,5 @@ async function preview() {
       <div class="row"><button id="ov-copy" class="primary" @click="copy">複製網址</button><button id="ov-preview" class="ghost" @click="preview">在瀏覽器開啟預覽</button></div>
       <span class="hint">OBS 瀏覽器來源建議寬 1920、高 1080。網址只要貼一次，之後改設定會自動套用（以前貼過帶設定的長網址，換成這個網址一次）。</span>
       <div class="row" style="justify-content:flex-end"><button id="ov-close" class="ghost" @click="DLG.overlay = false">關閉</button></div>
-    </div>
-  </div>
+  </ModalDialog>
 </template>
