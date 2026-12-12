@@ -59,6 +59,7 @@ async function catDone(ok: boolean) {
   if (wasRename) loadSongs();
 }
 const delArmed = ref(false);
+watch(() => LIB.cur, () => (delArmed.value = false));   // 換分類後要重新確認，不會刪到新選的分類
 async function catDel() {
   if (!delArmed.value) { delArmed.value = true; setTimeout(() => (delArmed.value = false), 3500); return; }
   delArmed.value = false;

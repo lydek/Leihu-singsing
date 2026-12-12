@@ -404,9 +404,9 @@ export async function changeVariant(key: number, speed: number) {
   S.key = clamp(key, -6, 6); S.speed = speed;
   saveSongPrefs();
   computeRange();
-  const sid = S.song?.id;
+  const open = S.openReq;
   await loadAudio();
-  if (S.song?.id !== sid) return;   // 轉調中已換歌：位置和播放狀態不要套到新歌
+  if (S.openReq !== open) return;   // 轉調中換歌或重開同一首：位置和播放狀態不要套上去
   S.t = songT;
   if (wasPlaying) play();
 }
