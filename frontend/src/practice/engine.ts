@@ -697,8 +697,16 @@ function drawCharLyrics(g: CanvasRenderingContext2D, G: Geom, t1: number) {
       const x = G.x(ut) + (u.c.length === 1 ? fs * 0.5 : 0);
       let y = isNaN(m) ? TOP + fs + 4 : Math.max(TOP + fs + 2, G.y(m) - G.rowH * 0.42 - 4);
       const half = g.measureText(u.c).width / 2 + 1;
-      // 兩個字靠太近會疊在一起：往上錯開，最多疊三層
-      for (let k = 0; k < 3 && placed.some(b => x - half < b.x1 && x + half > b.x0 && Math.abs(b.y - y) < fs * 0.9); k++) y -= fs + 2;
+      // 兩個字靠太近會疊在一起：先往上錯開，上面沒空間（會被頂端的句子列蓋住）就改往音符下方放。
+      // 2.4.2（上游 2237533）：以前最多往上疊三層，高音的字會被推出畫面而「消失」
+      const hit = (yy: number) => placed.some(b => x - half < b.x1 && x + half > b.x0 && Math.abs(b.y - yy) < fs * 0.9);
+      if (hit(y)) {
+        const top = TOP + fs + 2, bot = G.H - 6, step = fs + 2;
+        const tries = [y - step, y - 2 * step, y + step + G.rowH, y + 2 * step + G.rowH, y - 3 * step, y + 3 * step + G.rowH]
+          .filter(v => v >= top && v <= bot);
+        const free = tries.find(v => !hit(v));
+        if (free != null) y = free;
+      }
       placed.push({ x0: x - half, x1: x + half, y });
       const sung = S.charColor && G.t >= ut;
       g.lineWidth = 3.5; g.strokeStyle = C.panel; g.strokeText(u.c, x, y);
@@ -897,13 +905,15 @@ export function rollDown(e: PointerEvent) {
     if (hit.kind === "char" && hit.line.autoChars) hit.line.autoChars = false;   // 移整句時，自動分配的逐字時間放開後重新依旋律分配
     return;
   }
+  // 2.4.2（上游 bed2936）：逐字調整時，只有點上方的句子列才會跳播放位置，免得拖字時一不小心動到歌曲時間
+  if (S.editLyr && e.offsetY > TOP + 2) { drag = null; return; }
   drag = { kind: "seek" };
   seek(geom().tx(e.offsetX));
 }
 export function rollMove(e: PointerEvent) {
   if (!drag) {
     const h = hitTest(e.offsetX, e.offsetY);
-    E!.roll.style.cursor = h ? (h.kind === "line" ? "grab" : "ew-resize") : "";
+    E!.roll.style.cursor = h ? (h.kind === "line" ? "grab" : "ew-resize") : (S.editLyr && e.offsetY <= TOP + 2 ? "pointer" : "");
     return;
   }
   if (drag.kind === "seek") { if (!S.playing) seek(geom().tx(e.offsetX)); return; }

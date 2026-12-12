@@ -1,12 +1,17 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #jobs-bar、#jobs-paused、#jobs 與 app.js 的 pollJobs、syncPauseBar
-import { computed } from "vue";
+import { computed, ref } from "vue";
+import { store } from "../lib/store";
 import { JOBS, moveJob, songTitle, stopJob, togglePauseAll, topJob, visibleJobs, type Job } from "../lib/jobs";
 
 const st = computed(() => JOBS.st);
 const proc = computed(() => (st.value?.jobs as Job[] || []).filter(j => j.kind === "process" && (j.status === "queued" || j.status === "running")));
 const running = computed(() => proc.value.filter(j => j.status === "running").length);
-const jobs = computed(visibleJobs);
+// 2.3.7（上游 96eea6f）：排隊的歌平常收起來，按「展開排隊清單」才列出
+const open = ref<boolean>(store.get("jobsOpen", false));
+const queued = computed(() => proc.value.length - running.value);
+function toggleQueue() { open.value = !open.value; store.set("jobsOpen", open.value); }
+const jobs = computed(() => visibleJobs().filter(j => j.status !== "queued" || open.value));
 const pct = (p: number) => Math.round(p * 100) + "%";
 const label = (j: Job) => `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song)}：${j.status === "queued" ? "排隊中" : j.step}`;
 
@@ -22,7 +27,8 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
 
 <template>
   <div v-if="!JOBS.pausedNow && proc.length" id="jobs-bar" class="row jobs-bar">
-    <span id="jobs-sum" class="hint">處理中 {{ running }} 首、排隊 {{ proc.length - running }} 首</span><span class="spacer"></span>
+    <span id="jobs-sum" class="hint">處理中 {{ running }} 首、排隊 {{ queued }} 首</span>
+    <button v-show="queued" id="jobs-toggle" class="ghost" :aria-expanded="open" @click="toggleQueue">{{ open ? "收起排隊清單 ▴" : `展開排隊清單（${queued} 首）▾` }}</button><span class="spacer"></span>
     <button id="jobs-pause" class="ghost" title="處理中的那首在下一個進度點停下、讓出顯示卡；錄音評分、KEY 轉換照常（Ctrl+Alt+P）" @click="togglePauseAll(true)">全部暫停</button>
   </div>
   <div v-if="JOBS.pausedNow" id="jobs-paused" class="yt-pause" role="status">
@@ -49,7 +55,7 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
       <div v-if="j.error" class="err">{{ j.error }}</div>
     </div>
     <!-- 排隊很多首時只列出前 30 首 -->
-    <div v-if="st && st.queued_total > 30" class="job hint">……還有 {{ st.queued_total - 30 }} 首排隊中（共 {{ st.queued_total }} 首）</div>
+    <div v-if="st && st.queued_total > 30 && open" class="job hint">……還有 {{ st.queued_total - 30 }} 首排隊中（共 {{ st.queued_total }} 首）</div>
     <div v-for="d in downloads" :key="d.name" class="job" :class="{ error: d.error }">
       <span class="lbl">{{ d.label }}</span><span class="num">{{ pct(d.p) }}</span><span></span>
       <div class="meter"><i :style="{ width: pct(d.p) }"></i></div><div class="err">{{ d.error }}</div>
