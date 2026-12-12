@@ -39,12 +39,13 @@ const text = computed(() => {
     let last = 0;
     for (const x of r.items) {
       const off = songStart(x) - st;
+      if (off < 0) continue;   // 開台時間之前唱的不列
       // YouTube：第一段 00:00、每段至少 10 秒。fork：第一首離開台不到 10 秒就當 00:00，不被併進「開場」
       if (!lines.length) { lines.push(off < 10 ? `00:00 ${name(x)}` : "00:00 開場"); if (off < 10) continue; }
       if (off - last < 10) continue;
       lines.push(`${hms(off)} ${name(x)}`); last = off;
     }
-    return lines.join("\n");
+    return (lines.length ? lines : ["00:00 開場"]).join("\n");   // 每首都在開台時間之前
   }
   const d = new Date((r.started || r.items[0].t) * 1000);
   const head = `${d.getFullYear()}/${pad2(d.getMonth() + 1)}/${pad2(d.getDate())} 歌單`;
