@@ -44,15 +44,24 @@ function redo(e: Event) {
     pollJobs();
   });
 }
-// 刪除要按兩次：第一次變成「確定刪除？」，3 秒內再按才刪
+// 2.4.0（上游 96eea6f、9b4d245）：刪除要按兩次，第一次跳提示，3 秒內再按一次才刪
 const armed = ref(false);
+let armT: number | undefined;
 async function del() {
-  if (!armed.value) { armed.value = true; setTimeout(() => (armed.value = false), 3000); return; }
-  armed.value = false;
-  await api(`/api/songs/${props.s.id}`, { method: "DELETE" });
-  if (app.song?.id === props.s.id) app.song = null;
-  loadSongs();
+  if (!armed.value) {
+    armed.value = true; armT = window.setTimeout(() => (armed.value = false), 3000);
+    return toast(`要刪除「${props.s.title}」嗎？3 秒內再按一次「刪除」就會刪除`, 3000);
+  }
+  clearTimeout(armT); armed.value = false;
+  try {
+    await api(`/api/songs/${props.s.id}`, { method: "DELETE" });
+    if (app.song?.id === props.s.id) app.song = null;
+    toast(`已刪除「${props.s.title}」`, 2500);
+    loadSongs();
+  } catch (e: any) { toast(e.message); }
 }
+// 2.4.0：舊說明裡的選單名稱改成現在的位置
+const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多…) → 只重新辨識歌詞」/g, "練唱畫面歌詞面板的「重新辨識歌詞」");
 </script>
 
 <template>
@@ -92,18 +101,14 @@ async function del() {
         <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
       </select>
       <button @click="emit('edit', s)">編輯資訊</button>
-      <select aria-label="重新處理" @change="redo">
-        <option value="">重新處理…</option>
-        <option value="prio">優先處理（排到佇列最前面）</option>
-        <option value="separate,pitch,lyrics">全部重做</option>
-        <option value="lyrics">只重新辨識歌詞</option>
-        <option value="max">用最高品質人聲分離重新辨識（合音多的歌，較慢）</option>
-        <option v-if="s.vocal_mode === 'all'" value="solo">改回只用主唱分析旋律與歌詞</option>
-        <option v-else value="group">合唱模式：多人輪流唱的歌（例如 S.H.E），用全部人聲重新分析</option>
-        <option value="pitch">只重新分析旋律</option>
+      <select data-a="redo" aria-label="重新分離" @change="redo">
+        <option value="">重新分離…</option>
+        <option value="max">高品質分離</option>
+        <option v-if="s.vocal_mode === 'all'" value="solo">改回一般歌（只用主唱分析）</option>
+        <option v-else value="group">合唱歌分離（多人輪流唱）</option>
       </select>
-      <button class="ghost danger" @click="del">{{ armed ? "確定刪除？" : "刪除" }}</button>
+      <button class="ghost danger" @click="del">刪除</button>
     </div>
-    <div v-for="(n, i) in s.notes || []" :key="i" class="note">{{ n }}</div>
+    <div v-for="(n, i) in s.notes || []" :key="i" class="note">{{ noteText(n) }}</div>
   </div>
 </template>

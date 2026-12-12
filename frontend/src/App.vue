@@ -15,6 +15,7 @@ import BatchDialog from "./components/dialogs/BatchDialog.vue";
 import EditDialog from "./components/EditDialog.vue";
 import ExportDialog from "./components/dialogs/ExportDialog.vue";
 import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
+import ReprocessDialog from "./components/dialogs/ReprocessDialog.vue";
 import SetlistDialog from "./components/dialogs/SetlistDialog.vue";
 import ShareDialog from "./components/dialogs/ShareDialog.vue";
 import SettingsDialog from "./components/dialogs/SettingsDialog.vue";
@@ -84,7 +85,7 @@ async function updClick(e: MouseEvent) {
       <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="navLib">歌曲庫</button>
       <button id="nav-practice" class="tab" :class="{ cur: app.view === 'practice' }" :disabled="!app.song" @click="app.view = 'practice'">練唱</button>
       <a id="nav-help" class="tab" href="/static/help.html">說明</a>
-      <button id="nav-about" class="tab" :class="{ cur: app.view === 'about' }" @click="app.view = 'about'">關於開發者</button>
+      <button id="nav-about" class="tab" hidden :class="{ cur: app.view === 'about' }" @click="app.view = 'about'">關於開發者</button>
     </nav>
     <span class="spacer"></span>
     <button id="live-toggle" class="tab" :class="{ cur: app.live }" title="直播時用：只留歌曲清單和大字歌詞，加上播放、KEY、音量和歌詞即時調整" @click="setLive(!app.live)">直播模式</button>
@@ -119,6 +120,7 @@ async function updClick(e: MouseEvent) {
   <ShareDialog />
   <SettingsDialog />
   <StorageDialog />
+  <ReprocessDialog />
   <EditDialog v-model="DLG.edit" />
 
   <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->

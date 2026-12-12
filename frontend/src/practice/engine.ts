@@ -416,7 +416,7 @@ export function saveSongPrefs() {
 }
 
 /* 混音 */
-const PRESETS: Record<string, Record<string, number>> = {
+export const PRESETS: Record<string, Record<string, number>> = {
   orig: { lead: 1, back: 1, inst: 1, guide: 0 },
   karaoke: { lead: 0, back: 1, inst: 1, guide: 0 },
   practice: { lead: 0.25, back: 0.9, inst: 1, guide: 0.45 },
