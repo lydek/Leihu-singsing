@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import re
 import sys
 import threading
 import time
@@ -91,7 +92,38 @@ def remote_open():
 
 
 UI_PREFS = P.DATA / "ui_prefs.json"   # fork：上游寫在 ROOT，跟著 S28 放使用者資料夾
-UI_PREF_KEYS = {"masterVol", "micGain", "lastVol"}
+UI_PREF_KEYS = {"masterVol", "micGain", "lastVol", "overlayStyle", "liveQueue"}
+# fork：直播歌詞樣式（/overlay 不帶參數時照這份，改了 OBS 自動套用）、待唱清單（每個視窗共用）也存這裡，
+# 不另開路由（路由數是跟上游對照的契約）。這兩個會給 overlay.html、別的視窗讀，先檢查過才存
+OV_STYLE_CHOICES = {"lines": {"1", "2", "3", "5"}, "pos": {"top", "center", "bottom"}, "align": {"center", "left"},
+                    "font": {"huninn", "kai", "sans"}, "bg": {"none", "green", "black"},
+                    "info": {"off", "tl", "tr", "bl", "br"}}
+
+
+def _clean_overlay_style(v) -> dict:
+    if not isinstance(v, dict):
+        raise P.UserError("直播歌詞設定的格式不正確")
+    out = {}
+    for k, x in v.items():
+        x = str(x)
+        if k in OV_STYLE_CHOICES and x in OV_STYLE_CHOICES[k]:
+            out[k] = x
+        elif k == "size" and re.fullmatch(r"\d{1,3}", x):
+            out[k] = str(min(200, max(16, int(x))))   # 範圍同 overlay.html
+        elif k == "color" and re.fullmatch(r"#?[0-9a-fA-F]{6}", x):
+            out[k] = x.lstrip("#").lower()
+        else:
+            raise P.UserError(f"直播歌詞設定的值不正確：{k}")
+    return out
+
+
+def _clean_queue(v) -> list:
+    if not (isinstance(v, list) and len(v) <= 500 and all(isinstance(x, str) and P._SONG_ID_RE.fullmatch(x) for x in v)):
+        raise P.UserError("待唱清單的歌曲編號不正確")
+    return list(dict.fromkeys(v))   # 同一首不重複
+
+
+_UI_PREF_CLEAN = {"overlayStyle": _clean_overlay_style, "liveQueue": _clean_queue}
 
 
 @bp.get("/api/ui-prefs")
@@ -107,6 +139,9 @@ def ui_prefs_get():
 @_locked   # fork：同時拖多個音量拉桿時，讀改寫不互相蓋掉
 def ui_prefs_set():
     b = request.get_json(force=True) or {}
+    if not isinstance(b, dict):
+        raise P.UserError("設定的格式不正確")
+    b = {k: _UI_PREF_CLEAN[k](v) if k in _UI_PREF_CLEAN else v for k, v in b.items()}   # 先全部檢查完，不會只存一半
     try:
         cur = json.loads(UI_PREFS.read_text("utf-8")) if UI_PREFS.exists() else {}
     except Exception:

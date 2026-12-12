@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #overlay-dlg（直播歌詞設定）
-import { computed } from "vue";
+import { computed, watch } from "vue";
 import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
-import { overlayUrl, OVO, setOvo } from "../../practice/overlay";
+import { loadOvo, overlayUrl, OVO, setOvo } from "../../practice/overlay";
 
 const url = computed(() => overlayUrl());
+watch(() => DLG.overlay, on => { if (on) loadOvo(); }, { immediate: true });   // 另一個視窗可能改過
 const on = (k: string) => (e: Event) => setOvo(k, (e.target as HTMLInputElement).value);
 async function copy(e: MouseEvent) {
   try { await navigator.clipboard.writeText(url.value); }
@@ -13,7 +14,7 @@ async function copy(e: MouseEvent) {
   toast("已複製網址，到 OBS 新增「瀏覽器」來源貼上即可", 2500);
 }
 async function preview() {
-  try { await api("/api/open-overlay", { json: { query: url.value.split("?")[1] } }); }
+  try { await api("/api/open-overlay", { json: { query: "" } }); }
   catch (e: any) { toast(e.message); }
 }
 </script>
@@ -43,7 +44,7 @@ async function preview() {
       </div>
       <label class="field"><span>網址</span><input id="ov-url" type="text" readonly :value="url"></label>
       <div class="row"><button id="ov-copy" class="primary" @click="copy">複製網址</button><button id="ov-preview" class="ghost" @click="preview">在瀏覽器開啟預覽</button></div>
-      <span class="hint">OBS 瀏覽器來源建議寬 1920、高 1080。改了字級、行數等設定後，要重新複製網址貼到 OBS。</span>
+      <span class="hint">OBS 瀏覽器來源建議寬 1920、高 1080。網址只要貼一次，之後改設定會自動套用（以前貼過帶設定的長網址，換成這個網址一次）。</span>
       <div class="row" style="justify-content:flex-end"><button id="ov-close" class="ghost" @click="DLG.overlay = false">關閉</button></div>
     </div>
   </div>

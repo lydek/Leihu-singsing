@@ -11,7 +11,7 @@ import { app, libShown, type Song } from "../lib/state";
 import { openSong, S } from "../practice/engine";
 import { DLG } from "../lib/dialogs";
 import { closePops, POP, popEsc, togglePop } from "../lib/pops";
-import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueNext, queueRemove, queueSongs } from "../practice/live";
+import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueMove, queueNext, queueRemove, queueSongs, queueStep } from "../practice/live";
 import { store } from "../lib/store";
 
 /* 直播暫停、YouTube 限制下載的提示（資料來自 pollJobs） */
@@ -173,12 +173,16 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <JobsList />
     <div id="live-queue" class="live-queue">
       <div class="row"><b>待唱清單</b><span id="lq-n" class="hint">{{ queueSongs().length ? `${queueSongs().length} 首` : "" }}</span><span class="spacer"></span>
-        <button id="lq-next" class="primary" :disabled="!LIVE.queue.length" title="載入清單第一首（Ctrl+Alt+N）" @click="queueNext">下一首</button>
+        <button id="lq-next" class="primary" :disabled="!queueSongs().length" title="載入清單第一首（Ctrl+Alt+N）" @click="queueNext">下一首</button>
         <button id="lq-clear" class="ghost" @click="queueClear">清空</button></div>
       <div id="lq-list" class="lq-list">
-        <div v-for="(q, i) in queueSongs()" :key="q.id" class="lq-item"><span class="n">{{ i + 1 }}</span><span class="t">{{ q.title + (q.artist ? ` － ${q.artist}` : "") }}</span><button class="ghost" title="從清單移除" @click="queueRemove(i)">×</button></div>
+        <div v-for="(q, i) in queueSongs()" :key="q.id" class="lq-item"><span class="n">{{ i + 1 }}</span><span class="t">{{ q.title + (q.artist ? ` － ${q.artist}` : "") }}</span><span class="lq-acts">
+          <button v-if="i > 0" class="ghost" title="移到最前" :aria-label="`把「${q.title}」移到最前`" @click="queueMove(q.id, 0)">⤒</button>
+          <button v-if="i > 0" class="ghost" title="往前移" :aria-label="`把「${q.title}」往前移`" @click="queueStep(q.id, -1)">▲</button>
+          <button v-if="i < queueSongs().length - 1" class="ghost" title="往後移" :aria-label="`把「${q.title}」往後移`" @click="queueStep(q.id, 1)">▼</button>
+          <button class="ghost" title="從清單移除" :aria-label="`把「${q.title}」從清單移除`" @click="queueRemove(q.id)">×</button></span></div>
       </div>
-      <span v-show="!LIVE.queue.length" id="lq-hint" class="hint">在下面的歌點「＋」加進清單；一首唱完會自動載入下一首。</span>
+      <span v-show="!queueSongs().length" id="lq-hint" class="hint">在下面的歌點「＋」加進清單；一首唱完會自動載入下一首。</span>
     </div>
     <div class="lib-tools">
       <nav id="cats" class="cats" aria-label="分類">

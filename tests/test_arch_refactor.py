@@ -225,6 +225,24 @@ def test_overlay_if_sid_only_clears_own_song(app_module, monkeypatch):
     assert live.OVERLAY["sid"] is None and live.OVERLAY["lines"] == []
 
 
+def test_ui_prefs_overlay_style_and_queue_validated(app_module, monkeypatch, tmp_path):
+    """直播歌詞樣式、待唱清單存在 ui-prefs：先檢查才存，值不對整筆不收（其他欄位也不動）"""
+    from leihu.web import system
+
+    monkeypatch.setattr(system, "UI_PREFS", tmp_path / "ui_prefs.json")
+    client = app_module.app.test_client()
+    ok = client.post("/api/ui-prefs", json={"overlayStyle": {"lines": "3", "size": 300, "color": "#F0A04A"},
+                                             "liveQueue": ["aaaaaa", "bbbbbb", "aaaaaa"], "masterVol": 0.5})
+    assert ok.status_code == 200
+    want = {"overlayStyle": {"lines": "3", "size": "200", "color": "f0a04a"}, "liveQueue": ["aaaaaa", "bbbbbb"], "masterVol": 0.5}
+    assert client.get("/api/ui-prefs").get_json() == want
+    for bad in ({"overlayStyle": {"lines": "4"}}, {"overlayStyle": {"color": "red"}}, {"overlayStyle": {"size": "-5"}},
+                {"overlayStyle": {"evil": "x"}}, {"overlayStyle": "x"}, {"liveQueue": ["../x"]}, {"liveQueue": "aaaaaa"},
+                {"masterVol": 0.9, "liveQueue": [1]}, ["x"]):
+        assert client.post("/api/ui-prefs", json=bad).status_code == 400, bad
+    assert client.get("/api/ui-prefs").get_json() == want
+
+
 # ---------------------------------------------------------------- A2：web 層不直接拿 _META_LOCK、_TAKE_LOCK
 
 

@@ -465,6 +465,7 @@ body.live .live-queue .row { gap: 6px; align-items: center; }
 .lq-item .n { color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .lq-item .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lq-item button { padding: 0 8px; }
+.lq-acts { display: flex; gap: 2px; }
 .live-row { position: relative; }   /* fork（F15）：「＋」是並排的按鈕 */
 .live-song { position: relative; padding-right: 36px; }
 .live-row .add { padding: 0; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 6px;
