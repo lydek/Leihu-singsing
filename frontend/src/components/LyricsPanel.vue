@@ -43,9 +43,11 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
         <option v-for="[v, n] in LANGS" :key="v" :value="v">{{ n }}</option>
       </select>
       <button id="lyr-redo" class="ghost" title="用選的語言重新辨識；目前用的線上或匯入的歌詞不會被覆蓋" @click="redoLyrics">重新辨識歌詞</button>
-      <button id="lyr-group" class="ghost" :class="{ on: LP.group }" title="多人輪流唱的歌（例如 S.H.E）：分離常把某位成員的句子歸到合音，旋律斷斷續續。開啟後旋律分析與歌詞辨識改用主唱＋合音（不用重新分軌，很快）"
+      <button id="lyr-rp" class="ghost" title="重新分離這首：高品質，或合唱歌（多人輪流唱）" @click="DLG.rp = S.song">重新分離…</button>
+      <!-- 2.4.0：改由「重新分離…」對話框處理，保留按鈕但不顯示（同上游） -->
+      <button id="lyr-group" class="ghost" hidden :class="{ on: LP.group }" title="多人輪流唱的歌（例如 S.H.E）：分離常把某位成員的句子歸到合音，旋律斷斷續續。開啟後旋律分析與歌詞辨識改用主唱＋合音（不用重新分軌，很快）"
         @click="toggleGroup">{{ LP.group ? "改回只用主唱分析" : "合唱模式（多人輪流唱）" }}</button>
-      <button id="lyr-redo-max" class="ghost" title="合唱、合音多的歌：先用最高品質重新分離人聲，再重新分析旋律、重新辨識歌詞（較慢）" @click="redoMax">用最高品質人聲分離重新辨識</button>
+      <button id="lyr-redo-max" class="ghost" hidden title="合唱、合音多的歌：先用最高品質重新分離人聲，再重新分析旋律、重新辨識歌詞（較慢）" @click="redoMax">用最高品質人聲分離重新辨識</button>
     </div>
     <div v-show="LP.candOpen" id="cand-box" class="cand">
       <b>找到線上歌詞，選一版使用</b>

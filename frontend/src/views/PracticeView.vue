@@ -6,10 +6,11 @@ import { waitJob } from "../lib/jobs";
 import { repitch } from "../lib/library";
 import { app } from "../lib/state";
 import { store } from "../lib/store";
-import { clamp } from "../lib/util";
+import { clamp, fmt } from "../lib/util";
+import { closePops, POP, popEsc, togglePop } from "../lib/pops";
 import {
-  applyPreset, bindEls, changeVariant, clearAB, fitLyrNow, normText, pause, rollDblClick, rollDown, rollMove, rollUp, S, seek,
-  setA, setB, setLeadPrivate, setMasterVol, setNormVol, setVol, skipIntro, togglePlay, TRACKS,
+  applyPreset, bindEls, changeVariant, cur, fitLyrNow, normText, pause, PRESETS, rollDblClick, rollDown, rollMove, rollUp, S, seek,
+  setLeadPrivate, setMasterVol, setNormVol, setVol, skipIntro, togglePlay, TRACKS,
 } from "../practice/engine";
 import { KANA, kanaClick, setKanaMode } from "../practice/kana";
 import LyricsPanel from "../components/LyricsPanel.vue";
@@ -71,6 +72,29 @@ function toggleColor() {
   S.charColor = !S.charColor; remember("charColor", S.charColor);
   toast(S.charColor ? "已開啟逐字上色" : "已關閉逐字上色：只標出正在唱的那一句", 2000);
 }
+/* 2.4.0（上游 96eea6f）：「調整歌詞」打開才出現歌詞微調列（直播模式一直顯示） */
+const adjRow = ref<boolean>(store.get("adjRow", false));
+watch(adjRow, on => document.body.classList.toggle("adj", on), { immediate: true });
+function toggleAdj() {
+  adjRow.value = !adjRow.value; store.set("adjRow", adjRow.value);
+  if (!adjRow.value && S.editLyr) S.editLyr = false;
+  S.dirty = true;
+}
+/* 2.4.0：A、B、取消循環合成一顆：按一下設 A，再按設 B，第三下取消 */
+const loopLabel = computed(() => S.loopA == null ? "循環 A–B"
+  : S.loopB == null ? `A ${fmt(S.loopA, 1)} → 按一下設 B` : `循環 ${fmt(S.loopA, 1)}–${fmt(S.loopB, 1)} ✕`);
+function loopClick() {
+  const t = cur();
+  if (S.loopA == null) S.loopA = t;
+  else if (S.loopB == null) {
+    if (t > S.loopA + 0.5) S.loopB = t;
+    else { toast("B 要比 A 晚，往後播一點再按；要重設請再按一次"); S.loopA = null; }
+  } else S.loopA = S.loopB = null;
+  S.dirty = true;
+}
+/* 2.4.0：播放列上的聲音模式（原曲／卡拉OK／練唱），目前的音量剛好是哪一種就亮哪一顆 */
+const SEG = [["orig", "原曲", "原唱、合音、伴奏全部播放"], ["karaoke", "卡拉OK", "關掉原唱，只留合音和伴奏"], ["practice", "練唱", "原唱調小、打開旋律導引音"]];
+const segOn = (p: string) => ["lead", "back", "inst", "guide"].every(k => Math.abs((S.vol[k] ?? 0) - (PRESETS[p][k] ?? 0)) < 0.02);
 function scaleLyr(d: number) {
   S.lyrScale = clamp(+(S.lyrScale + d).toFixed(1), 0.7, 2);
   store.set("lyrScale", S.lyrScale);
@@ -170,6 +194,8 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <label class="hint" title="從頭播放或錄音時，自動從第一句前 5 秒開始"><input id="auto-skip" v-model="S.autoSkip" type="checkbox"> 自動</label>
         <span ref="time" id="time" class="num">0:00.0 / 0:00</span>
         <input ref="seekEl" id="seek" class="seek" type="range" min="0" :max="S.dur || 1" step="0.01" value="0" aria-label="播放位置" @input="onSeek">
+      </div>
+      <div class="transport transport2">
         <span class="grp"><label for="key-sel">KEY</label>
           <select id="key-sel" :value="S.key" title="升降幾個半音；選了才會開始轉換，一次到位" @change="onKey">
             <option v-for="k in KEYS" :key="k" :value="k">{{ keyLabel(k) }}</option>
@@ -180,32 +206,60 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
             <option v-for="v in SPEEDS" :key="v" :value="v">{{ Math.round(v * 100) }}%</option>
           </select>
         </span>
-        <span class="grp">
-          <button id="set-a" @click="setA">A</button><button id="set-b" @click="setB">B</button><button id="clear-ab" class="ghost" @click="clearAB">取消循環</button>
+        <span class="seg" role="group" aria-label="聲音模式">
+          <button v-for="[k, label, tip] in SEG" :key="k" type="button" :data-preset-seg="k" :class="{ on: segOn(k) }" :title="tip" @click="applyPreset(k)">{{ label }}</button>
         </span>
-        <span class="grp"><label for="mel-mode">旋律</label>
-          <button id="mel-toggle" :class="{ on: S.showMel }" title="關掉旋律只看歌詞（顯示五行）" @click="setShowMel(!S.showMel)">{{ S.showMel ? "顯示" : "隱藏" }}</button>
-          <select id="mel-mode" v-model="S.melMode" :disabled="!S.showMel" title="旋律的顯示方式">
-            <option value="both">原聲＋區塊</option>
-            <option value="curve">原聲曲線</option>
-            <option value="blocks">音符區塊</option>
-          </select>
+        <button id="loop-btn" type="button" :class="{ on: S.loopA != null }" title="按一下設循環起點 A，再按一下設終點 B，第三下取消循環" @click="loopClick">{{ loopLabel }}</button>
+        <span class="spacer"></span>
+        <span class="pop-wrap">
+          <button id="disp-btn" type="button" :aria-expanded="POP.open === 'disp'" aria-controls="disp-pop" @click.stop="togglePop('disp')">顯示 ▾</button>
+          <div v-show="POP.open === 'disp'" id="disp-pop" class="pop" @click.stop @keydown.esc="popEsc('disp-btn')">
+            <div class="pop-row"><span>旋律</span><span class="row"><button id="mel-toggle" :class="{ on: S.showMel }" title="關掉旋律只看歌詞（顯示五行）" @click="setShowMel(!S.showMel)">{{ S.showMel ? "顯示" : "隱藏" }}</button>
+              <select id="mel-mode" v-model="S.melMode" :disabled="!S.showMel" title="旋律的顯示方式" aria-label="旋律的顯示方式">
+                <option value="both">原聲＋區塊</option>
+                <option value="curve">原聲曲線</option>
+                <option value="blocks">音符區塊</option>
+              </select></span></div>
+            <div class="pop-row"><span>歌詞</span><span class="row">
+              <button id="lyr-show" :class="{ on: S.showLyr }" title="在旋律上方逐字顯示歌詞" @click="toggleShowLyr">字在旋律上</button>
+              <button id="lyr-color" :class="{ on: S.charColor }" title="唱到哪個字就把哪個字上色；歌詞時間沒對準時可以關掉" @click="toggleColor">逐字上色</button></span></div>
+            <div v-show="KANA.show" id="kana-row" class="pop-row"><span>日文標音</span>
+              <select id="lyr-kana" :value="KANA.mode" title="日文歌詞的讀音標註；平假名模式下讀音不對可以點一下修改" aria-label="日文標音"
+                @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select></div>
+            <div class="pop-row"><label for="lyr-size">旋律上的字級</label><input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" @input="onLyrSize"></div>
+            <div class="pop-row"><label for="zoom">旋律視窗長度</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></div>
+            <div class="pop-row"><span>每句評分</span><button id="judge-btn" :class="{ on: MIC.judgeOn }" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button></div>
+          </div>
         </span>
-        <span class="grp"><label>歌詞</label>
-          <button id="lyr-show" :class="{ on: S.showLyr }" title="在旋律上方逐字顯示歌詞" @click="toggleShowLyr">字在旋律上</button>
-          <button id="lyr-edit" :class="{ on: S.editLyr }" title="拖曳調整每句、每個字的時間" @click="toggleEdit">調整</button>
-          <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
-          <button id="lyr-color" :class="{ on: S.charColor }" title="唱到哪個字就把哪個字上色；歌詞時間沒對準時可以關掉" @click="toggleColor">逐字上色</button>
-          <button id="sheet-open2" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），存到下載資料夾" @click="S.song && (DLG.sheet = true)">旋律譜圖片</button>
-          <button id="lyr-flag" :class="{ on: LIVE.flag }" title="歌詞不準先標起來：歌曲庫的「歌詞待修」分類會列出來，下播後一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
-          <button id="judge-btn" :class="{ on: MIC.judgeOn }" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button>
-          <select v-show="KANA.show" id="lyr-kana" :value="KANA.mode" title="日文歌詞的讀音標註；平假名模式下讀音不對可以點一下修改"
-            @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select>
-          <label for="lyr-size" title="旋律上歌詞的字級">字級</label>
-          <input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" style="width:80px" @input="onLyrSize">
-          <button id="ov-open" title="給 OBS 等直播軟體用的去背歌詞畫面" @click="DLG.overlay = true">直播歌詞</button>
+        <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、±0.1 秒、拖曳歌詞、逐字調整" @click="toggleAdj">調整歌詞</button>
+        <button id="lyr-flag" type="button" :class="{ on: LIVE.flag }" title="歌詞不準先標起來：歌曲庫的「歌詞待修」分類會列出來，下播後一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
+        <span class="pop-wrap">
+          <button id="more-btn" type="button" :aria-expanded="POP.open === 'more'" aria-controls="more-pop" aria-label="更多功能" title="更多功能" @click.stop="togglePop('more')">⋯</button>
+          <!-- 選單裡的按鈕按了就關掉選單 -->
+          <div v-show="POP.open === 'more'" id="more-pop" class="pop menu" @click.stop="($event.target as Element).closest('button') && closePops()" @keydown.esc="popEsc('more-btn')">
+            <button id="ov-open" title="給 OBS 等直播軟體用的去背歌詞畫面" @click="DLG.overlay = true">直播歌詞視窗</button>
+            <button id="more-setlist" title="這段時間唱過的歌（播放超過 30 秒就會自動記下來）" @click="DLG.setlist = true">直播歌單</button>
+            <hr>
+            <button id="sheet-open2" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），存到下載資料夾" @click="S.song && (DLG.sheet = true)">旋律譜圖片…</button>
+            <button id="more-reprocess" title="重新分離這首（高品質，或合唱歌模式）" @click="DLG.rp = S.song">重新處理這首…</button>
+          </div>
         </span>
-        <span class="grp"><label for="zoom">視窗</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></span>
+      </div>
+      <div id="adj-row" class="adj-row" role="toolbar" aria-label="歌詞微調">
+        <b>歌詞調整</b>
+        <button id="lv-now" title="播放到這句開口時按：目前這句對到現在的位置（九宮格 2）" @click="liveAction('now')">這句對準</button>
+        <button id="lv-next" title="歌詞慢半拍時用：歌手開口唱、畫面還停在上一句時按，把下一句對到現在的位置（九宮格 3）" @click="liveAction('next-line')">下一句對準</button>
+        <button id="lv-minus" title="目前這句提早 0.1 秒" @click="liveAction('minus')">−0.1</button>
+        <button id="lv-plus" title="目前這句延後 0.1 秒" @click="liveAction('plus')">＋0.1</button>
+        <label class="hint"><input id="lv-from" v-model="LIVE.from" type="checkbox"> 後面的句子一起移動</label>
+        <button id="lyr-drag" :class="{ on: S.dragLyr }" title="開著時，練唱中或暫停時都可以直接用滑鼠拖曳上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">拖曳歌詞</button>
+        <button id="lyr-edit" :class="{ on: S.editLyr }" title="暫停後拖曳每句、每個字的時間，雙擊字可以修改文字" @click="toggleEdit">逐字調整</button>
+        <span class="spacer"></span>
+        <button id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
+        <button id="lv-search" class="ghost" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
+        <button id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
+        <button id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
+        <span class="hint">調整會自動儲存</span>
       </div>
     </div>
 
@@ -216,26 +270,12 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <button id="lead-private" :class="{ on: S.leadPrivate }" title="原唱和導引音只從「自己聽的裝置」（耳機）播出，觀眾那邊只有伴奏和合音。要先到設定選好兩個不同的裝置" @click="setLeadPrivate(!S.leadPrivate, false)">原唱只給我聽</button>
         <label class="lv-vol">音量 <input id="live-vol" type="range" min="0" max="1.5" step="0.01" :value="S.masterVol" aria-label="音量" @input="setMasterVol(+($event.target as HTMLInputElement).value)"><span id="live-vol-v" class="num">{{ Math.round(S.masterVol * 100) }}</span></label>
       </div>
-      <div class="row">
-        <b>歌詞調整</b>
-        <button id="lv-now" title="播放到這句開口時按：目前這句對到現在的位置" @click="liveAction('now')">這句對準</button>
-        <button id="lv-next" title="歌詞慢半拍時用：歌手開口唱、畫面還停在上一句時按，把下一句對到現在的位置" @click="liveAction('next-line')">下一句對準</button>
-        <button id="lv-minus" title="目前這句提早 0.1 秒" @click="liveAction('minus')">−0.1</button>
-        <button id="lv-plus" title="目前這句延後 0.1 秒" @click="liveAction('plus')">＋0.1</button>
-        <label class="hint"><input id="lv-from" v-model="LIVE.from" type="checkbox"> 後面的句子一起移動</label>
-        <button id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
-        <button id="lv-search" class="ghost" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
-        <button id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
-        <span class="spacer"></span>
-        <button id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
-        <span class="hint">調整會自動儲存</span>
-      </div>
     </div>
 
     <div class="panels">
       <div class="panel">
         <h2>分軌與混音</h2>
-        <div class="row">
+        <div class="row" hidden>
           <button @click="applyPreset('orig')">原曲</button>
           <button @click="applyPreset('karaoke')">卡拉OK</button>
           <button @click="applyPreset('practice')">練唱</button>

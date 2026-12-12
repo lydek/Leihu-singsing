@@ -10,6 +10,7 @@ import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNe
 import { app, libShown, type Song } from "../lib/state";
 import { openSong, S } from "../practice/engine";
 import { DLG } from "../lib/dialogs";
+import { closePops, POP, popEsc, togglePop } from "../lib/pops";
 import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueNext, queueRemove, queueSongs } from "../practice/live";
 import { store } from "../lib/store";
 
@@ -144,9 +145,13 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div class="lib-head">
       <h1>歌曲庫</h1>
       <label class="btn primary">音訊匯入<input ref="fileEl" id="import" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
-      <button id="export-open" type="button" @click="DLG.export = true">匯出歌單</button>
-      <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
-      <span class="hint">處理都在這台電腦上進行，第一次使用各模型時需要連網下載。</span>
+      <span class="pop-wrap">
+        <button id="lib-more-btn" type="button" :aria-expanded="POP.open === 'lib'" aria-controls="lib-more-pop" aria-label="更多功能" title="更多功能" @click.stop="togglePop('lib')">⋯</button>
+        <div v-show="POP.open === 'lib'" id="lib-more-pop" class="pop menu down" @click.stop="($event.target as Element).closest('button') && closePops()" @keydown.esc="popEsc('lib-more-btn')">
+          <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
+          <button id="export-open" type="button" @click="DLG.export = true">匯出歌單</button>
+        </div>
+      </span>
     </div>
     <form id="yt-form" class="yt yt-only" @submit.prevent="ytSubmit">
       <label for="yt-url" class="yt-label">YouTube</label>

@@ -3,6 +3,7 @@
 import { nextTick, reactive, ref, watch } from "vue";
 import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
+import { app } from "../../lib/state";
 import { pollJobs } from "../../lib/jobs";
 import { gb, deleteOld, loadStorage, STORE } from "../../lib/storage";
 import { applyFont, store } from "../../lib/store";
@@ -59,7 +60,8 @@ async function openSettings(focusUsage: boolean) {
   cfg.font = c.font || "huninn";
   fillOutDevices(c.audio_out || "", c.monitor_out || "");
   cfg.sep = c.separation_model; cfg.kara = c.karaoke_model;
-  cfg.kq = c.karaoke_quality || "auto"; cfg.vq = c.vocal_quality || "auto";
+  // 2.4.0（上游 96eea6f）：品質選單拿掉，一律自動（有顯示卡用高品質；舊設定的 high／standard 存檔時改回 auto）
+  cfg.kq = "auto"; cfg.vq = "auto";
   cfg.pauseLive = c.pause_while_streaming !== false;
   cfg.parallel = !!c.parallel_separation && st.value.parallel_ok !== false;   // 顯示卡記憶體不到 10 GB：不啟用（反而比較慢）
   cfg.kov = String(c.karaoke_overlap === 4 ? 4 : 2);
@@ -218,6 +220,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <div class="field"><span>已安裝的離線功能</span><div id="mods" class="mods">
           <span v-for="[k, l] in MODS" :key="k" class="chip" :class="{ ok: st.modules?.[k] }">{{ st.modules?.[k] ? "✓" : "✕" }} {{ l }}</span>
           <div v-if="st.cuda_note" id="cuda-note" class="hint">{{ st.cuda_note }}</div></div></div>
+        <div class="field"><span>關於</span><div class="row"><button id="cfg-about" type="button" @click="DLG.settings = false; app.view = 'about'">關於開發者</button></div></div>
       </div>
       <div :hidden="tab !== 'audio'" class="set-pane" data-pane="audio" role="tabpanel" aria-label="聲音輸出">
         <div id="out-field" class="field"><span>音樂輸出裝置（練唱、試聽的聲音從這裡播出）</span>
@@ -265,10 +268,12 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           </select></label>
       </div>
       <div :hidden="tab !== 'process'" class="set-pane" data-pane="process" role="tabpanel" aria-label="處理品質">
-        <label class="field"><span>人聲／伴奏分離品質（高品質＝BS-Roformer，伴奏殘留的人聲明顯更少，處理時間約兩倍）</span>
-          <select id="cfg-vq" v-model="cfg.vq"><option value="auto">自動（有顯示卡用高品質）</option><option value="high">高品質（沒有顯示卡會非常慢）</option><option value="standard">標準（快）</option></select></label>
-        <label class="field"><span>主唱／合音分離品質（合音多的歌，高品質的旋律會準很多）</span>
-          <select id="cfg-kq" v-model="cfg.kq"><option value="auto">自動（有顯示卡用高品質）</option><option value="high">高品質（沒有顯示卡會非常慢）</option><option value="standard">標準（快）</option></select></label>
+        <div class="field"><span>分離品質</span>
+          <div class="qual-box"><b>高品質</b><span id="qual-note" class="hint">{{ st.modules && !st.modules.cuda
+            ? "這台電腦沒有偵測到可用的 NVIDIA 顯示卡，分離會自動改用標準模式（處理時會顯示原因）；裝好顯示卡和驅動後會自動改用高品質。多人輪流唱的歌，在練唱畫面「⋯ › 重新處理這首」選「合唱歌」。"
+            : "有 NVIDIA 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在練唱畫面「⋯ › 重新處理這首」選「合唱歌」。" }}</span></div>
+          <select id="cfg-vq" v-model="cfg.vq" hidden aria-hidden="true"><option value="auto">自動</option></select>
+          <select id="cfg-kq" v-model="cfg.kq" hidden aria-hidden="true"><option value="auto">自動</option></select></div>
         <label class="field"><span>高品質分離的速度（大量匯入時建議「快速」）</span>
           <select id="cfg-kov" v-model="cfg.kov"><option value="2">快速（建議，結果幾乎相同）</option><option value="4">最精細（約慢一倍）</option></select></label>
         <label class="row"><input id="cfg-autofine" v-model="cfg.autofine" type="checkbox"> 合音多、需要更精細處理的歌，自動再用最精細的方式分一次（排在佇列最後，不影響其他歌的處理）</label>
@@ -276,12 +281,10 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <div class="field"><span>已經處理過的歌</span>
           <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">用高品質人聲模型重做全部歌曲</button></div>
           <span class="hint">把還沒用新模型處理的歌排進佇列，重新分離人聲與伴奏、重新分析旋律；歌詞、錄音、KEY 設定都保留。排在最後、直播中會暫停，可以放著慢慢跑（有顯示卡一首約 1～2 分鐘）。</span></div>
-        <label class="field"><span>音高模型</span>
-          <select id="cfg-pitch" v-model="cfg.pitch"><option value="auto">自動（有顯示卡用 full）</option><option value="full">full（準、CPU 很慢）</option><option value="tiny">tiny（快）</option></select></label>
-        <details class="set-adv"><summary>進階：標準品質用的模型名稱</summary>
-        <label class="field"><span>人聲分離模型（標準品質用的）</span><input id="cfg-sep" v-model="cfg.sep" type="text"></label>
-        <label class="field"><span>主唱／合音分離模型（標準）</span><input id="cfg-kara" v-model="cfg.kara" type="text"></label>
-        </details>
+        <!-- 2.4.0：音高模型、標準品質的模型名稱不再顯示，值照舊保存 -->
+        <select id="cfg-pitch" v-model="cfg.pitch" hidden aria-hidden="true"><option value="auto">自動</option><option value="full">full</option><option value="tiny">tiny</option></select>
+        <input id="cfg-sep" v-model="cfg.sep" type="text" hidden aria-hidden="true">
+        <input id="cfg-kara" v-model="cfg.kara" type="text" hidden aria-hidden="true">
       </div>
       <div :hidden="tab !== 'storage'" class="set-pane" data-pane="storage" role="tabpanel" aria-label="儲存空間">
         <div class="field"><span>儲存空間</span>
