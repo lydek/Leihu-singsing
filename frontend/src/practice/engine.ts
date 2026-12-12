@@ -8,6 +8,7 @@ import { app, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, keyText, noteName } from "../lib/util";
 import { closeFineTune } from "./fineTune";
+import { shClose } from "./share";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
 import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
 import {
@@ -100,7 +101,8 @@ export async function openSong(id: string) {
   if (req !== S.openReq) return;
   pause();
   closeFineTune();   // 逐字微調視窗開著時換歌，先關掉（還原的循環點下面會清掉）
-  S.bufs = {}; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
+  S.bufs = {}; S.guide = null; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
+  shClose();   // 分享的是上一首的錄音：關掉、放掉試聽音訊，載入中的試聽也作廢（遠端、快捷鍵、待唱清單換歌時視窗可能開著）
   S.song = song; app.song = song; syncFlagBtns();
   const e = LIB.songs.find(x => x.id === id);
   if (e && e.lyrics_recheck && !app.live) toast("這首重新分離後，歌詞和歌聲對不太上，建議重新匯入歌詞（搜尋線上歌詞或重新貼上）", 6000);
