@@ -4,7 +4,7 @@ from __future__ import annotations
 import logging
 import mimetypes
 
-from flask import Flask
+from flask import Flask, request
 
 import pipeline as P
 
@@ -32,4 +32,14 @@ def create_app() -> Flask:
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024 * 1024
     for mod in (security, system, update, storage, library, lyrics, takes, live):
         app.register_blueprint(mod.bp)
+
+    @app.after_request
+    def _cache_v2_assets(resp):
+        # fork：新前端 build 出來的 static/v2/assets 檔名帶內容 hash，內容一變檔名就變，可以長期快取，免得每次開頁都逐檔再確認
+        if request.path.startswith("/static/v2/assets/") and resp.status_code in (200, 304):
+            resp.cache_control.no_cache = None
+            resp.cache_control.max_age = 31536000
+            resp.cache_control.immutable = True
+        return resp
+
     return app
