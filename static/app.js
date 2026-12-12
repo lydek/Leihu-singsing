@@ -560,6 +560,7 @@ function closeFineTune() {
   $("#ft").hidden = true; cancelAnimationFrame(FT.raf);
   [S.loopA, S.loopB] = FT.saved || [null, null]; syncLoopBtn();
   S.dirty = true;
+  FT.env = FT.envBuf = null;   // fork（2.4.2 同步）：放掉歌聲音量快取抓著的音訊，換歌清掉 S.bufs 後上一首才真的釋放
 }
 function ftChanged(li) {
   const l = S.lines[li]; l.autoChars = false;
