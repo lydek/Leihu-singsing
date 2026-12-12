@@ -3,7 +3,7 @@
 import { onMounted, reactive, ref, watch } from "vue";
 import { toast } from "../lib/api";
 import { fmt } from "../lib/util";
-import { changeVariant, S, seek } from "../practice/engine";
+import { changeVariant, loopLine, S, seek } from "../practice/engine";
 import {
   bindMicEls, coach, deleteTake, fmtKey, keyHintApply, MIC, micAuto, rescoreTake, selectTake, setJudge, setMicDev, setMicGain,
   tkAll, tkDelete, tkPick, tkSelect, toggleMic, toggleRec,
@@ -39,7 +39,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
       <button id="mic" :class="{ on: MIC.on }" @click="toggleMic">{{ MIC.on ? "關閉麥克風" : "開啟麥克風" }}</button>
       <button id="rec" class="rec" :class="{ live: MIC.recording }" :disabled="!MIC.on" @click="toggleRec">{{ MIC.recording ? "■ 停止" : "● 錄一次" }}</button>
       <label class="hint" title="開麥克風唱的時候，每唱完一句就跳出 PERFECT／GREAT／GOOD／MISS（測試中）"><input id="judge-on" type="checkbox" :checked="MIC.judgeOn"
-        @change="setJudge(($event.target as HTMLInputElement).checked, false)"> 每句即時評價（測試）</label>
+        @change="setJudge(($event.target as HTMLInputElement).checked, false)"> 每句評分（測試中）</label>
     </div>
     <div class="row">
       <label for="mic-dev" class="hint">麥克風</label>
@@ -96,7 +96,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
           <div class="hint">命中率是落在原唱 ±50 音分內的比例（換音時早晚 0.1 秒內都算對）。已自動對齊 {{ S.take.offset > 0 ? "+" : "" }}{{ S.take.offset }}s 的錄音延遲{{ S.take.octave ? "，並換算八度" : "" }}。</div>
           <b v-if="worst().length">最需要練的句子</b>
           <div class="wl">
-            <div v-for="(l, k) in worst()" :key="k" class="line"><button class="ghost" style="justify-content:flex-start" @click="seek(Math.max(0, l.t - 1))">{{ fmt(l.t, 0) }}　{{ l.text }}</button><span class="num">{{ Math.round(l.acc * 100) }}%・{{ l.mean > 0 ? "+" : "" }}{{ Math.round(l.mean) }}¢</span></div>
+            <div v-for="(l, k) in worst()" :key="k" class="line"><button class="ghost" style="justify-content:flex-start" @click="seek(Math.max(0, l.t - 1))">{{ fmt(l.t, 0) }}　{{ l.text }}</button><button class="ghost" title="反覆播放這一句" @click="loopLine(l.t)">循環</button><span class="num">{{ Math.round(l.acc * 100) }}%・{{ l.mean > 0 ? "+" : "" }}{{ Math.round(l.mean) }}¢</span></div>
           </div>
           <div class="row">
             <button id="share-take" class="primary" @click="openShare(S.take)">匯出／分享這次演唱</button><button id="coach" :disabled="MIC.coachBusy" @click="coach">請 Claude 給練習建議</button><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="armOr('del', () => deleteTake(S.take.id))">{{ armed.del ? "確定刪除？" : "刪除這次錄音" }}</button></div>

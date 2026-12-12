@@ -503,6 +503,20 @@ export function lineIndexAt(t: number) {
   for (let i = 0; i < S.lines.length; i++) if (S.lines[i].t <= t + 0.05) k = i; else break;
   return k;
 }
+/* 循環這一句：A 在句子開頭前 0.5 秒，B 在唱完後 0.5 秒（用 setLineEnds 算的 end）。t：句子裡的任一個時間 */
+export function loopLine(t: number) {
+  const k = Math.max(0, lineIndexAt(t + 0.05)), l = S.lines[k];   // 前奏中：循環第一句
+  if (!l) return toast("這裡還沒有含時間的歌詞");
+  S.loopA = Math.max(0, l.t - 0.5);
+  S.loopB = Math.min(S.dur || Infinity, (l.end ?? l.t + 4) + 0.5);
+  seek(S.loopA); if (!S.playing) play();
+  S.dirty = true;
+  toast(`循環「${l.text.slice(0, 14)}${l.text.length > 14 ? "…" : ""}」，按 L 或循環按鈕取消`, 2500);
+}
+export function toggleLoopLine() {
+  if (S.loopA != null) { S.loopA = S.loopB = null; S.dirty = true; return toast("已取消循環", 1500); }
+  loopLine(cur());
+}
 export function setLineEnds() {
   S.lines.sort((a, b) => a.t - b.t);
   S.lines.forEach((l, i) => {
@@ -1020,6 +1034,7 @@ document.addEventListener("keydown", e => {
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);
+  else if (e.code === "KeyL" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) toggleLoopLine();   // 循環目前這一句／取消循環
   else if (e.code === "KeyZ" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); undoLyrics(); }   // 文字框裡的 Ctrl+Z 是文字框自己的（上面已經跳過）
   // 2.3.3：九宮格 1／2／3 ＝ 上一句／這一句／下一句「從現在開始」（播放中邊聽邊對，暫停時也可以）
   // 只移那一句（後面的句子不跟著平移；撞到相鄰的句子才把它推開、間隔不變）；不管 NumLock 有沒有開都可以用

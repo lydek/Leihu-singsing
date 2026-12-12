@@ -86,6 +86,11 @@ export function libItems(list: Song[]): Item[] {
   if (!LIB.q) {
     if (LIB.sort === "title") list.sort((a, b) => cmp(a.title, b.title));
     if (LIB.sort === "artist") list.sort((a, b) => (+!a.artist - +!b.artist) || cmp(a.artist, b.artist) || cmp(a.title, b.title));
+    // 最近練過：開過或直播唱過的時間（後端記的）；沒有紀錄的照原本的順序（最新加入）排在後面
+    // shortcut: 後端一小時內重複開同一首不會更新 last_opened，一小時內的先後不精確；要精確得每次開歌都寫 meta
+    if (LIB.sort === "recent") list.sort((a, b) => Math.max(b.last_opened || 0, b.last_sung || 0) - Math.max(a.last_opened || 0, a.last_sung || 0));
+    // 最常唱：直播唱過的次數（播放超過 30 秒）＋錄音次數
+    if (LIB.sort === "most") list.sort((a, b) => ((b.sung || 0) + (b.takes || 0)) - ((a.sung || 0) + (a.takes || 0)));
     return list;
   }
   const rk = (s: Song) => LIB.rank.get(s.id) ?? 1e9;
