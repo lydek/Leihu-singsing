@@ -273,6 +273,21 @@ def _global_align(a: list[str], b: list[str], sub_pen=None) -> list[tuple[int, i
     return out
 
 
+def word_stream(words) -> tuple[list[str], list[float]]:
+    """辨識結果拆成一個一個字（英文拆成字母），每個字的開始時間。"""
+    stream, stimes = [], []
+    for a, b, w in words:
+        us = _unit_spans(w) or []
+        k = len(us)
+        # 辨識的字開始時間常常把前面的空白也算進去（偏早）：每個字最多佔 0.4 秒，從結束往回算
+        a = max(a, b - 0.4 * max(1, k))
+        for i, (_, n) in enumerate(us):
+            for ch in n:   # 英文詞也拆成字母比對
+                stream.append(ch)
+                stimes.append(a + (b - a) * i / max(1, k))
+    return stream, stimes
+
+
 # fork（2.4.2 同步）：_global_align 是 (字數+1)×(辨識字數+1) 的 float64 矩陣、內層是 Python 迴圈，
 # 超過這個格數約 160 MB、要跑數十秒（一般歌約 1e6～3e6 格）
 ALIGN_MAX_CELLS = 2e7
@@ -287,21 +302,15 @@ def check_align_size(lines: list[str], words) -> None:
         raise UserError(ALIGN_TOO_LONG)
 
 
-def align_lines_to_words(lines: list[str], d: Path, words=None, hints: list | None = None) -> tuple[list[dict], float]:
+def align_lines_to_words(lines: list[str], d: Path, words=None, hints: list | None = None,
+                         anchors: list | None = None) -> tuple[list[dict], float]:
     """把正確歌詞逐字對到辨識出的字上（動態規劃比對），沒對到的字用前後內插，
     每句開頭再對準主唱開口的位置。hints：Claude 判斷每句大概在哪個時間（沒把握的句子用）。
+    anchors（2.4.3 Claude 精準對齊）：每句 [(句中第幾個字, 辨識結果第幾個字), ...]（都從 0 起算），
+    有給就用 Claude 的逐字配對取代程式比對。
     回傳 (每句 {t, text, chars:[(位置, 秒)]}, 對到的字的比例)。"""
     words = load_words(d) if words is None else words
-    stream, stimes = [], []
-    for a, b, w in words:
-        us = _unit_spans(w) or []
-        k = len(us)
-        # 辨識的字開始時間常常把前面的空白也算進去（偏早）：每個字最多佔 0.4 秒，從結束往回算
-        a = max(a, b - 0.4 * max(1, k))
-        for i, (_, n) in enumerate(us):
-            for ch in n:   # 英文詞也拆成字母比對
-                stream.append(ch)
-                stimes.append(a + (b - a) * i / max(1, k))
+    stream, stimes = word_stream(words)
     units = []          # (句子編號, 在原句的位置, 比對用文字)
     for li, line in enumerate(lines):
         for pos, n in _unit_spans(line):
@@ -315,7 +324,43 @@ def align_lines_to_words(lines: list[str], d: Path, words=None, hints: list | No
     matched = 0
     heard_lines = set()
     line_exact = [False] * len(units)   # 這個字是不是「完全相同」對上的
-    if stream and cand:
+    if anchors is not None and stream:
+        line_units = {}
+        for ui, (li, _, _) in enumerate(units):
+            line_units.setdefault(li, []).append(ui)
+        pairs = []
+        for li, al in enumerate(anchors[:len(lines)]):
+            us = line_units.get(li, [])
+            for a in al or []:
+                try:
+                    k, sj = int(a[0]), int(a[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if 0 <= k < len(us) and 0 <= sj < len(stream):
+                    pairs.append((us[k], sj))
+        pairs.sort()
+        # 照順序：辨識位置要遞增，不遞增的配對丟掉（最長遞增子序列）
+        import bisect
+        tails, tail_i, prev = [], [], [-1] * len(pairs)
+        for i, (_, sj) in enumerate(pairs):
+            k = bisect.bisect_left(tails, sj)
+            if k == len(tails):
+                tails.append(sj); tail_i.append(i)
+            else:
+                tails[k] = sj; tail_i[k] = i
+            prev[i] = tail_i[k - 1] if k else -1
+        keep, i = [], tail_i[-1] if tail_i else -1
+        while i >= 0:
+            keep.append(pairs[i]); i = prev[i]
+        for ui, sj in keep:
+            if ut[ui] is None:
+                ut[ui] = stimes[sj]
+                line_exact[ui] = True
+                same = stream[sj] in units[ui][2]
+                matched += same
+                if same:
+                    heard_lines.add(units[ui][0])
+    elif stream and cand:
         # 2.4.2：整首從頭到尾一起比對（全域動態規劃），照演唱順序一個字一個字對。
         # 以前先抓「最長一段相同的字」，副歌重複時常整段對到後面那次（〈半途而廢〉第二句跑到 1:40）。
         # 同音錯字（辨識成別的字）也算對上，用它的時間；只有完全相同的字算進「對到的比例」。
@@ -360,7 +405,7 @@ def align_lines_to_words(lines: list[str], d: Path, words=None, hints: list | No
     # 句首的字時間離同一句後面的字太遠（辨識把下一句的第一個字黏在前一句尾巴，
     # 或前奏裡聽到的「那個」被當成第一句開頭，〈再見王子〉）：當作沒對到，讓它從後面推回來。
     # 2.4.3：句首連續好幾個字一起跑太前面也算——找句子前半段裡最後一個大空隙，空隙前面的字比後面少就丟掉
-    for li in range(len(lines)):
+    for li in range(len(lines) if anchors is None else 0):   # Claude 逐字配對過的不用再猜
         idx = [ui for ui, u in enumerate(units) if u[0] == li and ut[ui] is not None]
         cut = -1
         for k in range(len(idx) - 1):

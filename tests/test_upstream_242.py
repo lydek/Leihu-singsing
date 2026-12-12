@@ -16,7 +16,7 @@ WARN = "主唱和合音可能沒分好"
 
 def heard(d, lines=("第一句", "第二句")):
     """2.4.2 的對齊要有辨識結果（lyrics_auto.lrc）和逐字時間（lyrics_words.json）：第 i 句從 1＋4i 秒開始，每字 0.3 秒。
-    其他測試檔的 Claude 對齊案例也用這個準備資料（Claude 回 matches，秒數由程式對字）。"""
+    其他測試檔的 Claude 對齊案例也用這個準備資料（回覆用 claude_reply）。"""
     rows, lrc = [], []
     for i, line in enumerate(lines):
         t = 1.0 + 4 * i
@@ -24,6 +24,15 @@ def heard(d, lines=("第一句", "第二句")):
         rows += [[round(t + 0.3 * k, 2), round(t + 0.3 * k + 0.25, 2), ch] for k, ch in enumerate(line)]
     (d / "lyrics_auto.lrc").write_text("\n".join(lrc) + "\n", "utf-8")
     (d / "lyrics_words.json").write_text(json.dumps(rows, ensure_ascii=False), "utf-8")
+
+
+def claude_reply(lines=("第一句", "第二句")):
+    """2.4.3 Claude 逐字配對的回覆：heard(d, lines) 寫的字照順序一字對一字。"""
+    n, out = 0, []
+    for line in lines:
+        out.append({"sung": True, "anchors": [[k + 1, n + k + 1] for k in range(len(line))], "start": None})
+        n += len(line)
+    return {"lines": out, "notes": ""}
 
 
 @pytest.fixture
@@ -125,11 +134,11 @@ def lyr_song(app_module):
 
 
 def test_claude_align_saves_ratio_and_word_times(app_module, lyr_song, monkeypatch):
-    """Claude 只回每行對到第幾句；秒數照逐字時間，寫回時連 align_ratio 一起存（fork 的 _save_aligned、A2）。"""
+    """Claude 只回逐字配對；秒數照逐字時間，寫回時連 align_ratio 一起存（fork 的 _save_aligned、A2）。"""
     import claude_api as C
     import pipeline as P
 
-    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: ({"matches": [1, 2]}, {}))
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["ratio"] == 1.0
@@ -146,6 +155,7 @@ def test_claude_align_needs_recognition(app_module, monkeypatch):
     d = _lyr_song(app_module)
     try:
         (d / "lyrics_auto.lrc").unlink()
+        (d / "lyrics_words.json").unlink()
         monkeypatch.setattr(C, "ask_tool", lambda *a, **k: pytest.fail("沒有辨識結果不該送出 Claude 請求"))
         r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句"})
         assert r.status_code == 400 and "辨識結果" in r.get_json()["error"]
