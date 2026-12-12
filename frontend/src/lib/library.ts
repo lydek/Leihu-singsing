@@ -24,7 +24,7 @@ export const LIB = reactive({
 export async function loadSongs() {
   const [songs, cats] = await Promise.all([api<Song[]>("/api/songs"), api<string[]>("/api/categories")]);
   LIB.songs = songs; LIB.cats = cats;
-  if (!["__all__", "__none__", "__flag__"].includes(LIB.cur) && !cats.includes(LIB.cur)) setCat("__all__");
+  if (!["__all__", "__none__", "__flag__"].includes(LIB.cur) && !cats.includes(LIB.cur)) LIB.cur = "__all__";   // 只改畫面，不存：外接硬碟接回來後回到原本的分類（同原版）
   if (LIB.q) libSearch();
 }
 
@@ -56,7 +56,7 @@ export function songMatches(s: Song) {
 let searchTimer: number | undefined, searchSeq = 0;
 export function libSearch() {
   clearTimeout(searchTimer);
-  if (!LIB.q) { LIB.hits = null; LIB.similar = []; return; }
+  if (!LIB.q) { ++searchSeq; LIB.hits = null; LIB.similar = []; return; }   // 途中的舊查詢回來也不要填回
   searchTimer = window.setTimeout(async () => {
     const seq = ++searchSeq;
     try {

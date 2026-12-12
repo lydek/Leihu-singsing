@@ -4,6 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, toast, toastState } from "./lib/api";
 import { DLG } from "./lib/dialogs";
 import { JOBS, pollJobs } from "./lib/jobs";
+import { loadSongs } from "./lib/library";
 import { app, applyYt, libShown, practiceShown } from "./lib/state";
 import { initLive, LIVE, setLive } from "./practice/live";
 import { usd } from "./practice/lyricsPanel";
@@ -31,6 +32,11 @@ onMounted(pollJobs);
 
 /* 2.3.1：YouTube 下載與歌單批次匯入預設隱藏。3 秒內點左上標題五下開啟，開啟時跳一次提醒 */
 let clicks: number[] = [];
+// 原版每按一次「歌曲庫」都重新讀清單；切換畫面時由 LibView 的 watch 讀
+function navLib() {
+  if (app.view === "lib" && !app.live) loadSongs().catch(e => toast(e.message));
+  app.view = "lib";
+}
 async function logoClick() {
   const now = Date.now();
   clicks = clicks.filter(t => now - t < 3000); clicks.push(now);
@@ -75,7 +81,7 @@ async function updClick(e: MouseEvent) {
   <header class="bar">
     <span class="logo" id="logo" @click="logoClick"><img class="logo-mark" src="/static/icon.png" alt="" width="26" height="26">雷虎練唱台<small id="ver">{{ JOBS.version }}</small></span>
     <nav class="row">
-      <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="app.view = 'lib'">歌曲庫</button>
+      <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="navLib">歌曲庫</button>
       <button id="nav-practice" class="tab" :class="{ cur: app.view === 'practice' }" :disabled="!app.song" @click="app.view = 'practice'">練唱</button>
       <a id="nav-help" class="tab" href="/static/help.html">說明</a>
       <button id="nav-about" class="tab" :class="{ cur: app.view === 'about' }" @click="app.view = 'about'">關於開發者</button>
