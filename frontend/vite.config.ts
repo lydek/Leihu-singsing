@@ -13,7 +13,20 @@ const api = {
 };
 export default defineConfig({
   // /static/... 的圖片沿用 Flask 提供的原檔，不打包進 v2
-  plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } })],
+  plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } }), {
+    // 開發時的說明頁：和建置（scripts/build-help.mts）一樣由 src/help/render.ts 產生
+    name: "leihu-help",
+    configureServer(server) {
+      server.middlewares.use(async (req, res, next) => {
+        if (req.url?.split(/[?#]/)[0] !== "/static/v2/help.html") return next();
+        try {
+          const { renderPage } = await server.ssrLoadModule("/src/help/render.ts");
+          res.setHeader("Content-Type", "text/html; charset=utf-8");
+          res.end(await renderPage());
+        } catch (e) { next(e); }
+      });
+    },
+  }],
   base: "/static/v2/",
   build: {
     outDir: "../static/v2",

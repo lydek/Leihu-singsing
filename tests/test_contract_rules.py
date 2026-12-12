@@ -109,12 +109,19 @@ def test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line(field):
             assert C.leak_front(_front([line])), line
 
 
-@pytest.mark.parametrize("key", ["<tr><td>硬碟空間</td>", "<tr><td>顯示卡</td>", "<p>可以，所有功能都一樣",
-                                 "<h3>有 AMD 顯示卡可以用嗎", "<p>可以。安裝或「修復與更新」偵測到"])
-def test_leak_front_8d_help_rules_are_whole_lines(key):
+# 8d 登記的說明頁新增行（新增側）。說明頁改由 frontend/src/help 產生後，static/help.html 不再有這幾行，測試直接用登記時的整行
+_8D_MINE = [
+    '    <tr><td>硬碟空間</td><td>有 NVIDIA 顯示卡約 7 GB；AMD 顯示卡加速版約 8 GB；沒有約 4 GB。之後每首歌約 50–100 MB</td></tr>',
+    '    <tr><td>顯示卡</td><td>選配。有 NVIDIA 顯示卡（驅動程式要支援 CUDA 12.6 以上），或 AMD Radeon RX 7000、9000 系列等獨立顯示卡時，處理速度會快很多；沒有也能用，只是比較慢</td></tr>',
+    '  <p>可以，所有功能都一樣。支援的 AMD 顯示卡會用顯示卡加速（見下一題）；沒有顯示卡加速時分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>',
+    '  <h3>有 AMD 顯示卡可以用嗎</h3>',
+    '  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\\LeihuLiantai\\python\\python.exe" "$env:LOCALAPPDATA\\LeihuLiantai\\installer.py" --repair --gpu=cpu</code>；要改用（或再試一次）AMD 顯示卡加速版，把最後的 <code>--gpu=cpu</code> 換成 <code>--gpu=rocm</code>。</p>',
+]
+
+
+@pytest.mark.parametrize("mine", _8D_MINE)
+def test_leak_front_8d_help_rules_are_whole_lines(mine):
     """8d 的 Codex 審查：說明頁 AMD 段落的登記原本是固定開頭接 .*，同一行的 CUDA 需求、指令被改掉也不會報。"""
-    help_ = (Path(__file__).resolve().parents[1] / "static" / "help.html").read_text("utf-8")
-    mine = next(ln for ln in help_.splitlines() if ln.lstrip().startswith(key))
     path = "static/help.html"
     assert C.leak_front(_front(["+" + mine], path)) == []
     for at in range(1, len(mine)):

@@ -43,7 +43,7 @@ def test_settings_and_help_round_trip(page, server):
     page.click("#cfg-close")
     expect(page.locator("#settings")).to_be_hidden()
     page.click("#nav-help")
-    page.wait_for_url("**/static/help.html")
+    page.wait_for_url("**/static/v2/help.html")
     page.click("#back")
     page.wait_for_url(f"{server}/")
     expect(page.locator("#view-lib")).to_be_visible()

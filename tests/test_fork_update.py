@@ -26,13 +26,17 @@ def test_version_matches_everywhere(app_module):
     assert f"LeihuLiantai/{VERSION} (+{FORK})" == P.USER_AGENT
     nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
     assert f'!define VERSION "{VERSION}"' in nsi and f'VIProductVersion "{VERSION}"' in nsi
-    # 說明頁標題、安裝檔檔名、頁尾，主畫面左上角：頁面裡每個 4 段版號都要是目前版本（127.0.0.1 不是版號）
-    for page, at_least in (("help.html", 5), ("index.html", 1)):
-        text = (ROOT / "static" / page).read_text("utf-8")
-        found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
-        assert len(found) >= at_least and set(found) == {VERSION}, (page, found)
+    # 主畫面左上角：頁面裡每個 4 段版號都要是目前版本（127.0.0.1 不是版號）
+    text = (ROOT / "static" / "index.html").read_text("utf-8")
+    found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
+    assert found and set(found) == {VERSION}, found
+    # 說明頁（frontend/src/help）的標題、安裝檔檔名、頁尾從 VERSION 讀：不能寫死 4 段版號
+    help_dir = ROOT / "frontend" / "src" / "help"
+    page = (help_dir / "HelpPage.vue").read_text("utf-8")
+    assert not re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", page)
+    assert page.count("{{ VERSION }}") >= 4 and "VERSION?raw" in (help_dir / "render.ts").read_text("utf-8")
     # 更新紀錄只寫上游的 3 段版號：最上面那一節要是目前的上游版本（同步上游時漏併更新紀錄）
-    log = re.search(r"<h3>(\d+\.\d+\.\d+)</h3>", (ROOT / "static" / "help.html").read_text("utf-8"))
+    log = re.search(r"<h3>(\d+\.\d+\.\d+)</h3>", (help_dir / "Changelog.vue").read_text("utf-8"))
     assert log and log[1] == VERSION.rsplit(".", 1)[0]
 
 
