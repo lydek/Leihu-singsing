@@ -23,7 +23,7 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
 <template>
   <div v-if="!JOBS.pausedNow && proc.length" id="jobs-bar" class="row jobs-bar">
     <span id="jobs-sum" class="hint">處理中 {{ running }} 首、排隊 {{ proc.length - running }} 首</span><span class="spacer"></span>
-    <button class="ghost" title="處理中的那首在下一個進度點停下、讓出顯示卡；錄音評分、KEY 轉換照常（Ctrl+Alt+P）" @click="togglePauseAll(true)">全部暫停</button>
+    <button id="jobs-pause" class="ghost" title="處理中的那首在下一個進度點停下、讓出顯示卡；錄音評分、KEY 轉換照常（Ctrl+Alt+P）" @click="togglePauseAll(true)">全部暫停</button>
   </div>
   <div v-if="JOBS.pausedNow" id="jobs-paused" class="yt-pause" role="status">
     <div><b>處理已全部暫停。</b>

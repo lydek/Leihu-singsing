@@ -1,7 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #view-lib 與 app.js 的「歌曲庫」段
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
-import EditDialog from "../components/EditDialog.vue";
 import JobsList from "../components/JobsList.vue";
 import SongRow from "../components/SongRow.vue";
 import { api, toast } from "../lib/api";
@@ -20,7 +19,6 @@ const ytPausedN = computed(() => LIB.songs.filter(s => s.dl_state === "paused").
 const ytPauseShown = computed(() => !!JOBS.st?.yt_pause?.on || ytPausedN.value > 0);
 
 const SCOPE_PH: Record<string, string> = { name: "搜尋曲名、歌手", lyrics: "搜尋歌詞（輸入記得的一句）", all: "搜尋曲名、歌手、歌詞" };
-const editing = ref<Song | null>(null);
 const fileEl = ref<HTMLInputElement>();
 
 // 切回歌曲庫就重新讀一次（同原版 show("lib")）
@@ -222,9 +220,8 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       </template>
       <template v-for="(r, i) in rows" v-else :key="'song' in r ? r.song.id : 'h' + i">
         <div v-if="'head' in r" :class="r.cls">{{ r.head }}</div>
-        <SongRow v-else :s="r.song" @edit="editing = $event" />
+        <SongRow v-else :s="r.song" @edit="DLG.edit = $event" />
       </template>
     </div>
-    <EditDialog v-model="editing" />
   </section>
 </template>
