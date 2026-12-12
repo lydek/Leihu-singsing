@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import logging
+import mimetypes
 
 from flask import Flask
 
@@ -25,6 +26,8 @@ logging.getLogger("werkzeug").addFilter(_QuietPolls())
 def create_app() -> Flask:
     from . import library, live, lyrics, security, storage, system, takes, update
 
+    # fork：新前端（static/v2）用 ES module 載入；Windows 登錄檔把 .js 設成 text/plain 時瀏覽器會拒絕執行
+    mimetypes.add_type("text/javascript", ".js")
     app = Flask("app", static_folder=str(P.ROOT / "static"), static_url_path="/static")   # 名稱沿用拆檔前的 app 模組
     app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024 * 1024
     for mod in (security, system, update, storage, library, lyrics, takes, live):
