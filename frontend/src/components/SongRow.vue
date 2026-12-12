@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/app.js renderSongs() 裡每一首歌的那一列
-import { computed, ref } from "vue";
+import { computed, onBeforeUnmount, ref } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { DLG } from "../lib/dialogs";
@@ -68,10 +68,14 @@ const todos = computed(() => {
   return t;
 });
 const todoPop = computed(() => `todo:${props.s.id}`), morePop = computed(() => `row:${props.s.id}`);
-const todoBtn = ref<HTMLElement>(), moreBtn = ref<HTMLElement>();
-const doTodo = (x: Todo) => { closePops(); todoBtn.value?.focus(); x.act?.(); };
+const moreBtn = ref<HTMLElement>();
+// 處理完「待處理」可能變成單一提醒、按鈕跟著換掉，焦點給一定在的「⋯」
+const doTodo = (x: Todo) => { closePops(); moreBtn.value?.focus(); x.act?.(); };
 // 選單跟著關掉，先把焦點給「⋯」，對話框關掉後才回得來
 const fromMore = (fn: () => void) => { closePops(); moreBtn.value?.focus(); fn(); };
+// 這一列被拿掉（刪除、改名後不在搜尋結果）時焦點在列裡，交給搜尋框，不掉到頁面上
+const rowEl = ref<HTMLElement>();
+onBeforeUnmount(() => { if (rowEl.value?.contains(document.activeElement)) document.getElementById("lib-q")?.focus(); });
 // 2.4.0：舊說明裡的選單名稱改成現在的位置
 const dismissNote = (text: string) => run(async () => {
   await api(`/api/songs/${props.s.id}/notes/dismiss`, { json: { texts: [text] } });
@@ -83,7 +87,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
 </script>
 
 <template>
-  <div class="song" :class="{ similar }">
+  <div ref="rowEl" class="song" :class="{ similar, 'pop-open': POP.open === todoPop || POP.open === morePop }">
     <div>
       <div class="t" :title="s.yt_title && s.yt_title !== s.title ? `YouTube 標題：${s.yt_title}` : undefined">{{ s.title }}</div>
       <div class="sub" :hidden="!s.artist && !s.key">{{ s.artist }}<span v-if="s.key" class="k">KEY {{ keyText(s.key) }}</span></div>
@@ -101,7 +105,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
           <span v-else class="chip warn" :title="todos[0].tip">{{ todos[0].text }}</span>
         </template>
         <span v-else-if="todos.length" class="pop-wrap" @keydown.esc="POP.open === todoPop && popEsc(`todo-btn-${s.id}`)">
-          <button :id="`todo-btn-${s.id}`" ref="todoBtn" type="button" class="chip warn chip-btn" :aria-expanded="POP.open === todoPop"
+          <button :id="`todo-btn-${s.id}`" type="button" class="chip warn chip-btn" :aria-expanded="POP.open === todoPop"
             :aria-controls="`todo-pop-${s.id}`" @click.stop="togglePop(todoPop)">待處理 {{ todos.length }} ▾</button>
           <div v-show="POP.open === todoPop" :id="`todo-pop-${s.id}`" class="pop menu down todo-pop" @click.stop>
             <template v-for="x in todos" :key="x.text">
