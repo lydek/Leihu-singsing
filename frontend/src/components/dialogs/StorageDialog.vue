@@ -4,7 +4,7 @@ import { computed, ref, watch } from "vue";
 import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { pollJobs } from "../../lib/jobs";
-import { bumpLibGen, loadSongs } from "../../lib/library";
+import { bumpLibGen, LIB, loadSongs } from "../../lib/library";
 import { gb, loadStorage, STORE } from "../../lib/storage";
 import ModalDialog from "../ModalDialog.vue";
 import { useArm } from "../../lib/arm";
@@ -35,6 +35,7 @@ async function pick() {
 async function adopt() {
   const path = target.value.trim();
   if (!path) return toast("請選擇已經有歌曲庫的資料夾");
+  if (LIB.busy) return toast("歌曲庫正在批次處理，做完再換位置");
   if (!confirm2("adopt")) return;
   try {
     const r = await api("/api/storage/adopt", { json: { path } });
@@ -46,6 +47,7 @@ async function adopt() {
 async function go() {
   const t = target.value.trim();
   if (!t) return toast("請選擇或輸入新的位置");
+  if (LIB.busy) return toast("歌曲庫正在批次處理，做完再搬移");
   if (!confirm2("go")) return;
   try {
     await api("/api/storage/move", { json: { target: t, library: lib.value, models: models.value } });

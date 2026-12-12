@@ -108,8 +108,9 @@ const liveRows = computed<Row[]>(() => libItems(LIB.songs.filter(songMatches)).m
 const liveOpen = (id: string) => openSong(id).catch(e => toast(e.message));   // fork（F15）：開不起來要說
 
 /* fork（UX 審查 B25）：多選。全選只選目前分類／搜尋結果（不含「相近的歌」）；換分類或搜尋就清掉，離開歌曲庫就結束 */
-const pickable = computed(() => LIB.songs.filter(songMatches));
-const picked = computed(() => LIB.songs.filter(s => LIB.pick?.has(s.id)));
+// 照畫面上的順序；只算看得到的歌，搜尋範圍、分類改了以後看不到的勾選不會被批次處理
+const pickable = computed(() => rows.value.flatMap(r => ("song" in r && songMatches(r.song) ? [r.song] : [])));
+const picked = computed(() => pickable.value.filter(s => LIB.pick?.has(s.id)));
 const pickAll = computed({
   get: () => !!pickable.value.length && pickable.value.every(s => LIB.pick?.has(s.id)),
   set: v => { LIB.pick = new Set(v ? pickable.value.map(s => s.id) : []); },
@@ -117,7 +118,7 @@ const pickAll = computed({
 const pickPrio = computed(() => picked.value.filter(s => !s.steps?.pitch));   // 同每首歌的「優先處理」：只有還沒處理好的
 const pickTakes = computed(() => picked.value.reduce((n, s) => n + (s.takes || 0), 0));
 const togglePicking = () => { LIB.pick = LIB.pick ? null : new Set(); };
-watch([() => LIB.cur, () => LIB.q], () => { if (LIB.pick?.size) LIB.pick = new Set(); });
+watch([() => LIB.cur, () => LIB.q, () => LIB.scope], () => { if (LIB.pick?.size) LIB.pick = new Set(); });
 watch([() => app.view, () => app.live], () => { LIB.pick = null; });
 watch(() => [...(LIB.pick || [])].join(), () => { if (armed.value === "pickdel") reset(); });   // 選的歌變了要重新確認
 const ids = () => picked.value.map(s => s.id);
@@ -249,13 +250,13 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div v-if="LIB.pick && !app.live" id="pick-bar" class="row pick-bar">
       <label class="row"><input type="checkbox" v-model="pickAll" :disabled="!pickable.length"> 全選</label>
       <span class="num" aria-live="polite">已選 {{ picked.length }} 首</span>
-      <select aria-label="移到分類" :disabled="!picked.length" @change="pickCat">
+      <select aria-label="移到分類" :disabled="LIB.busy || !picked.length" @change="pickCat">
         <option value="">移到分類…</option>
         <option value="__none__">未分類</option>
         <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
       </select>
-      <button :disabled="!pickPrio.length" title="還沒處理好的歌排到處理佇列最前面" @click="batchPrioritize(pickPrio.map(s => s.id))">優先處理{{ pickPrio.length ? `（${pickPrio.length}）` : "" }}</button>
-      <button class="ghost danger" :disabled="!picked.length" @click="pickDel">{{ armed === "pickdel" ? (pickTakes ? `確定刪除 ${picked.length} 首？含 ${pickTakes} 筆錄音` : `確定刪除 ${picked.length} 首？`) : "刪除" }}</button>
+      <button :disabled="LIB.busy || !pickPrio.length" title="還沒處理好的歌排到處理佇列最前面" @click="batchPrioritize(pickPrio.map(s => s.id))">優先處理{{ pickPrio.length ? `（${pickPrio.length}）` : "" }}</button>
+      <button class="ghost danger" :disabled="LIB.busy || !picked.length" @click="pickDel">{{ armed === "pickdel" ? (pickTakes ? `確定刪除 ${picked.length} 首？含 ${pickTakes} 筆錄音` : `確定刪除 ${picked.length} 首？`) : "刪除" }}</button>
       <span class="spacer"></span>
       <button class="ghost" @click="LIB.pick = null">完成</button>
     </div>
