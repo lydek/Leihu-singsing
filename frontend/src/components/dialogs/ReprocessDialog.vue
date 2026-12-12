@@ -5,8 +5,6 @@ import { toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { pollJobs } from "../../lib/jobs";
 import { reprocessMax, setVocalMode } from "../../lib/library";
-import { S } from "../../practice/engine";
-import { syncGroupBtn } from "../../practice/lyricsPanel";
 
 const pick = ref<"max" | "group">("max");
 const group = computed(() => DLG.rp?.vocal_mode === "all");
@@ -18,7 +16,11 @@ watch(() => DLG.rp, (s, old) => {
     pick.value = "max";
     back = document.activeElement as HTMLElement | null;
     nextTick(() => sheet.value?.querySelector<HTMLInputElement>("input:checked")?.focus());
-  } else if (!s && old) { back?.focus(); back = null; }
+  } else if (!s && old) {
+    // 從「⋯」選單開的話，原本的按鈕已經跟著選單藏起來，改把焦點給「⋯」
+    if (back?.offsetParent) back.focus(); else document.getElementById("more-btn")?.focus();
+    back = null;
+  }
 });
 
 async function go() {
@@ -27,11 +29,7 @@ async function go() {
   if (!s) return;
   try {
     if (v === "max") await reprocessMax(s.id);
-    else {
-      await setVocalMode(s.id, !g); s.vocal_mode = g ? null : "all";
-      // 等回應時同一首歌可能被重新開啟（S.song 換成新物件），也要改目前的物件
-      if (S.song?.id === s.id) { S.song.vocal_mode = s.vocal_mode; syncGroupBtn(); }
-    }
+    else { await setVocalMode(s.id, !g); s.vocal_mode = g ? null : "all"; }   // 目前的 S.song 由 setVocalMode 更新
     pollJobs();
   } catch (e: any) { toast(e.message); }
 }
