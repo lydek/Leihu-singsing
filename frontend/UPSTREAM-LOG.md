@@ -17,7 +17,7 @@
 | 2.4.0 | 96eea6f, 9b4d245 | 歌曲列：編輯、刪除獨立按鈕，下拉只剩「重新分離…」（高品質／合唱歌／改回一般歌），`#rp-dlg`；舊歌說明裡「重新處理 → 只重新辨識歌詞」改寫 | 新功能 | 移植（9b4d245 的最終版） | `SongRow.vue`、新 `ReprocessDialog.vue`、`PracticeView.vue` 的 `#lyr-rp` | 否 | 中 |
 | 2.4.0 | 96eea6f | 處理佇列：排隊中的歌預設收起，「展開排隊清單（N 首）」 | 新功能 | 移植 | `JobsList.vue` | 否 | 小 |
 | 2.4.0 | 96eea6f | 「關於開發者」頁籤移到設定裡（`#cfg-about`） | 新功能 | 移植 | `App.vue`、`SettingsDialog.vue` | 否 | 小 |
-| 2.4.0 | 96eea6f | 設定：分離品質改成說明方塊，沒顯示卡時提示（`#qual-note`，看 `modules.cuda`） | 新功能 | 移植（只有前端） | `SettingsDialog.vue`：品質選單藏起來、存檔一律送 `auto`；音高模型、模型名稱藏起來但值照存 | 是（強制 auto、`NO_GPU_NOTE` 在 `pipeline.py`） | 小 |
+| 2.4.0 | 96eea6f | 設定：分離品質改成說明方塊，沒顯示卡時提示（`#qual-note`，看 `modules.cuda`） | 新功能 | 移植（只有前端） | `SettingsDialog.vue`：品質選單藏起來、存檔一律送 `auto`；音高模型、模型名稱藏起來但值照存；說明文字先拿掉「處理時會顯示原因」（要後端的 `NO_GPU_NOTE`） | 是（強制 auto、`NO_GPU_NOTE` 在 `pipeline.py`） | 小 |
 | 2.4.0 | 96eea6f | 日文假名選單整列 `#kana-row` 隨語言顯示 | 新功能 | 移植 | `PracticeView.vue` | 否 | 小 |
 | 2.4.0 | 96eea6f | 只能開一個練唱台（Windows 具名互斥鎖） | 新功能 | 待決定 | 不在新前端，`desktop.py` | 是 | 小 |
 | 2.4.0 | bcea326 | 「歌詞待修」搬到播放列「調整歌詞」右邊；直播模式才顯示 `#lv-flag` | 新功能 | 移植 | `PracticeView.vue`、CSS | 否 | 小 |

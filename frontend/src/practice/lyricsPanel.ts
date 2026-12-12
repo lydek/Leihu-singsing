@@ -109,9 +109,7 @@ export async function toggleGroup() {
   if (!S.song) return;
   const song = S.song, group = song.vocal_mode !== "all";
   try {
-    await setVocalMode(song.id, group); song.vocal_mode = group ? "all" : null;
-    // 等回應時同一首歌可能被重新開啟（S.song 換成新物件），也要改目前的物件
-    if (S.song?.id === song.id) { S.song.vocal_mode = song.vocal_mode; syncGroupBtn(); }
+    await setVocalMode(song.id, group); song.vocal_mode = group ? "all" : null;   // 目前的 S.song 由 setVocalMode 更新
     pollJobs();
   }
   catch (e: any) { toast(e.message); }
