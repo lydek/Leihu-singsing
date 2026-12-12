@@ -12,8 +12,11 @@ const title = ref(""), artist = ref(""), key = ref(0);
 const titleEl = ref<HTMLInputElement>();
 const KEYS = Array.from({ length: 13 }, (_, i) => 6 - i);
 
-watch(song, async s => {
-  if (!s) return;
+// 關掉後焦點還給原本的按鈕（歌曲庫每首歌的「⋯」）
+let back: HTMLElement | null = null;
+watch(song, async (s, old) => {
+  if (!s) { if (old) back?.focus(); back = null; return; }
+  if (!old) back = document.activeElement as HTMLElement | null;
   title.value = s.title || ""; artist.value = s.artist || ""; key.value = s.key || 0;
   await nextTick();
   titleEl.value?.focus();

@@ -127,6 +127,11 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .song .m { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
 .song .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .song .acts select[data-a="redo"] { flex: 0 0 auto; width: 8.5em; }
+.song .acts .pop.down { left: auto; right: 0; }
+.pop.menu.todo-pop { min-width: 300px; max-width: 360px; font-size: 13px; color: var(--ink); }
+.todo-pop button { display: block; }
+.todo-pop small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: normal; }
+.todo-note { padding: 6px 10px; }
 .song .note { grid-column: 1 / -1; font-size: 12px; color: var(--bad); display: flex; align-items: flex-start; gap: 6px; }
 .song .note.info { color: var(--muted); }
 .song .note > span { flex: 1; min-width: 0; }

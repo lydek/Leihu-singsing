@@ -5,6 +5,7 @@ import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { DLG } from "../lib/dialogs";
 import { LIB, loadSongs, openSong, prioritize, repitch } from "../lib/library";
+import { closePops, POP, popEsc, togglePop } from "../lib/pops";
 import { app, type Song } from "../lib/state";
 import { fmt, keyText } from "../lib/util";
 
@@ -50,6 +51,27 @@ async function del() {
     loadSongs();
   } catch (e: any) { toast(e.message); }
 }
+// fork：要處理的提醒集中成一個「待處理」；只有一項時直接顯示那一項
+type Todo = { text: string; tip?: string; act?: () => unknown };
+const todos = computed(() => {
+  const s = props.s, t: Todo[] = [];
+  if (["failed", "cancelled", "paused"].includes(s.dl_state)) t.push({ text: "重新下載", tip: "重新排隊從 YouTube 下載", act: redl });
+  if (hqUpgrade.value) t.push({ text: "升級高品質分離", tip: "用高品質模型重新分離主唱與合音，並重新分析旋律（歌詞不變）", act: hqsep });
+  if (!s.fine_queued && s.fine_suggest && !s.fine_done && st.value.separate) t.push({ text: "建議精細處理",
+    tip: `這首合音比較多（合音約是主唱的 ${Math.round((s.harmony || 0) * 100)}%），用最精細的方式重新分主唱與合音，旋律會更準（歌詞不變）`, act: fine });
+  if (st.value.pitch && !(s.pitch_algo >= 2)) t.push({ text: "更新旋律分析", tip: "用 1.4.2 改良的方式重新分析旋律（約 1 分鐘，不影響歌詞與錄音）", act: () => repitch(s.id) });
+  if (lyricsWeak.value) t.push({ text: "建議找線上歌詞", tip: "自動辨識不夠準確，已先留白" });
+  if (s.lyrics_pending) t.push({ text: "有線上歌詞可選" });
+  if (s.lyrics_flag) t.push({ text: "⚑ 歌詞待修", tip: "直播中標記的：歌詞不準，待處理" });
+  if (s.lyrics_recheck) t.push({ text: "⚑ 建議重新匯入歌詞",
+    tip: `重新分離後，目前歌詞和歌聲的位置對不太上（吻合度 ${Math.round((s.lyrics_recheck.fit || 0) * 100)}%）。重新搜尋線上歌詞或重新貼上後，這個提醒會自動消失` });
+  return t;
+});
+const todoPop = computed(() => `todo:${props.s.id}`), morePop = computed(() => `row:${props.s.id}`);
+const todoBtn = ref<HTMLElement>(), moreBtn = ref<HTMLElement>();
+const doTodo = (x: Todo) => { closePops(); todoBtn.value?.focus(); x.act?.(); };
+// 選單跟著關掉，先把焦點給「⋯」，對話框關掉後才回得來
+const fromMore = (fn: () => void) => { closePops(); moreBtn.value?.focus(); fn(); };
 // 2.4.0：舊說明裡的選單名稱改成現在的位置
 const dismissNote = (text: string) => run(async () => {
   await api(`/api/songs/${props.s.id}/notes/dismiss`, { json: { texts: [text] } });
@@ -70,20 +92,24 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <span v-if="s.duration" class="num">{{ fmt(s.duration, 0) }}</span>
         <span v-if="st.separate" class="chip" :class="s.separation === 'uvr' ? 'ok' : 'warn'">{{ s.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
         <span v-if="s.acapella" class="chip acap">清唱</span>
-        <button v-if="['failed', 'cancelled', 'paused'].includes(s.dl_state)" class="chip warn chip-btn" title="重新排隊從 YouTube 下載" @click="redl">重新下載</button>
-        <span class="chip" :class="{ ok: st.pitch }">{{ st.pitch ? "旋律" : "旋律未完成" }}</span>
-        <button v-if="hqUpgrade" class="chip warn chip-btn" title="用高品質模型重新分離主唱與合音，並重新分析旋律（歌詞不變）" @click="hqsep">升級高品質分離</button>
         <span v-if="s.fine_queued" class="chip" title="用最精細的方式重新分主唱與合音，排在佇列最後">精細處理排隊中</span>
-        <button v-else-if="s.fine_suggest && !s.fine_done && st.separate" class="chip warn chip-btn"
-          :title="`這首合音比較多（合音約是主唱的 ${Math.round((s.harmony || 0) * 100)}%），用最精細的方式重新分主唱與合音，旋律會更準（歌詞不變）`" @click="fine">建議精細處理</button>
         <span v-else-if="s.fine_done" class="chip ok" title="已用最精細的方式分離主唱與合音">精細處理</span>
-        <button v-if="st.pitch && !(s.pitch_algo >= 2)" class="chip warn chip-btn" title="用 1.4.2 改良的方式重新分析旋律（約 1 分鐘，不影響歌詞與錄音）" @click="repitch(s.id)">更新旋律分析</button>
-        <span v-if="lyricsWeak" class="chip warn" title="自動辨識不夠準確，已先留白">建議找線上歌詞</span>
-        <span v-else class="chip" :class="{ ok: st.lyrics }">{{ st.lyrics ? "歌詞" : "無歌詞" }}</span>
-        <span v-if="s.lyrics_pending" class="chip warn">有線上歌詞可選</span>
-        <span v-if="s.lyrics_flag" class="chip warn" title="直播中標記的：歌詞不準，待處理">⚑ 歌詞待修</span>
-        <span v-if="s.lyrics_recheck" class="chip warn"
-          :title="`重新分離後，目前歌詞和歌聲的位置對不太上（吻合度 ${Math.round((s.lyrics_recheck.fit || 0) * 100)}%）。重新搜尋線上歌詞或重新貼上後，這個提醒會自動消失`">⚑ 建議重新匯入歌詞</span>
+        <span class="chip" :class="{ ok: st.pitch }">{{ st.pitch ? "旋律" : "旋律未完成" }}</span>
+        <span v-if="!lyricsWeak" class="chip" :class="{ ok: st.lyrics }">{{ st.lyrics ? "歌詞" : "無歌詞" }}</span>
+        <template v-if="todos.length === 1">
+          <button v-if="todos[0].act" class="chip warn chip-btn" :title="todos[0].tip" @click="todos[0].act">{{ todos[0].text }}</button>
+          <span v-else class="chip warn" :title="todos[0].tip">{{ todos[0].text }}</span>
+        </template>
+        <span v-else-if="todos.length" class="pop-wrap" @keydown.esc="POP.open === todoPop && popEsc(`todo-btn-${s.id}`)">
+          <button :id="`todo-btn-${s.id}`" ref="todoBtn" type="button" class="chip warn chip-btn" :aria-expanded="POP.open === todoPop"
+            :aria-controls="`todo-pop-${s.id}`" @click.stop="togglePop(todoPop)">待處理 {{ todos.length }} ▾</button>
+          <div v-show="POP.open === todoPop" :id="`todo-pop-${s.id}`" class="pop menu down todo-pop" @click.stop>
+            <template v-for="x in todos" :key="x.text">
+              <button v-if="x.act" type="button" @click="doTodo(x)">{{ x.text }}<small v-if="x.tip">{{ x.tip }}</small></button>
+              <div v-else class="todo-note">{{ x.text }}<small v-if="x.tip">{{ x.tip }}</small></div>
+            </template>
+          </div>
+        </span>
         <span v-if="s.takes">{{ s.takes }} 次錄音</span>
         <span v-if="s.best != null">最佳 <b class="num">{{ Math.round(s.best * 100) }}%</b></span>
       </div>
@@ -96,10 +122,16 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <option value="">未分類</option>
         <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
       </select>
-      <button @click="emit('edit', s)">編輯資訊</button>
-      <!-- fork：跟練唱畫面「⋯ › 重新分離…」開同一個對話框，每個選項有說明 -->
-      <button data-a="redo" @click="DLG.rp = s">重新分離…</button>
-      <button class="ghost danger" @click="del">{{ armed ? (s.takes ? `確定刪除？含 ${s.takes} 筆錄音` : "確定刪除？") : "刪除" }}</button>
+      <!-- fork：編輯資訊、重新分離…、刪除收進「⋯」；重新分離跟練唱畫面「⋯ › 重新分離…」開同一個對話框 -->
+      <span class="pop-wrap" @keydown.esc="POP.open === morePop && popEsc(`row-more-${s.id}`)">
+        <button :id="`row-more-${s.id}`" ref="moreBtn" type="button" :aria-expanded="POP.open === morePop" :aria-controls="`row-pop-${s.id}`"
+          aria-label="更多操作" title="更多操作" @click.stop="togglePop(morePop)">⋯</button>
+        <div v-show="POP.open === morePop" :id="`row-pop-${s.id}`" class="pop menu down" @click.stop>
+          <button type="button" @click="fromMore(() => emit('edit', s))">編輯資訊</button>
+          <button type="button" data-a="redo" @click="fromMore(() => (DLG.rp = s))">重新分離…</button>
+          <button type="button" class="danger" @click="del">{{ armed ? (s.takes ? `確定刪除？含 ${s.takes} 筆錄音` : "確定刪除？") : "刪除" }}</button>
+        </div>
+      </span>
     </div>
     <!-- 2.4.1（上游 2b390f3）：說明可以按 ✕ 收掉；「已自動…」只是說明做了什麼，用灰字 -->
     <div v-for="(n, i) in s.notes || []" :key="i" class="note" :class="{ info: /^已自動|已自動改用合唱模式/.test(n) }">
