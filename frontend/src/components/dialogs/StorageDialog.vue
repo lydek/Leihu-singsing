@@ -4,7 +4,7 @@ import { computed, ref, watch } from "vue";
 import { api, toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { pollJobs } from "../../lib/jobs";
-import { loadSongs } from "../../lib/library";
+import { bumpLibGen, loadSongs } from "../../lib/library";
 import { gb, loadStorage, STORE } from "../../lib/storage";
 
 const lib = ref(true), models = ref(false), target = ref(""), ready = ref(false);
@@ -34,6 +34,7 @@ async function adopt() {
   if (!confirm(`改用這個資料夾裡的歌曲庫（不會複製或刪除任何檔案）：\n${path}\n\n目前的歌曲庫會留在原處。確定嗎？`)) return;
   try {
     const r = await api("/api/storage/adopt", { json: { path } });
+    bumpLibGen();
     toast(`已改用：${r.library}（${r.songs} 首）`, 5000);
     DLG.storage = false; loadSongs(); loadStorage();
   } catch (e: any) { toast(e.message); }

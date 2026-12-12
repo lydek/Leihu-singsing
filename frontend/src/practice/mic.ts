@@ -2,6 +2,7 @@
 import { reactive } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs, waitJob } from "../lib/jobs";
+import { libGen } from "../lib/library";
 import { store } from "../lib/store";
 import { clamp } from "../lib/util";
 import { ac, changeVariant, cur, fold, pause, play, refAt, S, seek } from "./engine";
@@ -378,6 +379,7 @@ export function splitRecording() {
   beginRecorder();
 }
 async function uploadTake(r: Rec) {
+  const gen = libGen;
   try {
     let ch: Float32Array, sr: number;
     if (r.pcm) {   // 無損：直接把收到的原始取樣接起來
@@ -397,6 +399,7 @@ async function uploadTake(r: Rec) {
     fd.append("file", new Blob([wav], { type: "audio/wav" }), "take.wav");
     fd.append("start", r.start.toFixed(3)); fd.append("key", String(r.key));
     fd.append("speed", String(r.speed)); fd.append("duration", dur.toFixed(2));
+    if (libGen !== gen) throw new Error("錄音沒有存到：錄音之後改用了別的歌曲庫");
     toast("錄音已上傳，正在評分…");
     const res = await api(`/api/songs/${r.song}/takes`, { method: "POST", body: fd });   // 錄音當下那首：上傳前換歌也存對地方
     if (S.song?.id !== r.song) return;

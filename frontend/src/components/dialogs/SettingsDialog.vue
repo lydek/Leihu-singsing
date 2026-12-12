@@ -21,7 +21,7 @@ function setTab(name: string) {
 
 const cfg = reactive({
   key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, hotkeys: true, font: "huninn",
-  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", pauseLive: true, parallel: false, kov: "2", autofine: true, pitch: "", balance: "",
+  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, pitch: "", balance: "",
 });
 const st = ref<Record<string, any>>({});
 const shown = ref(false);
@@ -66,6 +66,7 @@ async function openSettings(focusUsage: boolean) {
   cfg.parallel = !!c.parallel_separation && st.value.parallel_ok !== false;   // 顯示卡記憶體不到 10 GB：不啟用（反而比較慢）
   cfg.kov = String(c.karaoke_overlap === 4 ? 4 : 2);
   cfg.autofine = c.auto_fine !== false;
+  cfg.lowmem = !!c.low_memory;   // fork：省記憶體模式
   cfg.pitch = c.pitch_model;
   shown.value = true;
   loadStorage();
@@ -185,6 +186,7 @@ async function saveSettings(extra: Record<string, any> = {}) {
       whisper_model: cfg.whisper, lyrics_language: cfg.lang,
       convert_to_taiwan: cfg.tw, auto_recognize_lyrics: cfg.autorec, global_hotkeys: cfg.hotkeys, font: cfg.font, audio_out: cfg.out, monitor_out: cfg.mon, separation_model: cfg.sep.trim(),
       karaoke_model: cfg.kara.trim(), karaoke_quality: cfg.kq, vocal_quality: cfg.vq, pause_while_streaming: cfg.pauseLive, parallel_separation: cfg.parallel, karaoke_overlap: +cfg.kov, auto_fine: cfg.autofine, pitch_model: cfg.pitch,
+      low_memory: cfg.lowmem,   // fork：省記憶體模式
       balance_usd: cfg.balance.trim().replace(/^US\$|^\$/, ""), ...extra,
     } });
     applyFont(cfg.font);
@@ -278,6 +280,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           <select id="cfg-kov" v-model="cfg.kov"><option value="2">快速（建議，結果幾乎相同）</option><option value="4">最精細（約慢一倍）</option></select></label>
         <label class="row"><input id="cfg-autofine" v-model="cfg.autofine" type="checkbox"> 合音多、需要更精細處理的歌，自動再用最精細的方式分一次（排在佇列最後，不影響其他歌的處理）</label>
         <label class="row"><input id="cfg-parallel" v-model="cfg.parallel" type="checkbox" :disabled="st.parallel_ok === false"> 閒置時兩首同時分離（實驗性）：沒在直播時，大量匯入或升級可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上 <span id="cfg-parallel-note" class="hint">{{ parallelNote() }}</span></label>
+        <label class="row"><input id="cfg-lowmem" v-model="cfg.lowmem" type="checkbox"> 省記憶體模式（電腦記憶體不夠時打開）：分離稍慢；沒有 NVIDIA 顯示卡時歌詞辨識比較快，但難唱的歌可能漏幾句</label>
         <div class="field"><span>已經處理過的歌</span>
           <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">用高品質人聲模型重做全部歌曲</button></div>
           <span class="hint">把還沒用新模型處理的歌排進佇列，重新分離人聲與伴奏、重新分析旋律；歌詞、錄音、KEY 設定都保留。排在最後、直播中會暫停，可以放著慢慢跑（有顯示卡一首約 1～2 分鐘）。</span></div>
