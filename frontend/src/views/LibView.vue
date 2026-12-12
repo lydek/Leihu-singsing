@@ -6,11 +6,12 @@ import SongRow from "../components/SongRow.vue";
 import { api, toast } from "../lib/api";
 import { JOBS, liveOverride, pollJobs, ytResume } from "../lib/jobs";
 import { openBatch } from "../lib/batch";
-import { importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNeedsFix, setCat, songMatches } from "../lib/library";
+import { batchCategory, batchDelete, batchPrioritize, importCategory, importFiles, LIB, libItems, libSearch, loadSongs, lyrNeedsFix, setCat, songMatches } from "../lib/library";
 import { app, libShown, type Song } from "../lib/state";
 import { openSong, S } from "../practice/engine";
 import { DLG } from "../lib/dialogs";
-import { popPick, popToggle } from "../lib/pops";
+import { closePops, popPick, popToggle } from "../lib/pops";
+import { useArm } from "../lib/arm";
 import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueMove, queueNext, queueRemove, queueSongs, queueStep } from "../practice/live";
 import { store } from "../lib/store";
 
@@ -23,11 +24,14 @@ const SCOPE_PH: Record<string, string> = { name: "搜尋曲名、歌手", lyrics
 const fileEl = ref<HTMLInputElement>();
 
 // 切回歌曲庫就重新讀一次（同原版 show("lib")）
+// fork（B24）：要確認的操作一律改按鈕文字，3 秒內再按一次才做
+const { armed, confirm2, reset } = useArm();
+// 選單收起來就取消「確定清除所有說明？」
+const libPopToggle = (e: Event) => { popToggle(e); if ((e as ToggleEvent).newState === "closed" && armed.value === "notes") reset(); };
 /* 2.4.1（上游 2b390f3）：全部歌曲下方的說明一次收掉（3 秒內按兩次） */
-let notesArmed = 0;
 async function clearNotes() {
-  if (Date.now() - notesArmed > 3000) { notesArmed = Date.now(); toast("要把所有歌曲下方的說明都收掉嗎？3 秒內再按一次「清除所有說明」", 3000); return; }
-  notesArmed = 0;
+  if (!confirm2("notes")) return;   // 第一次按：選單不收（data-stay），按鈕改成確認文字
+  document.getElementById("lib-more-btn")?.focus(); closePops();
   try { const r = await api("/api/notes/dismiss-all", { json: {} }); toast(`已收掉 ${r.removed} 則說明`, 2500); loadSongs(); }
   catch (e: any) { toast(e.message); }
 }
@@ -67,11 +71,9 @@ async function catDone(ok: boolean) {
   }
   if (wasRename) loadSongs();
 }
-const delArmed = ref(false);
-watch(() => LIB.cur, () => (delArmed.value = false));   // 換分類後要重新確認，不會刪到新選的分類
+watch(() => LIB.cur, () => { if (armed.value === "cat") reset(); });   // 換分類後要重新確認，不會刪到新選的分類
 async function catDel() {
-  if (!delArmed.value) { delArmed.value = true; setTimeout(() => (delArmed.value = false), 3500); return; }
-  delArmed.value = false;
+  if (!confirm2("cat")) return;
   try { await api("/api/categories", { json: { action: "delete", name: LIB.cur } }); setCat("__all__"); }
   catch (e: any) { toast(e.message); }
   loadSongs();
@@ -104,6 +106,27 @@ const rows = computed<Row[]>(() => {
 // 直播模式的清單不插歌手標題（同原版 renderLiveSongs）
 const liveRows = computed<Row[]>(() => libItems(LIB.songs.filter(songMatches)).map(s => ("head" in s ? { head: s.head, cls: "sim-head" } : { song: s })));
 const liveOpen = (id: string) => openSong(id).catch(e => toast(e.message));   // fork（F15）：開不起來要說
+
+/* fork（UX 審查 B25）：多選。全選只選目前分類／搜尋結果（不含「相近的歌」）；換分類或搜尋就清掉，離開歌曲庫就結束 */
+const pickable = computed(() => LIB.songs.filter(songMatches));
+const picked = computed(() => LIB.songs.filter(s => LIB.pick?.has(s.id)));
+const pickAll = computed({
+  get: () => !!pickable.value.length && pickable.value.every(s => LIB.pick?.has(s.id)),
+  set: v => { LIB.pick = new Set(v ? pickable.value.map(s => s.id) : []); },
+});
+const pickPrio = computed(() => picked.value.filter(s => !s.steps?.pitch));   // 同每首歌的「優先處理」：只有還沒處理好的
+const pickTakes = computed(() => picked.value.reduce((n, s) => n + (s.takes || 0), 0));
+const togglePicking = () => { LIB.pick = LIB.pick ? null : new Set(); };
+watch([() => LIB.cur, () => LIB.q], () => { if (LIB.pick?.size) LIB.pick = new Set(); });
+watch([() => app.view, () => app.live], () => { LIB.pick = null; });
+watch(() => [...(LIB.pick || [])].join(), () => { if (armed.value === "pickdel") reset(); });   // 選的歌變了要重新確認
+const ids = () => picked.value.map(s => s.id);
+function pickCat(e: Event) {
+  const el = e.target as HTMLSelectElement, v = el.value;
+  el.value = "";
+  if (v && picked.value.length) batchCategory(ids(), v === "__none__" ? "" : v);
+}
+const pickDel = () => { if (picked.value.length && confirm2("pickdel")) batchDelete(ids()); };
 
 /* YouTube 單一網址 */
 const ytUrl = ref(""), ytMsg = ref(""), ytErr = ref(false), ytBusy = ref(false);
@@ -152,10 +175,10 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <label class="btn primary">音訊匯入<input ref="fileEl" id="import" type="file" accept="audio/*,.mp3,.wav,.flac,.ogg,.m4a,.aac,.opus,.wma" multiple hidden @change="onPick"></label>
       <span class="pop-wrap">
         <button id="lib-more-btn" type="button" popovertarget="lib-more-pop" aria-expanded="false" aria-label="更多功能" title="更多功能">⋯</button>
-        <div id="lib-more-pop" popover="auto" class="pop menu down" @toggle="popToggle" @click.capture="popPick">
+        <div id="lib-more-pop" popover="auto" class="pop menu down" @toggle="libPopToggle" @click.capture="popPick">
           <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
           <button id="export-open" type="button" @click="DLG.export = true">匯出歌單</button>
-          <button id="notes-clear" type="button" title="把所有歌曲下方的說明文字（已自動套用歌詞、分離提醒…）一次收掉" @click="clearNotes">清除所有說明</button>
+          <button id="notes-clear" type="button" data-stay title="把所有歌曲下方的說明文字（已自動套用歌詞、分離提醒…）一次收掉" @click="clearNotes">{{ armed === "notes" ? "確定清除所有說明？" : "清除所有說明" }}</button>
         </div>
       </span>
     </div>
@@ -174,7 +197,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div id="live-queue" class="live-queue">
       <div class="row"><b>待唱清單</b><span id="lq-n" class="hint">{{ queueSongs().length ? `${queueSongs().length} 首` : "" }}</span><span class="spacer"></span>
         <button id="lq-next" class="primary" :disabled="!queueSongs().length" title="載入清單第一首（Ctrl+Alt+N）" @click="queueNext">下一首</button>
-        <button id="lq-clear" class="ghost" @click="queueClear">清空</button></div>
+        <button id="lq-clear" class="ghost" :disabled="!LIVE.queue.length" @click="confirm2('lq') && queueClear()">{{ armed === "lq" ? "確定清空？" : "清空" }}</button></div>
       <div id="lq-list" class="lq-list">
         <div v-for="(q, i) in queueSongs()" :key="q.id" class="lq-item"><span class="n">{{ i + 1 }}</span><span class="t">{{ q.title + (q.artist ? ` － ${q.artist}` : "") }}</span><span class="lq-acts">
           <button v-if="i > 0" class="ghost" title="移到最前" :aria-label="`把「${q.title}」移到最前`" @click="queueMove(q.id, 0)">⤒</button>
@@ -196,6 +219,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
         <button v-else class="cat add" @click="startAdd">＋ 新增分類</button>
       </nav>
       <span class="lib-right">
+        <button id="lib-pick" :aria-pressed="!!LIB.pick" title="勾選多首歌一起換分類、優先處理或刪除" @click="togglePicking">{{ LIB.pick ? "結束多選" : "多選" }}</button>
         <button id="lib-draw" :disabled="DRAW.busy" title="從目前顯示的歌（分類、搜尋結果）裡隨機抽一首處理好的歌，直接進練唱" @click="drawSong">抽歌</button>
         <select id="lib-sort" v-model="LIB.sort" aria-label="排序"><option value="new">最新加入</option><option value="title">依曲名</option><option value="artist">依歌手</option><option value="recent">最近練過</option><option value="most">最常唱</option></select>
         <select id="lib-scope" v-model="LIB.scope" aria-label="搜尋範圍" title="搜尋範圍">
@@ -209,18 +233,31 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     <div id="cat-tools" class="row cat-tools" v-if="realCat">
       <span id="cat-hint" class="hint">匯入的歌會放進「{{ LIB.cur }}」</span>
       <button id="cat-rename" class="ghost" @click="startRename">改名</button>
-      <button id="cat-del" class="ghost danger" @click="catDel">{{ delArmed ? "確定刪除？歌曲會移到未分類" : "刪除分類" }}</button>
+      <button id="cat-del" class="ghost danger" @click="catDel">{{ armed === "cat" ? "確定刪除？歌曲會移到未分類" : "刪除分類" }}</button>
     </div>
     <div v-if="liveHold" id="live-hold" class="yt-pause live-hold" role="status">
       <div><b>直播中或顯示卡忙碌，背景工作已暫停。</b>
         <span class="hint"><span id="live-hold-why">{{ liveHold.reason ? `原因：${liveHold.reason}。` : "" }}</span>升級分離、細修、最高品質處理會把顯示卡吃滿，直播畫面和 VTube Studio 會掉格；直播軟體關掉、關閉直播模式或顯示卡空出來後會自動繼續。這段時間匯入的歌照常處理（只用 CPU＋輕量模型，之後自動補做高品質），KEY 轉換、錄音評分也不受影響。</span></div>
-      <button id="live-hold-go" class="ghost" title="接下來一小時不管直播偵測，照常處理（會影響直播流暢度）" @click="liveOverride">直播中也照常處理</button>
+      <button id="live-hold-go" class="ghost" title="接下來一小時不管直播偵測，照常處理（會影響直播流暢度）" @click="confirm2('hold') && liveOverride()">{{ armed === "hold" ? "確定一小時內照常處理？" : "直播中也照常處理" }}</button>
     </div>
     <div v-if="ytPauseShown" id="yt-pause" class="yt-pause" role="alert">
       <div><b>YouTube 暫時限制了下載，已自動暫停後面的下載。</b>
         <span class="hint">短時間內下載太多次時 YouTube 會暫時擋住這個網路，通常幾小時到一天會恢復。請先不要再下載，也不要開 VPN 重試。</span>
         <span id="yt-pause-n" class="hint">{{ ytPausedN ? `目前暫停 ${ytPausedN} 首。` : "" }}</span></div>
       <button id="yt-resume" @click="ytResume">繼續下載</button>
+    </div>
+    <div v-if="LIB.pick && !app.live" id="pick-bar" class="row pick-bar">
+      <label class="row"><input type="checkbox" v-model="pickAll" :disabled="!pickable.length"> 全選</label>
+      <span class="num" aria-live="polite">已選 {{ picked.length }} 首</span>
+      <select aria-label="移到分類" :disabled="!picked.length" @change="pickCat">
+        <option value="">移到分類…</option>
+        <option value="__none__">未分類</option>
+        <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
+      </select>
+      <button :disabled="!pickPrio.length" title="還沒處理好的歌排到處理佇列最前面" @click="batchPrioritize(pickPrio.map(s => s.id))">優先處理{{ pickPrio.length ? `（${pickPrio.length}）` : "" }}</button>
+      <button class="ghost danger" :disabled="!picked.length" @click="pickDel">{{ armed === "pickdel" ? (pickTakes ? `確定刪除 ${picked.length} 首？含 ${pickTakes} 筆錄音` : `確定刪除 ${picked.length} 首？`) : "刪除" }}</button>
+      <span class="spacer"></span>
+      <button class="ghost" @click="LIB.pick = null">完成</button>
     </div>
     <div id="songs" class="songs">
       <div v-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>

@@ -149,7 +149,6 @@ function syncLiveHold(l: any) {
   gpuErrWas = !!(l && l.gpu_err);
 }
 export async function liveOverride() {
-  if (!confirm("接下來一小時，直播中也照常做分離、分析、辨識？直播畫面和 VTube Studio 可能會掉格。")) return;
   try { await api("/api/live/override", { json: {} }); toast("一小時內照常處理", 3000); pollJobs(); } catch (e: any) { toast(e.message); }
 }
 

@@ -6,6 +6,8 @@ import { DLG } from "../../lib/dialogs";
 import { app } from "../../lib/state";
 import { pollJobs } from "../../lib/jobs";
 import { gb, deleteOld, loadStorage, STORE } from "../../lib/storage";
+import { useArm } from "../../lib/arm";
+const { armed, confirm2 } = useArm();
 import { applyFont, store } from "../../lib/store";
 import { outDevices, S, setLeadPrivate, setOutputs } from "../../practice/engine";
 import { num, usd } from "../../practice/lyricsPanel";
@@ -312,7 +314,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           </div>
           <div><button id="st-open" type="button" @click="DLG.storage = true">搬移到其他位置…</button></div>
           <div id="storage-old">
-            <div v-for="p in STORE.loc?.old || []" :key="p" class="row"><span class="hint">搬移前的舊位置還留著：{{ p }}</span><button type="button" class="ghost danger" @click="deleteOld(p)">刪除舊位置</button></div>
+            <div v-for="p in STORE.loc?.old || []" :key="p" class="row"><span class="hint">搬移前的舊位置還留著：{{ p }}</span><button type="button" class="ghost danger" @click="confirm2(`old:${p}`) && deleteOld(p)">{{ armed === `old:${p}` ? "確定永久刪除？" : "刪除舊位置" }}</button></div>
           </div></div>
       </div>
       <div :hidden="tab !== 'claude'" class="set-pane" data-pane="claude" role="tabpanel" aria-label="Claude">
