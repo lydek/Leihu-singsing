@@ -199,6 +199,7 @@ fork 對上游後端檔案的修改（同步時 3.21 步驟 4 要確認沒被蓋
     - `test_step_lyrics_keeps_aligned_lyrics` 原本只比對 `inspect.getsource` 的字串，改成實際跑 `step_lyrics`。
     - 不修：本機對齊的 `finally` 會解除別首歌的按鈕（`#align`、`#align-local` 是共用的，等待期間換歌後一樣是 disabled，別首開始不了對齊）。記下：`dismiss_notes` 讀寫之間歌被刪（和 `update_meta` 同樣的空窗，`mutate_meta` 也擋不住）；`charAdjust` 兩句相距不到 0.1 秒時夾出來的時間會倒退；微調視窗沒處理 `pointercancel`；`align_lines_to_words` 的補值是 字數×對上的字數；`heard` 從 `test_upstream_242` 跨檔匯入；關視窗的測試是原始碼順序檢查。
   - 第 2 輪：沒有 P1、P2，4 項 P3 都記下不改（審查者另外做了 18 個突變，測試都抓得到）：辨識完全沒有字時 `lyrics_words.json` 是 `[]`，本機對齊不會重新辨識（這時 `lyrics_auto.lrc` 也是空的，重新辨識結果相同）；微調視窗把 `FT.k±1` 句的字再往外移，會移到畫面外的句子；微調視窗的鍵盤沒看 Ctrl、Alt、Meta；`auto_group_old` 靠「主唱和合音可能沒分好」這則說明判斷舊歌要不要改合唱模式，使用者收掉說明後就不會自動改（上游兩個功能互相影響）。
+- 最後再用 Codex CLI 審查一輪（範圍 `2c350e8..HEAD` 加整個分支）：沒有新發現；撤回每項修正時對應的測試都會失敗（跨句空白 2 個、`libGen` 1 個、放掉快取 1 個、輸入驗證 7 個、保留 aligned 1 個）。
 - 契約：錄快照時發現 `7b25765`（維度審查 S3）把 GET 錄音資料從 `send_file` 改成 `jsonify`，卻沒有重錄快照、也沒登記規則（快照測試預設不跑，所以沒發現）。補 `RULES` 的 `S3`：只放行兩個標頭和原始位元組的 sha256，內容照樣比對；`test_contract_rules.py` 有測試。
 - 驗證：拿掉 `8462af6` 的程式修正、測試留著時，`test_upstream_242.py` 有 13 個失敗；兩輪 sub agent 審查修正後 `pytest` 1211 passed（exit 0）、`-m upstream` 13 passed、ruff 兩項過、漏移 0 項、`check_snapshot.py` 兩次 147 個案例相同；其餘見 `refactor-port-plan.md` 3.21 的「v2.4.1、v2.4.2 同步」。
 - 沒有驗證：2 千萬格的上限和「一般歌約 1e6～3e6 格」是用矩陣大小估的，沒有拿真的歌量過格數和時間；其餘同 3.21。
