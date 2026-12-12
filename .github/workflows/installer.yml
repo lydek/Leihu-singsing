@@ -16,6 +16,7 @@ on:
       - "installer/**"
       - "setup/**"
       - "static/**"
+      - "frontend/**"   # 新前端：installer/build.sh 建成 static/v2 再打包（static/v2 不進版控）
       - "*.py"
       - "leihu/**"
       - "VERSION"
@@ -51,6 +52,12 @@ jobs:
           if (-not (Test-Path "$nsis\makensis.exe")) { throw "找不到 makensis.exe（choco install nsis 試了 3 次）" }
           Add-Content $env:GITHUB_PATH $nsis
           & "$nsis\makensis.exe" -VERSION
+      # installer/build.sh 會建新前端（frontend/）：Vite 8 要 Node ^20.19 或 ≥22.12；和 test.yml 一樣固定 24
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: 建安裝檔
         shell: bash
         env:
