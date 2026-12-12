@@ -372,10 +372,10 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("setup/install.ps1", r"\+      Remove-Item -LiteralPath \$part -Force -ErrorAction SilentlyContinue   # fork（2\.3\.6 審查）：不留半個暫存檔", 1),
     ("setup/install.ps1", r'\+      Say "  下載失敗（第 \$i 次）：\$\(\$_\.Exception\.Message\)"; Start-Sleep -Seconds 3', 1),
     ("static/app.js", r"-  const lyr = await api\(`/api/songs/\$\{S\.song\.id\}/lyrics`\);", 1),
-    ("static/app.js", r"\+  const sid = S\.song\?\.id;", 1),
+    ("static/app.js", r'\+\ \ const\ sid\ =\ S\.song\?\.id,\ gen\ =\ libGen;', 1),   # 2.4.2 同步：加 libGen
     ("static/app.js", r"\+  if \(!sid\) return;", 1),
     ("static/app.js", r"\+  const lyr = await api\(`/api/songs/\$\{sid\}/lyrics`\);", 1),
-    ("static/app.js", r"\+  if \(S\.song\?\.id !== sid\) return;   // fork（2\.3\.6 審查）：等回應時切歌了，不要把上一首的歌詞狀態蓋到這首", 1),
+    ("static/app.js", r'\+\ \ if\ \(S\.song\?\.id\ !==\ sid\ \|\|\ libGen\ !==\ gen\)\ return;\ \ \ //\ fork（2\.3\.6\ 審查）：等回應時切歌了，不要把上一首的歌詞狀態蓋到這首（2\.4\.2\ 同步：接用了別的歌曲庫也一樣）', 1),
     # 降記憶體第 1 批：分享試聽的快取鍵含歌曲（換歌同 KEY 播到上一首伴奏）、關掉分享和換歌時放掉試聽音訊；逐行原字比對、限次數
     ("static/app.js", r"-  S\.bufs = \{\}; S\.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首", 1),
     ("static/app.js", r"\+  S\.bufs = \{\}; S\.guide = null; S\.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首", 1),
@@ -651,6 +651,12 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/app.js', r'\+\ \ \}\ catch\ \(e\)\ \{\ if\ \(here\(\)\)\ st\.textContent\ =\ e\.cancelled\ \?\ "已取消"\ :\ e\.message;\ \}', 1),
     ('static/style.css', r'\-\ \ position:\ fixed;\ left:\ 50%;\ bottom:\ 20px;\ transform:\ translateX\(\-50%\);\ z\-index:\ 30;', 1),
     ('static/style.css', r'\+\ \ position:\ fixed;\ left:\ 50%;\ bottom:\ 20px;\ transform:\ translateX\(\-50%\);\ z\-index:\ 70;\ \ \ /\*\ fork（2\.4\.2\ 同步）：蓋在逐字微調視窗（\.ft\ 60）上面，存檔失敗看得到\ \*/', 1),
+    # Codex 審查（2.4.2 同步後）：逐字微調視窗把英文詞移到上一句／下一句時保留空白（上游 8f4f4ff）；逐行原字比對、限次數
+    ("static/app.js", r'\+const\ ftNeedSp\ =\ \(a,\ b\)\ =>\ !\[a,\ b\]\.some\(u\ =>\ new\ RegExp\(`\[\$\{CJK\}\]`\)\.test\(u\.c\)\ \|\|\ isPunct\(u\.c\)\);\ \ \ //\ fork（2\.4\.2\ 同步）：兩邊都是英文等的詞才隔空白', 1),
+    ("static/app.js", r'\-\ \ if\ \(dir\ <\ 0\)\ \{\ const\ lastU\ =\ o\.chars\[o\.chars\.length\ \-\ 1\];\ if\ \(lastU\)\ lastU\.sp\ =\ false;\ o\.chars\.push\(\{\ \.\.\.u,\ sp:\ false\ \}\);\ \}', 1),
+    ("static/app.js", r'\-\ \ else\ \{\ o\.chars\.unshift\(\{\ \.\.\.u,\ sp:\ false\ \}\);\ \}', 1),
+    ("static/app.js", r'\+\ \ if\ \(dir\ <\ 0\)\ \{\ const\ lastU\ =\ o\.chars\[o\.chars\.length\ \-\ 1\];\ if\ \(lastU\)\ lastU\.sp\ =\ ftNeedSp\(lastU,\ u\);\ o\.chars\.push\(\{\ \.\.\.u,\ sp:\ false\ \}\);\ \}\ \ \ //\ fork：英文詞移過去不黏在一起', 1),
+    ("static/app.js", r'\+\ \ else\ \{\ const\ first\ =\ o\.chars\[0\];\ o\.chars\.unshift\(\{\ \.\.\.u,\ sp:\ !!first\ \&\&\ ftNeedSp\(u,\ first\)\ \}\);\ \}', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

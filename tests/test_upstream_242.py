@@ -436,3 +436,45 @@ def test_toast_is_above_fine_tune_window():
     def z(sel):
         return int(re.search(rf"^{re.escape(sel)} \{{[^}}]*?z-index: (\d+)", CSS, re.M | re.S)[1])
     assert z(".toast") > z(".ft")
+
+
+_MOVE = """
+const out = { saved: 0 }; const FT = { sel: null };
+const ftEnsureChars = () => {}, setLineEnds = () => {}, toast = () => {};
+const commitLines = () => { out.saved++; };
+"""
+
+
+@needs_node
+@pytest.mark.parametrize("lines,sel,dir,want", [
+    (["Hello", "world again"], (1, 0), -1, ["Hello world", "again"]),
+    (["see you", "tomorrow"], (0, 1), 1, ["see", "you tomorrow"]),
+    (["第一句", "第二句"], (1, 0), -1, ["第一句第", "二句"]),
+    (["第一句", "第二句"], (0, 2), 1, ["第一", "句第二句"]),
+    (["Hello", "愛你"], (1, 0), -1, ["Hello愛", "你"]),
+])
+def test_fine_tune_move_across_keeps_word_spaces(lines, sel, dir, want):
+    """Codex 審查（上游 8f4f4ff 的錯誤）：英文詞移到上一句／下一句，原本把空白都拿掉，變成 Helloworld 又自動存檔。"""
+    i, j = APP.find("const CJK = "), APP.find("function splitUnits(")
+    if i < 0 or j < i:
+        pytest.fail("static/app.js 找不到 const CJK、splitUnits：改名或改了格式的話，要一起改這個測試")
+    k = APP.find("const ftNeedSp = ")
+    if k < 0:
+        pytest.fail("static/app.js 找不到 ftNeedSp")
+    code = (_MOVE + APP[i:j] + js_fn(APP, "splitUnits") + APP[APP.find("const unitsText = "):].split("\n", 1)[0] + "\n"
+            + APP[k:].split("\n", 1)[0] + "\n" + js_fn(APP, "ftMoveAcross")
+            + f"const S = {{ lines: {json.dumps(lines, ensure_ascii=False)}.map(text => ({{ text, t: 1, chars: splitUnits(text).map((u, n) => ({{ ...u, t: n }})) }})) }};\n"
+            + f"FT.sel = {{ li: {sel[0]}, i: {sel[1]} }}; ftMoveAcross({dir});\n"
+            + "console.log(JSON.stringify({ saved: out.saved, text: S.lines.map(l => l.text) }));\n")
+    assert _run(code) == {"saved": 1, "text": want}
+
+
+@needs_node
+@pytest.mark.parametrize("swap", [False, True])
+def test_reload_lyr_state_skips_after_library_swap(swap):
+    """Codex 審查：等歌詞狀態回應時接用了別的歌曲庫（同編號的歌），舊庫的歌詞來源、語言、假名設定不能套到畫面上。"""
+    code = ("const out = { applied: 0 }; let libGen = 0; const S = { song: { id: 'a' }, autoLrc: 'x' };\n"
+            f"const api = async () => {{ {'libGen++;' if swap else ''} return {{ auto: 'y' }}; }};\n"
+            "const applyLyrState = () => { out.applied++; };\n" + js_fn(APP, "reloadLyrState")
+            + "reloadLyrState().then(r => console.log(JSON.stringify({ ...out, got: !!r, auto: S.autoLrc })));\n")
+    assert _run(code) == ({"applied": 0, "got": False, "auto": "x"} if swap else {"applied": 1, "got": True, "auto": "y"})
