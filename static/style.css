@@ -556,3 +556,7 @@ body:not(.yt-on) .yt-only { display: none !important; }
 .ft-sel-info { display: grid; min-width: 110px; }
 .ft-keys { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; }
 .ft-keys b { color: var(--ink); }
+.keys-tbl { border-collapse: collapse; justify-self: start; }
+.keys-tbl td { padding: 4px 12px 4px 0; vertical-align: top; }
+.keys-tbl td:first-child { white-space: nowrap; }
+.keys-tbl kbd { font: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }

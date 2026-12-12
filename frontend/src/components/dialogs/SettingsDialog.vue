@@ -283,8 +283,8 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
       <div :hidden="tab !== 'process'" class="set-pane" data-pane="process" role="tabpanel" aria-label="處理品質">
         <div class="field"><span>分離品質</span>
           <div class="qual-box"><b>高品質</b><span id="qual-note" class="hint">{{ st.modules && !st.modules.cuda
-            ? "這台電腦沒有偵測到可用的 NVIDIA 顯示卡，分離會自動改用標準模式（處理時會顯示原因）；裝好顯示卡和驅動後會自動改用高品質。多人輪流唱的歌，在練唱畫面「⋯ › 重新處理這首」選「合唱歌」。"
-            : "有 NVIDIA 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在練唱畫面「⋯ › 重新處理這首」選「合唱歌」。" }}</span></div>
+            ? "這台電腦沒有偵測到可用的 NVIDIA 顯示卡，分離會自動改用標準模式（處理時會顯示原因）；裝好顯示卡和驅動後會自動改用高品質。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱歌分離」。"
+            : "有 NVIDIA 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱歌分離」。" }}</span></div>
           <select id="cfg-vq" v-model="cfg.vq" hidden aria-hidden="true"><option value="auto">自動</option></select>
           <select id="cfg-kq" v-model="cfg.kq" hidden aria-hidden="true"><option value="auto">自動</option></select></div>
         <label class="field"><span>高品質分離的速度（大量匯入時建議「快速」）</span>

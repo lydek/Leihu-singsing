@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { toggleMixExport } from "../practice/engine";
 
-/* 隱藏功能：點 LINE Pay 圖片 10 下開啟／關閉「匯出調整後的音訊」（兩下之間超過 2 秒就重新計算） */
+/* 隱藏功能：點 LINE Pay 圖片 10 下開啟／關閉「匯出調整後的音訊」（兩下之間超過 2 秒就重新計算）
+   上游 1.4.8 刻意做成隱藏功能（release notes 寫「隱藏功能」，沒寫原因）；fork 跟著不公開、說明頁也不寫，要公開先跟上游確認 */
 let n = 0, last = 0;
 function payClick() {
   const now = Date.now();

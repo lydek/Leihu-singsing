@@ -16,6 +16,7 @@ import EditDialog from "./components/EditDialog.vue";
 import FineTuneDialog from "./components/FineTuneDialog.vue";
 import ExportDialog from "./components/dialogs/ExportDialog.vue";
 import OverlayDialog from "./components/dialogs/OverlayDialog.vue";
+import KeysDialog from "./components/dialogs/KeysDialog.vue";
 import ReprocessDialog from "./components/dialogs/ReprocessDialog.vue";
 import SetlistDialog from "./components/dialogs/SetlistDialog.vue";
 import ShareDialog from "./components/dialogs/ShareDialog.vue";
@@ -122,6 +123,7 @@ async function updClick(e: MouseEvent) {
   <SettingsDialog />
   <StorageDialog />
   <ReprocessDialog />
+  <KeysDialog />
   <EditDialog v-model="DLG.edit" />
   <FineTuneDialog />
 

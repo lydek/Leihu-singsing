@@ -240,7 +240,9 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
             <button id="more-setlist" title="這段時間唱過的歌（播放超過 30 秒就會自動記下來）" @click="DLG.setlist = true">直播歌單</button>
             <hr>
             <button id="sheet-open2" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），存到下載資料夾" @click="S.song && (DLG.sheet = true)">旋律譜圖片…</button>
-            <button id="more-reprocess" title="重新分離這首（高品質，或合唱歌模式）" @click="DLG.rp = S.song">重新處理這首…</button>
+            <button id="more-reprocess" title="高品質分離，或合唱歌分離" @click="DLG.rp = S.song">重新分離…</button>
+            <hr>
+            <button id="more-keys" @click="DLG.keys = true">快捷鍵</button>
           </div>
         </span>
       </div>
