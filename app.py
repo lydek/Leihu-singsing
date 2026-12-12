@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import logging
+import mimetypes
 import os
 import re
 import shutil
@@ -26,6 +27,8 @@ import hotkeys as HK   # 2.0：自訂全域快捷鍵
 
 VERSION = "2.3.5"
 HOST, PORT = "127.0.0.1", int(os.environ.get("LIANTAI_PORT", "8765"))
+# fork：新前端（static/v2）用 ES module 載入；Windows 登錄檔把 .js 設成 text/plain 時瀏覽器會拒絕執行
+mimetypes.add_type("text/javascript", ".js")
 app = Flask(__name__, static_folder=str(P.ROOT / "static"), static_url_path="/static")
 app.config["MAX_CONTENT_LENGTH"] = 1024 * 1024 * 1024
 _SETTINGS_LOCK = threading.Lock()   # 設定檔、分類清單：讀出→修改→存回 之間不讓別的請求插進來
