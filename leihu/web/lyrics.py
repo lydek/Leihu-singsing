@@ -155,7 +155,10 @@ ALIGN_TOOL = {
 
 
 def _ref_lines(body) -> list[str]:
-    ref = ((body or {}).get("text") or "").strip()
+    ref = body.get("text") if isinstance(body, dict) else None   # fork（2.4.2 同步）：不是物件、不是文字回 400，不是 500
+    if not isinstance(ref, (str, type(None))):
+        raise P.UserError("歌詞格式不正確")
+    ref = (ref or "").strip()
     lines = [l.strip() for l in ref.splitlines() if l.strip()]
     if not lines:
         raise P.UserError("先貼上正確的歌詞")

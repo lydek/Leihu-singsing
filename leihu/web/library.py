@@ -295,7 +295,10 @@ def song(sid):
 def dismiss_note(sid):
     """2.4.1：歌曲下方的說明按 ✕ 收掉。"""
     body = request.get_json(force=True) or {}
-    n = P.dismiss_notes(P.song_dir(sid), texts=body.get("texts"))
+    texts = body.get("texts") if isinstance(body, dict) else None
+    if not isinstance(texts, list) or not all(isinstance(x, str) for x in texts):   # fork（2.4.2 同步）：沒給會清掉全部
+        raise P.UserError("要收掉的說明格式不正確")
+    n = P.dismiss_notes(P.song_dir(sid), texts=texts)
     return jsonify(ok=True, removed=n)
 
 

@@ -194,13 +194,25 @@ def test_local_align_job_does_not_recreate_deleted_meta(app_module, lyr_song, mo
     assert not (lyr_song / "meta.json").exists() and not (lyr_song / "lyrics.lrc").exists()
 
 
-def test_step_lyrics_keeps_aligned_lyrics():
+def test_step_lyrics_keeps_aligned_lyrics(app_module, lyr_song, monkeypatch):
     """D：重新辨識時，本機對齊的歌詞和線上、匯入、Claude 對齊的一樣保留（辨識結果另存 lyrics_auto.lrc）。"""
-    import inspect
+    import numpy as np
 
+    import gpu_worker as G
     import pipeline as P
 
-    assert '("online", "import", "claude", "aligned")' in inspect.getsource(P.step_lyrics)
+    mine = "[00:01.00]對齊好的歌詞\n"
+    (lyr_song / "lyrics.lrc").write_text(mine, "utf-8")
+    P.update_meta(lyr_song, lyrics_source="aligned")
+    monkeypatch.setattr(G, "call", lambda *a, **k: {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [],
+                                                    "lang": "zh", "lang_note": "", "language": "zh"})
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
+    P.step_lyrics(lyr_song, {}, lambda *a: None)
+    assert (lyr_song / "lyrics.lrc").read_text("utf-8") == mine
+    assert P.read_meta(lyr_song)["lyrics_source"] == "aligned"
+    assert (lyr_song / "lyrics_auto.lrc").exists()
     assert P.usage_score({"lyrics_source": "aligned"}) == P.usage_score({"lyrics_source": "claude"})
 
 
@@ -478,3 +490,33 @@ def test_reload_lyr_state_skips_after_library_swap(swap):
             "const applyLyrState = () => { out.applied++; };\n" + js_fn(APP, "reloadLyrState")
             + "reloadLyrState().then(r => console.log(JSON.stringify({ ...out, got: !!r, auto: S.autoLrc })));\n")
     assert _run(code) == ({"applied": 0, "got": False, "auto": "x"} if swap else {"applied": 1, "got": True, "auto": "y"})
+
+
+@pytest.mark.parametrize("body", [{}, {"texts": "已自動"}, {"texts": [1]}, ["已自動"]])
+def test_dismiss_note_needs_a_list_of_texts(app_module, lyr_song, body):
+    """審查（sub agent 第 1 輪）：沒給 texts 原本清掉這首全部說明、texts 不是清單時 500；前端一律送 texts 清單。"""
+    import pipeline as P
+
+    P.update_meta(lyr_song, notes=["已自動改用合唱模式", "下載失敗"])
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/notes/dismiss", json=body)
+    assert r.status_code == 400 and "error" in r.get_json()
+    assert P.read_meta(lyr_song)["notes"] == ["已自動改用合唱模式", "下載失敗"]
+
+
+@pytest.mark.parametrize("body", [["第一句"], {"text": 1}, {"text": ["第一句"]}])
+def test_align_routes_reject_bad_bodies(app_module, lyr_song, body):
+    """審查（sub agent 第 1 輪）：JSON 不是物件、text 不是文字時回 400，不是 500。"""
+    client = app_module.app.test_client()
+    for path in ("align/local", "claude/align"):
+        r = client.post(f"/api/songs/{SID}/{path}", json=body)
+        assert r.status_code == 400 and "error" in r.get_json(), (path, r.get_data(as_text=True))
+
+
+@needs_node
+def test_closing_fine_tune_releases_the_audio_buffer():
+    """審查（sub agent 第 1 輪）：歌聲音量的快取抓著音訊 buffer，關掉視窗時要放掉，換歌清掉 S.bufs 後才真的釋放上一首。"""
+    code = ("const el = { hidden: false }; const $ = () => el; const cancelAnimationFrame = () => {}, syncLoopBtn = () => {};\n"
+            "const S = {}; const FT = { raf: 1, saved: null, env: [1], envBuf: { big: true }, envSpeed: 1 };\n"
+            + js_fn(APP, "closeFineTune") + "closeFineTune();\n"
+            "console.log(JSON.stringify({ env: FT.env, buf: FT.envBuf, hidden: el.hidden }));\n")
+    assert _run(code) == {"env": None, "buf": None, "hidden": True}

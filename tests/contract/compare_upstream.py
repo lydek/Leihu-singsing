@@ -657,6 +657,8 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/app.js", r'\-\ \ else\ \{\ o\.chars\.unshift\(\{\ \.\.\.u,\ sp:\ false\ \}\);\ \}', 1),
     ("static/app.js", r'\+\ \ if\ \(dir\ <\ 0\)\ \{\ const\ lastU\ =\ o\.chars\[o\.chars\.length\ \-\ 1\];\ if\ \(lastU\)\ lastU\.sp\ =\ ftNeedSp\(lastU,\ u\);\ o\.chars\.push\(\{\ \.\.\.u,\ sp:\ false\ \}\);\ \}\ \ \ //\ fork：英文詞移過去不黏在一起', 1),
     ("static/app.js", r'\+\ \ else\ \{\ const\ first\ =\ o\.chars\[0\];\ o\.chars\.unshift\(\{\ \.\.\.u,\ sp:\ !!first\ \&\&\ ftNeedSp\(u,\ first\)\ \}\);\ \}', 1),
+    # sub agent 審查第 1 輪（2.4.2 同步後）：關掉逐字微調視窗時放掉歌聲音量快取抓著的音訊；逐行原字比對、限次數
+    ("static/app.js", r'\+\ \ FT\.env\ =\ FT\.envBuf\ =\ null;\ \ \ //\ fork（2\.4\.2\ 同步）：放掉歌聲音量快取抓著的音訊，換歌清掉\ S\.bufs\ 後上一首才真的釋放', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
