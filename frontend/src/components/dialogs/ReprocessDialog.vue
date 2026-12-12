@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照上游 2.4.0 的 #rp-dlg（96eea6f）：重新處理只留兩種：高品質、合唱歌
-import { computed, ref, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import { toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
 import { pollJobs } from "../../lib/jobs";
@@ -10,7 +10,16 @@ import { syncGroupBtn } from "../../practice/lyricsPanel";
 
 const pick = ref<"max" | "group">("max");
 const group = computed(() => DLG.rp?.vocal_mode === "all");
-watch(() => DLG.rp, s => { if (s) pick.value = "max"; });
+const sheet = ref<HTMLElement>();
+let back: HTMLElement | null = null;
+// 開啟時焦點移進對話框（選中的選項），關閉後還給原本的按鈕
+watch(() => DLG.rp, (s, old) => {
+  if (s && !old) {
+    pick.value = "max";
+    back = document.activeElement as HTMLElement | null;
+    nextTick(() => sheet.value?.querySelector<HTMLInputElement>("input:checked")?.focus());
+  } else if (!s && old) { back?.focus(); back = null; }
+});
 
 async function go() {
   const s = DLG.rp, v = pick.value, g = group.value;
@@ -18,15 +27,20 @@ async function go() {
   if (!s) return;
   try {
     if (v === "max") await reprocessMax(s.id);
-    else { await setVocalMode(s.id, !g); s.vocal_mode = g ? null : "all"; if (S.song?.id === s.id) syncGroupBtn(); }
+    else {
+      await setVocalMode(s.id, !g); s.vocal_mode = g ? null : "all";
+      // 等回應時同一首歌可能被重新開啟（S.song 換成新物件），也要改目前的物件
+      if (S.song?.id === s.id) { S.song.vocal_mode = s.vocal_mode; syncGroupBtn(); }
+    }
     pollJobs();
   } catch (e: any) { toast(e.message); }
 }
 </script>
 
 <template>
-  <div v-if="DLG.rp" id="rp-dlg" class="modal">
-    <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="rp-title">
+  <!-- 鍵盤事件不往外傳：空白鍵、方向鍵不會觸發練唱畫面的播放／跳轉快捷鍵 -->
+  <div v-if="DLG.rp" id="rp-dlg" class="modal" @keydown.stop @keydown.esc="DLG.rp = null">
+    <div ref="sheet" class="sheet" role="dialog" aria-modal="true" aria-labelledby="rp-title">
       <h1 id="rp-title">重新處理這首</h1>
       <p id="rp-song" class="hint">{{ DLG.rp.artist ? `${DLG.rp.title} · ${DLG.rp.artist}` : DLG.rp.title }}</p>
       <fieldset class="rp-opts">

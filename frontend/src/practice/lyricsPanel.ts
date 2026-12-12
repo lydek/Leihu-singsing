@@ -108,7 +108,12 @@ export function syncGroupBtn() { LP.group = !!S.song && S.song.vocal_mode === "a
 export async function toggleGroup() {
   if (!S.song) return;
   const song = S.song, group = song.vocal_mode !== "all";
-  try { await setVocalMode(song.id, group); song.vocal_mode = group ? "all" : null; if (S.song?.id === song.id) syncGroupBtn(); pollJobs(); }
+  try {
+    await setVocalMode(song.id, group); song.vocal_mode = group ? "all" : null;
+    // 等回應時同一首歌可能被重新開啟（S.song 換成新物件），也要改目前的物件
+    if (S.song?.id === song.id) { S.song.vocal_mode = song.vocal_mode; syncGroupBtn(); }
+    pollJobs();
+  }
   catch (e: any) { toast(e.message); }
 }
 export async function redoMax() {
