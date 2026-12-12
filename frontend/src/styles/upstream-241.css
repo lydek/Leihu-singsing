@@ -1,0 +1,6 @@
+/* 上游 2.4.1（2b390f3）的樣式。static/style.css 舊前端也在用，不改；.song .note 原本的規則在那裡，這裡只補上新增的部分 */
+.song .note { display: flex; align-items: flex-start; gap: 6px; }
+.song .note.info { color: var(--muted); }
+.song .note > span { flex: 1; min-width: 0; }
+.song .note .note-x { flex: none; padding: 0 6px; min-height: 0; height: 20px; line-height: 18px; font-size: 11px; border-color: transparent; background: transparent; color: inherit; opacity: .7; }
+.song .note .note-x:hover { opacity: 1; background: var(--shade); }

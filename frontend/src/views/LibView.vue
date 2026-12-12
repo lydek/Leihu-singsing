@@ -23,6 +23,14 @@ const SCOPE_PH: Record<string, string> = { name: "搜尋曲名、歌手", lyrics
 const fileEl = ref<HTMLInputElement>();
 
 // 切回歌曲庫就重新讀一次（同原版 show("lib")）
+/* 2.4.1（上游 2b390f3）：全部歌曲下方的說明一次收掉（3 秒內按兩次） */
+let notesArmed = 0;
+async function clearNotes() {
+  if (Date.now() - notesArmed > 3000) { notesArmed = Date.now(); toast("要把所有歌曲下方的說明都收掉嗎？3 秒內再按一次「清除所有說明」", 3000); return; }
+  notesArmed = 0;
+  try { const r = await api("/api/notes/dismiss-all", { json: {} }); toast(`已收掉 ${r.removed} 則說明`, 2500); loadSongs(); }
+  catch (e: any) { toast(e.message); }
+}
 watch(() => app.view, v => { if (v === "lib" && !app.live) loadSongs().catch(e => toast(e.message)); });
 loadSongs().catch(e => toast(e.message));   // 啟動時不論是不是直播模式都先讀（同原版「啟動」段）
 
@@ -150,6 +158,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
         <div v-show="POP.open === 'lib'" id="lib-more-pop" class="pop menu down" @click.stop="($event.target as Element).closest('button') && closePops()">
           <button id="lib-setlist" type="button" title="這段時間唱過的歌，也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
           <button id="export-open" type="button" @click="DLG.export = true">匯出歌單</button>
+          <button id="notes-clear" type="button" title="把所有歌曲下方的說明文字（已自動套用歌詞、分離提醒…）一次收掉" @click="clearNotes">清除所有說明</button>
         </div>
       </span>
     </div>

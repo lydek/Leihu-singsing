@@ -1,6 +1,7 @@
 // 直接沿用原版樣式，畫面才能跟 static/index.html 逐一對照
 import "../../static/style.css";
 import "./styles/upstream-240.css";   // 上游 2.4.0 新增的規則（static/style.css 舊前端也在用，不改）
+import "./styles/upstream-241.css";   // 上游 2.4.1 新增、修改的規則
 import { createApp } from "vue";
 import { api } from "./lib/api";
 import { applyFont, loadServerPrefs, store } from "./lib/store";
