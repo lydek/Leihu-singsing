@@ -39,18 +39,22 @@ export const OVO = reactive(Object.assign({ info: "off" }, store.get("overlayOpt
 // 這台電腦的瀏覽器資料留一份，伺服器還沒存過時拿來補上
 const ovoStyle = () => ({ lines: OVO.lines, size: OVO.size, pos: OVO.pos, align: OVO.align, font: OVO.font || "huninn", color: OVO.color.replace("#", ""), bg: OVO.bg, info: OVO.info || "off" });
 export const overlayUrl = () => `${location.origin}/overlay`;
-let saveT: number | undefined, rev = 0, saving = 0;   // rev：這個視窗改過幾次設定；saving：還在送的儲存
+// rev：這個視窗改過幾次設定；saving：還在送的儲存；loadSeq：只收最後一次讀取的結果
+let saveT: number | undefined, rev = 0, saving = 0, loadSeq = 0, saveChain: Promise<unknown> = Promise.resolve();
 function saveOvo() {
   clearTimeout(saveT); saveT = undefined;
   saving++;
-  return api("/api/ui-prefs", { json: { overlayStyle: ovoStyle() } }).catch((e: Error) => toast(e.message)).finally(() => saving--);
+  // 一個一個送、送的當下才取設定：前一次還沒送完又改了，伺服器最後存的仍是最新的
+  saveChain = saveChain.then(() => api("/api/ui-prefs", { json: { overlayStyle: ovoStyle() } }).catch((e: Error) => toast(e.message)))
+    .finally(() => saving--);
+  return saveChain;
 }
 export async function loadOvo() {
   if (saveT || saving) return;   // 還有沒存完的修改：這個視窗的就是最新的
-  const r = rev;
+  const r = rev, n = ++loadSeq;
   try {
     const s = (await api("/api/ui-prefs")).overlayStyle || {};
-    if (r !== rev) return;   // 等回應時改過設定（已經或正要存上去）：不拿這份舊的蓋掉
+    if (r !== rev || n !== loadSeq) return;   // 等回應時改過設定，或之後又讀了一次：這份是舊的
     if (!Object.keys(s).length) return void saveOvo();
     Object.assign(OVO, s, { size: +s.size || OVO.size, color: s.color ? `#${s.color}` : OVO.color });
     store.set("overlayOpts", { ...OVO });
