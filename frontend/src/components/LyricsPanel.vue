@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html #view-practice 的「歌詞」面板
-import { nextTick, ref, watch } from "vue";
+import { ref, watch } from "vue";
 import { S } from "../practice/engine";
 import {
   align, alignLocal, applyCandidate, autoShift, candHead, candKeep, candPreview, distributeAll, exportLyrics, fromCur, fromNext,
@@ -25,7 +25,7 @@ function warnSearch() {
 /* 2.4.2（上游 b18d838）：畫面上編輯的是 #lrc-view（平常不顯示逐字時間標記），真正的歌詞是 S.lrc（隱藏的 #lrc） */
 const lrcRaw = ref<boolean>(store.get("lrcRaw", false));
 const viewText = ref(""), viewEl = ref<HTMLTextAreaElement>();
-let fromView = false;
+let ownLrc: string | null = null;   // 自己打字寫進 S.lrc 的值：watch 看到的還是這個值才不重畫（同一輪別處又改了就照樣重畫）
 function renderView() {
   const show = lrcRaw.value ? S.lrc : lrcClean(S.lrc);
   if (viewText.value !== show) viewText.value = show;
@@ -33,9 +33,8 @@ function renderView() {
 }
 function onViewInput(v: string) {
   viewText.value = v;
-  fromView = true;
-  onLrcInput(lrcRaw.value ? v : lrcMerge(v, S.lrc));
-  nextTick(() => { fromView = false; });
+  ownLrc = lrcRaw.value ? v : lrcMerge(v, S.lrc);
+  onLrcInput(ownLrc);
   findLrc(0, true);
 }
 /* 搜尋歌詞：Enter 下一個、Shift+Enter 上一個，找到的地方選起來並捲到看得到的位置 */
@@ -62,7 +61,7 @@ function findLrc(dir: number, quiet = false) {
 }
 function onFindKey(e: KeyboardEvent) { if (e.key === "Enter") { e.preventDefault(); findLrc(e.shiftKey ? -1 : 1); } e.stopPropagation(); }
 // S.lrc 從別的地方改（開歌、套用線上歌詞、拖曳時間…）才重畫；自己打字改的不重畫，游標才不會跳走
-watch(() => S.lrc, () => { if (!fromView) renderView(); }, { immediate: true });
+watch(() => S.lrc, v => { if (v !== ownLrc) renderView(); ownLrc = null; }, { immediate: true });
 watch(lrcRaw, v => { store.set("lrcRaw", v); renderView(); });
 const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], ["ja", "日文"], ["en", "英文"], ["ko", "韓文"], ["yue", "粵語"]];
 const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 秒"]] as const;
@@ -126,7 +125,7 @@ const FL = [[-0.5, "−0.5 秒"], [-0.1, "−0.1"], [0.1, "+0.1"], [0.5, "+0.5 �
       </div>
     </div>
     <div class="row lrc-tools">
-      <input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞（Enter 找下一個）" aria-label="搜尋歌詞" @keydown="onFindKey" @input="findAt = -1; findLrc(1)">
+      <input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞（Enter 找下一個）" aria-label="搜尋歌詞" @keydown="onFindKey" @input="!($event as InputEvent).isComposing && (findAt = -1, findLrc(1))">
       <span id="lrc-find-n" class="hint num">{{ findN }}</span>
       <button id="lrc-find-prev" class="ghost" type="button" aria-label="上一個" title="上一個（Shift+Enter）" @click="findLrc(-1)">▲</button>
       <button id="lrc-find-next" class="ghost" type="button" aria-label="下一個" title="下一個（Enter）" @click="findLrc(1)">▼</button>
