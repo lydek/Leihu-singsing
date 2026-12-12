@@ -1,0 +1,36 @@
+/* 上游 2.4.0（96eea6f、9b4d245、bcea326）在 static/style.css 新增的規則。
+   static/style.css 是舊前端也在用的檔案，不改；新前端在它之後載入這個檔。 */
+.song .acts select[data-a="redo"] { flex: 0 0 auto; width: 8.5em; }
+/* 2.3.7：第二列（KEY、速度、聲音模式、循環、顯示、調整歌詞、⋯）與歌詞微調列 */
+.transport2 { border-top: 0; padding-top: 0; }
+.seg { display: inline-flex; border: 1px solid var(--line); border-radius: 8px; overflow: hidden; }
+.seg button { border: 0; border-radius: 0; }
+.seg button + button { border-left: 1px solid var(--line); }
+.seg button.on { background: var(--accent); color: var(--accent-ink); }
+.pop-wrap { position: relative; display: inline-flex; }
+.pop { position: absolute; right: 0; bottom: calc(100% + 6px); z-index: 30; min-width: 320px; display: grid; gap: 10px;
+  padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; box-shadow: 0 10px 28px rgba(0,0,0,.18); }
+.pop[hidden] { display: none; }
+.pop.down { bottom: auto; top: calc(100% + 6px); left: 0; right: auto; }
+.pop-row { display: flex; justify-content: space-between; align-items: center; gap: 14px; font-size: 13px; color: var(--muted); }
+.pop-row[hidden] { display: none; }
+.pop-row .row { justify-content: flex-end; }
+.pop-row input[type=range] { width: 140px; }
+.pop.menu { min-width: 200px; padding: 6px; gap: 2px; }
+.pop.menu button { width: 100%; text-align: left; justify-content: flex-start; background: transparent; border-color: transparent; }
+.pop.menu button:hover { background: var(--shade); }
+.pop.menu button.on { background: var(--shade); color: var(--ink); font-weight: 600; }
+.pop.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+.adj-row { display: none; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--shade); }
+body.adj .adj-row, body.live .adj-row { display: flex; }
+body:not(.live) #lv-flag { display: none; }   /* 平常用播放列上的「歌詞待修」，直播模式才用微調列這顆 */
+#adj-btn.on { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.rp-opts { border: 0; margin: 0; padding: 0; display: grid; gap: 8px; }
+.rp-opt { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 10px; align-items: start; padding: 12px; border: 1px solid var(--line); border-radius: 10px; cursor: pointer; }
+.rp-opt:has(input:checked) { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.rp-opt input { margin-top: 4px; }
+.rp-opt > span { display: grid; gap: 2px; }
+body.live .transport2 > :not(.grp:has(#key-sel)) { display: none; }
+body.live .transport2 { padding-top: 10px; border-top: 1px solid var(--line); }
+/* 2.3.7：設定 › 處理品質 */
+.qual-box { display: grid; gap: 4px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 10px; background: var(--shade); }
