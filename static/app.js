@@ -600,14 +600,15 @@ function ftSelStep(dir) {
   k = clamp(k + dir, 0, flat.length - 1);
   FT.sel = { li: flat[k].li, i: flat[k].i };
 }
+const ftNeedSp = (a, b) => ![a, b].some(u => new RegExp(`[${CJK}]`).test(u.c) || isPunct(u.c));   // fork（2.4.2 同步）：兩邊都是英文等的詞才隔空白
 function ftMoveAcross(dir) {   // 句首的字移到上一句結尾／句尾的字移到下一句開頭
   if (!FT.sel) return;
   const li = FT.sel.li, l = S.lines[li], u = l.chars[FT.sel.i], o = S.lines[li + dir];
   if (!o) return;
   ftEnsureChars(li + dir);
   l.chars.splice(FT.sel.i, 1);
-  if (dir < 0) { const lastU = o.chars[o.chars.length - 1]; if (lastU) lastU.sp = false; o.chars.push({ ...u, sp: false }); }
-  else { o.chars.unshift({ ...u, sp: false }); }
+  if (dir < 0) { const lastU = o.chars[o.chars.length - 1]; if (lastU) lastU.sp = ftNeedSp(lastU, u); o.chars.push({ ...u, sp: false }); }   // fork：英文詞移過去不黏在一起
+  else { const first = o.chars[0]; o.chars.unshift({ ...u, sp: !!first && ftNeedSp(u, first) }); }
   l.text = unitsText(l.chars); o.text = unitsText(o.chars);
   l.autoChars = false; o.autoChars = false;
   const f1 = l.chars.find(x => !isPunct(x.c)); if (f1) l.t = f1.t;
@@ -2516,10 +2517,10 @@ function applyLyrState(lyr) {
     : "相似度是和自動辨識結果比對的程度，越高越可能是同一首歌、同一個版本。";
 }
 async function reloadLyrState() {
-  const sid = S.song?.id;
+  const sid = S.song?.id, gen = libGen;
   if (!sid) return;
   const lyr = await api(`/api/songs/${sid}/lyrics`);
-  if (S.song?.id !== sid) return;   // fork（2.3.6 審查）：等回應時切歌了，不要把上一首的歌詞狀態蓋到這首
+  if (S.song?.id !== sid || libGen !== gen) return;   // fork（2.3.6 審查）：等回應時切歌了，不要把上一首的歌詞狀態蓋到這首（2.4.2 同步：接用了別的歌曲庫也一樣）
   S.autoLrc = lyr.auto; applyLyrState(lyr);
   return lyr;
 }
