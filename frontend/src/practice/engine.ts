@@ -7,7 +7,7 @@ import { LIB } from "../lib/library";
 import { app, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, keyText, noteName } from "../lib/util";
-import { closeFineTune } from "./fineTune";
+import { closeFineTune, FT } from "./fineTune";
 import { shClose } from "./share";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
 import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
@@ -105,6 +105,7 @@ export async function openSong(id: string) {
   shClose();   // 分享的是上一首的錄音：關掉、放掉試聽音訊，載入中的試聽也作廢（遠端、快捷鍵、待唱清單換歌時視窗可能開著）
   S.song = song; app.song = song; syncFlagBtns();
   const e = LIB.songs.find(x => x.id === id);
+  if (e && song.last_opened) e.last_opened = song.last_opened;   // 直播模式不重讀歌曲庫：「最近練過」排序要跟著變
   if (e && e.lyrics_recheck && !app.live) toast("這首重新分離後，歌詞和歌聲對不太上，建議重新匯入歌詞（搜尋線上歌詞或重新貼上）", 6000);
   played = 0; logged = null;
   S.pitch = { hop: pitch.hop, midi: Float32Array.from(pitch.midi, (v: number | null) => (v == null ? NaN : v)) };
@@ -505,11 +506,14 @@ export function lineIndexAt(t: number) {
 }
 /* 循環這一句：A 在句子開頭前 0.5 秒，B 在唱完後 0.5 秒（用 setLineEnds 算的 end）。t：句子裡的任一個時間 */
 export function loopLine(t: number) {
+  // 還沒載好不知道歌多長，起點終點沒辦法限在歌裡
+  if (S.loadingAudio || !S.bufs.inst || !S.dur) return toast("音訊載入中，好了再按", 2000);
   const k = Math.max(0, lineIndexAt(t + 0.05)), l = S.lines[k];   // 前奏中：循環第一句
   if (!l) return toast("這裡還沒有含時間的歌詞");
-  S.loopA = Math.max(0, l.t - 0.5);
-  S.loopB = Math.min(S.dur || Infinity, (l.end ?? l.t + 4) + 0.5);
-  seek(S.loopA); if (!S.playing) play();
+  const a = Math.max(0, l.t - 0.5), b = Math.min(S.dur, (l.end ?? l.t + 4) + 0.5);
+  if (b - a < 1) return toast("這一句的時間超出歌曲長度，先調整歌詞時間");   // 錯版時間軸：不設倒過來的循環
+  S.loopA = a; S.loopB = b;
+  seek(a); if (!S.playing) play();
   S.dirty = true;
   toast(`循環「${l.text.slice(0, 14)}${l.text.length > 14 ? "…" : ""}」，按 L 或循環按鈕取消`, 2500);
 }
@@ -873,7 +877,13 @@ function setlistTick() {
   played += dt;
   if (played < 30) return;
   logged = S.song.id;
-  api("/api/setlist/add", { json: { id: S.song.id, title: S.song.title, artist: S.song.artist || "", key: S.key, played } }).catch(() => {});
+  const id = S.song.id;
+  api("/api/setlist/add", { json: { id, title: S.song.title, artist: S.song.artist || "", key: S.key, played } }).then(() => {
+    // 直播模式不重讀歌曲庫：「最近練過」「最常唱」排序要跟著變
+    // shortcut: 後端同一首十分鐘內不重複記，這裡照樣加一，重讀歌曲庫前次數可能多一；要精確得讓後端回傳次數
+    const e = LIB.songs.find(x => x.id === id);
+    if (e) { e.sung = (e.sung || 0) + 1; e.last_sung = Date.now() / 1000; }
+  }).catch(() => {});
 }
 
 // fork（F9）：字型只在切換字型時重讀；每幀讀 getComputedStyle，又緊接在改畫面之後，會強制重算樣式
@@ -1034,7 +1044,8 @@ document.addEventListener("keydown", e => {
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);
-  else if (e.code === "KeyL" && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) toggleLoopLine();   // 循環目前這一句／取消循環
+  // 循環目前這一句／取消循環；按住不放不會一直切換；逐字微調視窗有自己的循環，開著時不動主畫面的
+  else if (e.code === "KeyL" && !e.repeat && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) toggleLoopLine();
   else if (e.code === "KeyZ" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); undoLyrics(); }   // 文字框裡的 Ctrl+Z 是文字框自己的（上面已經跳過）
   // 2.3.3：九宮格 1／2／3 ＝ 上一句／這一句／下一句「從現在開始」（播放中邊聽邊對，暫停時也可以）
   // 只移那一句（後面的句子不跟著平移；撞到相鄰的句子才把它推開、間隔不變）；不管 NumLock 有沒有開都可以用
