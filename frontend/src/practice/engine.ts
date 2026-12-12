@@ -3,7 +3,7 @@
 import { reactive, shallowReactive, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { waitJob } from "../lib/jobs";
-import { LIB } from "../lib/library";
+import { LIB, libGen } from "../lib/library";
 import { app, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, keyText, noteName } from "../lib/util";
@@ -105,7 +105,7 @@ export async function openSong(id: string) {
   shClose();   // 分享的是上一首的錄音：關掉、放掉試聽音訊，載入中的試聽也作廢（遠端、快捷鍵、待唱清單換歌時視窗可能開著）
   S.song = song; app.song = song; syncFlagBtns();
   const e = LIB.songs.find(x => x.id === id);
-  if (e && song.last_opened) e.last_opened = song.last_opened;   // 直播模式不重讀歌曲庫：「最近練過」排序要跟著變
+  if (e) { if (song.last_opened) e.last_opened = song.last_opened; e.takes = (song.takes || []).length; }   // 直播模式不重讀歌曲庫：「最近練過」「最常唱」排序要跟著變
   if (e && e.lyrics_recheck && !app.live) toast("這首重新分離後，歌詞和歌聲對不太上，建議重新匯入歌詞（搜尋線上歌詞或重新貼上）", 6000);
   played = 0; logged = null;
   S.pitch = { hop: pitch.hop, midi: Float32Array.from(pitch.midi, (v: number | null) => (v == null ? NaN : v)) };
@@ -508,10 +508,13 @@ export function lineIndexAt(t: number) {
 export function loopLine(t: number) {
   // 還沒載好不知道歌多長，起點終點沒辦法限在歌裡
   if (S.loadingAudio || !S.bufs.inst || !S.dur) return toast("音訊載入中，好了再按", 2000);
-  const k = Math.max(0, lineIndexAt(t + 0.05)), l = S.lines[k];   // 前奏中：循環第一句
+  // 前奏、間奏或停在曲名／作詞這種資訊行上：循環下一句真正的歌詞
+  let k = Math.max(0, lineIndexAt(t + 0.05));
+  while (k < S.lines.length && (!S.lines[k].text || isInfoLine(S.lines[k].text, S.song))) k++;
+  const l = S.lines[k];
   if (!l) return toast("這裡還沒有含時間的歌詞");
-  const a = Math.max(0, l.t - 0.5), b = Math.min(S.dur, (l.end ?? l.t + 4) + 0.5);
-  if (b - a < 1) return toast("這一句的時間超出歌曲長度，先調整歌詞時間");   // 錯版時間軸：不設倒過來的循環
+  if (l.t >= S.dur - 0.1) return toast("這一句的時間超出歌曲長度，先調整歌詞時間");   // 錯版時間軸：不設倒過來的循環
+  const b = Math.min(S.dur, (l.end ?? l.t + 4) + 0.5), a = Math.max(0, Math.min(l.t - 0.5, b - 1));   // 曲尾很短的一句：A 往前，至少循環 1 秒
   S.loopA = a; S.loopB = b;
   seek(a); if (!S.playing) play();
   S.dirty = true;
@@ -877,11 +880,11 @@ function setlistTick() {
   played += dt;
   if (played < 30) return;
   logged = S.song.id;
-  const id = S.song.id;
+  const id = S.song.id, gen = libGen;
   api("/api/setlist/add", { json: { id, title: S.song.title, artist: S.song.artist || "", key: S.key, played } }).then(() => {
     // 直播模式不重讀歌曲庫：「最近練過」「最常唱」排序要跟著變
     // shortcut: 後端同一首十分鐘內不重複記，這裡照樣加一，重讀歌曲庫前次數可能多一；要精確得讓後端回傳次數
-    const e = LIB.songs.find(x => x.id === id);
+    const e = libGen === gen && LIB.songs.find(x => x.id === id);   // 中途換了歌曲庫：同編號的不一定是同一首
     if (e) { e.sung = (e.sung || 0) + 1; e.last_sung = Date.now() / 1000; }
   }).catch(() => {});
 }

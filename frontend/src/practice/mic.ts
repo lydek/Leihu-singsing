@@ -2,7 +2,7 @@
 import { reactive } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs, waitJob } from "../lib/jobs";
-import { libGen } from "../lib/library";
+import { LIB, libGen } from "../lib/library";
 import { store } from "../lib/store";
 import { clamp } from "../lib/util";
 import { ac, changeVariant, cur, fold, pause, play, refAt, S, seek } from "./engine";
@@ -459,8 +459,11 @@ export function encodeWav(x: Float32Array, sr: number) {
 /* 錄音列表與評分 */
 export async function refreshTakes(selectId?: string) {
   if (!S.song) return;
-  const sid = S.song.id;
+  const sid = S.song.id, gen = libGen;
   const song = await api(`/api/songs/${sid}`);
+  // 直播模式不重讀歌曲庫：「最常唱」要跟著錄音次數變（回應前換了歌也照樣同步；換了歌曲庫就不動，同編號的不一定是同一首）
+  const e = libGen === gen && LIB.songs.find(x => x.id === sid);
+  if (e) e.takes = (song.takes || []).length;
   if (S.song?.id !== sid) return;   // 回應前已換歌
   renderTakes(song.takes);
   if (selectId) selectTake(selectId);
