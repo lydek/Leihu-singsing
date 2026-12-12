@@ -93,8 +93,8 @@ function loopClick() {
   } else S.loopA = S.loopB = null;
   S.dirty = true;
 }
-/* 2.4.0：播放列上的聲音模式（原曲／卡拉OK／練唱），目前的音量剛好是哪一種就亮哪一顆 */
-const SEG = [["orig", "原曲", "原唱、合音、伴奏全部播放"], ["karaoke", "卡拉OK", "關掉原唱，只留合音和伴奏"], ["practice", "練唱", "原唱調小、打開旋律導引音"]];
+/* 2.4.0：播放列上的聲音模式（原曲／卡拉OK／導唱），目前的音量剛好是哪一種就亮哪一顆 */
+const SEG = [["orig", "原曲", "原唱、合音、伴奏全部播放"], ["karaoke", "卡拉OK", "關掉原唱，只留合音和伴奏"], ["practice", "導唱", "原唱調小、打開旋律導引音"]];
 const segOn = (p: string) => ["lead", "back", "inst", "guide"].every(k => Math.abs((S.vol[k] ?? 0) - (PRESETS[p][k] ?? 0)) < 0.02);
 function scaleLyr(d: number) {
   S.lyrScale = clamp(+(S.lyrScale + d).toFixed(1), 0.7, 2);
@@ -282,7 +282,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <div class="row" hidden>
           <button @click="applyPreset('orig')">原曲</button>
           <button @click="applyPreset('karaoke')">卡拉OK</button>
-          <button @click="applyPreset('practice')">練唱</button>
+          <button @click="applyPreset('practice')">導唱</button>
           <button @click="applyPreset('solo')">只聽主唱</button>
         </div>
         <div id="faders" class="detail">
@@ -301,7 +301,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
           </div>
           <span id="mx-msg" class="hint">{{ mxMsg || MX_HINT }}</span>
         </div>
-        <p class="hint">「練唱」會把主唱調小、打開旋律導引音。移調和變速在本機算好後會存起來，下次切換不用再等。</p>
+        <p class="hint">「導唱」會把主唱調小、打開旋律導引音。移調和變速在本機算好後會存起來，下次切換不用再等。</p>
       </div>
       <SingPanel />
       <LyricsPanel />
