@@ -192,7 +192,7 @@ export function setKanaMode(m: string) {
    勾「整首歌的同字都套用」才會全部一起改。清空＝恢復（這一處回到整首設定或字典判斷）
    讀音小視窗是暫時的，照原版直接建 DOM */
 function kanaPop(rb: HTMLElement, placeholder: string, allLabel: string, cur: string, label: string, at: boolean,
-                 finish: (v: string, whole: boolean) => Promise<void>) {
+                 finish: (v: string, whole: boolean) => Promise<void>, norm = (v: string) => v) {
   document.querySelector(".kana-pop")?.remove();
   const pop = document.createElement("div");
   pop.className = "kana-pop";
@@ -207,7 +207,7 @@ function kanaPop(rb: HTMLElement, placeholder: string, allLabel: string, cur: st
   let done = false;
   const end = (save: boolean) => {
     if (done) return; done = true; pop.remove();
-    const v = box.value.trim(), whole = all.checked;
+    const v = norm(box.value.trim()), whole = all.checked;   // 平假名模式先轉平假名再和目前讀音比（同原版）
     if (!save || (v === cur && !whole)) return;
     finish(v, whole).catch(err => toast(err.message));
   };
@@ -229,13 +229,12 @@ export function kanaClick(e: MouseEvent) {
   e.stopPropagation();
   if (rb.dataset.parts) return romaEdit(rb);
   const base = rb.dataset.b!, at = rb.dataset.k || "", cur = rb.querySelector("rt")?.textContent || "";
-  kanaPop(rb, "輸入讀音（平假名）", base, cur, base, !!at, async (raw, whole) => {
-    const v = toHira(raw);
+  kanaPop(rb, "輸入讀音（平假名）", base, cur, base, !!at, async (v, whole) => {
     const r = await api(`/api/songs/${S.song!.id}/kana`, { json: whole ? { base, reading: v, clear_keys: clearKeys(base) } : { at, base, reading: v } });
     applyKana(r);
     toast(whole ? (v ? `「${base}」改唸「${v}」，整首歌都會套用` : `「${base}」恢復自動判斷的讀音`)
       : (v ? `這個「${base}」改唸「${v}」（只改這一處）` : `這個「${base}」恢復原本的讀音`), 2500);
-  });
+  }, toHira);
 }
 /* 羅馬拼音模式修改一個詞的讀音：打羅馬拼音（或平假名），依送假名拆回每個漢字，存成「只改這一處」或整首套用 */
 function romaEdit(rb: HTMLElement) {

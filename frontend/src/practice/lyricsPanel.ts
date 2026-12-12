@@ -107,8 +107,8 @@ export async function setLyrLang(v: string) {
 export function syncGroupBtn() { LP.group = !!S.song && S.song.vocal_mode === "all"; }
 export async function toggleGroup() {
   if (!S.song) return;
-  const group = S.song.vocal_mode !== "all";
-  try { await setVocalMode(S.song.id, group); S.song.vocal_mode = group ? "all" : null; syncGroupBtn(); pollJobs(); }
+  const song = S.song, group = song.vocal_mode !== "all";
+  try { await setVocalMode(song.id, group); song.vocal_mode = group ? "all" : null; if (S.song?.id === song.id) syncGroupBtn(); pollJobs(); }
   catch (e: any) { toast(e.message); }
 }
 export async function redoMax() {
@@ -341,12 +341,14 @@ export async function candKeep() {
   try { await api(`/api/songs/${S.song!.id}/lyrics/keep`, { json: {} }); } catch {}
   LP.candOpen = false; toast("已略過線上歌詞，之後仍可在「搜尋線上歌詞」找");
 }
+let lsReq = 0;
 export async function searchLyrics(q: string) {
+  const req = ++lsReq;   // 自動搜尋還沒回來就自己打字再搜：只套用最後一次
   LP.lsMsg = "搜尋中（LRCLIB、網易雲、酷狗，原文與簡體各搜一次）…"; LP.lsResults = [];
   try {
     const sid = S.song!.id;
     const r = await api(`/api/songs/${sid}/lyrics/search?q=${encodeURIComponent(q || "")}`);
-    if (S.song?.id !== sid) return;   // 換歌後舊的搜尋結果不要填回來
+    if (S.song?.id !== sid || req !== lsReq) return;   // 換歌或又搜了一次：舊的結果不要填回來
     if (!q) LP.lsQ = r.query;
     if (!r.results.length) { LP.lsMsg = `找不到「${r.queries.join("」、「")}」的歌詞，可以改用歌名＋歌手再搜尋。`; return; }
     LP.lsMsg = `找到 ${r.results.length} 筆${lyrState && !lyrState.unreliable && lyrState.auto ? "，依歌名、長度和辨識結果的相似度排序" : "，依歌名和歌曲長度排序"}：`;

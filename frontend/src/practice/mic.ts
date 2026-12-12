@@ -454,10 +454,11 @@ export async function rescoreTake(id: string, quiet?: boolean) {
   } catch (e: any) { toast(e.message); }
 }
 const rescored: Record<string, boolean> = {};
+let takeReq = 0;
 export async function selectTake(id: string) {
-  const sid = S.song!.id;
+  const sid = S.song!.id, req = ++takeReq;   // 快速點兩筆：只有最後點的那筆有效
   const t = await api(`/api/songs/${sid}/takes/${id}`);
-  if (S.song?.id !== sid) return;
+  if (S.song?.id !== sid || req !== takeReq) return;
   if (t.status === "done" && (t.algo || 1) < 5 && !rescored[id]) {
     // 1.2 以前的錄音：用新的分析方式（去掉音頭音尾往下掉的雜訊）自動重新評分一次
     rescored[id] = true;
@@ -471,7 +472,7 @@ export async function selectTake(id: string) {
   try {
     const r = await fetch(`/api/songs/${sid}/takes/${id}/audio`);
     const buf = await ac().decodeAudioData(await r.arrayBuffer());
-    if (S.song?.id !== sid || S.take?.id !== id) return;   // 解碼時又選了別筆：不要把這筆的聲音配到那筆
+    if (S.song?.id !== sid || req !== takeReq) return;   // 解碼時又選了別筆：不要把這筆的聲音配到那筆
     S.takeBuf = buf;
   } catch {}
   if (t.status === "done" && Math.abs(t.speed - S.speed) > 1e-3) toast(`這次錄音用 ${Math.round(t.speed * 100)}% 速度，切換到相同速度才能一起播放`);

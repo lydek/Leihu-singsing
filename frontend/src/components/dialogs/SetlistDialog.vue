@@ -6,7 +6,8 @@ import { DLG } from "../../lib/dialogs";
 import { resetSetlistLog } from "../../practice/engine";
 
 type Item = { t: number; s?: number; title: string; artist?: string; key?: number };
-const SL = reactive({ file: "", data: null as null | { items: Item[]; started?: number }, hist: [] as { file: string; started: number; count: number; current?: boolean }[] });
+// file：選單選的場次；loaded：畫面上清單所屬的場次（刪除、匯出都用它，載入中或載入失敗時兩者不同）
+const SL = reactive({ file: "", loaded: "", data: null as null | { items: Item[]; started?: number }, hist: [] as { file: string; started: number; count: number; current?: boolean }[] });
 const mode = ref("list"), start = ref(""), picked = ref<number[]>([]);
 const textEl = ref<HTMLTextAreaElement>();
 
@@ -49,41 +50,45 @@ const text = computed(() => {
 });
 async function slLoad(file: string) {
   const f = SL.file = file || "";
-  const data = await api(`/api/setlist${f ? `?file=${encodeURIComponent(f)}` : ""}`);
+  let data;
+  try { data = await api(`/api/setlist${f ? `?file=${encodeURIComponent(f)}` : ""}`); }
+  catch (e) { if (SL.file === f) SL.file = SL.loaded; throw e; }   // 讀不到：選單退回畫面上那場
   if (SL.file !== f) return;   // 回應前又換了場次：舊的清單不要蓋上來（勾選刪除會刪錯場次）
-  SL.data = data;
+  const same = SL.data && SL.loaded === f;   // 同一場重新讀（例如刪了幾首）：保留改過的開台時間
+  SL.data = data; SL.loaded = f;
   const it = SL.data!.items[0];
-  if (it) { const d = new Date(songStart(it) * 1000); start.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`; }
+  if (it && !same) { const d = new Date(songStart(it) * 1000); start.value = `${pad2(d.getHours())}:${pad2(d.getMinutes())}:00`; }
   picked.value = [];
 }
 async function openSetlist() {
   try {
     const hist = await api("/api/setlist/history");
     if (!hist.some((h: any) => h.current)) hist.unshift({ file: "", started: Date.now() / 1000, count: 0, current: true });
-    SL.hist = hist;
+    SL.hist = hist; SL.data = null;   // 重新整理場次清單：開台時間跟著重設
     await slLoad("");
     DLG.setlist = true;
   } catch (e: any) { toast(e.message); DLG.setlist = false; }
 }
 // 從按鈕打開時先讀資料（同原版 openSetlist）
-watch(() => DLG.setlist, on => { if (on && !SL.hist.length) openSetlist(); else if (!on) { SL.hist = []; SL.data = null; } });
+watch(() => DLG.setlist, on => { if (on && !SL.hist.length) openSetlist(); else if (!on) { SL.hist = []; SL.data = null; SL.loaded = ""; } });
 const histLabel = (h: typeof SL.hist[number]) => { const d = new Date(h.started * 1000); return `${h.current ? "本場" : `${d.getMonth() + 1}/${d.getDate()} ${hhmm(h.started)}`}（${h.count} 首）`; };
 const allOn = computed({ get: () => !!items.value.length && picked.value.length === items.value.length, set: v => (picked.value = v ? items.value.map((_, i) => i) : []) });
 
 async function del() {
-  const idx = [...picked.value];
+  const file = SL.loaded, idx = [...picked.value];   // 勾選的序號屬於畫面上那場
   if (!idx.length) return toast("請先勾選要刪除的歌");
   if (!confirm(`刪除勾選的 ${idx.length} 首？刪除後無法復原。`)) return;
   try {
-    const r = await api("/api/setlist/remove", { json: { file: SL.file, idx } });
+    const r = await api("/api/setlist/remove", { json: { file, idx } });
     toast(`已刪除 ${idx.length} 首`, 2000);
-    if (!r.left && SL.file) return openSetlist();   // 過去的場次刪光了：整場一起刪掉
-    await slLoad(SL.file);
+    if (!r.left && file) return openSetlist();   // 過去的場次刪光了：整場一起刪掉
+    if (SL.file === file) await slLoad(file);
   } catch (e: any) { toast(e.message); }
 }
 async function drop() {
-  if (!confirm(SL.file ? "刪除這一場的紀錄？刪除後無法復原。" : "清空本場的紀錄（不保存）？刪除後無法復原。")) return;
-  try { await api("/api/setlist/delete", { json: { file: SL.file } }); toast("已刪除", 2000); resetSetlistLog(); openSetlist(); }
+  const file = SL.loaded;
+  if (!confirm(file ? "刪除這一場的紀錄？刪除後無法復原。" : "清空本場的紀錄（不保存）？刪除後無法復原。")) return;
+  try { await api("/api/setlist/delete", { json: { file } }); toast("已刪除", 2000); resetSetlistLog(); openSetlist(); }
   catch (e: any) { toast(e.message); }
 }
 async function copy() {
@@ -91,11 +96,11 @@ async function copy() {
   catch { textEl.value!.select(); document.execCommand("copy"); toast("已複製", 1500); }
 }
 async function save() {
-  try { await api("/api/export/setlist", { json: { file: SL.file, text: text.value, kind: mode.value } }); toast("已存到「下載\\雷虎練唱台」", 3000); }
+  try { await api("/api/export/setlist", { json: { file: SL.loaded, text: text.value, kind: mode.value } }); toast("已存到「下載\\雷虎練唱台」", 3000); }
   catch (e: any) { toast(e.message); }
 }
 async function xlsx() {
-  try { await api("/api/export/setlist", { json: { file: SL.file, format: "xlsx", start: slStart() } }); toast("已存到「下載\\雷虎練唱台」", 3000); }
+  try { await api("/api/export/setlist", { json: { file: SL.loaded, format: "xlsx", start: slStart() } }); toast("已存到「下載\\雷虎練唱台」", 3000); }
   catch (e: any) { toast(e.message); }
 }
 async function newSession() {

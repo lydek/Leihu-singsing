@@ -48,12 +48,12 @@ export function openLsDlg() {
 export function syncFlagBtns() { LIVE.flag = !!(S.song && S.song.lyrics_flag); }
 export async function toggleLyricsFlag() {
   if (!S.song) return toast("還沒選歌");
-  const on = !S.song.lyrics_flag;
+  const song = S.song, on = !song.lyrics_flag;
   try {
-    await api(`/api/songs/${S.song.id}`, { method: "PATCH", json: { lyrics_flag: on } });
-    S.song.lyrics_flag = on;
-    const s = LIB.songs.find(x => x.id === S.song!.id); if (s) s.lyrics_flag = on;
-    syncFlagBtns();
+    await api(`/api/songs/${song.id}`, { method: "PATCH", json: { lyrics_flag: on } });
+    song.lyrics_flag = on;   // 回應前已換歌：只改原來那首，不標到新歌
+    const s = LIB.songs.find(x => x.id === song.id); if (s) s.lyrics_flag = on;
+    if (S.song?.id === song.id) syncFlagBtns();
     toast(on ? "已標記「歌詞待修」，下播後在歌曲庫的「歌詞待修」分類找得到" : "已取消歌詞待修標記", 3000);
   } catch (e: any) { toast(e.message); }
 }

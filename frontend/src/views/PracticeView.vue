@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #view-practice（子階段 1：開歌、播放、混音、旋律卷軸、歌詞顯示）
-import { computed, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { waitJob } from "../lib/jobs";
 import { repitch } from "../lib/library";
@@ -92,7 +92,7 @@ function splitReset() { applyH(0); store.set("rollH", 0); }
 function splitKey(e: KeyboardEvent) {
   const d = e.key === "ArrowUp" ? -20 : e.key === "ArrowDown" ? 20 : 0;
   if (!d) return;
-  e.preventDefault(); applyH(curH() + d); saveH();
+  e.preventDefault(); applyH(curH() + d); nextTick(saveH);   // 等畫面套上新高度再存
 }
 
 const onSeek = (e: Event) => seek(+(e.target as HTMLInputElement).value);
