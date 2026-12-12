@@ -39,7 +39,6 @@ async function fillOutDevices(saved: string, savedMon: string) {
     return opts;
   };
   outOpts.value = build(saved, "系統預設"); monOpts.value = build(savedMon, "（未設定）");
-  cfg.out = saved; cfg.mon = savedMon;
 }
 
 const MODS = [["uvr", "AI 人聲分離"], ["crepe", "CREPE 音高"], ["whisper", "Whisper 歌詞辨識"], ["pedalboard", "高品質移調"], ["opencc", "台灣繁體轉換"], ["anthropic", "Claude 連線"], ["kana", "日文假名標音"], ["cuda", "顯示卡加速"]];
@@ -52,7 +51,8 @@ async function openSettings(focusUsage: boolean) {
   setTab(focusUsage ? "claude" : store.get("setTab", "general"));
   let c: Record<string, any>;
   try { [c, st.value] = await Promise.all([api("/api/config"), api("/api/status")]); }
-  catch (e: any) { toast(e.message); DLG.settings = false; return; }
+  catch (e: any) { if (req === openReq) { toast(e.message); DLG.settings = false; } return; }
+  if (req !== openReq || !DLG.settings) return;   // 等待中已經關掉，或關掉又重開（交給新的那次）
   cfg.balance = c.balance_usd == null ? "" : String(c.balance_usd);
   renderUsage().then(() => { if (focusUsage) document.getElementById("usage")?.scrollIntoView({ block: "center" }); });
   cfg.key = ""; cfg.keyPh = c.has_key ? `已設定 ${c.anthropic_api_key || "（環境變數）"}` : "sk-ant-…";
@@ -60,8 +60,9 @@ async function openSettings(focusUsage: boolean) {
   cfg.tw = !!c.convert_to_taiwan; cfg.autorec = !!c.auto_recognize_lyrics; cfg.hotkeys = c.global_hotkeys !== false;
   renderHotkeys();
   cfg.font = c.font || "huninn";
-  await fillOutDevices(c.audio_out || "", c.monitor_out || "");   // 等裝置清單填好才顯示、記快照：不然之後回填會蓋掉剛改的選擇
-  if (req !== openReq || !DLG.settings) return;   // 等待中已經關掉，或關掉又重開（交給新的那次）
+  // 選到的裝置直接填；選項清單另外慢慢載入（可能要等麥克風權限），不擋住整個視窗，也不會回頭蓋掉剛改的選擇
+  cfg.out = c.audio_out || ""; cfg.mon = c.monitor_out || "";
+  fillOutDevices(cfg.out, cfg.mon);
   cfg.sep = c.separation_model; cfg.kara = c.karaoke_model;
   // 2.4.0（上游 96eea6f）：品質選單拿掉，一律自動（有顯示卡用高品質；舊設定的 high／standard 存檔時改回 auto）
   cfg.kq = "auto"; cfg.vq = "auto";
@@ -217,7 +218,7 @@ async function upgrade() {
   finally { upgrading.value = false; }
 }
 const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
-  .then(r => { DLG.settings = false; toast(r.app ? "已開啟分享用視窗；Discord 分享時選那個視窗，第一次用麥克風時按「允許」" : "已用瀏覽器開啟練唱台；Discord 分享時選那個瀏覽器視窗", 6000); })
+  .then(r => { closeSettings(); toast(r.app ? "已開啟分享用視窗；Discord 分享時選那個視窗，第一次用麥克風時按「允許」" : "已用瀏覽器開啟練唱台；Discord 分享時選那個瀏覽器視窗", 6000); })
   .catch(e => toast(e.message));
 </script>
 
