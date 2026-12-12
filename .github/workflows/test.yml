@@ -47,3 +47,25 @@ jobs:
       - run: uv sync --locked --group test --group e2e
       - run: uv run --group e2e playwright install chromium
       - run: uv run --group e2e pytest -m e2e
+
+  frontend:
+    # 新前端（frontend/ → static/v2）：型別檢查＋建置（npm run build 含 vue-tsc），以及歌詞處理的自檢（npm test）
+    # 只是 TypeScript／Vite，不碰 Windows 專屬的東西，用 Linux 比較快
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      # Node 24：Vite 8 要 Node ^20.19 或 ≥22.12，npm test 用 Node 24 直接跑 .mts（不另外裝 TypeScript 執行器）
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm test
