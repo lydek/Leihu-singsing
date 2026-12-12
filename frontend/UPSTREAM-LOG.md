@@ -34,7 +34,7 @@
 | 2.4.2 | bf19b65 | 逐字調整提示 6 秒後自動收起，點一下也收 | 新功能 | 移植 | `PracticeView.vue`；樣式在 `static/style.css`（refactor 已有） | 否 | 小 |
 | 2.4.2 | b18d838 | 歌詞文字框平常隱藏逐字時間標記（改字或改時間時自動接回），「顯示逐字時間」勾選 | 新功能 | 移植 | `LyricsPanel.vue`（`#lrc-view` 用自己的文字，`S.lrc` 從別處改才重畫）、`lyrics.ts` 的 `lrcClean`／`lrcMerge`；`npm test` 檢查 | 否 | 中 |
 | 2.4.2 | b18d838 | 歌詞文字框搜尋（Enter／Shift+Enter、▲▼、共 N 處） | 新功能 | 移植 | `LyricsPanel.vue` | 否 | 小～中 |
-| 2.4.2 | 8f4f4ff, bed2936 | 逐字微調視窗（一次看三句、字方塊拖曳、鍵盤微調、移到前後句、循環三句、變速）；只有點上方時間列才跳播放位置 | 新功能 | 待決定 | 新元件（上游約 230 行），`LyricsPanel.vue` 的 `#ft-open`、CSS | 否 | 大 |
+| 2.4.2 | 8f4f4ff, bed2936 | 逐字微調視窗（一次看三句、字方塊拖曳、鍵盤微調、移到前後句、循環三句、變速）；只有點上方時間列才跳播放位置 | 新功能 | 移植 | `practice/fineTune.ts`、`FineTuneDialog.vue`、`PracticeView.vue` 的 `#ft-open`；含本分支 `static/app.js` 的 fork 修正（換歌／整份歌詞換掉時關閉、歌聲音量快取跟著音訊重算、英文詞跨句隔空白、按鈕上的 Space） | 否 | 大 |
 | 2.4.2 | bed2936 | 逐字調整模式只有點上方句子列才跳播放位置；提示文案改寫 | bug 修正 | 移植 | `engine.ts` 的 `rollDown`／`rollMove`、`PracticeView.vue` | 否 | 小 |
 | 2.4.2 | 9898076 | 版號、help.html | 版號／文案 | 不要 | — | — | — |
 

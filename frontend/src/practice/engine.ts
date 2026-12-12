@@ -7,6 +7,7 @@ import { LIB } from "../lib/library";
 import { app, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, keyText, noteName } from "../lib/util";
+import { closeFineTune } from "./fineTune";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
 import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
 import {
@@ -94,6 +95,7 @@ export async function openSong(id: string) {
   ]);
   if (req !== S.openReq) return;
   pause();
+  closeFineTune();   // 逐字微調視窗開著時換歌，先關掉（還原的循環點下面會清掉）
   S.bufs = {}; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
   S.song = song; app.song = song; syncFlagBtns();
   const e = LIB.songs.find(x => x.id === id);
@@ -474,6 +476,7 @@ export function lineLimit(i: number) {
   return next ? next.t : (l.end || l.t + 6) + 0.5;
 }
 export function setLines(text: string) {
+  closeFineTune();   // 整份歌詞換掉（對齊、套用候選完成）時，微調視窗的句子編號就不對了
   const timed = parseLrc(text).filter(l => l.t != null && l.text).sort((a, b) => a.t! - b.t!) as Line[];
   for (let i = 0; i < timed.length; i++) {
     const next = i + 1 < timed.length ? timed[i + 1].t : timed[i].t + 6;
@@ -519,7 +522,7 @@ export function bindEls(els: Els) {
   requestAnimationFrame(frame);
 }
 
-let colors: Record<string, string> = {};
+export let colors: Record<string, string> = {};
 function readColors() {
   const cs = getComputedStyle(document.documentElement);
   for (const k of ["bg", "panel", "ink", "muted", "line", "lane", "lane-k", "melody", "voice", "good", "bad", "accent", "shade"]) colors[k] = cs.getPropertyValue(`--${k}`).trim();
