@@ -58,7 +58,7 @@
   - `frontend/scripts/check-lyrics.mts`、`check-keys.mts`（`npm test`）。
   - `tests/e2e/test_frontend.py`：Playwright 煙霧測試，開 `/`，`-m e2e` 才跑。
 
-### 功能對照（初步）
+### 功能對照（初步；第 2 階段的結果見附錄）
 
 - 舊前端有 395 個元素 id（`index.html` 的 `id="…"` 加上 `app.js` 的 `.id = "…"`），其中 390 個在 `frontend/src` 找得到。
 - 找不到的 5 個要逐一確認：
@@ -110,6 +110,7 @@
 - 結果寫進本文件附錄，或另開 `frontend/LEGACY-PARITY.md`。
 - 「要補」的項目在新前端補上，每項附測試。
 - 完成條件：沒有「要補」的項目。
+- **2026-12-13 完成**，結果見附錄。要補的 2 項已補上，各附一個 e2e 測試。
 
 ### 第 3 階段：測試移到新前端
 
@@ -158,3 +159,58 @@
 - **上游同步**：上游仍只改它自己的 `static/app.js`。
   - 凍結後，上游的改動不會自動進到任何地方，要照 `UPSTREAM-SYNC.md` 看 diff、判斷、移植到新前端。
   - `defmerge.py` 的「手動」會提醒，漏移檢查會擋住還沒看過的版本，但判斷要人做。
+- **CI 的 e2e 測的是舊前端**：`.github/workflows/test.yml` 的 e2e job 沒有建置 `static/v2`，`/` 開到的是舊前端。本機建置過就測新前端。
+  - `tests/e2e/test_frontend.py` 大多用 `openSong` 這個舊前端的全域函式開歌，新前端沒有。第 3 階段要改成點畫面開歌，CI 也要先建置。
+
+## 附錄：第 2 階段功能對照（2026-12-13，`origin/refactor` e80d451）
+
+範圍：`app.js` 含「fork（」或「fork：」的 61 行，以及新前端找不到的 5 個 id 和 `.kana-pop`。方法：讀舊程式保護的行為，再讀新前端實際的邏輯比對，不只比函式名稱。沒有逐項實機操作。
+
+**要補（已補）**
+
+| 舊前端 | 內容 | 新前端 | 測試 |
+|---|---|---|---|
+| `index.html` `#judge-btn`（`app.js` 3447、3452） | 「顯示 ▾」裡的「每句評分」開關，和「我的演唱」的勾選框是同一個設定。上游 v2.4.2 還在，`Changelog.vue` 也寫它在「顯示 ▾」裡；新前端移植時漏掉。 | `PracticeView.vue` 的 `#disp-pop` | `test_judge_toggle_in_display_menu` |
+| `app.js` 1498（F4 審查） | 排隊清單重排時，被搬動那列裡的焦點放回去。新前端靠 Vue 的 keyed `v-for` 重排，Chrome 搬動帶焦點的節點時焦點掉回 body，鍵盤按 ▲▼⤒ 後要從頭 Tab。 | `JobsList.vue` 的 `onBeforeUpdate`／`onUpdated` | `test_queue_reorder_keeps_focus`（拿掉 `focus()` 會失敗） |
+
+**不要**
+
+| 舊前端 | 理由 |
+|---|---|
+| `app.js` 362（2.4.0 審查）：小選單 Esc 掛在 document、焦點還給按鈕 | 新前端用原生 `popover="auto"`＋`popovertarget`，瀏覽器自己處理 Esc、點外面和焦點歸還（`lib/pops.ts`）。 |
+| `#lyr-rp`：歌詞面板的「重新分離…」 | 和「⋯ › 重新分離…」（`#more-reprocess`）重複；新前端保留後者，開同一個 `ReprocessDialog.vue`。 |
+
+**已有**（新前端位置）
+
+| `app.js` 行 | 標記 | 新前端 |
+|---|---|---|
+| 59 | F5 | `lib/api.ts:14` |
+| 177 | F8 | `lib/library.ts:33-37` |
+| 486、601 | 2.4.2 同步 | `practice/fineTune.ts:36、41、150` |
+| 574 | F1 | `practice/fineTune.ts:124` |
+| 642、649 | 2.4.2 同步、fork | `practice/fineTune.ts:192-202` |
+| 692 | F3 | `practice/fineTune.ts:239` |
+| 917 | Codex 全面審查 | `practice/engine.ts:880-882` |
+| 1099、1142、1152、1285 | F15 | `practice/live.ts:199`、`views/LibView.vue:111、273-279`、`components/SongRow.vue:140` |
+| 1495、1526、1546、1602 | F4 | `components/JobsList.vue`（`:key="j.id"` 沿用同一列） |
+| 1675、1683 | 2.4.0 審查、第 7 批 | `components/JobsList.vue`（`showBar`、`fb`）、`lib/jobs.ts:35-38` |
+| 1702 | 複審 P3-5 | `lib/jobs.ts:148-149` |
+| 1801、1802、2425、2442 | F7 | `practice/engine.ts:97-100`、`practice/lyricsPanel.ts:45-74` |
+| 1810、2399 | 2.4.2 同步 | `practice/engine.ts:107、491`、`practice/fineTune.ts:145-151` |
+| 2563 | 2.3.6 審查 | `practice/lyricsPanel.ts:135-141` |
+| 2783 | Codex r5-7 | `practice/kana.ts:91-92` |
+| 2886、2898 | F6 | `practice/kana.ts:12、174、186` |
+| 3264、3278 | Codex 全面審查、2.4.2 同步 | `practice/lyricsPanel.ts:513-540` |
+| 3309、3312 | F10 | `practice/mic.ts:30-44` |
+| 3359-3407 | F12 | `practice/mic.ts:73-127` |
+| 3695-3730 | F5、Codex 審查 | `practice/mic.ts:403-441`、`lib/library.ts:14-15` |
+| 3997、4036 | F11 | `practice/share.ts:120、156` |
+| 4240 | F9 | `practice/engine.ts:897-906` |
+| 4435、4456 | F14 | `practice/lyricsPanel.ts:614-615`、`practice/overlay.ts:30-33` |
+| 4489、4840 | F2 | `practice/engine.ts:555、910-920` |
+| 4502 | F1 | `practice/engine.ts:921-923` |
+| 4633 | F3 | `practice/engine.ts:1051` |
+| 4712 | Codex 審查 | `components/dialogs/StorageDialog.vue:42` |
+| 4766、4797 | 省記憶體模式 | `components/dialogs/SettingsDialog.vue:28、77、204、297` |
+| `#sh-vocal-v`、`#sh-back-v`、`#sh-inst-v` | — | `components/dialogs/ShareDialog.vue:24`（`:id="id + '-v'"` 動態產生，所以 grep 不到） |
+| `.kana-pop` | — | `practice/kana.ts:198-202`（執行期建立） |

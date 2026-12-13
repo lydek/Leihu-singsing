@@ -18,7 +18,7 @@ import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
 import { openFineTune } from "../practice/fineTune";
 import { charAdjust, openTimingPopup } from "../practice/lyricsPanel";
-import { MIC } from "../practice/mic";
+import { MIC, setJudge } from "../practice/mic";
 import { DLG } from "../lib/dialogs";
 
 const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
@@ -227,6 +227,8 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
                 @change="setKanaMode(($event.target as HTMLSelectElement).value)"><option value="hira">假名標音</option><option value="romaji">羅馬拼音</option><option value="off">不標讀音</option></select></div>
             <div class="pop-row"><label for="lyr-size">旋律上的字級</label><input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" @input="onLyrSize"></div>
             <div class="pop-row"><label for="zoom">旋律視窗長度</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></div>
+            <!-- 和「我的演唱」的勾選框是同一個設定（舊前端 #judge-btn，移植時漏掉） -->
+            <div class="pop-row"><span>每句評分</span><button id="judge-btn" :class="{ on: MIC.judgeOn }" :aria-pressed="MIC.judgeOn" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button></div>
           </div>
         </span>
         <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、下一句對準、這個字對準、±0.1 秒、逐字調整" @click="toggleAdj">調整歌詞</button>
