@@ -1,5 +1,6 @@
 "use strict";
 /* 練唱台 前端 */
+/* 已廢棄的舊前端：介面改在 frontend/src（建置到 static/v2，/ 預設開它）。這裡只在 ?classic=1 或沒建置時才會用到，bug 修正和新功能都不要改這裡（見 CLAUDE.md） */
 const $ = (s, r = document) => r.querySelector(s);
 const $$ = (s, r = document) => [...r.querySelectorAll(s)];
 const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"];
