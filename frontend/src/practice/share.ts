@@ -1,6 +1,6 @@
 // 移植自 static/app.js 的「匯出／分享錄音（1.4）」段：
 // 歌聲＋合音＋伴奏的試聽混音（拉桿即時變化）、人聲美化／殘響、匯出 MP3／WAV／直式影片／成績卡、貼文文字與發佈
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { DLG } from "../lib/dialogs";
 import { waitJob } from "../lib/jobs";
@@ -11,10 +11,16 @@ import { fmtKey } from "./mic";
 
 const BRAND = "雷虎練唱工具";
 // 音訊節點、緩衝區不放進 reactive
-const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, t0: 0, start: 0, req: 0, exp: 0, master: 0, drag: false };
+const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, t0: 0, start: 0, req: 0, exp: 0, master: 0, drag: false, sug: null };
+// C31：記住上次的格式、範圍、人聲美化（殘響原本就記）；存的值不認得就用預設
+const FORMATS = ["mp3", "wav", "mp4", "png"];
+const savedFormats = store.get<unknown>("share:formats", null);
+const keptFormats = Array.isArray(savedFormats) ? savedFormats.filter(f => FORMATS.includes(f)) : [];
+const initFormats = keptFormats.length ? keptFormats : ["mp3", "mp4", "png"];
 export const SHR = reactive({
-  vocal: 0, back: 0, inst: 0, polish: true, reverb: store.get("share:reverb", "light"), range: "full",
-  formats: ["mp3", "mp4", "png"] as string[],
+  vocal: 0, back: 0, inst: 0, polish: store.get<unknown>("share:polish", true) !== false, reverb: store.get("share:reverb", "light"),
+  range: store.get<unknown>("share:range", "full") === "take" ? "take" : "full",
+  formats: initFormats as string[],
   ready: false, playing: false, pos: 0, max: 1, time: "0:00", region: { left: "0", width: "0" },
   pvMsg: "準備試聽中…", msg: "", busy: false, done: false, files: [] as string[], caption: "",
 });
@@ -31,10 +37,22 @@ export function shApplyGains() {   // 拉桿一動，試聽中的聲音就跟著
   SH.nodes.back.gain.setTargetAtTime(dbGain(SHR.back), now, 0.03);
   SH.nodes.inst.gain.setTargetAtTime(dbGain(SHR.inst), now, 0.03);
 }
+watch(() => [SHR.polish, SHR.range, SHR.formats.join()], () => {
+  store.set("share:polish", SHR.polish); store.set("share:range", SHR.range); store.set("share:formats", [...SHR.formats]);
+});
+// C31：歌聲記的是「比建議音量大／小多少」，換一首歌也照這個偏移；合音、伴奏每次都用建議值
+export function shSetGain(k: "vocal" | "back" | "inst", v: number) {
+  SHR[k] = v;
+  if (k === "vocal" && SH.sug != null) store.set("share:vocalOff", v - SH.sug);
+  shApplyGains();
+}
+export function shAutoBalance() { store.set("share:vocalOff", 0); shPrepare(true); }
 export function setReverb(v: string) { SHR.reverb = v; store.set("share:reverb", v); shPrepare(false); }
 function setBalance(b: any) {
   if (!b) return;
-  SHR.vocal = b.vocal_db; SHR.back = b.back_db; SHR.inst = b.inst_db;
+  SH.sug = b.vocal_db;
+  SHR.vocal = clamp(b.vocal_db + Number(store.get("share:vocalOff", 0) || 0), -24, 12);
+  SHR.back = b.back_db; SHR.inst = b.inst_db;
   shApplyGains();
 }
 async function fetchBuf(url: string) {

@@ -3,14 +3,13 @@
 import { ref } from "vue";
 import { DLG } from "../../lib/dialogs";
 import {
-  posChange, posDown, posInput, posShown, reveal, setReverb, shApplyGains, shClose, shCopy, shExport, shJump, shLabel,
-  shPrepare, shPublish, SHR, shToggle, shToMe,
+  posChange, posDown, posInput, posShown, reveal, setReverb, shAutoBalance, shClose, shCopy, shExport, shJump, shLabel,
+  shPrepare, shPublish, shSetGain, SHR, shToggle, shToMe,
 } from "../../practice/share";
 import ModalDialog from "../ModalDialog.vue";
 
 const capEl = ref<HTMLTextAreaElement>();
 const mix = [["sh-vocal", "你的歌聲", "vocal", -24, 12], ["sh-back", "合音", "back", -40, 6], ["sh-inst", "伴奏", "inst", -40, 6]] as const;
-const setGain = (k: "vocal" | "back" | "inst", v: number) => { SHR[k] = v; shApplyGains(); };
 const fmts = [["mp3", "MP3 音訊"], ["wav", "WAV 無損音訊"], ["mp4", "直式影片 9:16（旋律線條＋歌詞）"], ["png", "成績卡圖片（分數＋旋律對照）"]];
 const sites = [["https://www.facebook.com", "Facebook"], ["https://www.instagram.com", "Instagram"], ["https://x.com/compose/post", "X"], ["https://www.threads.com", "Threads"]];
 const val = (e: Event) => +(e.target as HTMLInputElement).value;
@@ -22,14 +21,14 @@ const val = (e: Event) => +(e.target as HTMLInputElement).value;
       <p class="hint">把你的歌聲和合音、伴奏混在一起（不含原唱與導引音），用的是錄音當時的 KEY 和速度。音量已自動平衡成建議值，可以邊聽邊調。</p>
       <div class="share-mix">
         <template v-for="[id, label, k, min, max] in mix" :key="id">
-          <label :for="id">{{ label }}</label><input :id="id" type="range" :min="min" :max="max" step="0.5" :value="SHR[k]" @input="setGain(k, val($event))"><span :id="id + '-v'" class="num">{{ shLabel(SHR[k]) }}</span>
+          <label :for="id">{{ label }}</label><input :id="id" type="range" :min="min" :max="max" step="0.5" :value="SHR[k]" @input="shSetGain(k, val($event))"><span :id="id + '-v'" class="num">{{ shLabel(SHR[k]) }}</span>
         </template>
       </div>
       <div class="row">
         <label class="hint"><input id="sh-polish" v-model="SHR.polish" type="checkbox" @change="shPrepare(false)"> 人聲美化（去低頻雜音、讓音量平均）</label>
         <label for="sh-reverb" class="hint">殘響</label>
         <select id="sh-reverb" :value="SHR.reverb" @change="setReverb(($event.target as HTMLSelectElement).value)"><option value="none">不加</option><option value="light">輕</option><option value="medium">中</option><option value="hall">大廳</option></select>
-        <button id="sh-auto" class="ghost" title="依你的歌聲和伴奏的響度重新計算" @click="shPrepare(true)">恢復建議音量</button>
+        <button id="sh-auto" class="ghost" title="依你的歌聲和伴奏的響度重新計算" @click="shAutoBalance">恢復建議音量</button>
       </div>
       <div class="sh-player">
         <button id="sh-play" :disabled="!SHR.ready" @click="shToggle">{{ SHR.playing ? "❚❚ 暫停" : "▶ 試聽" }}</button>

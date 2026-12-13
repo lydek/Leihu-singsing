@@ -101,6 +101,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
   text-align: center; margin-bottom: 16px;
 }
 .drop.over { border-color: var(--accent); color: var(--ink); background: var(--shade); }
+.drop.compact { padding: 6px 12px; margin-bottom: 10px; font-size: 13px; }   /* C29（新前端）：已經有歌時縮成一行，拖放照常 */
 .jobs { display: grid; gap: 8px; margin-bottom: 16px; }
 .job { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; }
 .job .meter { grid-column: 1 / -1; height: 4px; background: var(--lane-k); border-radius: 2px; overflow: hidden; }
