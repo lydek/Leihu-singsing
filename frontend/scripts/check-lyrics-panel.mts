@@ -1,0 +1,127 @@
+// 歌詞面板（存檔、Claude 對齊、逐句調整視窗同步）和直播歌詞同步的自我檢查（不需要瀏覽器）：npm test
+// 移植自 tests/test_frontend_live.py 的 F7、Codex 全面審查測試，tests/test_frontend_raf.py 的 F14 測試
+import assert from "node:assert/strict";
+const { toasts } = await import("./stub-dom.mts");
+const { align, flushLyrics, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync } = await import("../src/practice/lyricsPanel.ts");
+const { overlaySync } = await import("../src/practice/overlay.ts");
+const { S } = await import("../src/practice/engine.ts");
+const { bumpLibGen } = await import("../src/lib/library.ts");
+const { app } = await import("../src/lib/state.ts");
+
+const tick = () => new Promise(r => setImmediate(r));
+const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
+const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
+
+// ---- 同一首排著的存檔各算一次：第一次存完不能把「還在存」整個清掉（test_lyrics_save_counts_queued_saves_of_the_same_song）
+{
+  const puts: ((r: Response) => void)[] = [];
+  globalThis.fetch = ((_u: string, o: RequestInit) => {
+    assert.equal(o.method, "PUT");
+    return new Promise<Response>(r => puts.push(r));
+  }) as any;
+  S.song = { id: "s" } as any; S.lrc = "";
+  saveLyricsSoon(); flushLyrics();
+  saveLyricsSoon(); flushLyrics();   // 第一次還沒回來又改了：排在後面
+  S.song = { id: "x" } as any;   // 存完不重讀這首的歌詞狀態
+  const counts = [LYR_SAVING.get("s")];
+  await tick(); puts[0](json({})); await tick(); await tick();
+  counts.push(LYR_SAVING.get("s") ?? 0);
+  puts[1](json({})); await tick(); await tick();
+  counts.push(LYR_SAVING.get("s") ?? 0);
+  assert.deepEqual(counts, [2, 1, 0]);
+}
+
+// ---- 存歌詞 15 秒沒回應就放棄，說清楚可能沒存到（test_lyrics_save_gives_up_after_15_seconds_and_tracks_songs_being_saved）
+{
+  const signals: boolean[] = [], during: (number | undefined)[] = [], ms: number[] = [];
+  let fail: string | null = null;
+  globalThis.fetch = (async (_u: string, o: RequestInit) => {
+    signals.push(o.signal instanceof AbortSignal);
+    during.push(LYR_SAVING.get("s"));
+    if (fail) throw Object.assign(new Error("The operation was aborted due to timeout"), { name: fail });
+    return json({});
+  }) as any;
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (n: number) => (ms.push(n), realTimeout.call(AbortSignal, n));
+  S.song = { id: "s" } as any;
+  saveLyricsSoon(); S.song = { id: "x" } as any; await flushLyrics();
+  fail = "TimeoutError";
+  S.song = { id: "s" } as any;
+  toasts.length = 0;
+  saveLyricsSoon(); S.song = { id: "x" } as any; await flushLyrics();
+  AbortSignal.timeout = realTimeout;
+  assert.deepEqual(toasts, ["歌詞存檔沒有回應，可能沒有存到"]);
+  assert.deepEqual([signals, during, ms, LYR_SAVING.size], [[true, true], [1, 1], [15000, 15000], 0]);
+}
+
+// ---- Claude 對齊回來時已換歌或改用別的歌曲庫：不套用到現在的畫面，也不自動存檔
+// （test_claude_align_result_is_applied_only_to_the_song_it_was_for）
+for (const during of ["none", "song", "adopt", "reopened"]) {
+  let puts = 0;
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") { puts++; return json({}); }
+    if (url === "/api/songs/a/claude/align") {
+      if (during === "song") S.song = { id: "b" } as any;
+      if (during === "adopt") bumpLibGen();
+      if (during === "reopened") S.song = { id: "a" } as any;   // 重新開同一首（openSong 換成新的物件）：照樣套用
+      return json({ lrc: "[00:01.00]第一句", usage: {} });
+    }
+    return json({ jobs: [] });   // pollJobs
+  }) as any;
+  S.song = { id: "a" } as any; S.lrc = "舊"; LP.ref = "第一句";
+  toasts.length = 0;
+  await align();
+  await flushLyrics();
+  assert.equal(LP.alignBusy, false, during);
+  if (during === "none" || during === "reopened") {
+    assert.equal(S.lrc.trim(), "[00:01.00]第一句", during);
+    assert.equal(puts, 1, during);
+  } else {
+    assert.equal(S.lrc, "舊", during);
+    assert.equal(puts, 0, during);
+    assert.equal(toasts.length, 1, during);
+  }
+}
+
+// ---- 逐句調整視窗、直播歌詞的同步請求：伺服器卡住時 5 秒逾時，busy 清掉之後照常再送
+// （test_overlay_and_timing_sync_requests_time_out、test_sync_requests_still_send_without_abortsignal_timeout）
+let NOW = 0;
+Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => (NOW += 10000) } });
+const sent: [string, boolean][] = [];
+let stuck = true;
+globalThis.fetch = ((url: string, o: RequestInit = {}) => {
+  if (url.startsWith("/api/timing/cmds")) return new Promise(() => {});   // 調整視窗的指令輪詢：這裡用不到
+  sent.push([url, o.signal === undefined]);
+  if (!stuck) return Promise.resolve(json({}));
+  return new Promise((_, rej) => o.signal?.addEventListener("abort", () => rej(o.signal!.reason)));   // 伺服器卡住：永遠不回
+}) as any;
+globalThis.open = (() => ({ focus() {} })) as any;
+app.view = "practice";
+S.song = { id: "s", title: "t", artist: "" } as any; S.playing = false; S.lines = [];
+await openTimingPopup();   // 有調整視窗，tpSync 才會送
+{
+  const ms: number[] = [];
+  const realTimeout = AbortSignal.timeout;
+  AbortSignal.timeout = (n: number) => { ms.push(n); const c = new AbortController(); setTimeout(() => c.abort(new Error("逾時")), 5); return c.signal; };
+  tpSync(); overlaySync();
+  await sleep(50);
+  tpSync(); overlaySync();
+  AbortSignal.timeout = realTimeout;
+  assert.deepEqual(ms.slice(0, 2), [5000, 5000]);
+  assert.deepEqual(sent.map(s => s[0]), ["/api/timing/state", "/api/overlay", "/api/timing/state", "/api/overlay"]);
+}
+// 很舊的瀏覽器沒有 AbortSignal.timeout：照樣送，busy 也不會卡住
+{
+  const realTimeout = AbortSignal.timeout;
+  delete (AbortSignal as any).timeout;
+  await sleep(50);   // 上面最後一輪逾時、busy 清掉
+  stuck = false; sent.length = 0;
+  tpSync(); overlaySync();
+  await sleep(10);
+  tpSync(); overlaySync();
+  AbortSignal.timeout = realTimeout;
+  assert.deepEqual(sent, [["/api/timing/state", true], ["/api/overlay", true], ["/api/timing/state", true], ["/api/overlay", true]]);
+}
+
+console.log("歌詞面板檢查通過");
+process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

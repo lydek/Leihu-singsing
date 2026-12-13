@@ -875,7 +875,7 @@ function updateCountdown(t: number) {
 let played = 0, logged: string | null = null, lastTick = 0;
 // 刪除或結束一場之後，正在播的這首可以再記一次
 export function resetSetlistLog() { logged = null; }
-function setlistTick() {
+export function setlistTick() {   // export：給 scripts/check-engine.mts
   const now = performance.now();
   // fork（Codex 全面審查）：上限 1.5 秒：視窗藏起來又靜音時計時器每秒才一次，原本的 0.5 秒會少算一半；睡眠喚醒的大跳躍照樣不算
   const dt = lastTick ? Math.min(1.5, (now - lastTick) / 1000) : 0;
@@ -896,7 +896,7 @@ function setlistTick() {
 
 // fork（F9）：字型只在切換字型時重讀；每幀讀 getComputedStyle，又緊接在改畫面之後，會強制重算樣式
 const FONTS = { key: null as string | null, body: "", lyric: "" };
-function fonts() {
+export function fonts() {   // export：給 scripts/check-engine.mts
   const k = document.documentElement.dataset.font || "";
   if (FONTS.key !== k) {
     FONTS.key = k; FONTS.body = getComputedStyle(document.body).fontFamily;
@@ -905,13 +905,19 @@ function fonts() {
   return FONTS;
 }
 
+// 播放中唱到 t 秒時要做的事：過了 B 點跳回 A 點（loop）、唱完（end）。export：給 scripts/check-engine.mts
+export function playbackStep(t: number, loopA: number | null, loopB: number | null, dur: number) {
+  if (loopA != null && loopB != null && t >= loopB) return "loop";
+  return t >= dur ? "end" : null;
+}
+
 let lastTimeText = "";
 // fork（F2）：歌曲結束、A-B 循環、直播歌單、預先準備下一首、直播歌詞同步不能只靠畫面更新：視窗被蓋住時畫面更新會暫停，啟動時另外每 250 ms 跑一次
 function playbackTick() {
   if (S.playing) {
-    const t = cur();
-    if (S.loopA != null && S.loopB != null && t >= S.loopB) { S.t = S.loopA; S.live = []; judgeLoop(); play(); if (recording()) splitRecording(); }
-    else if (t >= S.dur) { pause(); S.t = S.dur; queueAtEnd(); }
+    const step = playbackStep(cur(), S.loopA, S.loopB, S.dur);
+    if (step === "loop") { S.t = S.loopA!; S.live = []; judgeLoop(); play(); if (recording()) splitRecording(); }
+    else if (step === "end") { pause(); S.t = S.dur; queueAtEnd(); }
     S.dirty = true;
   }
   setlistTick();
