@@ -2,7 +2,13 @@
 // 移植自 tests/test_frontend_live.py 的 F7、Codex 全面審查測試，tests/test_frontend_raf.py 的 F14 測試
 import assert from "node:assert/strict";
 const { toasts } = await import("./stub-dom.mts");
+// lyricsPanel 載入時開的 setInterval(tpSync, 500) 不開：它會在下面的同步檢查中間多送一次，這裡都是手動呼叫 tpSync
+const realSetInterval = globalThis.setInterval;
+let skippedTpSync = 0;
+globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
 const { align, flushLyrics, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync } = await import("../src/practice/lyricsPanel.ts");
+globalThis.setInterval = realSetInterval;
+assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlaySync } = await import("../src/practice/overlay.ts");
 const { S } = await import("../src/practice/engine.ts");
 const { bumpLibGen } = await import("../src/lib/library.ts");
@@ -44,7 +50,9 @@ const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { "conte
   const realTimeout = AbortSignal.timeout;
   AbortSignal.timeout = (n: number) => (ms.push(n), realTimeout.call(AbortSignal, n));
   S.song = { id: "s" } as any;
+  toasts.length = 0;
   saveLyricsSoon(); S.song = { id: "x" } as any; await flushLyrics();
+  assert.deepEqual(toasts, ["歌詞已儲存"]);
   fail = "TimeoutError";
   S.song = { id: "s" } as any;
   toasts.length = 0;

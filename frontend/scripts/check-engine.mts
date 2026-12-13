@@ -3,8 +3,12 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
-const { fonts, openSong, playbackStep, S } = await import("../src/practice/engine.ts");
+const { fonts, openSong, playbackStep, playbackTick, S } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
+const { LIVE } = await import("../src/practice/live.ts");
+const { LIB } = await import("../src/lib/library.ts");
+const { app } = await import("../src/lib/state.ts");
+const { toastState } = await import("../src/lib/api.ts");
 
 const SRC = readFileSync(new URL("../src/practice/engine.ts", import.meta.url), "utf-8").replace(/\r\n/g, "\n");
 const fnBody = (name: string) => {
@@ -13,7 +17,7 @@ const fnBody = (name: string) => {
   return SRC.slice(i, SRC.indexOf("\n}\n", i) + 2);
 };
 const tick = () => new Promise(r => setImmediate(r));
-const realSetTimeout = globalThis.setTimeout;
+const realSetTimeout = globalThis.setTimeout, realFetch = globalThis.fetch;
 
 // ---- 播放判斷：視窗被蓋住、畫面不更新時也要跑（test_playback_checks_run_on_a_timer_too）
 assert.match(fnBody("bindEls"), /^\s*setInterval\(playbackTick, 250\);/m);
@@ -26,10 +30,54 @@ assert.equal(playbackStep(4, 2, 5, 100), null);
 assert.equal(playbackStep(100, null, null, 100), "end");
 assert.equal(playbackStep(100, 2, 5, 100), "loop");   // 有 A-B 循環：先跳回 A 點
 {
-  const body = fnBody("playbackTick");
-  assert.match(body, /step === "loop"\) \{ S\.t = S\.loopA!;[^\n]*\bplay\(\);/);
-  assert.match(body, /step === "end"\) \{ pause\(\);/);   // 先停下：S.playing 變 false，下一次不會再處理一次唱完
-  assert.match(body, /\n {2}overlaySync\(\);\n\}$/);   // 不在 if (S.playing) 裡：停下來之後照樣同步
+  // 真的跑 playbackTick：播放時間＝S.t（假的 AudioContext 時間不動）；音訊還沒載入，play() 只會記下 wantPlay
+  // 這段改的全域狀態在 finally 還原。還原不了的：engine 會快取第一次建的 AudioContext（ac()），之後的區段拿到的還是這個假的；
+  // 直播歌單的狀態（engine 模組內的 played、lastTick、logged），要乾淨的照下面直播歌單那段另外載入一份 engine；
+  // 直播歌詞上次送出的內容和時間（overlay.ts 的 OV）；已經先準備過的下一首（live.ts 的 prefetched）；跳回 A 點時清掉的
+  // 每句評分紀錄（mic.ts 的 JG.done）；toast 的關閉計時器（api.ts 的 toastTimer，被假的 setTimeout 設成 0）。後面的區段要測這些的話先注意
+  const before = { hasAC: "AudioContext" in globalThis, AudioContext: globalThis.AudioContext, fetch: globalThis.fetch,
+    performance: Object.getOwnPropertyDescriptor(globalThis, "performance")!, view: app.view, live: app.live, songs: LIB.songs, queue: LIVE.queue,
+    toast: { ...toastState } };
+  const beforeS = (({ song, lines, dur, speed, startCtx, playing, t, loopA, loopB, wantPlay, dirty, nodes, live }) =>
+    ({ song, lines, dur, speed, startCtx, playing, t, loopA, loopB, wantPlay, dirty, nodes, live }))(S);
+  try {
+    globalThis.AudioContext = class { currentTime = 0; resume() {} } as any;
+    let NOW = 0, overlay = 0, setlist = 0, variant = 0;
+    Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => (NOW += 10000) } });   // 每次都超過直播歌詞的節流
+    globalThis.fetch = (async (url: string) => {
+      if (url === "/api/overlay") overlay++;
+      if (url === "/api/setlist/add") setlist++;
+      if (url === "/api/songs/n/variant") variant++;
+      return new Response("{}", { headers: { "content-type": "application/json" } });
+    }) as any;
+    const waits: number[] = [];
+    globalThis.setTimeout = ((_f: () => void, ms: number) => (waits.push(ms), 0)) as any;
+    const atEnd = () => waits.filter(ms => ms === 1500).length;   // queueAtEnd：1.5 秒後載入待唱清單的下一首
+    app.view = "practice"; app.live = true;
+    LIB.songs = [{ id: "n", title: "下一首" }] as any; LIVE.queue = ["n"];
+    S.song = { id: "s", title: "t" } as any; S.lines = []; S.dur = 100; S.speed = 1; S.startCtx = 0;
+    S.playing = true; S.t = 60;
+    // 還沒唱完：每次都同步直播歌詞；剩不到 45 秒先準備下一首（只一次）；每次最多算 1.5 秒，第一次不算，播滿 30 秒記進直播歌單
+    for (let i = 0; i < 25; i++) { playbackTick(); await tick(); }
+    assert.deepEqual([S.playing, S.t, S.wantPlay, atEnd(), overlay, variant, setlist], [true, 60, false, 0, 25, 1, 1]);
+    overlay = 0;
+    S.loopA = 2; S.loopB = 5; S.t = 6;
+    playbackTick(); await tick();   // 過了 B 點跳回 A 點、重新播放
+    assert.deepEqual([S.t, S.wantPlay, atEnd(), overlay], [2, true, 0, 1]);
+    S.loopA = S.loopB = null; S.wantPlay = false; S.t = 100.3;   // 計時器晚到：已經過了結尾一點，停在結尾
+    playbackTick(); await tick();
+    playbackTick(); await tick();   // 唱完只處理一次，再跑也不重複
+    assert.deepEqual([S.playing, S.t, atEnd(), overlay, variant, setlist], [false, 100, 1, 3, 1, 1]);   // 停下來之後照樣同步
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    if (before.hasAC) globalThis.AudioContext = before.AudioContext; else delete (globalThis as any).AudioContext;
+    globalThis.fetch = before.fetch;
+    Object.defineProperty(globalThis, "performance", before.performance);
+    Object.assign(app, { view: before.view, live: before.live });
+    LIB.songs = before.songs; LIVE.queue = before.queue;
+    Object.assign(S, beforeS);
+    Object.assign(toastState, before.toast);   // play() 的「音訊載入中」toast
+  }
 }
 
 // ---- 字型只在切換字型時重讀（test_canvas_fonts_are_read_only_when_the_font_changes）
@@ -59,23 +107,30 @@ for (const fn of ["draw", "drawCharLyrics"]) {
 // （test_setlist_counts_play_time_when_timers_are_throttled）
 {
   let NOW = 0, adds = 0;
-  Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => NOW } });
-  globalThis.fetch = (async (url: string) => {
-    assert.equal(url, "/api/setlist/add");
-    adds++;
-    return new Response("{}", { headers: { "content-type": "application/json" } });
-  }) as any;
-  for (const [step, logged] of [[250, true], [1000, true], [40000, false]] as const) {
-    // 每種情況各載入一份新的 engine：播放秒數、上次計時從 0 開始
-    const E = await import(`../src/practice/engine.ts?case=${step}`);
-    E.S.playing = true; E.S.song = { id: "s", title: "t" };
-    adds = 0;
-    for (let t = 0; t <= 45000; t += step) { NOW = t + 1; E.setlistTick(); }
-    assert.equal(adds, logged ? 1 : 0, `每 ${step} ms 一次`);
+  const perf = Object.getOwnPropertyDescriptor(globalThis, "performance")!;
+  try {
+    Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => NOW } });
+    globalThis.fetch = (async (url: string) => {
+      assert.equal(url, "/api/setlist/add");
+      adds++;
+      return new Response("{}", { headers: { "content-type": "application/json" } });
+    }) as any;
+    for (const [step, logged] of [[250, true], [1000, true], [40000, false]] as const) {
+      // 每種情況各載入一份新的 engine：播放秒數、上次計時從 0 開始
+      const E = await import(`../src/practice/engine.ts?case=${step}`);
+      E.S.playing = true; E.S.song = { id: "s", title: "t" };
+      adds = 0;
+      for (let t = 0; t <= 45000; t += step) { NOW = t + 1; E.setlistTick(); }
+      assert.equal(adds, logged ? 1 : 0, `每 ${step} ms 一次`);
+    }
+  } finally {
+    Object.defineProperty(globalThis, "performance", perf);
+    globalThis.fetch = realFetch;
   }
 }
 
 // ---- 開歌：要開的這首還在存歌詞，等它存完才讀（test_reopening_a_song_waits_for_its_own_lyrics_save）
+// apiCalls：openSong 讀這首歌要送的請求數（歌曲、音高、歌詞各一）；openSong 多讀一樣東西時這裡要跟著改
 let waited: number[] = [], apiCalls = 0, savePut: ((r: Response) => void) | null = null;
 globalThis.fetch = ((url: string, o: RequestInit = {}) => {
   if (o.method === "PUT") return new Promise<Response>(r => (savePut = r));   // 存歌詞：等這裡說存好
@@ -102,6 +157,6 @@ globalThis.setTimeout = ((f: () => void, ms: number) => { waited.push(ms); f(); 
 await Promise.race([openSong("s").catch(() => {}), new Promise(r => realSetTimeout(r, 2000))]);   // 沒有 2 秒上限時會一直等：別讓檢查卡住
 assert.deepEqual([waited, apiCalls], [[2000], 3]);
 
-globalThis.setTimeout = realSetTimeout;
+globalThis.setTimeout = realSetTimeout; globalThis.fetch = realFetch;
 console.log("引擎檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

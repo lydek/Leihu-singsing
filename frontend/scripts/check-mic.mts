@@ -98,7 +98,7 @@ assert.equal(MIC.on, true);
 
 // ---- 開啟中再按不處理，開好之後再按才關（test_mic_button_does_nothing_while_starting）
 const streamB = (S.mic as any).stream;
-toggleMic();   // 關掉 B
+toggleMic();   // 關掉 B：開啟中的話 toggleMic 不處理，關得掉就表示開啟已經結束
 assert.equal(S.mic, null);
 assert.equal(streamB.stopped, true);
 opens.length = 0;

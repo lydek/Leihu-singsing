@@ -913,7 +913,7 @@ export function playbackStep(t: number, loopA: number | null, loopB: number | nu
 
 let lastTimeText = "";
 // fork（F2）：歌曲結束、A-B 循環、直播歌單、預先準備下一首、直播歌詞同步不能只靠畫面更新：視窗被蓋住時畫面更新會暫停，啟動時另外每 250 ms 跑一次
-function playbackTick() {
+export function playbackTick() {   // export：給 scripts/check-engine.mts
   if (S.playing) {
     const step = playbackStep(cur(), S.loopA, S.loopB, S.dur);
     if (step === "loop") { S.t = S.loopA!; S.live = []; judgeLoop(); play(); if (recording()) splitRecording(); }
