@@ -3,9 +3,9 @@
 import { ref, watch } from "vue";
 import { S } from "../practice/engine";
 import {
-  align, alignLocal, applyCandidate, autoShift, candHead, candKeep, candPreview, distributeAll, exportLyrics, fromCur, fromNext,
+  align, alignLocal, autoShift, candKeep, distributeAll, exportLyrics, fromCur, fromNext,
   importLrcFile, LP, nudgeFirst, onLrcInput, openTimingPopup, redoLyrics, redoMax, revealExport, saveLyrics,
-  searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, simCls, tapHit, tapStart, endTap, timingAction, timingInput, UNDO, undoLyrics,
+  searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, tapHit, tapStart, endTap, timingAction, timingInput, UNDO, undoLyrics,
   toggleGroup, useLyrics,
 } from "../practice/lyricsPanel";
 import { cur } from "../practice/engine";
@@ -14,6 +14,7 @@ import { DLG } from "../lib/dialogs";
 import { store } from "../lib/store";
 import { lrcClean, lrcMerge } from "../practice/lyrics";
 import { imeBusy } from "../lib/util";
+import LyricsCands from "./LyricsCands.vue";
 
 const lrcFile = ref<HTMLInputElement>(), lsBox = ref<HTMLDetailsElement>();
 function pickLrc() { if (!S.song) return; lrcFile.value!.value = ""; lrcFile.value!.click(); }
@@ -93,20 +94,6 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
         @click="toggleGroup">{{ LP.group ? "改回只用主唱分析" : "合唱模式（多人輪流唱）" }}</button>
       <button id="lyr-redo-max" class="ghost" hidden title="合唱、合音多的歌：先用最高品質重新分離人聲，再重新分析旋律、重新辨識歌詞（較慢）" @click="redoMax">用最高品質人聲分離重新辨識</button>
     </div>
-    <div v-show="LP.candOpen" id="cand-box" class="cand">
-      <b>找到線上歌詞，選一版使用</b>
-      <span id="cand-hint" class="hint">{{ LP.candHint }}</span>
-      <div id="cand-list" class="ls-results">
-        <div v-for="(it, k) in LP.cands" :key="k" class="ls-item">
-          <div class="h"><b>{{ it.track || "（未命名）" }}</b><span class="hint">{{ candHead(it) }}</span>
-            <span v-if="it.similarity != null" class="sim" :class="simCls(it.similarity, 0.6, 0.35)">相似度 {{ Math.round(it.similarity * 100) }}%</span>
-            <span v-if="it.voice_fit != null" class="sim" :class="simCls(it.voice_fit, 0.75, 0.5)" title="這版的時間軸和這首歌主唱開口位置的吻合程度；低於 50% 多半是不同版本（翻唱、現場版、不同剪輯），不會自動套用">和歌聲吻合 {{ Math.round(it.voice_fit * 100) }}%</span>
-            <span v-if="it.synced" class="chip ok">有時間軸</span><span v-else class="chip">純文字</span></div>
-          <div class="pv">{{ candPreview(it) }}</div><div class="row"><span class="hint src">來源：{{ it.source }}・共 {{ it.lines || "?" }} 行</span><button class="primary" @click="applyCandidate(it)">使用這版</button></div>
-        </div>
-      </div>
-      <div class="row"><button id="cand-keep" class="ghost" @click="candKeep">都不用</button></div>
-    </div>
     <details class="first-line">
       <summary>整首平移：第一句開始時間</summary>
       <div class="row">
@@ -176,16 +163,10 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
       <summary>搜尋線上歌詞（LRCLIB、網易雲、酷狗，需連網）</summary>
       <div class="detail" style="margin-top:8px">
         <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter="!imeBusy($event) && ($event.preventDefault(), searchLyrics(LP.lsQ.trim()))"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
-        <span id="ls-msg" class="hint">{{ LP.lsMsg }}</span>
-        <div id="ls-results" class="ls-results">
-          <div v-for="(it, k) in LP.lsResults" :key="k" class="ls-item">
-            <div class="h"><b>{{ it.track || "（未命名）" }}</b><span class="hint">{{ candHead(it) }}</span>
-              <span v-if="it.similarity != null" class="sim" :class="simCls(it.similarity, 0.6, 0.35)">相似度 {{ Math.round(it.similarity * 100) }}%</span>
-              <span v-if="it.voice_fit != null" class="sim" :class="simCls(it.voice_fit, 0.75, 0.5)" title="這版的時間軸和這首歌主唱開口位置的吻合程度；低於 50% 多半是不同版本（翻唱、現場版、不同剪輯），不會自動套用">和歌聲吻合 {{ Math.round(it.voice_fit * 100) }}%</span>
-              <span v-if="it.synced" class="chip ok">有時間軸</span><span v-else class="chip">純文字</span></div>
-            <div class="pv">{{ candPreview(it) }}</div><div class="row"><span class="hint src">來源：{{ it.source }}・共 {{ it.lines || "?" }} 行</span><button class="primary" @click="applyCandidate(it)">使用這版</button></div>
-          </div>
-        </div>
+        <b v-if="LP.candOpen">找到線上歌詞，選一版使用</b>
+        <span id="ls-msg" class="hint">{{ LP.candOpen ? LP.candHint : LP.lsMsg }}</span>
+        <LyricsCands :items="LP.lsResults" />
+        <div v-if="LP.candOpen" class="row"><button id="cand-keep" class="ghost" @click="candKeep">都不用</button></div>
       </div>
     </details>
     </Teleport>
