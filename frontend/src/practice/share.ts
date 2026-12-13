@@ -11,7 +11,7 @@ import { fmtKey } from "./mic";
 
 const BRAND = "雷虎練唱工具";
 // 音訊節點、緩衝區不放進 reactive
-const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, t0: 0, start: 0, req: 0, exp: 0, master: 0, drag: false, sug: null };
+const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, t0: 0, start: 0, req: 0, exp: 0, master: 0, drag: false, sug: null, reset: false };
 // C31：記住上次的格式、範圍、人聲美化（殘響原本就記）；存的值不認得就用預設
 const FORMATS = ["mp3", "wav", "mp4", "png"];
 const savedFormats = store.get<unknown>("share:formats", null);
