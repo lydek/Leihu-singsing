@@ -19,7 +19,7 @@ export const LP = reactive({
   warn: false, warnTitle: "", warnWhy: "", warnShow: false, candHint: "",
   lang: "__cfg", group: false,
   // 線上歌詞
-  cands: [] as Cand[], candOpen: false,
+  candOpen: false,   // C32：背景找到的候選版本放在「搜尋線上歌詞」裡（LP.lsResults），這時多一個「都不用」
   lsOpen: false, lsQ: "", lsMsg: "", lsResults: [] as Cand[],
   // 校時
   flTime: "", flAutoBusy: false,
@@ -427,18 +427,19 @@ async function checkCandidates(id: string) {
   try {
     const r = await api(`/api/songs/${id}/lyrics/candidates`);
     if (!S.song || S.song.id !== id || !r.pending || !r.results.length) return;
-    LP.cands = r.results;
-    LP.candOpen = true;
-    toast("找到線上歌詞，在右下的歌詞面板選一版使用", 5000);
+    LP.lsResults = r.results; LP.lsMsg = "";
+    LP.candOpen = true; LP.lsOpen = true;
+    toast("找到線上歌詞，在歌詞面板的「搜尋線上歌詞」選一版使用", 5000);
   } catch {}
 }
 export async function candKeep() {
   try { await api(`/api/songs/${S.song!.id}/lyrics/keep`, { json: {} }); } catch {}
-  LP.candOpen = false; toast("已略過線上歌詞，之後仍可在「搜尋線上歌詞」找");
+  LP.candOpen = false; LP.lsResults = []; toast("已略過線上歌詞，之後仍可在「搜尋線上歌詞」找");
 }
 let lsReq = 0;
 export async function searchLyrics(q: string) {
   const req = ++lsReq;   // 自動搜尋還沒回來就自己打字再搜：只套用最後一次
+  LP.candOpen = false;   // 換成這次搜尋的結果；背景找到的版本之後還是搜得到
   LP.lsMsg = "搜尋中（LRCLIB、網易雲、酷狗，原文與簡體各搜一次）…"; LP.lsResults = [];
   try {
     const sid = S.song!.id;
