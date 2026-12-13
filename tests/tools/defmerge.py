@@ -13,6 +13,7 @@ upstream_map.py 是「hunk 落在哪個定義 → 那個名稱現在在哪個檔
   別的檔案、__future__、或加的位置之前就用到的，列為「手動」。上游刪掉的 import 和其他模組層級的敘述（if 區塊、
   運算式、解包指定、`X[...] =` 這類指定）的新增、改動、刪除都列為「手動」。
 - 其他檔案（gpu_worker.py、static/* 等）：整個檔案三方合併（fork 和舊上游相同就直接換），檔尾的空行照原樣。
+  FROZEN 的檔案（已凍結的舊前端、建置產生的說明頁）例外：不合併，列為「手動」並附上要看的 git diff。
 - 同一個敘述指定好幾個名稱（`A = B = 1`）、同一個檔案有兩個以上同名定義：不自動處理，列為「手動」。
 - 拆檔方式一（docs/pipeline-split-plan.md）：pipeline.py 用 `_load_part("名稱")` 載入的 leihu/core/<名稱>.py 和
   pipeline.py 共用命名空間：用到上游新增 import 的定義在這些檔案裡，import 照樣加在 pipeline.py；在這些檔案之間
@@ -29,8 +30,8 @@ upstream_map.py 是「hunk 落在哪個定義 → 那個名稱現在在哪個檔
     一個上游 commit 一個同步 commit（refactor-port-plan.md 3.21 步驟 3）：從 HEAD 的 `Upstream-commit:` trailer
     找出 <舊上游>..<新上游>（第一條父線）裡第一個還沒同步的 commit C，合併 C^ → C（其他檔案也合併），直接寫回
     工作目錄（換行照原樣），印出要 git add 的檔案和沿用上游作者、日期、說明的 commit 指令。工作目錄有還沒 commit
-    的修改時不跑（寫壞了可以 git checkout 還原）；只合併、寫回 git 追蹤的檔案。這個上游 commit 對 fork 沒有改動時
-    印 --allow-empty 的指令。解決衝突、檢查完、commit 之後再跑一次就是下一個。
+    的修改時不跑（寫壞了可以 git checkout 還原）；只合併、寫回 git 追蹤的檔案。合併後沒有檔案和 HEAD 不同時
+    （這個上游 commit 對 fork 沒有改動，或只改了 FROZEN 的檔案）印 --allow-empty 的指令。解決衝突、檢查完、commit 之後再跑一次就是下一個。
 結束代碼：有衝突或要手動處理的是 1，否則 0；參數錯誤（含拼錯的選項）是 2；參照不存在等 git 錯誤直接中止。
 
 限制：類別整個當成一個定義合併（不拆到方法）；名稱改了的定義要登記在 RENAMES；
@@ -62,6 +63,11 @@ PLACE: dict[str, str] = {
 }
 VERSIONED = {"VERSION", "USER_AGENT"}   # 3.15：內容照新上游、版號改成「上游版本＋.1」
 VERSION_FILES = {"VERSION"}
+# 上游改了也不合併、列為手動的檔案 → 原因；上游的改動照 frontend/UPSTREAM-SYNC.md 判斷，要的移植到 frontend/src。
+# 舊前端的 fork 版號照 3.15 手動改。upstream_map.FROZEN、compare_upstream.FRONT_SKIP 要包含同樣的檔案（測試會檢查）
+LEGACY = "舊前端已凍結（docs/legacy-frontend-retirement-plan.md 第 1 階段）"
+FROZEN = {"static/index.html": LEGACY, "static/app.js": LEGACY,
+          "static/help.html": "說明頁由 frontend/src/help 建置產生（改原始檔或 VERSION 後在 frontend/ 執行 npm run build，重建的檔案也要 add）"}
 IMPORT_TARGET = {"pipeline.py": "pipeline.py"}   # 上游新增的 import 要加進哪個檔案；app.py 拆成很多檔案，要手動放
 # 拆檔方式一（docs/pipeline-split-plan.md）：pipeline.py 裡的 _load_part("名稱") 把 leihu/core/<名稱>.py 載入
 # pipeline 的命名空間。這些檔案和 pipeline.py 算同一個地方：不互相 import，上游新增的 import 一律加在 pipeline.py
@@ -582,6 +588,11 @@ class Merge:
             self.note("手動", f"{path}：{e}（這個檔案沒有寫出）", "manual")
 
     def _file(self, path: str) -> None:
+        if path in FROZEN:
+            see = f"git diff {self.old.ref} {self.new.ref} -- {path}" if self.old.ref and self.new.ref else f"上游兩版的 {path} 差異"
+            self.note("手動", f"{path}：{FROZEN[path]}，不合併。上游的改動照 frontend/UPSTREAM-SYNC.md 判斷，"
+                      f"要的移植到 frontend/src（{see}）", "manual")
+            return
         try:
             o, n, f = self.old.read(path), self.new.read(path), self.fork.read(path)
         except UnicodeDecodeError:
@@ -793,21 +804,29 @@ def step(old: str, new: str, expect: Source | None) -> int:
     print(f"第 {i}／{n} 個上游 commit：{git('log', '-1', '--format=%h %an %ad %s', '--date=iso', sha).strip()}")
     tracked = set(git("-C", str(root), "ls-files", "-z").split("\0")) - {""}
     fork = Source(tree=root, tracked=tracked)
-    r = run(Source(ref=f"{sha}^"), Source(ref=sha), fork, root, expect, changed_files(f"{sha}^", sha))
+    changed = changed_files(f"{sha}^", sha)
+    r = run(Source(ref=f"{sha}^"), Source(ref=sha), fork, root, expect, changed)
     print("\n".join(r["report"]))
     print("統計：", r["stats"])
     if expect:
         print("和", expect.ref, "不同的定義：", r["diffs"] or "無")
     print("寫回：", r["files"])
     todo = r["stats"]["conflict"] or r["stats"]["manual"]
-    same = not todo and (not r["files"] or not git("-C", str(root), "status", "--porcelain", "--", *r["files"]).strip())
+    # 「要不要人處理」和「有沒有寫回改動」分開看：只有手動項目（例如上游只改了凍結的舊前端）時什麼都沒寫回，
+    # 印 git add 空清單、一般 commit 會失敗，下次又停在同一個上游 commit（Codex 審查）
+    wrote = bool(r["files"]) and bool(git("-C", str(root), "status", "--porcelain", "--", *r["files"]).strip())
     print("解決衝突、照 3.21 步驟 4 檢查完之後，在 repo 根目錄執行（新增的檔案也要 add）：")
-    if same:   # 例如上游刪掉的定義 fork 早就刪了：還是要有帶 trailer 的 commit，下次才會換下一個
-        print("  這個上游 commit 對 fork 沒有改動，記一個空的同步 commit：")
-        print(f'  git commit --allow-empty -c {sha} --trailer "Upstream-commit: {sha}"')
-    else:
+    frozen = sorted(set(FROZEN).intersection(changed))
+    if frozen:
+        print(f"  上游改了不合併的前端檔案（{'、'.join(frozen)}）：照 frontend/UPSTREAM-SYNC.md 判斷，"
+              "移植到 frontend/src 的檔案（和重新建置的 static/help.html）也要 git add、一起放進這個同步 commit")
+    if wrote:
         print("  git add -- " + " ".join(r["files"]))
         print(f'  git commit -c {sha} --trailer "Upstream-commit: {sha}"')
+    else:   # 例如上游刪掉的定義 fork 早就刪了：還是要有帶 trailer 的 commit，下次才會換下一個
+        print("  這個上游 commit 對 fork 沒有改動，記一個空的同步 commit：" if not todo else
+              "  合併後沒有任何檔案和 HEAD 不同。手動處理完：有改到檔案就先 git add、拿掉 --allow-empty；判斷不用改就照下面記一個空的同步 commit：")
+        print(f'  git commit --allow-empty -c {sha} --trailer "Upstream-commit: {sha}"')
     print("  （-c 沿用上游的作者、日期和說明，編輯器裡補「放進現在的結構」「fork 的調整」兩段）")
     return 1 if todo else 0
 

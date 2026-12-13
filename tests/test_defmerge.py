@@ -219,6 +219,16 @@ def test_other_files_whole_file_merge(tmp_path):
     assert r["stats"]["merged"] == 1 and r["stats"]["fast"] == 1
 
 
+def test_frozen_legacy_frontend_is_reported_not_merged(tmp_path):
+    """舊前端已凍結（legacy-frontend-retirement-plan.md 第 1 階段）：上游改了 static/app.js 不合併進來，
+    列為手動、指出去 frontend/UPSTREAM-SYNC.md 判斷要不要移植到新前端；fork 沒改過（本來會直接換）也一樣。"""
+    old = "a\nb\n"
+    r, _ = merge(tmp_path, {"static/app.js": old}, {"static/app.js": "a\nB\n"}, {"static/app.js": old}, extra=["static/app.js"])
+    assert not (tmp_path / "out" / "static" / "app.js").exists()
+    assert r["stats"]["manual"] == 1 and r["stats"]["fast"] == 0
+    assert any("static/app.js" in x and "UPSTREAM-SYNC" in x for x in r["report"])
+
+
 @pytest.mark.parametrize(("old", "new", "fork", "want"), [
     (None, "x\n", None, "新增"),
     (None, "x\n", "y\n", "手動"),
@@ -700,6 +710,76 @@ def test_next_leaves_untracked_files_and_records_empty_sync(tmp_path, monkeypatc
     assert D.step(old, u2, None) == 1
     assert any(x.startswith("手動") and "static/new.js" in x for x in capsys.readouterr().out.splitlines())
     assert (root / "static" / "new.js").read_bytes() == b"// fork \xe8\x87\xaa\xe5\xb7\xb1\xe7\x9a\x84\n"
+
+
+def test_next_only_frozen_files_changed_prints_empty_sync(tmp_path, monkeypatch, capsys):
+    """Codex 審查：上游 commit 只改了凍結的舊前端時什麼都不寫回，不能印 `git add --` 空清單和一般 commit
+    （沒有改動會失敗，下次又停在同一個上游 commit）：要印 --allow-empty，並提醒移植到 frontend/src 的檔案也要 add。"""
+    root = tmp_path / "r"
+    g = _repo(root, monkeypatch)
+    (root / "static").mkdir()
+    (root / "static" / "app.js").write_text("a\n", "utf-8", newline="\n")
+    g("add", "static/app.js")
+    old = _commit(g, root, OLD, "old")
+    (root / "static" / "app.js").write_text("b\n", "utf-8", newline="\n")
+    g("commit", "-q", "-a", "-m", "u1")
+    u1 = g("rev-parse", "HEAD")
+    g("switch", "-q", "-c", "fork", old)
+
+    assert D.step(old, u1, None) == 1   # 有手動項目
+    out = capsys.readouterr().out
+    assert (root / "static" / "app.js").read_text("utf-8") == "a\n"   # 凍結：沒有寫回
+    assert "git add -- \n" not in out and f'git commit -c {u1} --trailer' not in out
+    assert f'git commit --allow-empty -c {u1} --trailer "Upstream-commit: {u1}"' in out
+    assert "static/app.js" in out and "一起放進這個同步 commit" in out   # 提醒行獨有的字（報告行也有 frontend/src）
+
+
+def test_next_frozen_plus_other_file_commits_normally(tmp_path, monkeypatch, capsys):
+    """sub agent 審查：上游同時改了凍結的舊前端和 pipeline.py：pipeline.py 照常寫回、印一般的 git add 和 commit，
+    凍結的檔案不寫回、另外提醒；有手動項目，回傳 1。"""
+    root = tmp_path / "r"
+    g = _repo(root, monkeypatch)
+    (root / "static").mkdir()
+    (root / "static" / "app.js").write_text("a\n", "utf-8", newline="\n")
+    g("add", "static/app.js")
+    old = _commit(g, root, OLD, "old")
+    (root / "static" / "app.js").write_text("b\n", "utf-8", newline="\n")
+    g("add", "static/app.js")
+    u1 = _commit(g, root, OLD.replace("return 2", "return 22"), "u1")
+    g("switch", "-q", "-c", "fork", old)
+
+    assert D.step(old, u1, None) == 1
+    out = capsys.readouterr().out
+    assert "return 22\n" in (root / "pipeline.py").read_text("utf-8")
+    assert (root / "static" / "app.js").read_text("utf-8") == "a\n"
+    assert "git add -- pipeline.py" in out and f'git commit -c {u1} --trailer "Upstream-commit: {u1}"' in out
+    assert "--allow-empty" not in out and "一起放進這個同步 commit" in out
+
+
+def test_next_fork_already_has_the_change_records_empty_sync(tmp_path, monkeypatch, capsys):
+    """sub agent 審查：合併有寫出檔案、但內容和 HEAD 一樣（fork 早就有同樣的改動）時，git add 沒東西可加、
+    一般 commit 會失敗：要印 --allow-empty，沒有手動項目，回傳 0。"""
+    root = tmp_path / "r"
+    g = _repo(root, monkeypatch)
+    old = _commit(g, root, OLD, "old")
+    u1 = _commit(g, root, OLD.replace("return 2", "return 22"), "u1")
+    g("switch", "-q", "-c", "fork", old)
+    _commit(g, root, OLD.replace("return 2", "return 22"), "fork 早就改了")
+
+    assert D.step(old, u1, None) == 0
+    out = capsys.readouterr().out
+    assert f'git commit --allow-empty -c {u1} --trailer "Upstream-commit: {u1}"' in out
+    assert "git add --" not in out and "對 fork 沒有改動" in out
+    assert "一起放進這個同步 commit" not in out   # 上游沒動凍結的前端，不提醒移植（sub agent 審查第 3 輪）
+
+
+def test_frozen_lists_agree_across_tools(monkeypatch):
+    """defmerge、upstream_map 不合併的檔案要一樣，漏移檢查也都不逐行比（三份清單各自寫死，改一份忘了另一份會漏）。"""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent / "contract"))
+    import compare_upstream as C
+    import upstream_map as U
+    assert set(U.FROZEN) == set(D.FROZEN) and set(D.FROZEN) <= set(C.FRONT_SKIP)
+    assert {"static/index.html", "static/app.js", "static/help.html"} <= set(D.FROZEN)
 
 
 def test_untracked_file_is_not_written_back(tmp_path):

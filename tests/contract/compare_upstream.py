@@ -13,7 +13,8 @@ r"""上游（基準）與目前這一邊的契約比對（docs/refactor-port-pla
 --twice：同一個版本連跑兩次，結果要完全相同（穩定性檢查）；不同就列為異常，--record 也不寫入。
 報告一定有「異常與沙盒條件」一節：伺服器 log 的 Traceback、顯示卡退回／改用 CPU 的訊息、沙盒替換了什麼、
 哪些替換目標在這個版本找不到、對外連線、沒有案例的路由、兩次結果不同的案例。沒有就寫「無」。
---leak：漏移檢查（upstream-sync-plan.md 第 7 節步驟 5）。前端與安裝檔和上游比只能剩 OWN_CHANGES；
+--leak：漏移檢查（upstream-sync-plan.md 第 7 節步驟 5）。前端與安裝檔和上游比只能剩 OWN_CHANGES（FRONT_SKIP 除外：
+  上游改了這些檔案，frontend/UPSTREAM 要已經看到 <參照>）；
   上游在 --since..<參照> 之間新增到 app.py、pipeline.py 的名稱，重構版都要找得到（刻意不移植的列在 NOT_PORTED）。
   --since=<參照> 預設是上次的同步點（git merge-base HEAD <參照>）；已經 merge -s ours 過的版本要自己給（例如 v2.1.0 是 v2.0.0）。
 --code=<資料夾>：不從 git 匯出，直接比對這份程式碼（名稱用資料夾名稱；例如檢查比對工具抓不抓得到故意改過的地方）。
@@ -159,7 +160,9 @@ NOT_PORTED: dict[str, str] = {}
 FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi", "setup/install.ps1", "installer/build.sh", "requirements.txt", "requirements-win.txt"]
 # 說明頁改由 frontend/src/help 建置產生（內文擠在同一行），不能逐行比：不逐行檢查，列在「沒逐行核對」裡，上游改了手動移植到 .vue。
 # 下面 OWN_CHANGES 裡 static/help.html 的規則留著當登記紀錄，leak_check 不會再用到
-FRONT_SKIP = ["static/help.html"]
+# 舊前端 static/index.html、app.js 已凍結（docs/legacy-frontend-retirement-plan.md 第 1 階段）：上游的前端改動不再同步進來，
+# 照 frontend/UPSTREAM-SYNC.md 看上游 tag 之間改了什麼，判斷後移植到 frontend/src。OWN_CHANGES 裡這兩個檔的規則同樣只留當紀錄
+FRONT_SKIP = ["static/help.html", "static/index.html", "static/app.js"]
 # 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
 # 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
@@ -819,15 +822,32 @@ def leak_front(diff: str) -> list[str]:
 
 
 def unchecked(ref: str) -> list[str]:
-    """上游有、fork 也改過，但不在 FRONT 逐行檢查的檔案（後端程式靠 defmerge 三方合併和測試；FRONT_SKIP 的說明頁手動移植到 .vue）。
+    """上游有、fork 也改過，但不在 FRONT 逐行檢查的檔案（後端程式靠 defmerge 三方合併和測試；FRONT_SKIP 的前端由 front_unseen 檢查）。
     報告列出來：漏移 0 項不代表這些檔案的改動都核對過。"""
     changed = _git("-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=M", ref, "--", ".", ":!tests", ":!docs").split()
     return [f for f in changed if f in FRONT_SKIP or not any(f == x or f.startswith(x + "/") for x in FRONT)]
 
 
+def front_unseen(ref: str) -> list[str]:
+    """FRONT_SKIP 的前端（凍結的舊前端、建置產生的說明頁）不逐行比，改成檢查 frontend/UPSTREAM 有沒有看到 ref：
+    上游在兩版之間改了這些檔案，就是還沒照 frontend/UPSTREAM-SYNC.md 判斷、移植到 frontend/src 的改動。"""
+    mark = ROOT / "frontend" / "UPSTREAM"
+    seen = mark.read_text("utf-8").strip() if mark.exists() else ""
+    if not seen:
+        return ["前端：沒有 frontend/UPSTREAM，不知道新前端看過上游哪一版"]
+    if _git("rev-parse", seen).strip() == _git("rev-parse", ref).strip():
+        return []
+    files = sorted(set(_git("-c", "core.quotepath=off", "log", "--format=", "--name-only", f"{seen}..{ref}", "--", *FRONT_SKIP).split()))
+    if not files:
+        return []
+    return [f"前端：上游 {seen}..{ref} 改了 {'、'.join(files)}，新前端還沒看過（frontend/UPSTREAM 是 {seen}）："
+            "照 frontend/UPSTREAM-SYNC.md 判斷、移植到 frontend/src，看完把 frontend/UPSTREAM 改成這一版"]
+
+
 def leak_check(ref: str, since: str | None) -> list[str]:
     """回傳漏移的項目（空的表示沒有）。"""
     problems = leak_front(_git("diff", "-U0", ref, "--", *FRONT, *(":!" + f for f in FRONT_SKIP)))  # 和工作目錄比：移植完、提交前就要能檢查
+    problems += front_unseen(ref)
     base = since or _git("merge-base", "HEAD", ref).strip()
     if _git("rev-parse", base).strip() == _git("rev-parse", ref).strip():
         return problems  # 上次同步點就是這個版本：後端沒有新的上游改動要檢查
@@ -1193,10 +1213,14 @@ def main() -> int:  # noqa: C901
         problems = leak_check(args[0] if args else BASE, opt.get("--since") or None)
         body = "\n".join(f"- {p}" for p in problems) or "沒有漏移。"
         kept = "\n".join(f"- `{k}`：{v}" for k, v in NOT_PORTED.items())
-        rest = "\n".join(f"- `{f}`" for f in unchecked(args[0] if args else BASE)) or "沒有。"
+        skipped = unchecked(args[0] if args else BASE)
+        rest = "\n".join(f"- `{f}`" for f in skipped if f not in FRONT_SKIP) or "沒有。"
+        front = "\n".join(f"- `{f}`" for f in skipped if f in FRONT_SKIP) or "沒有。"
         (OUT / name / "leak-report.md").write_text(
             f"# 上游 {name} 漏移檢查\n\n{body}\n\n刻意不移植：\n\n{kept}\n\n"
-            f"沒有逐行檢查（fork 改過的上游檔案，靠 defmerge 三方合併和測試）：\n\n{rest}\n", "utf-8"
+            f"沒有逐行檢查（fork 改過的上游檔案，靠 defmerge 三方合併和測試）：\n\n{rest}\n\n"
+            f"不逐行比的前端（凍結的舊前端、建置產生的說明頁；defmerge 不合併，上游的改動照 frontend/UPSTREAM-SYNC.md "
+            f"移植到 frontend/src，上面「前端：」那項檢查 frontend/UPSTREAM 有沒有看到這一版）：\n\n{front}\n", "utf-8"
         )
         print(f"漏移檢查：{len(problems)} 項；報告：{OUT / name / 'leak-report.md'}")
         rc = max(rc, 1 if problems else 0)

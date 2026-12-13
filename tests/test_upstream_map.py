@@ -90,3 +90,21 @@ def test_trim_blank_context_for_moved_hunks():
     assert U.trim_blank_context([" ", " a", "-b", "+c", " ", " "]) == [" a", "-b", "+c"]
     assert U.trim_blank_context([" a", "+b"]) == [" a", "+b"]
     assert U.trim_blank_context([" ", "+x", " "]) == ["+x"]  # 加的空行（"+"）不動
+
+
+def test_frozen_legacy_frontend_left_out_of_patch(monkeypatch):
+    """Codex 審查：舊前端已凍結，`.other.patch` 不能含上游對 static/app.js、index.html 的改動
+    （git apply --3way 會套進來）；報告列出來，指去 frontend/UPSTREAM-SYNC.md。"""
+    calls = []
+
+    def git(*a):
+        calls.append(a)
+        if a[:2] == ("diff", "--name-only"):
+            return a[-1] + "\n" if a[-1] == "static/app.js" else ""
+        return ""
+
+    monkeypatch.setattr(U, "git", git)
+    other, split, report = U.commit_patch("abc", {})
+    diff = next(a for a in calls if a[:2] == ("diff", "--binary"))
+    assert ":!static/app.js" in diff and ":!static/index.html" in diff
+    assert len(report) == 1 and "static/app.js" in report[0] and "UPSTREAM-SYNC" in report[0]
