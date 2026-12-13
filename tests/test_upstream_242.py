@@ -5,11 +5,9 @@ from __future__ import annotations
 import json
 import re
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
-from jsslice import js_fn
 
 SID = "upstr24201"
 INFO = "已自動套用線上歌詞（歌／歌手，相似度 90%）。"
@@ -339,109 +337,10 @@ def test_step_lyrics_saves_words_on_every_path(app_module, lyr_song, monkeypatch
         assert (lyr_song / "lyrics.lrc").read_text("utf-8") == "[00:01.00]使用者的歌詞\n"
 
 
-# 前端（node）
+# 前端
 
 
-node = shutil.which("node")
-needs_node = pytest.mark.skipif(not node, reason="沒有 node")
-APP = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text("utf-8")
 CSS = (Path(__file__).resolve().parents[1] / "static" / "style.css").read_text("utf-8")
-
-
-def _run(code: str) -> dict:
-    r = subprocess.run([node, "-"], input=code, capture_output=True, text=True, encoding="utf-8", timeout=30)
-    assert r.returncode == 0, r.stderr
-    return json.loads(r.stdout.strip().splitlines()[-1])
-
-
-_LOCAL = """
-const out = { commit: 0, step: [] };
-const els = {};
-const $ = s => (els[s] = els[s] || { value: s === "#ref-lyrics" ? "第一句" : "舊", textContent: "", disabled: false });
-let libGen = 0;
-const S = { song: { id: "a" }, lines: [], showLyr: true };
-let DURING = {};
-const hook = k => (DURING[k] || (() => {}))();
-const api = async url => { if (url.endsWith("/align/local")) return { job: "j" }; hook("get"); return { align_ratio: 0.9 }; };
-const waitJob = async (j, onStep) => { hook("wait"); onStep({ step: "對齊中" }); };
-const reloadLyrState = async () => { hook("reload"); return S.song.id === "a" ? { lrc: "[00:01.00]第一句" } : undefined; };
-const setLines = () => {}, setLineEnds = () => {}, distributeChars = () => null, lineLimit = () => 0;
-const commitLines = () => { out.commit++; };
-const pollJobs = () => {}, store = { set() {} }, syncLyrButtons = () => {}, toast = () => {};
-"""
-
-
-@needs_node
-@pytest.mark.parametrize("when", ["none", "wait", "reload", "get", "adopt"])
-def test_local_align_applies_only_to_the_same_song_and_library(when):
-    """G：本機對齊要等佇列和重新辨識，期間換歌或接用別的歌曲庫，結果不能套到現在的畫面再自動存檔。
-    reload：reloadLyrState 在換歌時回傳 undefined（上游直接 lyr.lrc 會 TypeError）。"""
-    i, k = APP.find("function afterAlign("), APP.find('$("#align-local").onclick = async () => {')
-    j = APP.find("\n};\n", k)
-    if i < 0 or k < i or j < 0:
-        pytest.fail('static/app.js 找不到 afterAlign、$("#align-local").onclick 這段：改名或改了格式的話，要一起改這個測試')
-    hooks = {"none": "", "wait": 'DURING.wait = () => { S.song = { id: "b" }; };',
-             "reload": 'DURING.reload = () => { S.song = { id: "b" }; };',
-             "get": 'DURING.get = () => { S.song = { id: "b" }; };', "adopt": "DURING.get = () => { libGen++; };"}[when]
-    code = (_LOCAL + APP[i:k] + APP[k:j + 4].replace("$(\"#align\").onclick", "void 0") + hooks + "\n"
-            + 'els["#align-local"].onclick().then(() => console.log(JSON.stringify({ commit: out.commit, '
-              'lrc: $("#lrc").value, state: $("#align-state").textContent })));\n')
-    out = _run(code)
-    if when == "none":
-        assert out["commit"] == 1 and out["lrc"] == "[00:01.00]第一句"
-    else:
-        assert (out["commit"], out["lrc"]) == (0, "舊")
-        # 換了歌之後，上一首的進度、錯誤訊息不寫到畫面上（wait：換歌後才回報的進度；reload：上游會顯示 TypeError）
-        assert out["state"] == ("本機對齊中…" if when == "wait" else "對齊中")
-
-
-@needs_node
-def test_fine_tune_frame_keeps_scheduling_after_an_error():
-    """J（fork F1）：逐字微調視窗的畫面迴圈先排下一幀，畫一次出錯不會整個停住。"""
-    code = ("const out = { n: 0 }; const FT = { raf: 0 }; const el = { hidden: false }; const $ = () => el;\n"
-            "const requestAnimationFrame = f => { out.n++; return 1; };\n"
-            "const ftDraw = () => { throw new Error('壞了'); };\n" + js_fn(APP, "ftLoopFrame")
-            + "try { ftLoopFrame(); } catch (e) {}\nconsole.log(JSON.stringify(out));\n")
-    assert _run(code)["n"] == 1
-
-
-@needs_node
-def test_fine_tune_voice_envelope_follows_the_audio_buffer():
-    """J：歌聲音量只依速度快取的話，換到同速度的另一首歌會畫上一首的音量。"""
-    buf = "n => ({ sampleRate: 100, getChannelData: () => new Float32Array(10).fill(n) })"
-    code = (f"const mk = {buf}; const FT = {{ env: null, envSpeed: 0 }}; const S = {{ speed: 1, bufs: {{ lead: mk(0.5) }} }};\n"
-            + js_fn(APP, "ftEnv")
-            + "const a = ftEnv(); S.bufs.lead = mk(0.2); const b = ftEnv();\n"
-            + "console.log(JSON.stringify({ same: a === b, again: ftEnv() === b }));\n")
-    assert _run(code) == {"same": False, "again": True}
-
-
-def test_fine_tune_closes_when_song_or_lyrics_change():
-    """J：換歌時先關（closeFineTune 會還原開視窗前的循環點，要在 openSong 清掉循環點之前）；整份歌詞換掉時也關。"""
-    body = js_fn(APP, "openSong")
-    close, clear = body.find("if (!$(\"#ft\").hidden) closeFineTune();"), body.find("S.loopA = S.loopB = null")
-    assert 0 <= close < clear
-    assert js_fn(APP, "setLines").splitlines()[1].strip().startswith('if (!$("#ft").hidden) closeFineTune();')
-
-
-@needs_node
-@pytest.mark.parametrize("focus", ["button", "mouse"])
-def test_fine_tune_space_on_a_keyboard_focused_button(focus):
-    """K（fork F3）：鍵盤移到視窗裡的按鈕上時，Space 是按那個按鈕，不是播放／暫停；滑鼠點過的照舊播放。"""
-    i = APP.find('document.addEventListener("keydown", e => {   // 視窗開著時')
-    j = APP.find("\n}, true);\n", i)
-    if i < 0 or j < 0:
-        pytest.fail("static/app.js 找不到逐字微調視窗的 keydown（結尾 }, true);）：改了格式的話，要一起改這個測試")
-    src = APP[i:j + 10]
-    code = (f"const out = {{ play: 0, stopped: false }}; let L;\n"
-            f"const document = {{ addEventListener: (t, f) => (L = f), activeElement: {{ tagName: 'BUTTON', "
-            f"matches: () => {'true' if focus == 'button' else 'false'} }} }};\n"
-            "const el = { hidden: false, click: () => out.play++ };\n"
-            "const $ = s => (s === 'dialog.modal[open]' ? null : el);   // 沒有對話框蓋在上面\n"
-            + src + "\nL({ code: 'Space', preventDefault() {}, stopImmediatePropagation() { out.stopped = true; } });\n"
-            "console.log(JSON.stringify(out));\n")
-    out = _run(code)
-    assert out == ({"play": 0, "stopped": False} if focus == "button" else {"play": 1, "stopped": True})
 
 
 def test_toast_is_above_fine_tune_window():
@@ -449,48 +348,6 @@ def test_toast_is_above_fine_tune_window():
     def z(sel):
         return int(re.search(rf"^{re.escape(sel)} \{{[^}}]*?z-index: (\d+)", CSS, re.M | re.S)[1])
     assert z(".toast") > z(".ft")
-
-
-_MOVE = """
-const out = { saved: 0 }; const FT = { sel: null };
-const ftEnsureChars = () => {}, setLineEnds = () => {}, toast = () => {};
-const commitLines = () => { out.saved++; };
-"""
-
-
-@needs_node
-@pytest.mark.parametrize("lines,sel,dir,want", [
-    (["Hello", "world again"], (1, 0), -1, ["Hello world", "again"]),
-    (["see you", "tomorrow"], (0, 1), 1, ["see", "you tomorrow"]),
-    (["第一句", "第二句"], (1, 0), -1, ["第一句第", "二句"]),
-    (["第一句", "第二句"], (0, 2), 1, ["第一", "句第二句"]),
-    (["Hello", "愛你"], (1, 0), -1, ["Hello愛", "你"]),
-])
-def test_fine_tune_move_across_keeps_word_spaces(lines, sel, dir, want):
-    """Codex 審查（上游 8f4f4ff 的錯誤）：英文詞移到上一句／下一句，原本把空白都拿掉，變成 Helloworld 又自動存檔。"""
-    i, j = APP.find("const CJK = "), APP.find("function splitUnits(")
-    if i < 0 or j < i:
-        pytest.fail("static/app.js 找不到 const CJK、splitUnits：改名或改了格式的話，要一起改這個測試")
-    k = APP.find("const ftNeedSp = ")
-    if k < 0:
-        pytest.fail("static/app.js 找不到 ftNeedSp")
-    code = (_MOVE + APP[i:j] + js_fn(APP, "splitUnits") + APP[APP.find("const unitsText = "):].split("\n", 1)[0] + "\n"
-            + APP[k:].split("\n", 1)[0] + "\n" + js_fn(APP, "ftMoveAcross")
-            + f"const S = {{ lines: {json.dumps(lines, ensure_ascii=False)}.map(text => ({{ text, t: 1, chars: splitUnits(text).map((u, n) => ({{ ...u, t: n }})) }})) }};\n"
-            + f"FT.sel = {{ li: {sel[0]}, i: {sel[1]} }}; ftMoveAcross({dir});\n"
-            + "console.log(JSON.stringify({ saved: out.saved, text: S.lines.map(l => l.text) }));\n")
-    assert _run(code) == {"saved": 1, "text": want}
-
-
-@needs_node
-@pytest.mark.parametrize("swap", [False, True])
-def test_reload_lyr_state_skips_after_library_swap(swap):
-    """Codex 審查：等歌詞狀態回應時接用了別的歌曲庫（同編號的歌），舊庫的歌詞來源、語言、假名設定不能套到畫面上。"""
-    code = ("const out = { applied: 0 }; let libGen = 0; const S = { song: { id: 'a' }, autoLrc: 'x' };\n"
-            f"const api = async () => {{ {'libGen++;' if swap else ''} return {{ auto: 'y' }}; }};\n"
-            "const applyLyrState = () => { out.applied++; };\n" + js_fn(APP, "reloadLyrState")
-            + "reloadLyrState().then(r => console.log(JSON.stringify({ ...out, got: !!r, auto: S.autoLrc })));\n")
-    assert _run(code) == ({"applied": 0, "got": False, "auto": "x"} if swap else {"applied": 1, "got": True, "auto": "y"})
 
 
 @pytest.mark.parametrize("body", [{}, {"texts": "已自動"}, {"texts": [1]}, ["已自動"]])
@@ -511,13 +368,3 @@ def test_align_routes_reject_bad_bodies(app_module, lyr_song, body):
     for path in ("align/local", "claude/align"):
         r = client.post(f"/api/songs/{SID}/{path}", json=body)
         assert r.status_code == 400 and "error" in r.get_json(), (path, r.get_data(as_text=True))
-
-
-@needs_node
-def test_closing_fine_tune_releases_the_audio_buffer():
-    """審查（sub agent 第 1 輪）：歌聲音量的快取抓著音訊 buffer，關掉視窗時要放掉，換歌清掉 S.bufs 後才真的釋放上一首。"""
-    code = ("const el = { hidden: false }; const $ = () => el; const cancelAnimationFrame = () => {}, syncLoopBtn = () => {};\n"
-            "const S = {}; const FT = { raf: 1, saved: null, env: [1], envBuf: { big: true }, envSpeed: 1 };\n"
-            + js_fn(APP, "closeFineTune") + "closeFineTune();\n"
-            "console.log(JSON.stringify({ env: FT.env, buf: FT.envBuf, hidden: el.hidden }));\n")
-    assert _run(code) == {"env": None, "buf": None, "hidden": True}

@@ -156,6 +156,9 @@ Section "Install"
   keep:
   ${EndIf}
   !insertmacro StopApp "$INSTDIR"
+  ; fork（舊前端已移除）：「更新」不清 static，舊版留下的舊前端要另外刪，不然 /static/index.html 還開得到
+  Delete "$INSTDIR\static\index.html"
+  Delete "$INSTDIR\static\app.js"
   SetOutPath "$INSTDIR"
   File /r "payload\*"
 

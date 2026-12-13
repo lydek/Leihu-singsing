@@ -67,7 +67,7 @@ def test_d4_rejects_jobs_of_other_songs():
     _, expected, unexpected = C.compare(_cases(MINE, 1), _cases(up, 3))
     assert "status_end" in unexpected and "D4" not in expected
 
-def _front(lines, path="static/app.js"):
+def _front(lines, path="setup/install.ps1"):
     return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n" + "\n".join(lines) + "\n"
 
 
@@ -82,7 +82,7 @@ def test_leak_front_l6_only_allows_listed_paths():
 
 def test_leak_front_caps_generic_lines():
     """逐行原字比對的通用行有次數上限：別的地方多出同樣的 +} 也要抓到（Codex 審查 P2）。"""
-    cap = next(c[0] for f, rx, *c in C.OWN_CHANGES if f == "static/app.js" and rx == r"\+\}")   # 上限隨登記的函式結尾增加
+    cap = next(c[0] for f, rx, *c in C.OWN_CHANGES if f == "setup/install.ps1" and rx == r"\+\}")   # 上限隨登記的區塊結尾增加
     assert C.leak_front(_front(["+}"] * cap)) == []
     assert C.leak_front(_front(["+}"] * (cap + 1)))
     assert C.leak_front(_front(["+    unregisteredChange();"]))
@@ -93,20 +93,6 @@ def test_leak_front_caps_nsi_lines_too():
     two = ['+    RMDir /r "$INSTDIR\\library"', '+    RMDir /r "$INSTDIR\\setlists"']
     assert C.leak_front(_front(two, nsi)) == []
     assert C.leak_front(_front([*two, '+    RMDir /r "$INSTDIR\\library"'], nsi))
-
-
-@pytest.mark.parametrize("field", ["key", "offset"])
-def test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line(field):
-    """b3999f7..54eba45 Codex 全面審查：S1 的登記原本用 .* 放行同一行其他部分，上游改了同一行別的地方
-    （例如速度顯示）、fork 漏移也不會報。現在只放行登記時的整行。"""
-    app = (Path(__file__).resolve().parents[1] / "static" / "app.js").read_text("utf-8")
-    mine = next(ln for ln in app.splitlines() if f"${{Number(t.{field})}}" in ln and "innerHTML" in ln)
-    theirs = mine.replace(f"${{Number(t.{field})}}", f"${{t.{field}}}")   # 上游：沒轉成數字
-    assert C.leak_front(_front(["+" + mine, "-" + theirs])) == []
-    for sign, s in (("+", mine), ("-", theirs)):
-        for at in (len(s) // 2, len(s) - 5):   # 舊規則的 .* 放行的是中段和行尾
-            line = sign + s[:at] + "X" + s[at:]
-            assert C.leak_front(_front([line])), line
 
 
 # 8d 登記的說明頁新增行（新增側）。說明頁改由 frontend/src/help 產生後，static/help.html 不再有這幾行，測試直接用登記時的整行
@@ -158,7 +144,7 @@ def test_unchecked_lists_changed_files_outside_front(monkeypatch):
     """Codex 擴大審查 P2：FRONT 以外、fork 改過的上游檔案列在報告裡，安裝流程的檔案已經在 FRONT。"""
     names = "app.py\ninstaller.py\nsetup/install.ps1\nstatic/app.js\nstatic/help.html\ninstaller/leihu.nsi\nrequirements-win.txt\n"
     monkeypatch.setattr(C, "_git", lambda *a: names)
-    assert C.unchecked("v2.3.5") == ["app.py", "installer.py", "static/app.js", "static/help.html"]   # 說明頁是建置產生的、舊前端已凍結，都不逐行比
+    assert C.unchecked("v2.3.5") == ["app.py", "installer.py", "static/app.js", "static/help.html"]   # 說明頁是建置產生的、舊前端已移除，都不逐行比（front_unseen 檢查上游改了沒）
 
 
 def test_leak_check_skips_generated_help(monkeypatch):

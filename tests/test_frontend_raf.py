@@ -1,6 +1,6 @@
 """review-refactor-dimensions.md F1、F13、F14：直播中前端的畫面更新與同步不能因為一次錯誤或一個卡住的請求永遠停住。
 
-F1：app.js 的 frame() 丟一次例外，播放畫面、A-B 循環、歌曲結束偵測、/overlay 同步全部停住。
+F1：主畫面 frame() 的測試已移到 frontend/scripts/check-engine.mts（舊前端已移除）。
 F13：overlay.html 的 render() 同樣問題，OBS 歌詞凍結；--p 每幀都寫。
 F14：OBS 歌詞、調整視窗的同步請求沒有逾時，卡住一次 busy 就不會再清，之後永遠不送。
 從原始碼切出函式，配上假的 DOM 用 node 跑。"""
@@ -22,7 +22,7 @@ pytestmark = pytest.mark.skipif(not node, reason="沒有 node")
 
 
 def _fn(src: str, name: str) -> str:
-    return js_fn(src, name, "static/app.js" if src is APP else "static/overlay.html")
+    return js_fn(src, name, "static/overlay.html")
 
 
 def _run(code: str) -> dict:
@@ -31,35 +31,7 @@ def _run(code: str) -> dict:
     return json.loads(r.stdout.strip().splitlines()[-1])
 
 
-APP = (ROOT / "static" / "app.js").read_text("utf-8")
 OVERLAY = (ROOT / "static" / "overlay.html").read_text("utf-8")
-
-_FRAME_STUBS = """
-const out = { scheduled: 0, error: null };
-const requestAnimationFrame = f => { if (f === frame) out.scheduled++; };
-const el = { hidden: false, textContent: "", value: "" };
-const $ = () => el;
-const document = { activeElement: null };
-const S = { playing: false, dirty: true, showMel: true, dur: 10 };
-let lastTimeText = "";
-const cur = () => 1, fmt = t => String(t);
-const noop = () => {};
-const setlistTick = noop, queuePrefetch = noop, overlaySync = noop, tpSync = noop, dragFollow = noop;
-const updateLyrics = noop, highlightTiming = noop, updateCountdown = noop;
-"""
-
-
-@pytest.mark.parametrize("bad", ["draw", "micFrame"])
-def test_frame_keeps_scheduling_after_an_error(bad):
-    stubs = _FRAME_STUBS + "".join(
-        f"const {n} = () => {{ throw new Error('{n} 壞了'); }};\n" if n == bad else f"const {n} = noop;\n"
-        for n in ("draw", "micFrame"))
-    code = (stubs + _fn(APP, "playbackTick") + _fn(APP, "frame")
-            + "try { frame(); } catch (e) { out.error = e.message; }\nconsole.log(JSON.stringify(out));\n")
-    out = _run(code)
-    assert out["error"] == f"{bad} 壞了"   # 錯誤照樣丟出來（看得到），只是不能斷掉
-    assert out["scheduled"] == 1          # 下一幀已經排好
-
 
 _RENDER_STUBS = """
 const out = { scheduled: 0, error: null, writes: 0 };
@@ -88,18 +60,6 @@ def test_overlay_render_writes_progress_only_when_it_changes():
               "console.log(JSON.stringify({ same, changed: out.writes }));\n")
     out = _run(code)
     assert out == {"same": 1, "changed": 2}   # 同一個時間點不重寫 --p（每幀都寫會讓 OBS 一直重算樣式）
-
-
-def test_frame_schedules_exactly_one_next_frame_per_call():
-    code = (_FRAME_STUBS + "const draw = noop, micFrame = noop;\n" + _fn(APP, "playbackTick") + _fn(APP, "frame")
-            + "frame(); frame();\nconsole.log(JSON.stringify(out));\n")
-    assert _run(code)["scheduled"] == 2   # 沒出錯時一次也只排一幀（排兩次迴圈會倍增）
-
-
-def test_frame_runs_playback_checks_every_frame():
-    code = (_FRAME_STUBS + "const draw = noop, micFrame = noop;\nlet ticks = 0;\nconst playbackTick = () => ticks++;\n"
-            + _fn(APP, "frame") + "frame(); frame();\nconsole.log(JSON.stringify({ ticks }));\n")
-    assert _run(code) == {"ticks": 2}   # F2：A-B 循環要準到一幀；250 ms 的計時器只是畫面停住時的備援
 
 
 def test_overlay_render_schedules_exactly_one_next_frame_per_call():
@@ -134,41 +94,6 @@ const sent = [];
 globalThis.fetch = (url, o = {}) => { sent.push(url);
   return new Promise((_, rej) => o.signal && o.signal.addEventListener("abort", () => rej(o.signal.reason))); };   // 伺服器卡住：永遠不回
 """
-
-
-_SYNC = """
-const el = { hidden: false };
-const $ = () => el;
-const S = { song: { id: "s", title: "t", artist: "" }, playing: true, speed: 1, charColor: false, key: 0, lines: [] };
-const cur = () => 1, kanaSegs = () => null;
-let NOW = 0; const performance = { now: () => (NOW += 10000) };
-const TP = { owner: "w", busy: false, lines: "", sent: null, last: 0 };
-const OV = { last: 0, sent: null, lines: "", busy: false };
-"""
-
-
-def test_overlay_and_timing_sync_requests_time_out():
-    code = (_TIMEOUT + _SYNC + _fn(APP, "tpSync") + _fn(APP, "overlaySync")
-            + "tpSync(); overlaySync();\n"
-              "setTimeout(() => { const busy = [TP.busy, OV.busy]; tpSync(); overlaySync();\n"
-              "  console.log(JSON.stringify({ timeouts, busy, sent })); }, 50);\n")
-    out = _run(code)
-    assert out["timeouts"][:2] == [5000, 5000]
-    assert out["busy"] == [False, False]   # 卡住的請求逾時後 busy 清掉
-    assert out["sent"] == ["/api/timing/state", "/api/overlay"] * 2   # 之後照常再送
-
-
-def test_sync_requests_still_send_without_abortsignal_timeout():
-    stubs = """
-delete AbortSignal.timeout;   // 很舊的瀏覽器：沒有這個函式也不能讓 busy 卡住
-const sent = [];
-globalThis.fetch = (url, o = {}) => { sent.push([url, o.signal === undefined]); return Promise.resolve({}); };
-"""
-    code = (stubs + _SYNC + _fn(APP, "tpSync") + _fn(APP, "overlaySync")
-            + "tpSync(); overlaySync();\n"
-              "setTimeout(() => console.log(JSON.stringify({ sent, busy: [TP.busy, OV.busy] })), 10);\n")
-    out = _run(code)
-    assert out == {"sent": [["/api/timing/state", True], ["/api/overlay", True]], "busy": [False, False]}
 
 
 def test_overlay_poll_times_out_and_keeps_polling():

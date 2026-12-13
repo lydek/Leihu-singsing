@@ -53,7 +53,7 @@ sh installer/build.sh
 | `setup/install.ps1` | 安裝檔呼叫的 PowerShell 安裝腳本 |
 | `installer/leihu.nsi` | NSIS 安裝檔腳本 |
 | `frontend/` | 介面（Vue 3 + TypeScript），建置到 `static/v2` |
-| `static/` | 共用樣式、使用說明、直播歌詞頁；`index.html`、`app.js` 是已廢棄的舊前端 |
+| `static/` | 共用樣式、使用說明、直播歌詞頁、調整視窗 |
 
 API 金鑰、歌曲庫、用量紀錄都存在安裝資料夾裡的 `config.json`、`library/`、`usage.json`，不會被提交到這個 repo（見 `.gitignore`）。
 

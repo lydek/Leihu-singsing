@@ -64,8 +64,8 @@ PLACE: dict[str, str] = {
 VERSIONED = {"VERSION", "USER_AGENT"}   # 3.15：內容照新上游、版號改成「上游版本＋.1」
 VERSION_FILES = {"VERSION"}
 # 上游改了也不合併、列為手動的檔案 → 原因；上游的改動照 frontend/UPSTREAM-SYNC.md 判斷，要的移植到 frontend/src。
-# 舊前端的 fork 版號照 3.15 手動改。upstream_map.FROZEN、compare_upstream.FRONT_SKIP 要包含同樣的檔案（測試會檢查）
-LEGACY = "舊前端已凍結（docs/legacy-frontend-retirement-plan.md 第 1 階段）"
+# upstream_map.FROZEN、compare_upstream.FRONT_SKIP 要包含同樣的檔案（測試會檢查）
+LEGACY = "舊前端已從 fork 移除（docs/legacy-frontend-retirement-plan.md 第 4 階段）"
 FROZEN = {"static/index.html": LEGACY, "static/app.js": LEGACY,
           "static/help.html": "說明頁由 frontend/src/help 建置產生（改原始檔或 VERSION 後在 frontend/ 執行 npm run build，重建的檔案也要 add）"}
 IMPORT_TARGET = {"pipeline.py": "pipeline.py"}   # 上游新增的 import 要加進哪個檔案；app.py 拆成很多檔案，要手動放

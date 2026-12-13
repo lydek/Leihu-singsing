@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 rm -rf payload && mkdir -p payload/static payload/setup out
 cp ../app.py ../desktop.py ../installer.py ../pipeline.py ../claude_api.py ../share.py ../score_sheet.py ../hotkeys.py ../gpu_worker.py ../exporter.py ../VERSION ../requirements-win.txt payload/
 mkdir -p payload/leihu/web payload/leihu/core && cp ../leihu/*.py payload/leihu/ && cp ../leihu/web/*.py payload/leihu/web/ && cp ../leihu/core/*.py payload/leihu/core/
-cp ../static/index.html ../static/app.js ../static/style.css ../static/overlay.html ../static/timing.html ../static/icon.ico ../static/icon.png ../static/kenzi.png ../static/linepay.png ../static/song-list-template.csv payload/static/
+cp ../static/style.css ../static/overlay.html ../static/timing.html ../static/icon.ico ../static/icon.png ../static/kenzi.png ../static/linepay.png ../static/song-list-template.csv payload/static/
 mkdir -p payload/static/fonts && cp ../static/fonts/* payload/static/fonts/
 # 新前端（frontend/）：打包的電腦需要 Node.js，安裝的人不需要
 (cd ../frontend && npm ci && npm run build)

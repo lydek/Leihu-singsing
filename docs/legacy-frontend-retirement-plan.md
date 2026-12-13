@@ -150,6 +150,14 @@
   - `-m e2e` 通過。
   - 安裝檔建置成功。
   - 實機開啟安裝版確認畫面。
+- **2026-12-14 程式部分完成**：
+  - 刪了 `static/index.html`、`static/app.js` 和附錄裡「已移植」「不適用」的 50 個舊測試（`test_romaji.py` 整個檔案），連同只有它們用的 helper；`jsslice.py` 的 `js_span` 沒人用了，一起刪，`where` 改成必填。
+  - 沒建置時 `/` 回 503 純文字，寫明在 `frontend/` 執行 `npm ci && npm run build`（第 1 項的決定）；`?classic=1` 也開新前端。
+  - `compare_upstream.py` 的 `OWN_CHANGES` 刪掉這兩個檔案的規則。`FRONT_SKIP`、`defmerge.FROZEN`、`upstream_map.FROZEN` 照留：上游還在改這兩個檔，同步時照樣要列出來、提醒看 `frontend/UPSTREAM-SYNC.md`。
+  - `test_contract_rules.py::test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line` 刪掉，沒有照附錄寫成常數：它測的 S1 規則是 `app.js` 的，規則刪了就沒東西可測。「規則只放行登記時的整行」由 8d 的兩個測試（`help.html` 的新增、刪除側）涵蓋。
+  - 安裝檔：`build.sh` 不再打包這兩個檔。Codex 審查找到「更新」（含程式內更新的 `/S`）走 `keep`、不清 `static`，舊版留下的檔案還開得到；`leihu.nsi` 在複製 payload 前另外刪這兩個檔（`test_default_frontend.py` 檢查）。
+  - 主畫面初始版號改在 `frontend/src/lib/jobs.ts`，`refactor-port-plan.md` 3.21 的版號步驟跟著改。
+  - 還沒驗證：安裝檔建置（本機沒有 makensis，看 CI 的 installer workflow）、實機開啟安裝版。
 
 ### 第 5 階段（可選）：清 `static/style.css`
 
@@ -291,5 +299,5 @@
 | `test_fork_update.py::test_version_matches_everywhere` | 讀 `frontend/src/lib/jobs.ts` 的預設版號 |
 | `test_fork_update.py::test_repo_urls_point_to_fork` | 改掃 `frontend/src`（說明頁另有檢查） |
 | `test_fork_update.py::test_open_url_whitelist_points_to_fork` | 拿掉 `index.html` 那兩行；更新連結由 `/api/update` 回傳 |
-| `test_contract_rules.py::test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line` | 測的是同步工具，`app.js` 只是取樣的那一行：寫成常數 |
-| `test_contract_rules.py::test_leak_front_caps_generic_lines` | 不讀 `app.js`，用的是 `OWN_CHANGES` 裡 `app.js` 的規則：第 4 階段刪這些規則時，改用別的檔的通用行規則 |
+| `test_contract_rules.py::test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line` | 原本打算寫成常數；第 4 階段刪 `app.js` 的 S1 規則後沒東西可測，改成刪掉（見第 4 階段的完成紀錄） |
+| `test_contract_rules.py::test_leak_front_caps_generic_lines` | 改用 `setup/install.ps1` 的 `+}` 規則（`app.js` 的規則第 4 階段刪了） |
