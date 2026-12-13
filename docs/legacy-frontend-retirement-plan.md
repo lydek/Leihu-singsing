@@ -164,10 +164,11 @@
 - 找出只給舊前端用的規則，例如 `.modal` 外框。
 - 確認新前端沒用到才刪。
 - 只做刪除，不改樣式。
-- **2026-12-14 查過，沒有要刪的**：
-  - `style.css` 現在只有新前端（`main.ts` import）和 `static/timing.html` 在用。每條規則的 class、id 拿去比對 `frontend/src`、`timing.html` 的字串（模板屬性、`classList`、選擇器），沒有「只給舊前端用」的規則；例子裡的 `.modal` 新前端也在用（`ModalDialog.vue`、`lib/dialogs.ts`）。
-  - 沒人用的只有 `.keyval`、`#sh-audio`、`.set-adv summary`、`.set-adv > .field`：刪除前的舊前端也沒用，是上游 `style.css` 自己就有的。不刪：對畫面沒影響，刪了上游改到這幾行時會變成三方合併衝突、漏移檢查也要多登記。
-  - 比對看的是字詞：class 名稱剛好是常見字（例如 `.row`、`.file`）、在別的字串出現過，會被當成有用到，可能漏掉少數沒用的規則。
+- **2026-12-14 完成**：
+  - `style.css` 現在只有新前端（`main.ts` import）和 `static/timing.html` 在用。每條規則的 class、id 拿去比對 `frontend/src`、`timing.html` 的字串（模板屬性、`classList`、選擇器）。
+  - 只給舊前端用的是 `.modal`、`.modal:not([open])`、`.modal::backdrop`（舊前端的 `<dialog class="modal">` 外框），已刪。新前端的對話框是 `<dialog class="sheet">`。第一次比對把 `aria-modal`、`dialog:modal` 當成用到 `.modal`，結論寫錯；Codex 審查找到後改正。這幾行 fork 原本就把上游的 1 行改成 4 行，刪掉後和上游的差異只剩 1 行。
+  - 沒人用的還有 `.keyval`、`#sh-audio`、`.set-adv summary`、`.set-adv > .field`：刪除前的舊前端也沒用，是上游 `style.css` 原樣的規則。不刪：對畫面沒影響，刪了上游改到這幾行時會變成三方合併衝突、漏移檢查也要多登記。
+  - 比對看的是字詞：class 名稱剛好是常見字、在別的字串出現過，會被當成有用到。Codex 另外逐條核對過，除了 `.modal` 沒有別的舊前端專用規則（`.row`、`.file` 有實際用途；`.hi`、`.mid`、`.lo` 等是動態產生的）。
 
 ## 風險
 
