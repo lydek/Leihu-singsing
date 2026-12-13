@@ -30,7 +30,8 @@ export function ftRange(): [number, number] {
   const end = after ? Math.min(after.t, (z.end || z.t + 5) + 1.2) : (z.end || z.t + 5) + 1;
   return [Math.max(0, a.t - 0.8), Math.max(end, a.t + 3)];
 }
-function ftEnv() {   // 主唱的音量包絡（每 0.02 秒），畫「歌聲音量」用
+export const ftEnvBuf = () => envBuf;   // 給 scripts/check-fine-tune.mts：快取抓著的音訊
+export function ftEnv() {   // 主唱的音量包絡（每 0.02 秒），畫「歌聲音量」用
   const b = S.bufs && S.bufs.lead;
   if (!b) return null;
   if (env && envSpeed === S.speed && envBuf === b) return env;   // fork（2.4.2 同步）：換歌後同速度也要重算

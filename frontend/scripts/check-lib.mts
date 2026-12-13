@@ -1,0 +1,32 @@
+// lib 的自我檢查（不需要瀏覽器）：npm test
+// 移植自 tests/test_frontend_live.py 的 api、loadSongs 測試
+import assert from "node:assert/strict";
+await import("./stub-dom.mts");
+const { api } = await import("../src/lib/api.ts");
+const { LIB, loadSongs } = await import("../src/lib/library.ts");
+
+const settle = () => new Promise(r => setImmediate(r));
+const json = (x: unknown, status = 200) =>
+  new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
+
+// 錯誤帶著狀態碼：上傳錄音靠它分辨「伺服器拒絕」和「暫時連不上」（test_api_errors_carry_the_status_code）
+globalThis.fetch = (async () => json({ error: "格式不對" }, 400)) as any;
+await assert.rejects(api("/x"), (e: any) => e.status === 400 && e.message === "格式不對");
+globalThis.fetch = (async () => new Response("壞了", { status: 503 })) as any;
+await assert.rejects(api("/x"), (e: any) => e.status === 503 && e.message === "請求失敗（503）");
+
+// 慢的舊歌曲清單不能蓋掉新的：刪歌前送出的請求較晚回來，被刪的歌不能又出現（test_slow_old_song_list_does_not_overwrite_a_newer_one）
+const pending: { url: string; r: (x: Response) => void }[] = [];
+globalThis.fetch = ((url: string) => new Promise<Response>(r => pending.push({ url, r }))) as any;
+const a = loadSongs(), b = loadSongs();   // 刪歌前送出的（舊）、刪歌後送出的（新）
+await settle();
+assert.deepEqual(pending.map(p => p.url), ["/api/songs", "/api/categories", "/api/songs", "/api/categories"]);
+const [oldSongs, oldCats, newSongs, newCats] = pending;
+newSongs.r(json([{ id: "keep", title: "留下" }])); newCats.r(json([]));
+await b;
+oldSongs.r(json([{ id: "keep", title: "留下" }, { id: "gone", title: "刪掉了" }])); oldCats.r(json([]));
+await a;
+assert.deepEqual(LIB.songs.map(s => s.id), ["keep"]);
+
+console.log("lib 檢查通過");
+process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

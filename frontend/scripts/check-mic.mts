@@ -1,0 +1,179 @@
+// 麥克風、音高、錄音上傳的自我檢查（不需要瀏覽器）：npm test
+// 移植自 tests/test_frontend_live.py 的 F5、F10、F12 測試
+import assert from "node:assert/strict";
+const { getEl, toasts } = await import("./stub-dom.mts");
+
+// 假的麥克風：getUserMedia 等這裡說開好（ok）或失敗（fail）
+const opens: (string | undefined)[] = [], streams: ReturnType<typeof fakeStream>[] = [];
+let answer: { ok: () => void; fail: (name: string) => void } | null = null;
+const fakeStream = (id: string | undefined) => {
+  const s = { id, stopped: false, getTracks: () => [{ stop: () => { s.stopped = true; } }], getAudioTracks: () => [] };
+  streams.push(s);
+  return s;
+};
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: {
+  enumerateDevices: async () => ["A", "B"].map(deviceId => ({ kind: "audioinput", deviceId, label: deviceId })),   // 開好後會重列裝置：沒列到的選擇會被清掉
+  getUserMedia: (c: any) => {
+    const id = c.audio.deviceId?.exact;
+    opens.push(id);
+    return new Promise((res, rej) => {
+      answer = { ok: () => res(fakeStream(id)), fail: name => rej(Object.assign(new Error(name), { name })) };
+    });
+  },
+} } });
+const node = () => ({ connect: (n?: unknown) => n, disconnect() {}, fftSize: 0, gain: { value: 0 }, threshold: { value: 0 },
+  knee: { value: 0 }, ratio: { value: 0 }, attack: { value: 0 }, release: { value: 0 }, stream: {} });
+let holdTap: (() => void) | null = null;   // 設成函式：錄音節點（AudioWorklet）卡在載入，等這裡放行
+globalThis.AudioContext = class {
+  resume() {} close() { return Promise.resolve(); }
+  createMediaStreamSource = node; createAnalyser = node; createGain = node;
+  createDynamicsCompressor = node; createMediaStreamDestination = node;
+  audioWorklet = { addModule: () => (holdTap ? new Promise<void>(r => (holdTap = r)) : Promise.resolve()) };
+} as any;
+globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
+
+const { detect, nsdf, MIC, setMicDev, toggleMic, uploadTake } = await import("../src/practice/mic.ts");
+const { S } = await import("../src/practice/engine.ts");
+const { bumpLibGen } = await import("../src/lib/library.ts");
+const { store } = await import("../src/lib/store.ts");
+const tick = () => new Promise(r => setImmediate(r));
+const NO_MIC = "無法使用麥克風：請確認 Windows 設定裡允許應用程式使用麥克風";
+
+// ---- 音高：前綴和的寫法和直接加總的結果相同（test_pitch_detection_matches_the_direct_formula）
+{
+  const sr = 48000, W = 2048;
+  const wave = (hz: number) => Float32Array.from({ length: W }, (_, i) => 0.3 * Math.sin(2 * Math.PI * hz * i / sr) + 0.1 * Math.sin(4 * Math.PI * hz * i / sr));
+  assert.deepEqual([110, 220, 440, 880].map(hz => Math.round(detect(wave(hz), sr)! * 100) / 100), [45, 57, 69, 81]);
+  let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647 - 0.5);
+  const buf = Float32Array.from({ length: W }, (_, i) => 0.3 * Math.sin(2 * Math.PI * 196 * i / sr) + 0.05 * rnd());
+  detect(buf, sr);
+  const maxLag = Math.min(W - 2, Math.ceil(sr / 65));
+  for (let t = 0; t <= maxLag + 1; t++) {   // 原本的寫法：每個 lag 直接加總 r 和 m
+    let r = 0, m = 0;
+    for (let j = 0; j < W - t; j++) { r += buf[j] * buf[j + t]; m += buf[j] * buf[j] + buf[j + t] * buf[j + t]; }
+    assert.ok(Math.abs((m > 0 ? 2 * r / m : 0) - nsdf[t]) < 1e-6, `lag ${t}`);
+  }
+  assert.equal(detect(new Float32Array(W), sr), null);
+}
+
+// ---- 開啟中連點兩下只開一條串流；上次的裝置不見了改開系統預設；失敗後可以再按（test_mic_is_opened_once_while_starting）
+await setMicDev("dev1");
+toasts.length = 0;
+toggleMic(); toggleMic();
+assert.deepEqual(opens, ["dev1"]);
+answer!.fail("NotFoundError"); await tick();
+assert.deepEqual(opens, ["dev1", undefined]);   // 改用系統預設，要真的再開一次
+answer!.fail("NotAllowedError"); await tick(); await tick();
+toggleMic();
+assert.equal(opens.length, 3);
+assert.equal(toasts.length, 2);
+answer!.fail("NotAllowedError"); await tick(); await tick();
+
+// ---- 開啟中換了裝置，舊的又找不到：直接改開新選的，不退回系統預設、不洗掉新選的（test_mic_fallback_keeps_the_device_picked_while_starting）
+await setMicDev("X");
+opens.length = 0; toasts.length = 0;
+toggleMic(); await tick();   // 上次選的 X 已經拔掉，還在等
+await setMicDev("B");
+answer!.fail("NotFoundError"); await tick(); await tick();
+answer!.fail("NotAllowedError"); await tick(); await tick();
+assert.deepEqual(opens, ["X", "B"]);
+assert.deepEqual(toasts, [NO_MIC]);
+assert.equal(MIC.micId, "B");
+assert.equal(store.get("micId", ""), "B");
+toggleMic();   // 開啟結束了：再按會再開
+assert.equal(opens.length, 3);
+answer!.fail("NotAllowedError"); await tick(); await tick();
+
+// ---- 開啟中換裝置：開好之後關掉，用新的裝置重開（test_mic_device_change_while_starting_reopens_with_the_new_device）
+await setMicDev("A");
+opens.length = 0;
+toggleMic(); await tick();
+await setMicDev("B");   // 還在等權限時換成 B
+answer!.ok(); await tick(); await tick();   // A 開好：關掉、改開 B
+answer!.ok(); await tick(); await tick();
+assert.deepEqual(opens, ["A", "B"]);
+assert.deepEqual(streams.map(s => [s.id, s.stopped]), [["A", true], ["B", false]]);
+assert.equal((S.mic as any).stream.id, "B");
+assert.equal(MIC.on, true);
+
+// ---- 開啟中再按不處理，開好之後再按才關（test_mic_button_does_nothing_while_starting）
+const streamB = (S.mic as any).stream;
+toggleMic();   // 關掉 B
+assert.equal(S.mic, null);
+assert.equal(streamB.stopped, true);
+opens.length = 0;
+holdTap = () => {};
+toggleMic(); await tick();
+toggleMic(); toggleMic();   // 還在等權限
+answer!.ok(); await tick();
+const stream2 = (S.mic as any).stream;   // 已經拿到串流、還在接錄音
+toggleMic(); toggleMic();
+holdTap!(); holdTap = null; await tick(); await tick();
+assert.deepEqual(opens, ["B"]);
+assert.equal((S.mic as any)?.stream, stream2);
+assert.equal(stream2.stopped, false);
+assert.equal(MIC.on, true);
+toggleMic();   // 開好之後再按：關掉
+assert.equal(S.mic, null);
+assert.equal(stream2.stopped, true);
+
+// ---- 錄音上傳：暫時連不上、伺服器出錯、搬移歌曲庫中就等一下再傳；伺服器明確拒絕不重試
+// （test_take_upload_retries_until_the_server_answers、test_take_upload_stops_retrying_after_switching_library）
+const MOVING = "正在搬移歌曲庫，搬完才能操作歌曲（大約幾分鐘，進度在處理清單）";
+let FAIL: (string | number)[] = [], adoptInWait = false, toastTimer = false;
+let out = { tries: 0, takes: 0, waits: [] as number[], shown: [] as number[], pcmHeld: true };
+let rec: any;
+const toastEl = getEl("toast"), showToast = toastEl.showPopover;
+toastEl.showPopover = function () { showToast.call(this); toastTimer = true; };
+globalThis.clearTimeout = (() => {}) as any;
+globalThis.setTimeout = ((f: () => void, ms: number) => {
+  if (toastTimer) {   // toast 自己收起來的計時器：記下顯示多久，不跑
+    toastTimer = false;
+    if (toasts.at(-1)!.startsWith("錄音還沒存到")) out.shown.push(ms);
+    return 0;
+  }
+  out.waits.push(ms);
+  if (adoptInWait) bumpLibGen();   // 等著重傳的時候，這個視窗接用了別的歌曲庫
+  f();
+  return 0;
+}) as any;
+const json = (x: unknown, status = 200) => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
+globalThis.fetch = (async (url: string) => {
+  if (url === "/api/songs/other") { out.takes++; return json({ takes: [] }); }   // refreshTakes
+  if (url === "/api/jobs/j") return json({ status: "done" });
+  assert.equal(url, "/api/songs/s/takes");
+  out.tries++;
+  out.pcmHeld = rec.pcm !== null;   // 等著重傳時不用再留原始取樣
+  const f = FAIL.shift();
+  if (f === "net") throw new TypeError("Failed to fetch");
+  if (f === "moving") return json({ error: MOVING }, 400);
+  if (f) return json({ error: "壞了" }, f as number);
+  return json({ id: "t", job: "j" });
+}) as any;
+S.song = { id: "other" } as any;   // 上傳前換了歌：存到錄音當時的那首
+async function upload(fail: (string | number)[]) {
+  FAIL = fail; toasts.length = 0;
+  out = { tries: 0, takes: 0, waits: [], shown: [], pcmHeld: true };
+  rec = { pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, song: "s" };
+  await uploadTake(rec);
+}
+for (const [fail, tries, takes, waits, last] of [
+  [["net", 503], 3, 2, [3000, 10000], null],   // 暫時連不上、伺服器出錯：等一下再傳，傳成功照常評分
+  [[400], 1, 0, [], "錄音沒有存到：壞了"],   // 伺服器明確拒絕：不重試，說清楚沒存到
+  [["net", "net", "net", "net", "net"], 5, 0, [3000, 10000, 30000, 60000], "錄音沒有存到：連不上練唱台"],
+  [[...Array(6).fill("moving"), "net"], 8, 2, [...Array(6).fill(30000), 3000], null],   // 搬移歌曲庫中：搬完再傳，不算次數
+] as [(string | number)[], number, number, number[], string | null][]) {
+  await upload(fail);
+  assert.deepEqual([out.tries, out.takes, out.waits], [tries, takes, waits], String(fail));
+  assert.equal(out.pcmHeld, false);
+  assert.deepEqual(out.shown, waits);   // 提示留到下一次重傳，不是幾秒就不見
+  assert.equal(toasts.some(t => t.startsWith("錄音已上傳")), takes > 0);   // 真的上傳成功才說已上傳
+  if (last) assert.equal(toasts.at(-1), last);
+}
+adoptInWait = true;   // 第一次失敗、等著重傳時接用了別的歌曲庫：同編號的不一定是同一首，不傳過去
+await upload([503]);
+assert.deepEqual([out.tries, out.takes], [1, 0]);
+assert.equal(toasts.at(-1), "錄音沒有存到：錄音之後改用了別的歌曲庫");
+
+console.log("麥克風檢查通過");
+process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

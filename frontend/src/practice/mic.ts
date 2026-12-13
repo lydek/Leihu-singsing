@@ -26,9 +26,9 @@ export const MIC = reactive({
   coach: "", coachBusy: false,
 });
 
-const nsdf = new Float32Array(4096);
+export const nsdf = new Float32Array(4096);   // export：給 scripts/check-mic.mts 比對直接算的結果
 let nsq = new Float64Array(4097);   // fork（F10）：平方的前綴和
-function detect(buf: Float32Array, sr: number) {
+export function detect(buf: Float32Array, sr: number) {
   const W = buf.length;
   // fork（F10）：m（兩段的平方和）改用前綴和直接算，每個 lag 只剩一個乘加（原本三個），結果相同
   if (nsq.length < W + 1) nsq = new Float64Array(W + 1);
@@ -402,7 +402,7 @@ export function splitRecording() {
 }
 const TAKE_RETRY = [3, 10, 30, 60];   // fork（F5）：上傳失敗後等幾秒再試
 const TAKE_MOVE_WAIT = 30;   // fork（F5 審查）：搬移歌曲庫中（要幾分鐘）每 30 秒再試，搬完就收，不算次數
-async function uploadTake(r: Rec) {
+export async function uploadTake(r: Rec) {
   const gen = libGen;
   try {
     let ch: Float32Array | null, sr: number;

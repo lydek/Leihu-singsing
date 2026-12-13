@@ -124,6 +124,7 @@
 - 每個測試記一行：舊測試名稱、新檢查位置。
 - 完成條件：每個舊測試都有對應的新檢查，或記好不適用的理由。
 - **2026-12-13 開始**：e2e 改測新前端；盤點結果和各測試的狀態見附錄。盤點時找到一個第 2 階段漏掉的 fork 修正（逐句調整視窗的輪詢），已補上。
+- **純邏輯這批已移植**：`frontend/scripts/check-*.mts` 共用 `stub-dom.mts`（假的 `document`、`localStorage`、記下顯示過的 toast），各檔自己換 `fetch`、計時器、`getUserMedia`、`AudioContext`。要測的函式在原檔加 `export`；播放判斷抽成 `playbackStep`。剩下 e2e 那批。
 
 ### 第 4 階段：刪除舊前端
 
@@ -229,6 +230,25 @@
 |---|---|
 | `test_review_perf.py::test_timing_poll_stops_sync_after_window_closed`、`::test_timing_reopen_resets_idle_count` | e2e `test_timing_window_poll_stops_and_reopen_restarts_count` |
 | `test_frontend_live.py::test_escape_clicks_the_dialog_close_button`、`::test_escape_while_composing_keeps_the_dialog_open` | `check-keys.mts` 的 `escKey` |
+| `test_romaji.py::test_nn_before_vowel_keeps_next_syllable` | `check-kana.mts`（`roma2hira`） |
+| `test_frontend_live.py::test_furigana_request_runs_again_after_a_busy_one` | `check-kana.mts`（`requestFuri`） |
+| （新增，舊測試沒有）歌詞的 XSS | `check-kana.mts`（`furiHTML` 的跳脫）、`check-sources.mts`（`engine.ts` 寫進 `innerHTML` 的只有 `furiHTML` 的結果） |
+| `::test_api_errors_carry_the_status_code`、`::test_slow_old_song_list_does_not_overwrite_a_newer_one` | `check-lib.mts`（`api`、`loadSongs`） |
+| `::test_pitch_detection_matches_the_direct_formula` | `check-mic.mts`（`detect`、`nsdf`） |
+| `::test_take_upload_retries_until_the_server_answers`、`::test_take_upload_stops_retrying_after_switching_library` | `check-mic.mts`（`uploadTake`） |
+| `::test_mic_is_opened_once_while_starting`、`::test_mic_fallback_keeps_the_device_picked_while_starting`、`::test_mic_device_change_while_starting_reopens_with_the_new_device`、`::test_mic_button_does_nothing_while_starting` | `check-mic.mts`（`toggleMic`、`setMicDev`，假的 `getUserMedia`、`AudioContext`） |
+| `::test_playback_checks_run_on_a_timer_too`、`::test_playback_tick_ends_the_song_and_loops` | `check-engine.mts`（`bindEls`、抽出來的 `playbackStep`、`playbackTick` 的原始碼） |
+| `::test_setlist_counts_play_time_when_timers_are_throttled` | `check-engine.mts`（`setlistTick`，每種情況載入一份新的 `engine.ts`） |
+| `::test_canvas_fonts_are_read_only_when_the_font_changes`、`::test_per_frame_drawing_uses_the_cached_fonts` | `check-engine.mts`（`fonts`、`draw`／`drawCharLyrics` 的原始碼） |
+| `::test_open_song_does_not_wait_forever_for_a_stuck_lyrics_save`、`::test_reopening_a_song_waits_for_its_own_lyrics_save` | `check-engine.mts`（`openSong`） |
+| `::test_lyrics_save_counts_queued_saves_of_the_same_song`、`::test_lyrics_save_gives_up_after_15_seconds_and_tracks_songs_being_saved` | `check-lyrics-panel.mts`（`saveLyricsSoon`、`flushLyrics`） |
+| `::test_claude_align_result_is_applied_only_to_the_song_it_was_for` | `check-lyrics-panel.mts`（`align`） |
+| `test_frontend_raf.py::test_overlay_and_timing_sync_requests_time_out`、`::test_sync_requests_still_send_without_abortsignal_timeout` | `check-lyrics-panel.mts`（`tpSync`、`overlaySync`） |
+| `test_frontend_live.py::test_share_preview_keeps_a_single_tick_loop` | `check-share.mts`（`shToggle`、`shJump`） |
+| `test_upstream_242.py::test_fine_tune_voice_envelope_follows_the_audio_buffer`、`::test_closing_fine_tune_releases_the_audio_buffer` | `check-fine-tune.mts`（`ftEnv`、`closeFineTune`） |
+| `::test_fine_tune_move_across_keeps_word_spaces` | `check-fine-tune.mts`（`ftMoveAcross`） |
+| `test_frontend_live.py::test_every_dialog_has_the_button_escape_clicks` | `check-sources.mts`（每個 `<ModalDialog>` 有一個 `-close` 或 `ytn-ok` 按鈕） |
+| `::test_adopting_a_library_marks_pending_uploads_stale` | `check-sources.mts`（`StorageDialog.vue` 接用成功後才 `bumpLibGen()`） |
 
 **部分移植**（還不能刪：缺的那半要補）
 
@@ -237,33 +257,6 @@
 | `test_frontend_live.py::test_job_row_keeps_keyboard_focus_when_it_moves` | e2e `test_queue_reorder_keeps_focus` | 有焦點的那列消失時不把焦點塞回去 |
 | `test_frontend_live.py::test_toast_already_shown_moves_above_a_dialog_opened_later` | `check-keys.mts` 的 `restackToast` | e2e：`ModalDialog` 開啟時有呼叫它 |
 
-**待移植：mts（純邏輯，多數只要 export 或共用的 DOM stub）**
-
-| 舊測試 | 新前端 | 備註 |
-|---|---|---|
-| `test_romaji.py::test_nn_before_vowel_keeps_next_syllable` | `kana.ts` `roma2hira` | 10 組照搬 |
-| `test_frontend_live.py::test_api_errors_carry_the_status_code` | `lib/api.ts` `api` | |
-| `::test_slow_old_song_list_does_not_overwrite_a_newer_one` | `lib/library.ts` `loadSongs` | |
-| `::test_pitch_detection_matches_the_direct_formula` | `mic.ts` `detect` | 要 export |
-| `::test_canvas_fonts_are_read_only_when_the_font_changes` | `engine.ts` `fonts` | 要 export |
-| `::test_per_frame_drawing_uses_the_cached_fonts` | `engine.ts` `draw`、`drawCharLyrics` | 讀原始碼比對 |
-| `::test_setlist_counts_play_time_when_timers_are_throttled` | `engine.ts` `setlistTick` | 要 export 和完整重設 |
-| `::test_playback_checks_run_on_a_timer_too` | `engine.ts` `bindEls` | |
-| `::test_take_upload_retries_until_the_server_answers`、`::test_take_upload_stops_retrying_after_switching_library` | `mic.ts` `uploadTake` | 要 export |
-| `::test_mic_is_opened_once_while_starting`、`::test_mic_fallback_keeps_the_device_picked_while_starting`、`::test_mic_button_does_nothing_while_starting` | `mic.ts` `toggleMic`、`setMicDev` | 假的 `getUserMedia` |
-| `::test_furigana_request_runs_again_after_a_busy_one` | `kana.ts` `requestFuri` | |
-| `::test_open_song_does_not_wait_forever_for_a_stuck_lyrics_save`、`::test_reopening_a_song_waits_for_its_own_lyrics_save` | `engine.ts` `openSong` | |
-| `::test_lyrics_save_counts_queued_saves_of_the_same_song`、`::test_lyrics_save_gives_up_after_15_seconds_and_tracks_songs_being_saved` | `lyricsPanel.ts` `saveLyricsSoon`、`flushLyrics` | |
-| `::test_share_preview_keeps_a_single_tick_loop` | `share.ts` `shPlay`、`shJump` | 假的 `AudioContext` |
-| `::test_claude_align_result_is_applied_only_to_the_song_it_was_for` | `lyricsPanel.ts` `align` | |
-| `::test_playback_tick_ends_the_song_and_loops` | `engine.ts` `playbackTick` | 先把判斷抽成純函式 |
-| `test_upstream_242.py::test_fine_tune_voice_envelope_follows_the_audio_buffer`、`::test_closing_fine_tune_releases_the_audio_buffer` | `fineTune.ts` `ftEnv`、`closeFineTune` | 先把包絡快取抽出來 |
-| `::test_fine_tune_move_across_keeps_word_spaces` | `fineTune.ts` `ftNeedSp`、`ftMoveAcross` | 先把搬字抽成純函式 |
-| `test_frontend_raf.py::test_overlay_and_timing_sync_requests_time_out`、`::test_sync_requests_still_send_without_abortsignal_timeout` | `overlay.ts` `overlaySync`、`lyricsPanel.ts` `tpSync` | |
-| `test_frontend_live.py::test_every_dialog_has_the_button_escape_clicks` | 各 `<ModalDialog>` | 讀 `.vue` 檢查每個都有 `-close` 或 `ytn-ok` |
-| （新增，舊測試沒有）歌詞的 XSS | `kana.ts` `furiHTML`（`escH`），`engine.ts` 寫進 `innerHTML` 的歌詞 | 歌詞含 `<img onerror>` 時輸出沒有標籤 |
-| `::test_adopting_a_library_marks_pending_uploads_stale` | `StorageDialog.vue` | 讀原始碼：接用成功後才 `bumpLibGen()` |
-
 **待移植：e2e（畫面、鍵盤、焦點）**
 
 | 舊測試 | 新前端 |
@@ -271,7 +264,6 @@
 | `test_frontend_live.py::test_space_on_a_keyboard_focused_button_presses_the_button` | `engine.ts` keydown |
 | `::test_fine_tune_keys_yield_to_a_dialog_on_top` | `fineTune.ts` `onKey` |
 | `::test_live_list_add_is_its_own_button_and_open_errors_are_shown` | `LibView.vue` 直播清單 |
-| `::test_mic_device_change_while_starting_reopens_with_the_new_device` | `mic.ts`（Chromium 假麥克風） |
 | `test_upstream_242.py::test_fine_tune_space_on_a_keyboard_focused_button` | `fineTune.ts` `onKey` |
 | `::test_fine_tune_closes_when_song_or_lyrics_change` | `engine.ts` `openSong`、`setLines` |
 | `::test_fine_tune_frame_keeps_scheduling_after_an_error` | `fineTune.ts` `ftLoopFrame` |
@@ -286,7 +278,7 @@
 | `test_frontend_live.py::test_job_rows_are_updated_in_place` | 測舊前端手寫的 DOM 差異更新；新前端由 Vue 的 keyed `v-for` 負責。 |
 | `::test_toast_shown_in_a_dialog_survives_closing_it` | 新前端的 toast 是 body 層的 popover，不會搬進對話框。 |
 | `::test_fake_dom_finds_only_what_the_template_has` | 舊測試用的假 DOM 工具的自我測試，跟著上面的舊測試刪。 |
-| `test_review_dimensions.py::test_take_key_and_offset_are_not_html` | 錄音的 KEY、偏移：舊前端用字串拼 HTML；新前端用 Vue 的 `{{ }}`，`frontend/src`（說明頁以外）沒有 `v-html`。新前端仍用 `innerHTML` 的歌詞路徑另列在「待移植：mts」。 |
+| `test_review_dimensions.py::test_take_key_and_offset_are_not_html` | 錄音的 KEY、偏移：舊前端用字串拼 HTML；新前端用 Vue 的 `{{ }}`，`frontend/src`（說明頁以外）沒有 `v-html`。新前端仍用 `innerHTML` 的歌詞路徑由 `check-kana.mts`、`check-sources.mts` 檢查（見「已移植」）。 |
 
 **改讀新檔**（第 4 階段）
 
