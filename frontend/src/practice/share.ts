@@ -51,7 +51,8 @@ export function setReverb(v: string) { SHR.reverb = v; store.set("share:reverb",
 function setBalance(b: any) {
   if (!b) return;
   SH.sug = b.vocal_db;
-  SHR.vocal = clamp(b.vocal_db + Number(store.get("share:vocalOff", 0) || 0), -24, 12);
+  const off = Number(store.get<unknown>("share:vocalOff", 0));
+  SHR.vocal = clamp(b.vocal_db + (Number.isFinite(off) ? off : 0), -24, 12);
   SHR.back = b.back_db; SHR.inst = b.inst_db;
   shApplyGains();
 }
@@ -61,6 +62,7 @@ async function fetchBuf(url: string) {
   return ac().decodeAudioData(await r.arrayBuffer());
 }
 export async function shPrepare(withBalance: boolean) {
+  if (SH.sug == null) withBalance = true;   // 這筆錄音還沒拿到建議音量：切換效果也要一起算，偏移才套得上
   const req = ++SH.req;
   const wasPlaying = SHR.playing; shStop();
   SHR.ready = false;
@@ -158,7 +160,7 @@ export function posInput(v: number) { SH.drag = true; posShown.v = v; SHR.time =
 export function posChange(v: number) { SH.drag = false; shSeek(v); }
 
 export function openShare(t: any) {
-  SH.take = t; SHR.pos = 0; posShown.v = 0;
+  SH.take = t; SHR.pos = 0; posShown.v = 0; SH.sug = null;   // 建議音量跟著錄音：拿到這筆的之前，拉桿不存偏移
   SH.exp++; SHR.busy = false;   // 上一次還沒跑完的匯出作廢，按鈕不跟著卡住
   DLG.share = true;
   SHR.done = false; SHR.msg = ""; SHR.files = [];
