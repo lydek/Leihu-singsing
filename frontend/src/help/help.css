@@ -13,25 +13,40 @@
 }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font: 15px/1.75 var(--sans); }
-.wrap { max-width: 860px; margin: 0 auto; padding: 24px 20px 64px; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 24px 20px 64px; }
 .top { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 8px; }
 .top a { color: var(--accent); text-decoration: none; font-size: 14px; }
 h1 { font-family: var(--lyric); font-size: 34px; font-weight: 500; letter-spacing: .12em; margin: 8px 0 0; text-wrap: balance; }
 .ver { font-family: var(--mono); font-size: 13px; color: var(--muted); }
 .lede { color: var(--muted); max-width: 62ch; margin: 6px 0 22px; }
-nav.toc { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 10px 18px; padding: 12px 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; font-size: 14px; }
-nav.toc div { display: flex; flex-direction: column; gap: 2px; }
-nav.toc b { color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .08em; }
-nav.toc a { color: var(--ink); text-decoration: none; }
-nav.toc a:hover { color: var(--accent); }
-/* 寬螢幕：目錄固定在左邊，捲到哪裡都看得到 */
-@media (min-width: 1300px) {
-  nav.toc { position: fixed; top: 24px; left: max(16px, calc(50% - 640px)); width: 190px; max-height: calc(100vh - 48px); overflow-y: auto; grid-template-columns: 1fr; }
+/* 分頁：不用 JS，網址的 #id 在哪一頁就顯示哪一頁（連到某一節也會切到那一頁）；沒有 #id 時顯示第一頁 */
+nav.tabs { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; gap: 4px; margin: 0 -20px; padding: 8px 20px; background: var(--bg); border-bottom: 1px solid var(--line); }
+nav.tabs a { padding: 6px 14px; border-radius: 999px; color: var(--ink); text-decoration: none; font-size: 14px; }
+nav.tabs a:hover { background: var(--panel); }
+.panel { display: none; grid-template-columns: 200px minmax(0, 1fr); gap: 36px; align-items: start; padding-top: 20px; }
+.panel:target, .panel:has(:target), .wrap:not(:has(.panel:target, .panel :target)) .panel:first-of-type { display: grid; }
+.wrap:not(:has(.panel:target, .panel :target)) nav.tabs a[href="#t-start"],
+.wrap:has(#t-start:target, #t-start :target) nav.tabs a[href="#t-start"],
+.wrap:has(#t-practice:target, #t-practice :target) nav.tabs a[href="#t-practice"],
+.wrap:has(#t-live:target, #t-live :target) nav.tabs a[href="#t-live"],
+.wrap:has(#t-settings:target, #t-settings :target) nav.tabs a[href="#t-settings"],
+.wrap:has(#t-faq:target, #t-faq :target) nav.tabs a[href="#t-faq"],
+.wrap:has(#t-about:target, #t-about :target) nav.tabs a[href="#t-about"] { background: var(--accent); color: #fff; }
+/* 舊瀏覽器沒有 :has()：全部分頁照順序顯示 */
+@supports not selector(:has(a)) { .panel { display: grid; } }
+nav.side { position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; font-size: 14px; padding-top: 6px; }
+nav.side a { color: var(--ink); text-decoration: none; padding: 2px 0; }
+nav.side a.sub { padding-left: 14px; color: var(--muted); font-size: 13px; }
+nav.side a:hover { color: var(--accent); }
+.main > h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
+@media (max-width: 860px) {
+  .panel { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  nav.side { position: static; max-height: none; flex-direction: row; flex-wrap: wrap; gap: 4px 14px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+  nav.side a.sub { display: none; }
 }
 h2 { font-size: 22px; margin: 56px 0 10px; padding-top: 12px; border-top: 1px solid var(--line); text-wrap: balance; }
 h3 { font-size: 17px; margin: 28px 0 6px; }
-[id] { scroll-margin-top: 16px; }
-.totop { position: fixed; right: 16px; bottom: 16px; padding: 6px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 999px; color: var(--accent); text-decoration: none; font-size: 13px; }
+[id] { scroll-margin-top: 64px; }
 .grp { margin: 32px 0 6px; color: var(--muted); font-size: 13px; font-weight: 600; letter-spacing: .08em; }
 details.qa { border-bottom: 1px solid var(--line); }
 details.qa > summary { padding: 8px 0; color: var(--ink); list-style-position: outside; margin-left: 1.1em; }
@@ -48,6 +63,8 @@ kbd, code { font-family: var(--mono); font-size: 13px; background: var(--code); 
 .warn { border-left-color: var(--bad); }
 table { border-collapse: collapse; width: 100%; font-size: 14px; }
 .tw { overflow-x: auto; }
+/* 第一欄是項目名稱：不斷行，寬度只拿到剛好放得下名稱 */
+tr > :first-child:not([colspan]) { white-space: nowrap; width: 1%; }
 th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid var(--line); vertical-align: top; line-height: 1.6; }
 th { color: var(--muted); font-weight: 600; font-size: 13px; }
 th.tab { padding-top: 16px; color: var(--ink); }

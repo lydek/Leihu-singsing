@@ -7,20 +7,26 @@ const VERSION = VERSION_RAW.trim();
 </script>
 
 <template>
-<div class="wrap" id="top">
+<div class="wrap">
   <div class="top"><a href="/" id="back">← 回到雷虎練唱台</a></div>
-  <a class="totop" href="#top">↑ 回到頂端</a>
+  <header>
   <h1>雷虎練唱台 <span class="ver">{{ VERSION }}</span></h1>
 
   <p class="lede">在自己電腦上練歌的工具：把歌曲拆成主唱、合音、伴奏，畫出主唱旋律，辨識歌詞，讓你調 KEY、放慢速度，邊唱邊看自己的音準。所有處理都在電腦上完成，只有兩個選用功能會連網使用 Claude。</p>
+  </header>
 
-  <nav class="toc" aria-label="目錄">
-    <div><b>開始使用</b><a href="#start">快速開始</a><a href="#req">系統需求</a><a href="#install">安裝</a><a href="#import">匯入歌曲</a></div>
-    <div><b>練唱</b><a href="#practice">練唱畫面</a><a href="#lyrics">歌詞</a><a href="#record">錄音評分</a><a href="#sheet">旋律譜圖片</a></div>
-    <div><b>直播與分享</b><a href="#live">直播</a><a href="#share">匯出與分享演唱</a><a href="#screenshare">Discord 畫面分享</a></div>
-    <div><b>其他</b><a href="#claude">Claude 與費用</a><a href="#settings">設定</a><a href="#faq">常見問題</a><a href="#uninstall">解除安裝</a><a href="#copyright">版權與使用聲明</a><a href="#changes">版本紀錄</a></div>
+  <nav class="tabs" aria-label="分頁">
+    <a href="#t-start">開始使用</a>
+    <a href="#t-practice">練唱</a>
+    <a href="#t-live">直播與分享</a>
+    <a href="#t-settings">設定與費用</a>
+    <a href="#t-faq">常見問題</a>
+    <a href="#t-about">版本與授權</a>
   </nav>
 
+  <section class="panel" id="t-start" aria-label="開始使用">
+  <nav class="side" aria-label="本頁目錄"></nav>
+  <div class="main">
   <h2 id="start">快速開始</h2>
   <ol>
     <li><b>匯入歌曲</b>：在「歌曲庫」把音訊檔拖進視窗<span class="yt-only">，或貼上 YouTube 網址按「下載並分析」</span>。練唱台會自動分離人聲、分析旋律、辨識歌詞，處理好就能按「練唱」。</li>
@@ -110,6 +116,15 @@ const VERSION = VERSION_RAW.trim();
     <li><b>待處理</b>：需要你處理的提醒（例如「建議精細處理」「建議找線上歌詞」「⚑ 歌詞待修」）有兩個以上時，會收成一個「待處理」。點開可以看每一項的說明，能直接處理的點一下就開始。</li>
   </ul>
 
+  <h2 id="uninstall">解除安裝</h2>
+  <p>Windows 設定 → 應用程式 → 找到「雷虎練唱台」→ 解除安裝。過程中會問你要不要保留歌曲庫；選「否」就只移除程式，歌曲和錄音會留下來。</p>
+
+  </div>
+  </section>
+
+  <section class="panel" id="t-practice" aria-label="練唱">
+  <nav class="side" aria-label="本頁目錄"></nav>
+  <div class="main">
   <h2 id="practice">練唱畫面</h2>
   <div class="legend">
     <span class="sw" style="background: var(--melody); opacity: .45"></span><span>琥珀色長條：原唱的音符，上面標有音名</span>
@@ -282,6 +297,12 @@ const VERSION = VERSION_RAW.trim();
   </ul>
   <div class="note">旋律是從原唱自動分析的，沒有拍子資訊，所以是用時間位置排版，不是正式的五線譜或有節奏的簡譜。逐字位置用的是目前歌詞的逐字時間（沒調過的句子用自動分配的位置）。</div>
 
+  </div>
+  </section>
+
+  <section class="panel" id="t-live" aria-label="直播與分享">
+  <nav class="side" aria-label="本頁目錄"></nav>
+  <div class="main">
   <h2 id="live">直播</h2>
   <h3 id="livemode">直播模式</h3>
   <p>直播時用的精簡版面：按畫面右上角的「<b>直播模式</b>」切換，再按一次回到完整版面（會記住上次的模式）。左邊是歌曲清單，右邊是大字歌詞（固定一次顯示五行）和操作列，其他功能（背景處理、直播歌詞、每句評分）照常運作。</p>
@@ -334,7 +355,7 @@ const VERSION = VERSION_RAW.trim();
   <p>預設只列處理好、能唱的歌；也可以只匯出目前的分類。檔案存在「下載\雷虎練唱台」。</p>
   <h3 id="hotkeys">全域快捷鍵</h3>
   <p>練唱台不在最前面（例如正在看 OBS 或聊天室）時也能用，Stream Deck 或巨集鍵盤可以直接綁。只控制桌面版視窗。下面是預設組合：</p>
-  <table>
+  <div class="tw"><table>
     <tr><th>按鍵</th><th>功能</th></tr>
     <tr><td>Ctrl＋Alt＋空白鍵</td><td>播放／暫停</td></tr>
     <tr><td>Ctrl＋Alt＋A</td><td>這句對準</td></tr>
@@ -346,7 +367,7 @@ const VERSION = VERSION_RAW.trim();
     <tr><td>Ctrl＋Alt＋PageUp／PageDown</td><td>KEY 升／降一個半音</td></tr>
     <tr><td>Ctrl＋Alt＋F</td><td>標記／取消「歌詞待修」</td></tr>
     <tr><td>Ctrl＋Alt＋P</td><td>處理佇列全部暫停／繼續</td></tr>
-  </table>
+  </table></div>
   <p>到<b>設定 → 直播</b>的「全域快捷鍵」可以每一個都改成自己要的組合：</p>
   <ul>
     <li>點按鍵欄位後直接按下新的組合。要加 Ctrl、Alt、Shift 或 Win；F13～F24 可以單獨使用，適合 Stream Deck。</li>
@@ -393,6 +414,12 @@ const VERSION = VERSION_RAW.trim();
   <p>分享用視窗是用 Windows 內建的 Edge 開啟的獨立視窗（沒有網址列，也不會用到你平常的 Edge 設定）。電腦上沒有 Edge 或 Chrome 時，會改用預設瀏覽器開啟，這時請在 Discord 分享那個瀏覽器視窗。</p>
   <p>設定裡的<b>「音樂輸出裝置」</b>可以指定練唱與試聽的聲音從哪個裝置播出（例如耳機、喇叭，或 VB-Cable 等虛擬音效線），讓 OBS 等軟體單獨收練唱台的聲音。程式記的是裝置名稱，裝置沒有接上時會先用系統預設播放。</p>
 
+  </div>
+  </section>
+
+  <section class="panel" id="t-settings" aria-label="設定與費用">
+  <nav class="side" aria-label="本頁目錄"></nav>
+  <div class="main">
   <h2 id="claude">Claude 功能與費用</h2>
   <p>只有兩個功能會用到 Claude，而且只有在你按按鈕時才會連網：</p>
   <ul>
@@ -445,8 +472,14 @@ const VERSION = VERSION_RAW.trim();
   </table></div>
   <p>改了辨識相關的設定後，在練唱畫面的歌詞面板按「重新辨識歌詞」才會套用到已匯入的歌。</p>
 
+  </div>
+  </section>
+
+  <section class="panel" id="t-faq" aria-label="常見問題">
+  <nav class="side" aria-label="本頁目錄"></nav>
+  <div class="main">
   <h2 id="faq">常見問題</h2>
-  <h3 class="grp">處理與速度</h3>
+  <h3 class="grp" id="faq-speed">處理與速度</h3>
   <details class="qa"><summary><h4>歌很多、一次處理好幾十首，可以快一點嗎？</h4></summary>
   <p>有三個做法：</p>
   <ul>
@@ -483,7 +516,7 @@ const VERSION = VERSION_RAW.trim();
     <li><b>換電腦或用外接硬碟</b>：把搬移後的資料夾（裡面有 library、models）整個複製到新電腦或接上外接硬碟，在練唱台的搬移視窗選那個資料夾，按「<b>改用這裡現有的歌曲庫</b>」就能直接使用，不用重新處理。<span class="yt-only">也可以用「匯出歌單 → 練唱台歌單」，到新電腦批次加入重新下載。</span></li>
   </ul>
   </details>
-  <h3 class="grp">分離與旋律</h3>
+  <h3 class="grp" id="faq-sep">分離與旋律</h3>
   <details class="qa"><summary><h4>伴奏裡還聽得到人聲、主唱軌有雜音，或旋律亂跳</h4></summary>
   <p>AI 分離無法做到百分之百乾淨，混音比較厚、合音多的歌會有殘留：伴奏裡聽得到人聲、主唱軌有鼓聲或伴奏的聲音；主唱和合音沒有分乾淨時，旋律也會亂跳、間奏也有旋律。</p>
   <p>有顯示卡時練唱台會用高品質的 BS-Roformer 模型，伴奏殘留的人聲和主唱軌殘留的樂器都明顯減少，旋律分析與歌詞辨識也跟著變準；處理時間約是標準模型的兩倍，第一次使用會背景下載約 640 MB。已經處理過的歌不會自動重做，到設定按「<b>用高品質人聲模型重做全部歌曲</b>」會把還沒用新模型處理的歌排進佇列（歌詞、錄音、KEY 設定都保留），或對單首歌用「重新分離… → 高品質分離」。</p>
@@ -498,7 +531,7 @@ const VERSION = VERSION_RAW.trim();
   <details class="qa"><summary><h4>練唱時旋律區太小或歌詞太擠</h4></summary>
   <p>拖曳旋律和歌詞中間的分隔條，就能調整兩邊的高度比例；雙擊分隔條還原預設。</p>
   </details>
-  <h3 class="grp">歌詞與搜尋</h3>
+  <h3 class="grp" id="faq-lyrics">歌詞與搜尋</h3>
   <details class="qa" id="search"><summary><h4>搜尋找不到歌？</h4></summary>
   <p>搜尋框左邊可以選搜尋範圍：「<b>搜歌名、歌手</b>」（預設，最準）、「<b>搜歌詞</b>」（只記得一句歌詞時用，結果會顯示符合的那句）、「<b>全部都搜</b>」（歌名歌手符合的排前面，只有歌詞裡有的放在後面另外標出）。繁體、簡體互相找得到，空格和標點可以不打；打錯字或少打字時會列出歌名相近的歌。搜尋會找全部分類，目前分類的歌排在前面。</p>
   </details>
@@ -517,14 +550,14 @@ const VERSION = VERSION_RAW.trim();
   <details class="qa"><summary><h4>直播結束後想整理唱過的歌？</h4></summary>
   <p>見<a href="#setlist">直播 › 直播歌單</a>。</p>
   </details>
-  <h3 class="grp">錄音與麥克風</h3>
+  <h3 class="grp" id="faq-mic">錄音與麥克風</h3>
   <details class="qa"><summary><h4>錄音顯示「沒有偵測到歌聲」</h4></summary>
   <p>表示錄音裡幾乎沒有聲音，或錄的那段原唱沒有旋律。請確認「麥克風」選單選對裝置、唱歌時音量表有在動（可以按「自動調整」）。這筆錄音可以直接刪除或按「重新評分」。</p>
   </details>
   <details class="qa"><summary><h4>麥克風沒有反應</h4></summary>
   <p>確認 Windows 設定 → 隱私權與安全性 → 麥克風，有允許桌面應用程式使用麥克風；並確認預設錄音裝置是你要用的那支。</p>
   </details>
-  <h3 class="grp">安裝、顯示卡與錯誤</h3>
+  <h3 class="grp" id="faq-install">安裝、顯示卡與錯誤</h3>
   <details class="qa"><summary><h4>出現錯誤視窗、程式卡住或功能不正常</h4></summary>
   <p>從開始選單執行「雷虎練唱台 修復與更新」。它會關閉程式、檢查並修好套件，再自動重新開啟。問題還在的話，把安裝資料夾裡 <code>logs</code> 資料夾的檔案提供給開發者。</p>
   </details>
@@ -546,9 +579,13 @@ const VERSION = VERSION_RAW.trim();
   <details class="qa"><summary><h4>歌曲存在哪裡？怎麼備份</h4></summary>
   <p>在安裝資料夾的 <code>library</code> 資料夾（預設是 <code>%LOCALAPPDATA%\LeihuLiantai\library</code>，可以貼到檔案總管的網址列開啟）。備份這個資料夾即可。</p>
   </details>
+  </div>
+  </section>
 
-  <h2 id="uninstall">解除安裝</h2>
-  <p>Windows 設定 → 應用程式 → 找到「雷虎練唱台」→ 解除安裝。過程中會問你要不要保留歌曲庫；選「否」就只移除程式，歌曲和錄音會留下來。</p>
+  <section class="panel" id="t-about" aria-label="版本與授權">
+  <nav class="side" aria-label="本頁目錄"></nav>
+  <div class="main">
+  <Changelog />
 
   <section id="copyright" class="note legal" aria-labelledby="copyright-h">
     <h2 id="copyright-h">版權與使用聲明</h2>
@@ -565,8 +602,8 @@ const VERSION = VERSION_RAW.trim();
     </ol>
   </section>
 
-
-  <Changelog />
+  </div>
+  </section>
 
   <p class="lede" style="margin-top:40px">雷虎練唱台 {{ VERSION }}</p>
 </div>
