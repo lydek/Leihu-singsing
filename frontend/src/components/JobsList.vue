@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #jobs-bar、#jobs-paused、#jobs 與 app.js 的 pollJobs、syncPauseBar
-import { computed, ref } from "vue";
+import { computed, onBeforeUpdate, onUpdated, ref } from "vue";
 import { store } from "../lib/store";
 import { JOBS, moveJob, songTitle, stopJob, togglePauseAll, topJob, visibleJobs, type Job } from "../lib/jobs";
 
@@ -17,6 +17,14 @@ const sum = computed(() => [proc.value.length ? `處理中 ${running.value} 首�
 function toggleQueue() { open.value = !open.value; store.set("jobsOpen", open.value); }
 const jobs = computed(() => visibleJobs().filter(j => j.status !== "queued" || open.value));
 const pct = (p: number) => Math.round(p * 100) + "%";
+// fork（F4 審查）：排隊順序變了，Vue 搬動的那列裡有焦點時焦點會掉回 body（鍵盤按 ▲▼⤒ 後要從頭 Tab），搬完放回去
+const box = ref<HTMLElement>();
+let focused: HTMLElement | null = null;
+onBeforeUpdate(() => { const a = document.activeElement; focused = a instanceof HTMLElement && box.value?.contains(a) ? a : null; });
+onUpdated(() => {
+  if (focused?.isConnected && focused !== document.activeElement && box.value?.contains(focused)) focused.focus({ preventScroll: true });
+  focused = null;
+});
 const label = (j: Job) => `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song)}：${j.status === "queued" ? "排隊中" : j.step}`;
 
 // 高品質模型在背景下載時，顯示下載進度（主唱／合音模型、人聲／伴奏模型）
@@ -41,7 +49,7 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
       <span class="hint">排隊中的歌會等你按「繼續處理」才開始；暫停時做到一半的那首會從頭重做。重開程式後仍維持暫停。錄音評分、KEY 轉換不受影響。</span></div>
     <button id="jobs-resume" @click="togglePauseAll(false)">繼續處理</button>
   </div>
-  <div id="jobs" class="jobs">
+  <div id="jobs" ref="box" class="jobs">
     <div v-for="j in jobs" :key="j.id" class="job" :class="{ error: j.status === 'error' }">
       <span class="lbl">{{ label(j) }}</span><span class="num">{{ j.status === "error" ? "" : pct(j.progress) }}</span>
       <span class="acts">
