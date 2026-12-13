@@ -422,21 +422,24 @@ export async function applyCandidate(it: Cand) {
     LP.timingOpen = true;
   } catch (e: any) { toast(e.message); }
 }
+let lsReq = 0;   // 線上歌詞清單（LP.lsResults）的請求編號：背景候選、搜尋、都不用共用
 async function checkCandidates(id: string) {
   LP.candOpen = false;
+  const req = ++lsReq;   // 和 searchLyrics 共用編號：回來前已經自己搜尋過，就不要蓋掉那次的結果
   try {
     const r = await api(`/api/songs/${id}/lyrics/candidates`);
-    if (!S.song || S.song.id !== id || !r.pending || !r.results.length) return;
+    if (!S.song || S.song.id !== id || req !== lsReq || !r.pending || !r.results.length) return;
     LP.lsResults = r.results; LP.lsMsg = "";
     LP.candOpen = true; LP.lsOpen = true;
     toast("找到線上歌詞，在歌詞面板的「搜尋線上歌詞」選一版使用", 5000);
   } catch {}
 }
 export async function candKeep() {
+  // 先清畫面再送出：回應較晚抵達時已經換歌或又搜尋過，不能再清掉那時的結果
+  LP.candOpen = false; LP.lsResults = []; lsReq++;
   try { await api(`/api/songs/${S.song!.id}/lyrics/keep`, { json: {} }); } catch {}
-  LP.candOpen = false; LP.lsResults = []; toast("已略過線上歌詞，之後仍可在「搜尋線上歌詞」找");
+  toast("已略過線上歌詞，之後仍可在「搜尋線上歌詞」找");
 }
-let lsReq = 0;
 export async function searchLyrics(q: string) {
   const req = ++lsReq;   // 自動搜尋還沒回來就自己打字再搜：只套用最後一次
   LP.candOpen = false;   // 換成這次搜尋的結果；背景找到的版本之後還是搜得到
