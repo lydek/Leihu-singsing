@@ -186,6 +186,7 @@ _DOM_STUBS = """
 const html = [];
 function node() {
   const n = { set innerHTML(v) { html.push(v); }, get innerHTML() { return ""; },
+              replaceChildren() { html.push(""); },   // 清空清單也記一筆，和以前的 innerHTML = "" 一樣
               prepend() {}, appendChild() {}, setAttribute() {}, dataset: {} };
   return n;
 }

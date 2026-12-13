@@ -105,7 +105,7 @@ def test_space_on_a_keyboard_focused_button_presses_the_button():
 const out = { play: 0, seek: [] };
 const S = { tap: false, playing: false, wantPlay: false, numLyr: false };
 let modal = false;
-const $ = s => (s === "#view-practice" ? { hidden: false } : s === ".modal:not([hidden])" ? (modal ? {} : null) : null);
+const $ = s => (s === "#view-practice" ? { hidden: false } : s === "dialog.modal[open]" ? (modal ? {} : null) : null);
 const play = () => out.play++, pause = () => {}, tapHit = () => {}, liveAdjust = () => {};
 const seek = t => out.seek.push(t), cur = () => 10;
 """
@@ -695,41 +695,75 @@ console.log(JSON.stringify({ midi, silent: detect(new Float32Array(W), sr), wors
 
 
 def test_escape_closes_the_topmost_dialog():
+    """對話框是原生 <dialog>（showModal）：Esc 由瀏覽器只送 cancel 給最上層的對話框；
+    別處已 preventDefault 的 Esc、輸入法組字中的 Esc 都不會送 cancel。這裡測 cancel 之後做的事：
+    按對話框自己的關閉鈕（收尾照常做），按鈕停用時擋下、不關。"""
     stubs = """
 const out = [];
 const dlg = (name, disabled = false) => ({ name, close: { disabled, click: () => out.push(name) } });
-let open = [];
-const $$ = () => [...open];
 const $ = (s, root) => (s === ESC_SELECTOR ? root.close : null);   // 選擇器改了、對不到按鈕，這裡就找不到
-let handler = null;
-const document = { addEventListener: (t, f) => { if (t === "keydown") handler = f; } };
-const press = (key, prevented = false, isComposing = false) => { let p = false; handler({ key, isComposing, defaultPrevented: prevented, preventDefault: () => (p = true) }); return p; };
+const cancel = d => { let p = false; escClose(d, { preventDefault: () => (p = true) }); return p; };
 """
-    code = (f"const ESC_SELECTOR = {json.dumps(ESC_SELECTOR)};\n" + stubs
-            + js_listener(APP, 'document.addEventListener("keydown", e => {\n  if (e.key !== "Escape"') + """
-const r = [];
-open = [dlg("settings"), dlg("storage")]; r.push(press("Escape"));   // 搬移位置疊在設定上面：先關上面那個
-r.push(press("Enter"));
-open = []; r.push(press("Escape"));
-open = [dlg("busy", true)]; r.push(press("Escape"));
-open = [dlg("edit")]; r.push(press("Escape", true));   // 別的地方已經處理過這個 Esc
-r.push(press("Escape", false, true));   // 輸入法組字中：Esc 是取消組字
+    code = (f"const ESC_SELECTOR = {json.dumps(ESC_SELECTOR)};\n" + stubs + js_fn(APP, "escClose") + """
+const r = [cancel(dlg("storage")), cancel(dlg("busy", true))];
 console.log(JSON.stringify({ r, out }));
 """)
-    assert _run(code) == {"r": [True, False, False, False, False, False], "out": ["storage"]}
+    assert _run(code) == {"r": [False, True], "out": ["storage"]}
 
 
-ESC_SELECTOR = '[id$="-close"], #ytn-ok'   # Esc 按的按鈕；app.js 改了，上下兩個測試都要跟著看
+ESC_SELECTOR = "[data-close]"   # Esc 按的按鈕；app.js 改了，上下兩個測試都要跟著看
 
 
 def test_every_dialog_has_the_button_escape_clicks():
-    """Esc 按的是對話框裡 id 以 -close 結尾的按鈕（說明視窗是 #ytn-ok）；對話框沒有的話 Esc 默默沒作用。"""
+    """Esc 按的是對話框裡標了 data-close 的按鈕；對話框沒有的話 Esc 會出錯、關不掉。"""
     html = (ROOT / "static" / "index.html").read_text("utf-8")
-    starts = [(m.start(), m.group(1)) for m in re.finditer(r'<div id="([\w-]+)" class="modal"', html)]
-    assert len(starts) >= 12
-    for (pos, name), (end, _) in zip(starts, [*starts[1:], (len(html), "")], strict=True):
-        assert re.search(r'<button[^>]*id="(?:[\w-]+-close|ytn-ok)"', html[pos:end]), name
-    assert f"$('{ESC_SELECTOR}', top)" in APP   # 上面比對的就是 app.js 用的選擇器
+    dialogs = re.findall(r'<dialog id="([\w-]+)" class="modal"[^>]*>(.*?)</dialog>', html, flags=re.S)
+    assert len(dialogs) >= 12
+    for name, body in dialogs:
+        assert len(re.findall(r'<button[^>]*\bdata-close\b', body)) == 1, name
+    assert not re.search(r'<div[^>]*class="modal"', html)   # 舊的 div 外框沒有 Esc、背後頁面也還能操作
+    assert f'$("{ESC_SELECTOR}", d)' in APP   # 上面比對的就是 app.js 用的選擇器
+
+
+def test_toast_shown_in_a_dialog_survives_closing_it():
+    """Codex 審查：toast 放進對話框（不然對話框開著時是 inert、報讀軟體讀不到），
+    先 toast() 再關對話框（匯出、批次加入、改用歌曲庫）時，toast 會跟著對話框藏起來。"""
+    code = """
+const shown = [];
+const t = { parentNode: null, showPopover() {}, matches: s => s === ":popover-open" && t.open, open: true,
+            set hidden(v) { if (!v) shown.push("again"); } };
+const $ = s => (s === "#toast" ? t : null);
+const a = { name: "a" }, b = { name: "b" };
+""" + js_fn(APP, "toastFollow") + """
+t.parentNode = a; toastFollow(a);   // 關掉的就是 toast 所在的對話框：重新顯示（搬到下一個）
+t.parentNode = b; toastFollow(a);   // toast 在別的對話框：不動
+t.parentNode = a; t.open = false; toastFollow(a);   // 已經收起來了：不要又跳出來
+console.log(JSON.stringify(shown));
+"""
+    assert _run(code) == ["again"]
+
+
+def test_fine_tune_keys_yield_to_a_dialog_on_top():
+    """Codex 審查：逐字微調視窗（#ft）的快捷鍵掛在 capture 階段，對話框蓋在上面時方向鍵還在改歌詞時間。"""
+    start = 'document.addEventListener("keydown", e => {   // 視窗開著時，鍵盤只給這個視窗用'
+    i = APP.find(start)
+    assert i >= 0, "找不到逐字微調視窗的按鍵處理"
+    listener = APP[i:APP.index("\n}, true);\n", i) + 10]
+    code = """
+const out = [];
+let modal = false, handler = null;
+const document = { addEventListener: (t, f) => { if (t === "keydown") handler = f; }, activeElement: { tagName: "BUTTON" } };
+const $ = s => (s === "#ft" ? { hidden: false } : s === "dialog.modal[open]" ? (modal ? {} : null) : { click() {} });
+const FT = { k: 1 }, closeFineTune = () => out.push("close"), ftNudge = () => out.push("nudge"), ftSelStep = () => out.push("step");
+const liveAdjust = () => {}, ftLines = () => [], ftEnsureChars = () => {}, ftGo = () => {};
+const press = (code, shiftKey = false) => { let p = false;
+  handler({ code, shiftKey, preventDefault: () => (p = true), stopImmediatePropagation() {} }); return p; };
+""" + listener + """
+modal = true; const r = [press("ArrowRight"), press("ArrowRight", true), press("Escape")];
+modal = false; r.push(press("ArrowRight"));
+console.log(JSON.stringify({ r, out }));
+"""
+    assert _run(code) == {"r": [False, False, False, True], "out": ["step"]}
 
 
 _LIVE_DOM = _HAS_SEL + r"""
