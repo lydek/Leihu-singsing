@@ -87,7 +87,7 @@ async function updClick(e: MouseEvent) {
     <nav class="row">
       <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="navLib">歌曲庫</button>
       <button id="nav-practice" class="tab" :class="{ cur: app.view === 'practice' }" :disabled="!app.song" @click="app.view = 'practice'">練唱</button>
-      <a id="nav-help" class="tab" href="/static/v2/help.html">說明</a>
+      <a id="nav-help" class="tab" href="/static/help.html">說明</a>
       <button id="nav-about" class="tab" hidden :class="{ cur: app.view === 'about' }" @click="app.view = 'about'">關於開發者</button>
     </nav>
     <span class="spacer"></span>

@@ -68,4 +68,6 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
       - run: npm run build
+      # 說明頁（static/help.html）是 src/help 建置出來再 commit 的：改了原始檔沒重新建置就擋下來
+      - run: git diff --exit-code -- ../static/help.html
       - run: npm test
