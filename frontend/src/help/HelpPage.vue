@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 說明頁：建置時由 render.ts 預先輸出成純 HTML（static/v2/help.html），不需要 JS 也能直接開
+// 說明頁：建置時由 render.ts 預先輸出成純 HTML（static/help.html，commit 進 repo），不需要 JS 也能直接開
 import VERSION_RAW from "../../../VERSION?raw";
 import Changelog from "./Changelog.vue";
 

@@ -34,7 +34,14 @@ def test_version_matches_everywhere(app_module):
     help_dir = ROOT / "frontend" / "src" / "help"
     page = (help_dir / "HelpPage.vue").read_text("utf-8")
     assert not re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", page)
-    assert page.count("{{ VERSION }}") >= 4 and "VERSION?raw" in (help_dir / "render.ts").read_text("utf-8")
+    render = (help_dir / "render.ts").read_text("utf-8")
+    assert page.count("{{ VERSION }}") >= 4 and "VERSION?raw" in render
+    assert re.search(r"<title>[^<]*\$\{VERSION_RAW\.trim\(\)\}[^<]*</title>", render)
+    assert not [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", render) if v != "127.0.0.1"]
+    # 建置出來 commit 的說明頁：標題、安裝檔檔名、頁尾的 4 段版號都要是目前版本（改版號後沒重新建置）
+    text = (ROOT / "static" / "help.html").read_text("utf-8")
+    found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
+    assert len(found) >= 5 and set(found) == {VERSION}, found
     # 更新紀錄只寫上游的 3 段版號：最上面那一節要是目前的上游版本（同步上游時漏併更新紀錄）
     log = re.search(r"<h3>(\d+\.\d+\.\d+)</h3>", (help_dir / "Changelog.vue").read_text("utf-8"))
     assert log and log[1] == VERSION.rsplit(".", 1)[0]

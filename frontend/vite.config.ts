@@ -18,7 +18,7 @@ export default defineConfig({
     name: "leihu-help",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {
-        if (req.url?.split(/[?#]/)[0] !== "/static/v2/help.html") return next();
+        if (req.url?.split(/[?#]/)[0] !== "/static/help.html") return next();
         try {
           const { renderPage } = await server.ssrLoadModule("/src/help/render.ts");
           res.setHeader("Content-Type", "text/html; charset=utf-8");
