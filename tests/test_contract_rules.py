@@ -156,9 +156,18 @@ def test_leak_front_hunk_lines_that_look_like_headers():
 
 def test_unchecked_lists_changed_files_outside_front(monkeypatch):
     """Codex 擴大審查 P2：FRONT 以外、fork 改過的上游檔案列在報告裡，安裝流程的檔案已經在 FRONT。"""
-    names = "app.py\ninstaller.py\nsetup/install.ps1\nstatic/app.js\ninstaller/leihu.nsi\nrequirements-win.txt\n"
+    names = "app.py\ninstaller.py\nsetup/install.ps1\nstatic/app.js\nstatic/help.html\ninstaller/leihu.nsi\nrequirements-win.txt\n"
     monkeypatch.setattr(C, "_git", lambda *a: names)
-    assert C.unchecked("v2.3.5") == ["app.py", "installer.py"]
+    assert C.unchecked("v2.3.5") == ["app.py", "installer.py", "static/help.html"]   # 說明頁是建置產生的，不逐行比
+
+
+def test_leak_check_skips_generated_help(monkeypatch):
+    """說明頁由 frontend/src/help 建置產生：漏移檢查的 git diff 要排除它，其他前端檔照樣逐行比。"""
+    calls = []
+    monkeypatch.setattr(C, "_git", lambda *a: calls.append(a) or "abc")   # merge-base 和 ref 同一個：只跑前端那段
+    C.leak_check("v2.4.2", None)
+    diff = next(a for a in calls if a[0] == "diff")
+    assert ":!static/help.html" in diff and "static" in diff
 
 
 def _rule(name):
