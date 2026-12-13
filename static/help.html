@@ -84,5 +84,10 @@ if (location.hostname === "127.0.0.1") document.addEventListener("click", e => {
     .then(r => { if (!r.ok) window.open(a.href, "_blank"); });
 });
 </script>
+<script>
+// 連到收合的常見問題（#search 等）時展開那一題
+function openTarget() { const d = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1))); if (d instanceof HTMLDetailsElement) d.open = true; }
+openTarget(); addEventListener("hashchange", openTarget);
+</script>
 </body>
 </html>

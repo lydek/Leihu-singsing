@@ -157,6 +157,8 @@ NOT_PORTED: dict[str, str] = {}
 # 目前這一邊對前端、安裝檔的改動：(檔案, 改動行要符合的 regex)；和上游比，其他改動行都算漏移
 # 安裝流程的 install.ps1、build.sh 和依賴清單也照上游同步，一起逐行檢查（Codex 擴大審查）
 FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi", "setup/install.ps1", "installer/build.sh", "requirements.txt", "requirements-win.txt"]
+# 說明頁改由 frontend/src/help 建置產生（整頁一行），不能逐行比：不逐行檢查，列在「沒逐行核對」裡，上游改了手動移植到 .vue
+FRONT_SKIP = ["static/help.html"]
 # 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
 # 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
@@ -819,12 +821,12 @@ def unchecked(ref: str) -> list[str]:
     """上游有、fork 也改過，但不在 FRONT 逐行檢查的檔案（後端程式靠 defmerge 三方合併和測試）。
     報告列出來：漏移 0 項不代表這些檔案的改動都核對過。"""
     changed = _git("-c", "core.quotepath=off", "diff", "--name-only", "--diff-filter=M", ref, "--", ".", ":!tests", ":!docs").split()
-    return [f for f in changed if not any(f == x or f.startswith(x + "/") for x in FRONT)]
+    return [f for f in changed if f in FRONT_SKIP or not any(f == x or f.startswith(x + "/") for x in FRONT)]
 
 
 def leak_check(ref: str, since: str | None) -> list[str]:
     """回傳漏移的項目（空的表示沒有）。"""
-    problems = leak_front(_git("diff", "-U0", ref, "--", *FRONT))  # 和工作目錄比：移植完、提交前就要能檢查
+    problems = leak_front(_git("diff", "-U0", ref, "--", *FRONT, *(":!" + f for f in FRONT_SKIP)))  # 和工作目錄比：移植完、提交前就要能檢查
     base = since or _git("merge-base", "HEAD", ref).strip()
     if _git("rev-parse", base).strip() == _git("rev-parse", ref).strip():
         return problems  # 上次同步點就是這個版本：後端沒有新的上游改動要檢查
