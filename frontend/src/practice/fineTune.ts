@@ -234,6 +234,7 @@ export function ftUp() { const d = drag; drag = null; if (d && !("seek" in d) &&
 /* 視窗開著時，鍵盤只給這個視窗用 */
 function onKey(e: KeyboardEvent) {
   if (!FT.open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if (document.querySelector("dialog:modal")) return;   // 對話框蓋在微調視窗上面時，按鍵給對話框（Esc 關的是對話框，方向鍵不改歌詞時間）
   const k = e.code;
   if (k === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕
   let used = true;

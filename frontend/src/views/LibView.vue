@@ -14,6 +14,7 @@ import { closePops, popPick, popToggle } from "../lib/pops";
 import { useArm } from "../lib/arm";
 import { DRAW, drawSong, LIVE, queueAdd, queueClear, queueMove, queueNext, queueRemove, queueSongs, queueStep } from "../practice/live";
 import { store } from "../lib/store";
+import { imeBusy } from "../lib/util";
 
 /* 直播暫停、YouTube 限制下載的提示（資料來自 pollJobs） */
 const liveHold = computed(() => { const l = JOBS.st?.live; return l && l.hold && l.holding ? l : null; });
@@ -212,11 +213,11 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <nav id="cats" class="cats" aria-label="分類">
         <template v-for="[key, label] in catItems" :key="key">
           <input v-if="renaming && key === LIB.cur" :ref="setCatEl" v-model="catText" class="cat-input"
-            @keydown.enter="catDone(true)" @keydown.esc="catDone(false)" @blur="catDone(true)">
+            @keydown.enter="!imeBusy($event) && catDone(true)" @keydown.esc="!imeBusy($event) && catDone(false)" @blur="catDone(true)">
           <button v-else class="cat" :class="{ cur: LIB.cur === key }" @click="setCat(key)"><span>{{ label }}</span><span class="n">{{ count(key) }}</span></button>
         </template>
         <input v-if="adding" :ref="setCatEl" v-model="catText" class="cat-input" placeholder="例如：日文歌"
-          @keydown.enter="catDone(true)" @keydown.esc="catDone(false)" @blur="catDone(true)">
+          @keydown.enter="!imeBusy($event) && catDone(true)" @keydown.esc="!imeBusy($event) && catDone(false)" @blur="catDone(true)">
         <button v-else class="cat add" @click="startAdd">＋ 新增分類</button>
       </nav>
       <span class="lib-right">

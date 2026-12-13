@@ -8,7 +8,7 @@ import { waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
 import { app, DELETING, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
-import { clamp, fmt, keyText, noteName } from "../lib/util";
+import { clamp, fmt, imeBusy, keyText, noteName } from "../lib/util";
 import { closeFineTune, FT } from "./fineTune";
 import { shClose } from "./share";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
@@ -1036,7 +1036,7 @@ export function rollDblClick(e: MouseEvent) {
     hit.line.text = unitsText(chars); hit.line.autoChars = false;
     commitLines(true);
   };
-  inp.onkeydown = ev => { if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); ev.stopPropagation(); };
+  inp.onkeydown = ev => { ev.stopPropagation(); if (imeBusy(ev)) return; if (ev.key === "Enter") done(true); if (ev.key === "Escape") done(false); };
   inp.onblur = () => done(true);
 }
 

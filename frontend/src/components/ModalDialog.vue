@@ -3,7 +3,7 @@
 // 開關仍由呼叫端的狀態決定：按 Esc 由 lib/dialogs.ts 按「關閉／取消」鈕；點外面（closedby="any"）走 cancel，
 // 兩者都經過各自的關閉函式（未儲存確認、忙碌中不關）。
 import { nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { toastState } from "../lib/api";
+import { restackToast, toastState } from "../lib/api";
 import { modalStack } from "../lib/dialogs";
 
 const props = defineProps<{
@@ -20,7 +20,7 @@ const unstack = () => { const i = modalStack.indexOf(el.value!); if (i >= 0) mod
 function sync() {
   const d = el.value;
   if (!d) return;
-  if (props.open && !d.open) { d.showModal(); modalStack.push(d); }
+  if (props.open && !d.open) { d.showModal(); modalStack.push(d); restackToast(); }
   else if (!props.open && d.open) {
     d.close(); unstack();
     // 打開前的元素不在了，或點過背景（焦點在 <dialog> 本身）時瀏覽器不還焦點：給 fallbackFocus，沒有就不留在關掉的對話框上

@@ -3,6 +3,7 @@
 import { reactive } from "vue";
 import { api, toast } from "../lib/api";
 import { store } from "../lib/store";
+import { imeBusy } from "../lib/util";
 import { resetLyrNodes, S } from "./engine";
 
 type Tok = { p: [string, string][]; pt?: boolean };
@@ -214,7 +215,7 @@ function kanaPop(rb: HTMLElement, placeholder: string, allLabel: string, cur: st
     if (!save || (v === cur && !whole)) return;
     finish(v, whole).catch(err => toast(err.message));
   };
-  const onKey = (ev: KeyboardEvent) => { ev.stopPropagation(); if (ev.key === "Enter") end(true); else if (ev.key === "Escape") end(false); };
+  const onKey = (ev: KeyboardEvent) => { ev.stopPropagation(); if (imeBusy(ev)) return; if (ev.key === "Enter") end(true); else if (ev.key === "Escape") end(false); };
   box.onkeydown = onKey; all.onkeydown = onKey;
   pop.addEventListener("focusout", () => setTimeout(() => { if (!pop.contains(document.activeElement)) end(true); }, 0));
 }

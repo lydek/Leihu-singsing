@@ -14,4 +14,7 @@ export const fmt = (t: number, dec = 1) => {
 
 export const clamp = (v: number, a: number, b: number) => Math.min(b, Math.max(a, v));
 
+// 輸入法選字中（注音、日文按 Enter 確定、Esc 取消選字）不能當成完成或取消；229 涵蓋 Safari 先送出 compositionend 的情況
+export const imeBusy = (e: KeyboardEvent) => e.isComposing || e.keyCode === 229;
+
 export const keyText = (k: number) => `${k > 0 ? "+" : ""}${k}`;
