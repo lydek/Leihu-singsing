@@ -1,6 +1,9 @@
 // check-*.mts 共用：讓 src 裡的模組在 Node 載入（不需要瀏覽器）。只放載入和一般呼叫會碰到的最小假物件，
 // 個別檢查要的行為（fetch、計時器、getUserMedia）在各檔自己換。import 這個檔要放在 import src 之前。
 import { registerHooks } from "node:module";
+// 保險：模組開的 setInterval 讓 Node 不會自己結束，某個 await 卡住時會一直掛著。30 秒還沒跑完就當失敗
+// （用真的 setTimeout，各檔之後換掉 setTimeout 也不受影響）
+setTimeout(() => { console.error("檢查超過 30 秒沒跑完：可能有 await 卡住"); process.exit(1); }, 30000).unref();
 // src 裡的 import 不寫副檔名（給 Vite 用），Node 直接跑 .ts 時找不到：沒有副檔名的相對路徑補上 .ts 再找
 registerHooks({
   resolve(spec, ctx, next) {

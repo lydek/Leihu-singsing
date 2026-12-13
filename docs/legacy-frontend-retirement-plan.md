@@ -129,7 +129,7 @@
 ### 第 4 階段：刪除舊前端
 
 - 刪 `static/index.html`、`static/app.js`。
-- 第 3 階段已有對應的舊測試一起刪；沒人用的 `tests/jsslice.py` 也刪。
+- 第 3 階段已有對應的舊測試一起刪，刪完跑 `ruff check tests` 清掉用不到的 import（CI 的 ruff 開了 `F`）。`tests/jsslice.py` 要留：測 `timing.html`、`overlay.html` 的測試還在用（見附錄「照留：和舊前端測試同檔」）。
 - `leihu/web/system.py`：
   - 拿掉 `?classic=1`。
   - 沒建置時照第 1 項決定處理。
@@ -237,7 +237,7 @@
 | `::test_pitch_detection_matches_the_direct_formula` | `check-mic.mts`（`detect`、`nsdf`） |
 | `::test_take_upload_retries_until_the_server_answers`、`::test_take_upload_stops_retrying_after_switching_library` | `check-mic.mts`（`uploadTake`） |
 | `::test_mic_is_opened_once_while_starting`、`::test_mic_fallback_keeps_the_device_picked_while_starting`、`::test_mic_device_change_while_starting_reopens_with_the_new_device`、`::test_mic_button_does_nothing_while_starting` | `check-mic.mts`（`toggleMic`、`setMicDev`，假的 `getUserMedia`、`AudioContext`） |
-| `::test_playback_checks_run_on_a_timer_too`、`::test_playback_tick_ends_the_song_and_loops` | `check-engine.mts`（`bindEls`、抽出來的 `playbackStep`、`playbackTick` 的原始碼） |
+| `::test_playback_checks_run_on_a_timer_too`、`::test_playback_tick_ends_the_song_and_loops` | `check-engine.mts`（`bindEls` 的原始碼、抽出來的 `playbackStep`、實際跑 `playbackTick`） |
 | `::test_setlist_counts_play_time_when_timers_are_throttled` | `check-engine.mts`（`setlistTick`，每種情況載入一份新的 `engine.ts`） |
 | `::test_canvas_fonts_are_read_only_when_the_font_changes`、`::test_per_frame_drawing_uses_the_cached_fonts` | `check-engine.mts`（`fonts`、`draw`／`drawCharLyrics` 的原始碼） |
 | `::test_open_song_does_not_wait_forever_for_a_stuck_lyrics_save`、`::test_reopening_a_song_waits_for_its_own_lyrics_save` | `check-engine.mts`（`openSong`） |
@@ -279,6 +279,20 @@
 | `::test_toast_shown_in_a_dialog_survives_closing_it` | 新前端的 toast 是 body 層的 popover，不會搬進對話框。 |
 | `::test_fake_dom_finds_only_what_the_template_has` | 舊測試用的假 DOM 工具的自我測試，跟著上面的舊測試刪。 |
 | `test_review_dimensions.py::test_take_key_and_offset_are_not_html` | 錄音的 KEY、偏移：舊前端用字串拼 HTML；新前端用 Vue 的 `{{ }}`，`frontend/src`（說明頁以外）沒有 `v-html`。新前端仍用 `innerHTML` 的歌詞路徑由 `check-kana.mts`、`check-sources.mts` 檢查（見「已移植」）。 |
+
+**照留：和舊前端測試同檔**（測的是還在用的 `timing.html`、`overlay.html`，第 4 階段不刪；`jsslice.py` 也要跟著留）
+
+| 測試 | 切的檔 |
+|---|---|
+| `test_frontend_live.py::test_timing_window_space_on_a_keyboard_focused_button` | `static/timing.html`（`js_listener`） |
+| `test_frontend_raf.py::test_overlay_render_keeps_scheduling_after_an_error`、`::test_overlay_render_writes_progress_only_when_it_changes`、`::test_overlay_render_schedules_exactly_one_next_frame_per_call`、`::test_overlay_row_redraws_after_a_failed_render`、`::test_overlay_render_redraws_a_sentence_only_when_it_changes`、`::test_overlay_poll_times_out_and_keeps_polling`、`::test_overlay_poll_without_abortsignal_timeout_still_fetches` | `static/overlay.html`（`js_fn`） |
+| `test_frontend_raf.py::test_overlay_script_avoids_syntax_old_obs_cannot_parse` | `static/overlay.html`（直接讀檔，沒用 `jsslice.py`） |
+
+這兩個檔裡其他切 `app.js` 的測試照上面的對照刪，刪的時候：
+- 檔頭的 `APP = …` 讀檔要拿掉，不然 `static/app.js` 刪掉後整個檔收集失敗。
+- `test_frontend_raf.py` 的 `_fn` 用 `src is APP` 決定檔名：改成固定 `"static/overlay.html"`，不然 `APP` 拿掉後執行時 `NameError`。
+- `test_frontend_live.py` 的 `_keys` 留著（timing 的測試也用）；呼叫 `js_listener(APP, …)` 的測試照對照刪。
+- 刪完跑 `ruff check tests`：例如 `test_frontend_live.py` 的 `from jsslice import js_fn, js_listener, js_span` 只剩 `js_listener` 有用到，留著其他的 CI 會報 F401。
 
 **改讀新檔**（第 4 階段）
 
