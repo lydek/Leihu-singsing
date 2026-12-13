@@ -1,22 +1,22 @@
 <script setup lang="ts">
-// 對照 static/index.html 的 #edit-dlg 與 app.js 的 openEdit：曲名、歌手、預設 KEY
+// 對照 static/index.html 的 #edit-dlg 與 app.js 的 openEdit：曲名、歌手、預設 KEY；C27 加分類、按 Enter 儲存
 import { nextTick, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
-import { loadSongs } from "../lib/library";
+import { LIB, loadSongs } from "../lib/library";
 import type { Song } from "../lib/state";
 import { keyText } from "../lib/util";
 import ModalDialog from "./ModalDialog.vue";
 
 const song = defineModel<Song | null>({ required: true });
-const title = ref(""), artist = ref(""), key = ref(0);
+const title = ref(""), artist = ref(""), key = ref(0), cat = ref("");
 const titleEl = ref<HTMLInputElement>();
 const KEYS = Array.from({ length: 13 }, (_, i) => 6 - i);
 
 // 關掉後焦點由瀏覽器還給原本的按鈕（歌曲庫每首歌的「⋯」），按鈕不在了 ModalDialog 給搜尋框
 watch(song, async s => {
   if (!s) return;
-  title.value = s.title || ""; artist.value = s.artist || ""; key.value = s.key || 0;
+  title.value = s.title || ""; artist.value = s.artist || ""; key.value = s.key || 0; cat.value = s.category || "";
   await nextTick();
   titleEl.value?.focus();
 });
@@ -30,6 +30,7 @@ async function save() {
   if (t !== s.title) body.title = t;
   if (a !== (s.artist || "")) body.artist = a;
   if (k !== (s.key || 0)) body.key = k;
+  if (cat.value !== (s.category || "")) body.category = cat.value;   // ""＝未分類
   try {
     if (Object.keys(body).length) await api(`/api/songs/${s.id}`, { method: "PATCH", json: body });
     song.value = null;
@@ -41,6 +42,7 @@ async function save() {
 
 <template>
   <ModalDialog id="edit-dlg" :open="!!song" fallback-focus="#lib-q" aria-labelledby="edit-title" @close="song = null">
+    <form @submit.prevent="save">
       <h1 id="edit-title">編輯歌曲資訊</h1>
       <label class="field"><span>曲名</span><input ref="titleEl" id="ed-title" v-model="title" type="text" maxlength="120"></label>
       <label class="field"><span>歌手</span><input id="ed-artist" v-model="artist" type="text" maxlength="80"></label>
@@ -48,10 +50,16 @@ async function save() {
         <select id="ed-key" v-model.number="key">
           <option v-for="k in KEYS" :key="k" :value="k">{{ k ? keyText(k) : "0（原調）" }}</option>
         </select></label>
+      <label v-if="LIB.cats.length" class="field"><span>分類</span>
+        <select id="ed-cat" v-model="cat">
+          <option value="">未分類</option>
+          <option v-for="c in LIB.cats" :key="c" :value="c">{{ c }}</option>
+        </select></label>
       <p id="ed-yt" class="hint">{{ song?.yt_title ? `YouTube 標題：${song.yt_title}` : "" }}</p>
       <div class="row">
-        <button id="ed-save" class="primary" @click="save">儲存</button>
-        <button id="ed-close" class="ghost" @click="song = null">取消</button>
+        <button id="ed-save" type="submit" class="primary">儲存</button>
+        <button id="ed-close" type="button" class="ghost" @click="song = null">取消</button>
       </div>
+    </form>
   </ModalDialog>
 </template>

@@ -1,14 +1,13 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #ft（2.4.2 歌詞逐字微調視窗）
 import { onMounted, ref } from "vue";
-import { S } from "../practice/engine";
+import { S, SPEEDS } from "../practice/engine";
 import {
   bindFineTune, closeFineTune, FT, ftDown, ftGo, ftMoveAcross, ftMovePtr, ftNow, ftNudge, ftPlay, ftRedist, ftSpeed, ftToggleLoop, ftUp,
 } from "../practice/fineTune";
 
 const cv = ref<HTMLCanvasElement>();
 onMounted(() => bindFineTune(cv.value!));
-const SPEEDS = [0.7, 0.8, 1];
 </script>
 
 <template>

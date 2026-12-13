@@ -10,7 +10,7 @@ import { clamp, fmt } from "../lib/util";
 import { popPick, popToggle } from "../lib/pops";
 import {
   applyPreset, bindEls, changeVariant, cur, fitLyrNow, normText, pause, PRESETS, rollDblClick, rollDown, rollMove, rollUp, S, seek,
-  setLeadPrivate, setMasterVol, setNormVol, setVol, skipIntro, togglePlay, TRACKS,
+  setLeadPrivate, setMasterVol, setNormVol, setVol, skipIntro, SPEEDS, togglePlay, TRACKS,
 } from "../practice/engine";
 import { KANA, kanaClick, setKanaMode } from "../practice/kana";
 import LyricsPanel from "../components/LyricsPanel.vue";
@@ -35,7 +35,6 @@ onMounted(() => bindEls({
 const playLabel = computed(() => (S.wantPlay ? "載入中…" : S.playing ? "暫停" : "播放"));
 const KEYS = Array.from({ length: 13 }, (_, i) => 6 - i);   // ±6 就涵蓋所有調；再多就等於換八度
 const keyLabel = (k: number) => (k === 0 ? "0（原調）" : (k > 0 ? "+" : "−") + Math.abs(k));
-const SPEEDS = [0.7, 0.8, 0.9, 1, 1.1];
 
 // 偏好設定：改了就記在這台電腦（同原版各個 store.set）
 const remember = (k: string, v: unknown) => { store.set(k, v); S.dirty = true; };

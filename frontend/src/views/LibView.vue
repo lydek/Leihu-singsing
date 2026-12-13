@@ -191,10 +191,10 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <button id="batch-open" type="button" class="ghost" title="一次加入多首：多個網址、歌單網址、歌手＋歌名，或 Excel 歌單" @click="DLG.batch = true">批次加入</button>
       <span id="yt-msg" class="hint" :class="{ err: ytErr }">{{ ytMsg }}</span>
     </form>
-    <div id="drop" class="drop" :class="{ over: dragOver }" role="button" tabindex="0" aria-label="音訊匯入：選擇音訊檔"
+    <div id="drop" class="drop" :class="{ over: dragOver, compact: LIB.songs.length }" role="button" tabindex="0" aria-label="音訊匯入：選擇音訊檔"
       @click="fileEl?.click()" @keydown.enter.space.prevent="fileEl?.click()">
       <b>音訊匯入</b>：點這裡選擇音訊檔，或把檔案拖進來（可以一次多首）
-      <span class="hint">支援 MP3、WAV、FLAC、OGG、M4A、AAC、OPUS、WMA。匯入後會自動分離主唱、合音、伴奏，分析旋律並套用歌詞。</span></div>
+      <span v-if="!LIB.songs.length" class="hint">支援 MP3、WAV、FLAC、OGG、M4A、AAC、OPUS、WMA。匯入後會自動分離主唱、合音、伴奏，分析旋律並套用歌詞。</span></div>
     <JobsList />
     <div id="live-queue" class="live-queue">
       <div class="row"><b>待唱清單</b><span id="lq-n" class="hint">{{ queueSongs().length ? `${queueSongs().length} 首` : "" }}</span><span class="spacer"></span>
@@ -217,7 +217,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
           <button v-else class="cat" :class="{ cur: LIB.cur === key }" @click="setCat(key)"><span>{{ label }}</span><span class="n">{{ count(key) }}</span></button>
         </template>
         <input v-if="adding" :ref="setCatEl" v-model="catText" class="cat-input" placeholder="例如：日文歌"
-          @keydown.enter="!imeBusy($event) && catDone(true)" @keydown.esc="!imeBusy($event) && catDone(false)" @blur="catDone(true)">
+          @keydown.enter="!imeBusy($event) && catDone(true)" @keydown.esc="!imeBusy($event) && catDone(false)" @blur="catDone(false)">
         <button v-else class="cat add" @click="startAdd">＋ 新增分類</button>
       </nav>
       <span class="lib-right">

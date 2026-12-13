@@ -406,6 +406,7 @@ export function skipIntro() {
   if (S.loopA == null) toast(`已跳到 ${fmt(t, 0)}（第一句前 5 秒）`, 2000);
 }
 
+export const SPEEDS = [0.7, 0.8, 0.9, 1, 1.1];   // 練唱畫面和逐字微調視窗共用的速度選項
 export async function changeVariant(key: number, speed: number) {
   const wasPlaying = S.playing;
   const songT = cur();
