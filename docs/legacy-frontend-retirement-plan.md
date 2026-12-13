@@ -164,6 +164,10 @@
 - 找出只給舊前端用的規則，例如 `.modal` 外框。
 - 確認新前端沒用到才刪。
 - 只做刪除，不改樣式。
+- **2026-12-14 查過，沒有要刪的**：
+  - `style.css` 現在只有新前端（`main.ts` import）和 `static/timing.html` 在用。每條規則的 class、id 拿去比對 `frontend/src`、`timing.html` 的字串（模板屬性、`classList`、選擇器），沒有「只給舊前端用」的規則；例子裡的 `.modal` 新前端也在用（`ModalDialog.vue`、`lib/dialogs.ts`）。
+  - 沒人用的只有 `.keyval`、`#sh-audio`、`.set-adv summary`、`.set-adv > .field`：刪除前的舊前端也沒用，是上游 `style.css` 自己就有的。不刪：對畫面沒影響，刪了上游改到這幾行時會變成三方合併衝突、漏移檢查也要多登記。
+  - 比對看的是字詞：class 名稱剛好是常見字（例如 `.row`、`.file`）、在別的字串出現過，會被當成有用到，可能漏掉少數沒用的規則。
 
 ## 風險
 
