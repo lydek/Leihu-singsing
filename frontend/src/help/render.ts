@@ -6,8 +6,20 @@ import VERSION_RAW from "../../../VERSION?raw";
 import CSS from "./help.css?raw";
 import HelpPage from "./HelpPage.vue";
 
+const SIDE = '<nav class="side" aria-label="本頁目錄"></nav>';
+
+// 每個分頁左邊的目錄：列出那一頁有 id 的 h2、h3，不用在 HelpPage.vue 另外維護一份
+export function sideNav(html: string): string {
+  return html.split(/(?=<section class="panel")/).map(chunk => {
+    if (!chunk.includes(SIDE)) return chunk;
+    const links = [...chunk.matchAll(/<h([23])\b[^>]*\sid="([^"]+)"[^>]*>([\s\S]*?)<\/h\1>/g)]
+      .map(([, lv, id, text]) => `<a href="#${id}"${lv === "3" ? ' class="sub"' : ""}>${text.replace(/<[^>]+>/g, "").trim()}</a>`);
+    return chunk.replace(SIDE, SIDE.replace("></nav>", `>${links.join("")}</nav>`));
+  }).join("");
+}
+
 export async function renderPage(): Promise<string> {
-  const body = await renderToString(createSSRApp(HelpPage));
+  const body = sideNav(await renderToString(createSSRApp(HelpPage)));
   // Windows 的 core.autocrlf 會讓原始檔是 CRLF：輸出一律 LF，各平台建出來的檔案才會一模一樣
   return `<!doctype html>
 <html lang="zh-Hant-TW">
