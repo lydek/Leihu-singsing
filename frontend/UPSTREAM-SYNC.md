@@ -5,13 +5,19 @@
 - 這個 fork 不求和上游完全一致：上游的 bug 修正、我們自己的修正與新功能都會放進來，兩邊會越差越多。
 - 跟進上游的目的只有一個：上游每個版本新增的功能、修掉的 bug，逐項確認我們有沒有，要不要拿進來。
   - 每一項的結論只有三種：**已有**（我們早就有，或修法不同但已修）、**移植**、**不要**（附理由）。
-  - 結論記在 `frontend/UPSTREAM-LOG.md`（見 2.5），下次不必重看。
+  - 結論記在 `frontend/UPSTREAM-LOG.md`（見 2.6），下次不必重看。
 - 上游的版本用上游的 tag 看（例如 `v2.3.5`、`v2.4.2`），不依賴這個分支的 `static/` 是否和上游一致。
   - 新前端 `frontend/src` 是 `static/app.js` 的移植，起點是上游 **v2.3.5**。
-  - 這個分支從 `origin/refactor` 開：後端與 `static/`（舊前端）已同步到上游 2.4.2，再加上 fork 的修正。上游 tag 用來列出上游改了什麼；實際移植照這個分支的 `static/app.js` 寫，fork 的修正才會一起帶過來。
-  - 舊前端的同步流程在 `docs/refactor-port-plan.md` 3.21，工具是 `tests/contract/compare_upstream.py`、`tests/tools/upstream_map.py`。
+  - 這個分支從 `origin/refactor` 開：後端與 `static/`（舊前端）已同步到上游 2.4.2，再加上 fork 的修正。
+  - **2026-12-13 起舊前端（`static/index.html`、`static/app.js`）凍結，不再同步上游**（`docs/legacy-frontend-retirement-plan.md` 第 1 階段）。
+    - 上游前端改了什麼，一律用 2.2 的指令看上游 tag 之間的差異。這是上游自己的檔案，不受凍結影響。
+    - 判斷後直接移植到 `frontend/src`。
+    - 同步時 `defmerge.py --next`（或單次合併加 `--all`）會把這兩個檔案列為「手動」並附上同一個 `git diff`，`upstream_map.py` 的報告也會列出，提醒回來這裡處理。`defmerge.py` 單次合併不加 `--all` 時只處理後端，不會提醒。
+    - `compare_upstream.py <新版本> --leak` 在 `frontend/UPSTREAM` 還沒看到新版本、上游又改了這些檔案時算一項漏移。看完改 `frontend/UPSTREAM`（2.1）才會過。
+  - 2.4.2 以前的移植照的是這個分支的 `static/app.js`，fork 的修正已經一起帶過來；之後 fork 的修正只改 `frontend/src`。
+  - 後端的同步流程在 `docs/refactor-port-plan.md` 3.21，工具是 `tests/tools/defmerge.py`、`tests/contract/compare_upstream.py`。
 - 新前端需要的後端改動：`leihu/web/__init__.py` 的 `create_app()` 裡的 `mimetypes.add_type("text/javascript", ".js")`（ES module 在 Windows 登錄檔把 `.js` 設成 `text/plain` 時會被拒絕執行）。同步上游時不要蓋掉這行。
-- 樣式：`main.ts` 直接 `import "../../static/style.css"`。上游改了 `style.css`，要拿的規則照樣改進 `static/style.css`，重新建置就生效。
+- 樣式：`main.ts` 直接 `import "../../static/style.css"`。上游改了 `style.css`，`defmerge.py` 照常三方合併進 `static/style.css`（沒凍結），重新建置就生效。
   - 給新元素用的規則，要等那個元素移植過來才會套用。
 - 新前端保留原版的元素 id，每個模組開頭都寫「移植自 static/app.js 的「○○」段」。這兩點就是找對應位置的線索。
 
@@ -28,7 +34,7 @@
 
 ```bash
 git log --reverse --format="%h %s" "$(cat frontend/UPSTREAM)..<新版本>" -- static/
-git diff "$(cat frontend/UPSTREAM)..<新版本>" -- static/index.html static/app.js
+git diff "$(cat frontend/UPSTREAM)..<新版本>" -- static/index.html static/app.js static/help.html
 ```
 
 範圍要加引號：PowerShell 不加引號時會把它拆成兩個參數，`git diff` 以 exit 129 失敗。
@@ -81,7 +87,9 @@ renderQueue      → views/LibView.vue（#live-queue）
   - 原因：相容漢字貼上時會被正規化成別的碼位。
 - 模組載入時不要讀別的模組的匯出（循環 import），要在啟動後才做的事放進 `initXxx()`，由 `App.vue` 呼叫。
 - await 之後要寫回畫面或狀態的地方，確認回應時還是同一首歌（`S.song?.id`／`S.openReq`）或同一次請求（序號）。
-- commit 說明寫上「上游版本」，每個來源加一行 `Upstream-commit: <sha>`。
+- commit 說明寫上「上游版本」，每個來源加一行 `Upstream-frontend: <sha>`。
+  - 不要用 `Upstream-commit:`：`defmerge.py --next` 把帶這個 trailer 的上游 commit 當成後端已同步，會跳過它的後端合併。
+  - 移植和 `defmerge.py --next` 的同步 commit 放在一起時，用那個同步 commit 的 `Upstream-commit:` 就好。
 
 ### 2.6 紀錄與檢查
 
@@ -129,6 +137,6 @@ renderQueue      → views/LibView.vue（#live-queue）
 
 ## 5. 沒有涵蓋的部分
 
-- `static/help.html` 由 `frontend/src/help/*.vue` 建置產生（`npm run build`，產物要 commit）。上游改了說明頁，照同樣的「已有／移植／不要」判斷，移植到 `.vue` 再重新建置；`compare_upstream.py --leak` 不逐行比這個檔，只列在「沒逐行核對」裡。
+- `static/help.html` 由 `frontend/src/help/*.vue` 建置產生（`npm run build`，產物要 commit）。上游改了說明頁，照同樣的「已有／移植／不要」判斷，移植到 `.vue` 再重新建置；`compare_upstream.py --leak` 不逐行比這個檔，改成檢查 `frontend/UPSTREAM` 有沒有看到新版本（第 1 節）。`defmerge.py`、`upstream_map.py` 也不合併它（列為手動），不然衝突標記會寫進建置產物。
 - `/overlay`、`/timing` 這類伺服器頁面不屬於新前端。
-- 第 2 節建議的兩支工具（`upstream_map.py`、`check_parity.py`）和 `UPSTREAM-LOG.md` 還沒有建立；id 對照這次是用一次性的指令跑的。
+- 第 2 節建議的兩支工具（`frontend/scripts/upstream_map.py`、`check_parity.py`）還沒有建立；id 對照這次是用一次性的指令跑的。

@@ -24,6 +24,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 SPLIT = ("app.py", "pipeline.py")  # 拆過的檔案；其他檔案的改動原樣套用
+# 不放進 patch、報告裡列出來的檔案：已凍結的舊前端（docs/legacy-frontend-retirement-plan.md 第 1 階段）、
+# 建置產生的說明頁。照 frontend/UPSTREAM-SYNC.md 判斷、移植到 frontend/src（和 defmerge.FROZEN 同一份清單，測試會檢查）
+FROZEN = ("static/index.html", "static/app.js", "static/help.html")
 # 拆過的檔案的程式現在可能在哪裡（同名的定義只在這個範圍裡找：app.py 的 furigana 路由和 pipeline.furigana 不同）
 MOVED_TO = {
     "app.py": ("app.py", "leihu/web/"),
@@ -141,7 +144,11 @@ def commit_patch(c: str, idx: dict[str, list[str]]) -> tuple[str, str, list[str]
     其他檔案的 patch 有 blob index，用 git apply --3way 套（fork 自己改過的地方會變成衝突）；
     改好路徑的 hunk 沒有對應的 blob，不能 3-way，用 git apply --reject --recount。"""
     report, parts = [], []
-    other = git("diff", "--binary", f"{c}^", c, "--", ".", *(f":!{f}" for f in SPLIT))
+    other = git("diff", "--binary", f"{c}^", c, "--", ".", *(f":!{f}" for f in (*SPLIT, *FROZEN)))
+    for f in FROZEN:
+        if git("diff", "--name-only", f"{c}^", c, "--", f).strip():
+            report.append(f"  {f} → （不合併的前端檔案，不放進 patch）：照 frontend/UPSTREAM-SYNC.md 判斷，"
+                          f"要的移植到 frontend/src（git diff {c}^ {c} -- {f}）")
     for f in SPLIT:
         diff = git("diff", "-U3", f"{c}^", c, "--", f)
         if not diff.strip():

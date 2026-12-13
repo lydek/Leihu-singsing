@@ -158,7 +158,7 @@ def test_unchecked_lists_changed_files_outside_front(monkeypatch):
     """Codex 擴大審查 P2：FRONT 以外、fork 改過的上游檔案列在報告裡，安裝流程的檔案已經在 FRONT。"""
     names = "app.py\ninstaller.py\nsetup/install.ps1\nstatic/app.js\nstatic/help.html\ninstaller/leihu.nsi\nrequirements-win.txt\n"
     monkeypatch.setattr(C, "_git", lambda *a: names)
-    assert C.unchecked("v2.3.5") == ["app.py", "installer.py", "static/help.html"]   # 說明頁是建置產生的，不逐行比
+    assert C.unchecked("v2.3.5") == ["app.py", "installer.py", "static/app.js", "static/help.html"]   # 說明頁是建置產生的、舊前端已凍結，都不逐行比
 
 
 def test_leak_check_skips_generated_help(monkeypatch):
@@ -168,6 +168,32 @@ def test_leak_check_skips_generated_help(monkeypatch):
     C.leak_check("v2.4.2", None)
     diff = next(a for a in calls if a[0] == "diff")
     assert ":!static/help.html" in diff and "static" in diff
+    assert ":!static/app.js" in diff and ":!static/index.html" in diff   # 舊前端已凍結（legacy-frontend-retirement-plan.md 第 1 階段）
+
+
+def test_front_unseen_reports_upstream_frontend_changes_not_yet_seen(monkeypatch, tmp_path):
+    """sub agent 審查第 3 輪：舊前端凍結後不逐行比，改成檢查 frontend/UPSTREAM 有沒有看到這一版，不然漏移檢查擋不住沒看過的上游前端改動。"""
+    (tmp_path / "frontend").mkdir()
+    (tmp_path / "frontend" / "UPSTREAM").write_text("v2.4.2\n", "utf-8")
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    log = {"out": "static/app.js\n\nstatic/app.js\nstatic/help.html\n"}
+    calls = []
+
+    def git(*a):
+        calls.append(a)
+        return a[1] if a[0] == "rev-parse" else log["out"]
+
+    monkeypatch.setattr(C, "_git", git)
+    [p] = C.front_unseen("v2.4.3")
+    assert "v2.4.2..v2.4.3" in p and "static/app.js、static/help.html" in p and "UPSTREAM-SYNC" in p
+    assert set(C.FRONT_SKIP) <= set(calls[-1])     # git log 限定在不逐行比的前端檔
+    monkeypatch.setattr(C, "leak_front", lambda diff: [])
+    assert C.leak_check("v2.4.3", "v2.4.3") == [p]  # --leak 有接上這項檢查（since 和 ref 同一個：後端那段直接結束）
+    log["out"] = ""
+    assert C.front_unseen("v2.4.3") == []            # 上游這幾版沒動前端
+    assert C.front_unseen("v2.4.2") == []            # 已經看過這一版
+    (tmp_path / "frontend" / "UPSTREAM").unlink()
+    assert "frontend/UPSTREAM" in C.front_unseen("v2.4.3")[0]
 
 
 def _rule(name):

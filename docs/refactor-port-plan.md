@@ -524,11 +524,22 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 沒有逐行看 diff 的：36 的「建議與可選」各小項、70 的 `cancel_song`、`on_cancel` 細節，只依 commit 說明判成「會改變行為」。
 
 ### 3.21 同步上游的流程（2026-11-22）
+**2026-12-13 起舊前端凍結**（`legacy-frontend-retirement-plan.md` 第 1 階段）：上游對 `static/index.html`、`static/app.js` 的改動不再同步進來。
+- `defmerge.py` 碰到這兩個檔案只列為「手動」，附上要看的 `git diff`，不寫回。只改了這兩個檔案的上游 commit，`--next` 印的是 `--allow-empty` 的同步 commit。
+- `upstream_map.py` 的 `.other.patch` 不含這兩個檔案，報告裡列出來。
+- 建置產生的 `static/help.html` 也一樣不合併（兩支工具的 `FROZEN`），上游改了說明頁照 `frontend/UPSTREAM-SYNC.md` 第 5 節移植到 `.vue`。
+- 漏移檢查不逐行比這兩個檔案和 `help.html`，報告另外列出。改成檢查 `frontend/UPSTREAM`：上游在它和新版本之間改了這些檔案，算一項漏移，看完、移植完改 `frontend/UPSTREAM` 才會過。
+- 上游前端改了什麼照樣要看：照 `frontend/UPSTREAM-SYNC.md` 逐個上游 commit 判斷，要的移植到 `frontend/src`，結論記在 `frontend/UPSTREAM-LOG.md`。
+- fork 的版號照 3.15 仍要手動改舊前端的 `index.html`，`test_fork_update.py` 會檢查。下面提到 `static/` 合併的地方，都不含這兩個檔案和 `help.html`。
+
 **2026-11-24 起改用 `tests/tools/defmerge.py`**（`upstream-sync-research.md`、`pipeline-split-plan.md` 第 6 節）。下面的步驟 2、3 是 `upstream_map.py` 的做法：下一次同步時兩種都跑一次、比較結果，之後只用 `defmerge.py`。步驟 4 的檢查照舊；拆檔之後另外跑 `symtable` 的名稱檢查。
 
 **`defmerge.py --next`（2026-11-28）**：一個上游 commit 一個同步 commit，取代步驟 2、3 的 patch。從同步分支（工作目錄不能有還沒 commit 的修改）重複：
 1. `python tests/tools/defmerge.py <上次同步的版本> <新版本> --next`：從 HEAD 的 `Upstream-commit:` trailer 找出第一個還沒同步的上游 commit，合併它和它的前一個 commit 之間的改動（app.py、pipeline.py 以定義為單位，其他檔案整個檔案三方合併），直接寫回工作目錄。只動 git 追蹤的檔案：沒追蹤的檔案寫壞了沒辦法 `git checkout` 還原，碰到時列為「手動」。
-2. 照報告解決衝突和「手動」，改版號測試，跑步驟 4 的檢查。
+2. 照報告解決衝突和「手動」，改版號測試，跑步驟 4 的檢查。上游換版號時，`index.html`、`help.html` 都不會被合併：
+   - `static/index.html` 的 `id="ver"` 版號照 3.15 手動改。
+   - `frontend/src/help/Changelog.vue` 補上新上游版本那一節，在 `frontend/` 執行 `npm ci`（第一次）和 `npm run build`，重建 `static/help.html`（版號從 `VERSION` 讀）。
+   - 兩個檔案都要 add，`test_fork_update.py` 會檢查。
 3. 照它印出的指令 `git add`，再 `git commit -c <sha> --trailer "Upstream-commit: <sha>"`：沿用上游的作者、日期和說明，在編輯器裡補兩段（放進現在的結構、fork 的調整）。上游 commit 對 fork 沒有改動時（例如上游刪掉的定義 fork 早就刪了），它印的是 `--allow-empty` 的指令：還是要留一個帶 trailer 的 commit，下一次才會換下一個。
 4. 再跑一次第 1 步，直到印出「都同步過了」。要把幾個上游 commit 合成一個時，commit 完再 squash，每個來源各留一行 trailer。
 
@@ -547,9 +558,9 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
    ```
    報告列出每個 hunk 的目標檔案。名稱相同時，只找來源檔拆出去的範圍（app.py → `app.py`、`leihu/web/`；pipeline.py → `pipeline.py`、`leihu/pitch.py`、`leihu/lyrics_text.py`）。pipeline.py 上游新增的定義自動放在 `pipeline.py`；標成「手動」的（模組層級的 import、常數，橫跨兩個現在分在不同檔案的定義，app.py 上游新增的定義）不在 patch 裡，照報告的名稱手動改。app.py 新增的路由，依網址決定放哪個 Blueprint；啟動時的背景工作放 `leihu/web/background.py`。
 3. 依序套用每個 commit 的兩個 patch：
-   - `<序號>-<sha>.other.patch`（其他檔案，有 blob index）：`git apply --index --3way`。fork 自己改過的地方（版號、`help.html`、`leihu.nsi`）會變成衝突，手動解。
+   - `<序號>-<sha>.other.patch`（其他檔案，有 blob index）：`git apply --index --3way`。fork 自己改過的地方（版號、`leihu.nsi`）會變成衝突，手動解。凍結的舊前端和 `help.html` 不在 patch 裡（報告列出來）。
    - `<序號>-<sha>.split.patch`（app.py、pipeline.py 改好路徑的 hunk，沒有對應的 blob，不能 3-way）：`git apply --index --reject --recount`。工具會去掉頭尾的空白上下文行（函式搬到檔案開頭或結尾時，上游 hunk 邊上的空行不存在），所以要 `--recount`。套不上的 hunk 留在 `.rej` 手動處理，通常是 C 組改過的地方（例如 `main()`、`take_export`、`downloads_dir`）。
-   - 版號照 3.15 改成「上游版本＋.1」（`VERSION`、`leihu.nsi`、`help.html`、`index.html`、`leihu/web/common.py`、`pipeline.USER_AGENT`），版號測試（`test_fork_update.py`、`test_installer_identity.py`）和漏移檢查的 `OWN_CHANGES` 一起改。
+   - 版號照 3.15 改成「上游版本＋.1」（`VERSION`、`leihu.nsi`、`index.html`、`leihu/web/common.py`、`pipeline.USER_AGENT`；`help.html` 改完 `VERSION` 後重新建置），版號測試（`test_fork_update.py`、`test_installer_identity.py`）和漏移檢查的 `OWN_CHANGES` 一起改。
    - commit 沿用上游的作者和日期（`--author`、`--date` 取自上游 commit），說明保留上游原文，後面補兩段：放進現在的結構、fork 的調整，最後加 `Upstream-commit: <sha>` trailer（trailer 的 key 要用英文）。連續幾個上游 commit 改同一個功能、中間狀態馬上被換掉時，可以合成一個，每個來源各寫一行 trailer。
    - 注意：`git apply --index` 會把改動放進暫存區。要先 commit 別的東西時，先確認暫存區裡只有那些檔案。
 4. 套完後檢查：
