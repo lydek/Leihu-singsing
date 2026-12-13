@@ -11,6 +11,7 @@ import ModalDialog from "./ModalDialog.vue";
 const song = defineModel<Song | null>({ required: true });
 const title = ref(""), artist = ref(""), key = ref(0), cat = ref("");
 const titleEl = ref<HTMLInputElement>();
+let saving = false;   // 連按 Enter／儲存不要送兩次
 const KEYS = Array.from({ length: 13 }, (_, i) => 6 - i);
 
 // 關掉後焦點由瀏覽器還給原本的按鈕（歌曲庫每首歌的「⋯」），按鈕不在了 ModalDialog 給搜尋框
@@ -23,7 +24,7 @@ watch(song, async s => {
 
 async function save() {
   const s = song.value;
-  if (!s) return;
+  if (!s || saving) return;
   const t = title.value.trim(), a = artist.value.trim(), k = key.value;
   if (!t) return toast("曲名不能是空的");
   const body: Record<string, unknown> = {};
@@ -31,12 +32,14 @@ async function save() {
   if (a !== (s.artist || "")) body.artist = a;
   if (k !== (s.key || 0)) body.key = k;
   if (cat.value !== (s.category || "")) body.category = cat.value;   // ""＝未分類
+  saving = true;
   try {
     if (Object.keys(body).length) await api(`/api/songs/${s.id}`, { method: "PATCH", json: body });
     song.value = null;
     if (body.key !== undefined && k) toast(`預設 KEY 改成 ${keyText(k)}，正在準備移調版本`, 2500);
     loadSongs(); pollJobs();
   } catch (e: any) { toast(e.message); }
+  finally { saving = false; }
 }
 </script>
 

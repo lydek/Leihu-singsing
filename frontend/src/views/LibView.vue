@@ -72,6 +72,8 @@ async function catDone(ok: boolean) {
   }
   if (wasRename) loadSongs();
 }
+// 新增分類：點別處就取消；切到別的程式（整個視窗失焦）不算，回來還能繼續打
+function catBlur() { if (document.hasFocus()) catDone(false); }
 watch(() => LIB.cur, () => { if (armed.value === "cat") reset(); });   // 換分類後要重新確認，不會刪到新選的分類
 async function catDel() {
   if (!confirm2("cat")) return;
@@ -217,7 +219,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
           <button v-else class="cat" :class="{ cur: LIB.cur === key }" @click="setCat(key)"><span>{{ label }}</span><span class="n">{{ count(key) }}</span></button>
         </template>
         <input v-if="adding" :ref="setCatEl" v-model="catText" class="cat-input" placeholder="例如：日文歌"
-          @keydown.enter="!imeBusy($event) && catDone(true)" @keydown.esc="!imeBusy($event) && catDone(false)" @blur="catDone(false)">
+          @keydown.enter="!imeBusy($event) && catDone(true)" @keydown.esc="!imeBusy($event) && catDone(false)" @blur="catBlur">
         <button v-else class="cat add" @click="startAdd">＋ 新增分類</button>
       </nav>
       <span class="lib-right">

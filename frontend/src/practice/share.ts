@@ -46,11 +46,13 @@ export function shSetGain(k: "vocal" | "back" | "inst", v: number) {
   if (k === "vocal" && SH.sug != null) store.set("share:vocalOff", v - SH.sug);
   shApplyGains();
 }
-export function shAutoBalance() { store.set("share:vocalOff", 0); shPrepare(true); }
+// 偏移等建議音量真的回來才清；中途被別的準備打斷，因為 SH.sug 是 null，那次也會一起算建議音量
+export function shAutoBalance() { SH.sug = null; SH.reset = true; shPrepare(true); }
 export function setReverb(v: string) { SHR.reverb = v; store.set("share:reverb", v); shPrepare(false); }
 function setBalance(b: any) {
   if (!b) return;
   SH.sug = b.vocal_db;
+  if (SH.reset) { store.set("share:vocalOff", 0); SH.reset = false; }
   const off = Number(store.get<unknown>("share:vocalOff", 0));
   SHR.vocal = clamp(b.vocal_db + (Number.isFinite(off) ? off : 0), -24, 12);
   SHR.back = b.back_db; SHR.inst = b.inst_db;
@@ -160,7 +162,7 @@ export function posInput(v: number) { SH.drag = true; posShown.v = v; SHR.time =
 export function posChange(v: number) { SH.drag = false; shSeek(v); }
 
 export function openShare(t: any) {
-  SH.take = t; SHR.pos = 0; posShown.v = 0; SH.sug = null;   // 建議音量跟著錄音：拿到這筆的之前，拉桿不存偏移
+  SH.take = t; SHR.pos = 0; posShown.v = 0; SH.sug = null; SH.reset = false;   // 建議音量跟著錄音：拿到這筆的之前，拉桿不存偏移
   SH.exp++; SHR.busy = false;   // 上一次還沒跑完的匯出作廢，按鈕不跟著卡住
   DLG.share = true;
   SHR.done = false; SHR.msg = ""; SHR.files = [];
