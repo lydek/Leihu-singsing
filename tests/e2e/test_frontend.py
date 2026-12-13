@@ -1,10 +1,11 @@
 """前端煙霧測試：只測高價值路徑（開頁、切頁、選單、暫停列、分享視窗）。每個測試結束時都檢查沒有 console 錯誤、頁面例外
-（conftest.py 的 page fixture）。static/ 照上游同步，fork 修的前端問題在這裡留回歸測試。"""
+（conftest.py 的 page fixture）。測的是新前端（static/v2，conftest.py 要求先建置），只用畫面上的元素和 HTTP API 操作。"""
 
 from __future__ import annotations
 
 import json
 import re
+import urllib.request
 from urllib.parse import urlparse
 
 import pytest
@@ -22,8 +23,16 @@ def _expect():
 
 
 def _open_song(page, sid: str) -> None:
-    page.evaluate("id => openSong(id)", sid)
-    _expect()(page.locator("#view-practice")).to_be_visible()
+    """在歌曲庫按那首歌的「練唱」。"""
+    page.locator(".song", has_text=SONGS[sid]).get_by_role("button", name="練唱", exact=True).click()
+    _expect()(page.locator("#p-title")).to_contain_text(SONGS[sid])
+
+
+def _remote_open(server: str, sid: str) -> None:
+    """遠端開歌（/api/remote/open，給本機程式用，不帶 Origin）：畫面在下一次輪詢時換歌。"""
+    req = urllib.request.Request(f"{server}/api/remote/open", data=json.dumps({"id": sid}).encode(),  # noqa: S310  本機伺服器
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    urllib.request.urlopen(req, timeout=5).close()  # noqa: S310  本機伺服器
 
 
 def test_home_loads(page):
@@ -100,22 +109,25 @@ def test_paused_keeps_queue_toggle(page):
     expect(page.locator("#jobs-pause")).to_be_hidden()
 
 
-def test_switching_song_closes_share(page):
-    """換歌時（遠端、快捷鍵、待唱清單）分享視窗開著也要關掉：分享的是上一首的錄音。"""
-    page.goto("/")
+def test_switching_song_closes_share(page, server):
+    """換歌時（遠端、快捷鍵、待唱清單）分享視窗開著也要關掉：分享的是上一首的錄音。用遠端開歌換。"""
+    with page.expect_response(lambda r: "/api/status" in r.url):   # 第一次輪詢只記下遠端開歌的序號，之後的請求才會開歌
+        page.goto("/")
+    expect = _expect()
     _open_song(page, SID1)
-    page.evaluate("document.querySelector('#share').hidden = false")
-    _expect()(page.locator("#share")).to_be_visible()
-    _open_song(page, SID2)
-    _expect()(page.locator("#share")).to_be_hidden()
-    _expect()(page.locator("#p-title")).to_contain_text(SONGS[SID2])
+    page.locator("#takes .take").first.click()
+    page.click("#share-take")
+    expect(page.locator("#share")).to_be_visible()
+    _remote_open(server, SID2)
+    expect(page.locator("#p-title")).to_contain_text(SONGS[SID2], timeout=15_000)   # 沒有工作時每 5 秒才輪詢一次
+    expect(page.locator("#share")).to_be_hidden()
+
 
 def test_judge_toggle_in_display_menu(page):
-    """「顯示 ▾」裡的「每句評分」和「我的演唱」的勾選框是同一個設定（新前端移植時漏掉，legacy-frontend-retirement-plan.md 第 2 階段補上）。
-    用歌曲庫的「練唱」開歌，新舊前端都能跑。"""
+    """「顯示 ▾」裡的「每句評分」和「我的演唱」的勾選框是同一個設定（新前端移植時漏掉，legacy-frontend-retirement-plan.md 第 2 階段補上）。"""
     page.goto("/")
     expect = _expect()
-    page.locator(".song", has_text=SONGS[SID1]).get_by_role("button", name="練唱", exact=True).click()
+    _open_song(page, SID1)
     page.click("#disp-btn")
     btn, box = page.locator("#judge-btn"), page.locator("#judge-on")
     expect(btn).to_have_class(re.compile(r"\bon\b"))   # 預設開著
@@ -166,3 +178,35 @@ def test_queue_reorder_keeps_focus(page):
         expect(rows.nth(after)).to_contain_text(f"#{after} {SONGS[SID1]}")
         text, job = page.evaluate(focused)
         assert text == arrow and f"#{after} {SONGS[SID1]}" in job, (arrow, text, job)
+
+
+def test_timing_window_poll_stops_and_reopen_restarts_count(page):
+    """fork：逐句調整視窗關掉後，連續 5 次輪詢都說視窗不在就停，同步也跟著停（不再定時 POST）；
+    快停之前重開，要從頭數，不能把新開的視窗當成已關掉（舊前端 test_review_perf 的兩個 timing 測試）。"""
+    held, posts = [], []
+    page.route("**/api/timing/cmds*", lambda r: held.append(r))   # 先扣住，由測試一次回一個
+    page.route("**/api/timing/state", lambda r: posts.append(1) or r.fulfill(content_type="application/json", body="{}"))
+    page.on("popup", lambda p: p.close())   # 調整視窗本身不在這裡測
+
+    def answer() -> bool:
+        """回下一次輪詢「視窗不在」；2 秒內沒有下一次輪詢就回傳 False。"""
+        for _ in range(40):
+            if held:
+                held.pop(0).fulfill(content_type="application/json", body=json.dumps({"seq": 0, "cmds": [], "alive": False}))
+                return True
+            page.wait_for_timeout(50)
+        return False
+
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#timing-box > summary")
+    page.click("#timing-pop")
+    assert all(answer() for _ in range(3))
+    page.click("#timing-pop")          # 還在輪詢時重開
+    n = 0
+    while answer():
+        n += 1
+    assert n == 5, n                   # 沒有從頭數時，再 2 次就停
+    sent = len(posts)
+    page.wait_for_timeout(6000)        # 同步在沒變化時也每 5 秒送一次
+    assert len(posts) == sent, (sent, len(posts))

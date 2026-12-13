@@ -2,7 +2,8 @@
 
 伺服器在子行程跑 `python app.py`，用環境變數隔離（和 tests/conftest.py 同一組 S28 開關）：
 資料放這次的暫存資料夾、不跑背景工作、佇列只排隊、不開外部程式；帶 --parent-pid，pytest 被強制結束時伺服器跟著結束。
-歌曲庫先放兩首合成的歌（靜音分軌、空旋律），練唱畫面打得開。
+歌曲庫先放兩首合成的歌（靜音分軌、空旋律），練唱畫面打得開；第一首帶一筆評好分的錄音，分享視窗打得開。
+測的是新前端（static/v2）：沒建置時直接失敗，不會默默改測已廢棄的舊前端（docs/legacy-frontend-retirement-plan.md 第 3 階段）。
 playwright 在 fixture 裡才 import：平常的 uv run pytest 不用裝 e2e group。
 """
 
@@ -23,6 +24,7 @@ import soundfile as sf
 
 ROOT = Path(__file__).resolve().parents[2]
 SONGS = {"e2esong01": "測試歌一", "e2esong02": "測試歌二"}   # test_frontend.py 也用這兩首
+TAKE = "20260101-000000-e2e1"   # 第一首的錄音
 
 
 def _write_song(lib: Path, sid: str, title: str) -> None:
@@ -38,6 +40,16 @@ def _write_song(lib: Path, sid: str, title: str) -> None:
         sf.write(d / f"{stem}.wav", silence, 44100)
 
 
+def _write_take(lib: Path, sid: str) -> None:
+    import pipeline  # 在 fixture 裡才 import（tests/conftest.py：測試檔不要在模組頂端 import pipeline）
+    td = lib / sid / "takes"
+    td.mkdir()
+    info = {"created": time.time(), "status": "done", "start": 0, "key": 0, "speed": 1, "duration": 1.0,
+            "acc": 0.5, "offset": 0, "lines": [], "algo": pipeline.TAKE_ALGO}   # 舊版評分的錄音一打開就會自動重新評分
+    (td / f"{TAKE}.json").write_text(json.dumps(info), "utf-8")
+    sf.write(td / f"{TAKE}.wav", np.zeros(44100, dtype=np.float32), 44100)
+
+
 def _free_port() -> int:
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
@@ -46,10 +58,13 @@ def _free_port() -> int:
 
 @pytest.fixture(scope="session")
 def server(tmp_path_factory):
+    if not (ROOT / "static" / "v2" / "index.html").exists():
+        pytest.fail("e2e 測新前端：先在 frontend/ 執行 npm ci && npm run build")
     data = tmp_path_factory.mktemp("e2e-data")
     downloads = tmp_path_factory.mktemp("e2e-downloads")
     for sid, title in SONGS.items():
         _write_song(data / "library", sid, title)
+    _write_take(data / "library", next(iter(SONGS)))
     port = _free_port()
     env = {**os.environ, "LIANTAI_DATA": str(data), "LIANTAI_DOWNLOADS": str(downloads), "LIANTAI_PORT": str(port),
            "LIANTAI_NO_BACKGROUND": "1", "LIANTAI_NO_JOBS": "1", "LIANTAI_NO_SPAWN": "1", "PYTHONUTF8": "1"}
