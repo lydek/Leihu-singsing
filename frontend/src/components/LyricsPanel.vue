@@ -13,6 +13,7 @@ import { LIVE } from "../practice/live";
 import { DLG } from "../lib/dialogs";
 import { store } from "../lib/store";
 import { lrcClean, lrcMerge } from "../practice/lyrics";
+import { imeBusy } from "../lib/util";
 
 const lrcFile = ref<HTMLInputElement>(), lsBox = ref<HTMLDetailsElement>();
 function pickLrc() { if (!S.song) return; lrcFile.value!.value = ""; lrcFile.value!.click(); }
@@ -59,7 +60,7 @@ function findLrc(dir: number, quiet = false) {
   box.scrollTop = Math.max(0, line * lh - box.clientHeight / 3);
   findEl.value?.focus();
 }
-function onFindKey(e: KeyboardEvent) { if (e.key === "Enter") { e.preventDefault(); findLrc(e.shiftKey ? -1 : 1); } e.stopPropagation(); }
+function onFindKey(e: KeyboardEvent) { if (e.key === "Enter" && !imeBusy(e)) { e.preventDefault(); findLrc(e.shiftKey ? -1 : 1); } e.stopPropagation(); }
 // S.lrc 從別的地方改（開歌、套用線上歌詞、拖曳時間…）才重畫；自己打字改的不重畫，游標才不會跳走
 watch(() => S.lrc, v => { if (v !== ownLrc) renderView(); ownLrc = null; }, { immediate: true });
 watch(lrcRaw, v => { store.set("lrcRaw", v); renderView(); });
@@ -111,7 +112,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
       <div class="row">
         <label for="fl-time" class="hint">第一句開始</label>
         <input id="fl-time" type="text" inputmode="decimal" placeholder="0:00.00" aria-label="第一句歌詞的開始時間" :value="LP.flTime"
-          @input="LP.flTime = ($event.target as HTMLInputElement).value" @change="setFirstLine($event.target as HTMLInputElement)" @keydown.enter="($event.target as HTMLInputElement).blur()">
+          @input="LP.flTime = ($event.target as HTMLInputElement).value" @change="setFirstLine($event.target as HTMLInputElement)" @keydown.enter="!imeBusy($event) && ($event.target as HTMLInputElement).blur()">
         <button id="fl-now" title="把第一句對到目前的播放位置" @click="shiftAllLyrics(cur())">對準目前位置</button>
         <button id="fl-auto" :disabled="LP.flAutoBusy" title="歌詞內容對、但整體早了或晚了好幾秒時：依主唱開口的位置自動找出要移多少秒" @click="autoShift">依歌聲自動校正</button>
       </div>
@@ -174,7 +175,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
         <details ref="lsBox" id="ls-box" :open="LP.lsOpen" @toggle="LP.lsOpen = ($event.target as HTMLDetailsElement).open">
       <summary>搜尋線上歌詞（LRCLIB、網易雲、酷狗，需連網）</summary>
       <div class="detail" style="margin-top:8px">
-        <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter.prevent="searchLyrics(LP.lsQ.trim())"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
+        <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter="!imeBusy($event) && ($event.preventDefault(), searchLyrics(LP.lsQ.trim()))"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
         <span id="ls-msg" class="hint">{{ LP.lsMsg }}</span>
         <div id="ls-results" class="ls-results">
           <div v-for="(it, k) in LP.lsResults" :key="k" class="ls-item">

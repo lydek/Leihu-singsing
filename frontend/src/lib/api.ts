@@ -26,3 +26,8 @@ export function toast(msg: string, ms = 3500) {
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => { toastState.shown = false; el?.hidePopover?.(); }, ms);
 }
+// toast 顯示中才打開的對話框會蓋住它（頂層依顯示順序）：重新顯示一次，排到最上面（ModalDialog.vue 打開時呼叫）
+export function restackToast() {
+  const el = document.getElementById("toast");
+  if (toastState.shown && el?.matches?.(":popover-open")) { el.hidePopover(); el.showPopover(); }
+}
