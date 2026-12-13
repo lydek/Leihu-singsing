@@ -436,7 +436,8 @@ def test_fine_tune_space_on_a_keyboard_focused_button(focus):
     code = (f"const out = {{ play: 0, stopped: false }}; let L;\n"
             f"const document = {{ addEventListener: (t, f) => (L = f), activeElement: {{ tagName: 'BUTTON', "
             f"matches: () => {'true' if focus == 'button' else 'false'} }} }};\n"
-            "const el = { hidden: false, click: () => out.play++ }; const $ = () => el;\n"
+            "const el = { hidden: false, click: () => out.play++ };\n"
+            "const $ = s => (s === 'dialog.modal[open]' ? null : el);   // 沒有對話框蓋在上面\n"
             + src + "\nL({ code: 'Space', preventDefault() {}, stopImmediatePropagation() { out.stopped = true; } });\n"
             "console.log(JSON.stringify(out));\n")
     out = _run(code)

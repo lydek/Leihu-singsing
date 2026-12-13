@@ -75,11 +75,17 @@ for (const d of $$("dialog.modal")) {
     d.showModal();
     const i = MODALS.indexOf(d); if (i >= 0) MODALS.splice(i, 1);
     MODALS.push(d);
-  }, () => d.close(), () => d.open);
-  d.addEventListener("cancel", e => {   // Esc：走「關閉」按鈕，收尾（停止分享、放開快捷鍵、搬回搜尋區）照常做
-    const b = $("[data-close]", d);
-    if (b.disabled) e.preventDefault(); else b.click();
-  });
+  }, () => { d.close(); toastFollow(d); }, () => d.open);
+  d.addEventListener("cancel", e => escClose(d, e));
+  d.addEventListener("close", () => toastFollow(d));
+}
+function escClose(d, e) {   // Esc（cancel 事件）：走「關閉」按鈕，收尾（停止分享、放開快捷鍵、搬回搜尋區）照常做；按鈕停用時不關
+  const b = $("[data-close]", d);
+  if (b.disabled) e.preventDefault(); else b.click();
+}
+function toastFollow(d) {   // toast 在剛關掉的對話框裡會跟著藏起來（祖先 display:none）：搬到下一個開著的對話框或 body 繼續顯示
+  const t = $("#toast");
+  if (t.parentNode === d && t.showPopover && t.matches(":popover-open")) t.hidden = false;
 }
 {
   const t = $("#toast");
@@ -673,6 +679,7 @@ $("#ft-to-next").onclick = () => ftMoveAcross(1);
 $("#ft-redist").onclick = () => { const l = S.lines[FT.k]; l.chars = distributeChars({ ...l, chars: null }, lineLimit(FT.k)); ftChanged(FT.k); };
 document.addEventListener("keydown", e => {   // 視窗開著時，鍵盤只給這個視窗用
   if ($("#ft").hidden || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if ($("dialog.modal[open]")) return;   // 對話框蓋在微調視窗上面時，按鍵給對話框（Esc 關的是對話框）
   const k = e.code;
   if (k === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕
   let used = true;
