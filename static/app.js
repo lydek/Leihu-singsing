@@ -75,7 +75,11 @@ for (const d of $$("dialog.modal")) {
     d.showModal();
     const i = MODALS.indexOf(d); if (i >= 0) MODALS.splice(i, 1);
     MODALS.push(d);
+    toastRestack();   // toast 先顯示、才開對話框：不重排會被對話框的底色蓋住，又在對話框外（inert）讀不到
   }, () => { d.close(); toastFollow(d); }, () => d.open);
+  // 輸入法選字中按 Esc 是取消選字：擋下按鍵，瀏覽器就不送 cancel、不關對話框（不然打到一半的字跟著不見）
+  // Windows 輸入法送的是 key "Process"（229），本來就不會 cancel；這裡擋的是照送 key "Escape" 的輸入法
+  d.addEventListener("keydown", e => { if (e.key === "Escape" && imeBusy(e)) e.preventDefault(); }, true);
   d.addEventListener("cancel", e => escClose(d, e));
   d.addEventListener("close", () => toastFollow(d));
 }
@@ -84,8 +88,11 @@ function escClose(d, e) {   // Esc（cancel 事件）：走「關閉」按鈕，
   if (b.disabled) e.preventDefault(); else b.click();
 }
 function toastFollow(d) {   // toast 在剛關掉的對話框裡會跟著藏起來（祖先 display:none）：搬到下一個開著的對話框或 body 繼續顯示
+  if ($("#toast").parentNode === d) toastRestack();
+}
+function toastRestack() {   // toast 還顯示著就重新顯示一次：排到最上層、搬進最上層的對話框
   const t = $("#toast");
-  if (t.parentNode === d && t.showPopover && t.matches(":popover-open")) t.hidden = false;
+  if (t.showPopover && t.matches(":popover-open")) t.hidden = false;
 }
 {
   const t = $("#toast");

@@ -694,9 +694,9 @@ console.log(JSON.stringify({ midi, silent: detect(new Float32Array(W), sr), wors
 # ---------------------------------------------------------------- F15
 
 
-def test_escape_closes_the_topmost_dialog():
+def test_escape_clicks_the_dialog_close_button():
     """對話框是原生 <dialog>（showModal）：Esc 由瀏覽器只送 cancel 給最上層的對話框；
-    別處已 preventDefault 的 Esc、輸入法組字中的 Esc 都不會送 cancel。這裡測 cancel 之後做的事：
+    別處已 preventDefault 的 Esc 不會送 cancel（輸入法組字中的 Esc 見下一個測試）。這裡測 cancel 之後做的事：
     按對話框自己的關閉鈕（收尾照常做），按鈕停用時擋下、不關。"""
     stubs = """
 const out = [];
@@ -712,6 +712,25 @@ console.log(JSON.stringify({ r, out }));
 
 
 ESC_SELECTOR = "[data-close]"   # Esc 按的按鈕；app.js 改了，上下兩個測試都要跟著看
+
+
+def test_escape_while_composing_keeps_the_dialog_open():
+    """sub agent 審查：舊的 Esc 處理會略過輸入法組字中的 Esc，改用原生 cancel 後漏掉了；
+    瀏覽器（實測 Chrome）對 isComposing 的 Esc 照樣送 cancel，打到一半的字跟著對話框關掉。
+    keydown 擋下（preventDefault）就不會送 cancel。"""
+    ime = re.search(r"^const imeBusy = .*$", APP, re.M)[0]
+    i = APP.index("const MODALS = [];")
+    block = APP[i:APP.index("\n}\n", APP.index("else t.hidden = true;", i)) + 3]
+    code = ime + """
+const h = {};
+const d = { open: false, showModal() {}, close() {}, addEventListener: (t, f, cap) => { if (t === "keydown" && cap) h.key = f; } };
+const t = { showPopover() {}, hidePopover() {}, matches: () => false };
+const $ = s => (s === "#toast" ? t : null), $$ = () => [d], document = { body: {} };
+""" + js_fn(APP, "topLayerHidden") + block + """
+const esc = e => { let p = false; h.key({ key: "Escape", keyCode: 27, ...e, preventDefault: () => (p = true) }); return p; };
+console.log(JSON.stringify([esc({ isComposing: true }), esc({ keyCode: 229 }), esc({}), esc({ key: "Enter", isComposing: true })]));
+"""
+    assert _run(code) == [True, True, False, False]
 
 
 def test_every_dialog_has_the_button_escape_clicks():
@@ -734,13 +753,38 @@ const t = { parentNode: null, showPopover() {}, matches: s => s === ":popover-op
             set hidden(v) { if (!v) shown.push("again"); } };
 const $ = s => (s === "#toast" ? t : null);
 const a = { name: "a" }, b = { name: "b" };
-""" + js_fn(APP, "toastFollow") + """
+""" + js_fn(APP, "toastFollow") + js_fn(APP, "toastRestack") + """
 t.parentNode = a; toastFollow(a);   // 關掉的就是 toast 所在的對話框：重新顯示（搬到下一個）
 t.parentNode = b; toastFollow(a);   // toast 在別的對話框：不動
 t.parentNode = a; t.open = false; toastFollow(a);   // 已經收起來了：不要又跳出來
 console.log(JSON.stringify(shown));
 """
     assert _run(code) == ["again"]
+
+
+def test_toast_already_shown_moves_above_a_dialog_opened_later():
+    """sub agent 審查：toast() 之後才開對話框（3.5 秒內），toast 留在對話框底下，又在對話框外（inert）讀不到。
+    跑真的對話框與 toast 開關（從 MODALS 到 toast 那段），看 toast 每次顯示時在哪個容器裡。"""
+    i = APP.index("const MODALS = [];")
+    block = APP[i:APP.index("\n}\n", APP.index("else t.hidden = true;", i)) + 3]
+    code = """
+const log = [];
+const body = { name: "body", append(x) { x.parentNode = this; } }, document = { body };
+const t = { parentNode: body, open: false, matches: s => s === ":popover-open" && t.open,
+            showPopover() { t.open = true; log.push(t.parentNode.name); }, hidePopover() { t.open = false; } };
+const dlg = name => ({ name, open: false, showModal() { this.open = true; }, close() { this.open = false; },
+                       addEventListener() {}, append(x) { x.parentNode = this; } });
+const a = dlg("a"), b = dlg("b");
+const $ = s => (s === "#toast" ? t : null), $$ = () => [a, b];
+""" + js_fn(APP, "topLayerHidden") + block + """
+t.hidden = false;   // 沒有對話框：顯示在 body
+a.hidden = false;   // toast 還在：重新顯示，搬進 a
+b.hidden = false;   // 再開 b：搬進 b
+b.hidden = true;    // 關 b：回到 a
+t.hidden = true; a.hidden = true; b.hidden = false;   // toast 收起後開關對話框：不要又跳出來
+console.log(JSON.stringify({ log, order: MODALS.map(x => x.name), toast: t.open }));
+"""
+    assert _run(code) == {"log": ["body", "a", "b", "a"], "order": ["a", "b"], "toast": False}
 
 
 def test_fine_tune_keys_yield_to_a_dialog_on_top():
