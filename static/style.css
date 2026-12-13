@@ -323,6 +323,7 @@ a.tab { text-decoration: none; font-size: 14px; }
 .sheet { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); width: min(560px, 100%); max-height: 90vh; overflow: auto; padding: 18px; display: grid; gap: 12px; }
 /* fork：新前端的對話框是原生 <dialog class="sheet">（showModal），舊前端是 <dialog class="modal"> 外框包 .sheet */
 dialog.sheet { color: var(--ink); margin: auto; max-width: calc(100% - 32px); }
+dialog.sheet > form { display: grid; gap: 12px; }   /* C27（新前端）：編輯資訊包成 form，欄位間距照 .sheet */
 dialog.sheet:not([open]) { display: none; }   /* .sheet 和 .set-sheet 設了 display，關著時要蓋回去 */
 dialog.sheet::backdrop { background: rgba(0,0,0,.4); overflow: hidden; overscroll-behavior: contain; }
 dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不帶動後面的頁面 */
