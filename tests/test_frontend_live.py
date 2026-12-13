@@ -130,9 +130,13 @@ console.log(JSON.stringify({ r, before, play: out.play, modalSeek, seek: out.see
 
 
 def test_timing_window_space_on_a_keyboard_focused_button():
-    env = "const sent = [];\nconst send = c => sent.push(c.a);\n"
+    """滑鼠最後按的按鈕（pointerFocus）照舊播放／暫停，其他按鈕是按那個按鈕；實際瀏覽器裡的行為見 e2e
+    test_timing_window_space_on_buttons（Chromium 在按鍵當下讓滑鼠點過的按鈕也變成 :focus-visible，這裡模擬不到）。"""
+    env = 'const sent = [];\nconst send = c => sent.push(c.a);\nconst BTN = ":is(button, summary, [role=button])";\nlet pointerFocus = null;\n'
     presses = """
-const r = [press("Space", el("BUTTON", true)), press("Space", el("BUTTON", false)), press("Space", el("INPUT", false))];
+const mouse = el("BUTTON", true);
+pointerFocus = mouse;
+const r = [press("Space", el("BUTTON", true)), press("Space", mouse), press("Space", el("INPUT", false))];
 console.log(JSON.stringify({ r, sent }));
 """
     out = _keys(js_listener(TIMING, 'document.addEventListener("keydown", e => {', "static/timing.html"), env, presses)

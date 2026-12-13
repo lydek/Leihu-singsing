@@ -2,7 +2,7 @@
 // 播放、繪圖每秒跑 60 次，照原版直接操作 DOM／canvas；按鈕、選單等畫面狀態放在 S（shallowReactive）讓 Vue 綁定。
 import { reactive, shallowReactive, watch } from "vue";
 import { api, toast } from "../lib/api";
-import { DLG } from "../lib/dialogs";
+import { DLG, spaceForButton } from "../lib/dialogs";
 import { closePops } from "../lib/pops";
 import { waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
@@ -924,7 +924,7 @@ export function playbackTick() {   // export：給 scripts/check-engine.mts
   if (S.playing) queuePrefetch(cur());
   overlaySync();
 }
-function frame() {
+export function frame() {   // export：給 scripts/check-engine.mts
   requestAnimationFrame(frame);   // fork（F1）：先排下一幀：中間任何一步丟一次例外，畫面、A-B 循環、歌曲結束偵測、直播歌詞同步都不會停住
   playbackTick();
   micFrame();
@@ -1054,7 +1054,7 @@ watch(() => app.song, s => { if (!s) S.song = null; });
 document.addEventListener("keydown", e => {
   if (!practiceShown() || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
   if (document.querySelector("dialog:modal")) return;   // fork（F3）：對話框開著時不跳歌、不播放
-  if (e.code === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放
+  if (e.code === "Space" && spaceForButton()) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);
   else if (e.code === "ArrowRight") seek(cur() + 3);

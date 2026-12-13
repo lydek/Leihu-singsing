@@ -27,3 +27,19 @@ export function escKey(e: KeyboardEvent) {
   if (x && !x.disabled) x.click();
 }
 document.addEventListener("keydown", escKey);
+
+// fork（F3）：焦點在按鈕上時，Space 是按那個按鈕還是給快捷鍵（播放／暫停）：鍵盤移過去的是按按鈕，滑鼠／觸控點過的照舊給快捷鍵。
+// 不能看 :focus-visible：Chromium 在按鍵的當下就讓滑鼠點過的按鈕也變成 :focus-visible，滑鼠點過的也一律變成按按鈕。
+// 改成記下滑鼠最後按的按鈕（已經有焦點的按鈕再點一下不會有 focusin，要在按下時記），和按下到 click 處理完之間移過去的焦點
+// （選單的 popPick 在 click 時把焦點還給開選單的按鈕；觸控在 click 前後才給焦點）；之後用鍵盤（Tab）或程式移走的焦點就不算
+const BTN = ":is(button, summary, [role=button])";
+let pointing = false, pointerFocus: EventTarget | null = null;
+document.addEventListener("pointerdown", e => { pointing = true; pointerFocus = (e.target as Element).closest?.(BTN) ?? null; }, true);
+// 放開後的 click 和它的 microtask 都在這個 setTimeout 之前；放開在視窗外收不到 pointerup 時，下一次按鍵也會清掉
+for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, () => { setTimeout(() => { pointing = false; }); }, true);
+document.addEventListener("keydown", () => { pointing = false; }, true);
+document.addEventListener("focusin", e => { pointerFocus = pointing ? e.target : null; }, true);
+export function spaceForButton() {
+  const a = document.activeElement;
+  return !!a?.matches(BTN) && a !== pointerFocus;
+}
