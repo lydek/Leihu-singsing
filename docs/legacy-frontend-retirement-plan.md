@@ -56,7 +56,7 @@
 - 上表共 145 個測試函式（`def test_` 的數量），其中測前端行為的約 110 個。大多用 `tests/jsslice.py` 切出 `app.js` 的函式，再用 node 執行。
 - 新前端目前只有：
   - `frontend/scripts/check-lyrics.mts`、`check-keys.mts`（`npm test`）。
-  - `tests/e2e/test_frontend.py`：Playwright 煙霧測試，開 `/`，`-m e2e` 才跑。
+  - `tests/e2e/test_frontend.py`：Playwright 煙霧測試，開 `/`，`-m e2e` 才跑（CI 的 e2e job 會跑）。
 
 ### 功能對照（初步；第 2 階段的結果見附錄）
 
@@ -74,8 +74,8 @@
    - 建議：回一頁純文字說明，寫「先在 `frontend/` 執行 `npm ci && npm run build`」，HTTP 503。
    - 替代：把 `static/v2` 建置結果 commit 進 repo（像 `help.html`）。缺點是每次改前端都有一包 hash 檔名的改動。
    - 安裝版不受影響。
-2. **舊前端測試的處理。**
-   - 建議：每個測試先在新前端找到對應的檢查，或確認已不適用，舊測試才刪。
+2. **舊前端測試的處理**（已決定，2026-12-13）：
+   - 每個測試先在新前端找到對應的檢查，或確認已不適用，舊測試才刪。
    - 不能只刪測試（全域規則）。
 3. **上游前端改動怎麼跟進**（已決定，2026-12-13）：
    - 舊前端凍結，不再把上游的改動合併進 `static/index.html`、`static/app.js`。
@@ -110,7 +110,7 @@
 - 結果寫進本文件附錄，或另開 `frontend/LEGACY-PARITY.md`。
 - 「要補」的項目在新前端補上，每項附測試。
 - 完成條件：沒有「要補」的項目。
-- **2026-12-13 完成**，結果見附錄。要補的 2 項已補上，各附一個 e2e 測試。
+- **2026-12-13 完成**，結果見附錄。要補的 2 項已補上，各附一個 e2e 測試；第 3 階段盤點測試時又找到 1 項，也已補上（附錄第三列）。
 
 ### 第 3 階段：測試移到新前端
 
@@ -119,10 +119,11 @@
     - 不需要瀏覽器。
     - 有些邏輯現在寫在元件裡，要先抽成 `lib/` 或 `practice/` 的函式。
   - **DOM 與鍵盤行為**（對話框、快捷鍵、toast、焦點）：寫進 `tests/e2e/`（Playwright）。
-    - 現在 e2e 預設不跑，要決定是否進 CI。
+    - 2026-12-13：e2e 改測新前端。CI 的 e2e job 先建置 `static/v2`，`conftest.py` 在沒建置時直接失敗；測試只用畫面上的元素和 HTTP API（開歌按「練唱」、換歌用 `/api/remote/open`），不再呼叫舊前端的全域函式。
   - **已不適用**（例如舊前端特有的 DOM 搬移）：記理由，不移植。
 - 每個測試記一行：舊測試名稱、新檢查位置。
 - 完成條件：每個舊測試都有對應的新檢查，或記好不適用的理由。
+- **2026-12-13 開始**：e2e 改測新前端；盤點結果和各測試的狀態見附錄。盤點時找到一個第 2 階段漏掉的 fork 修正（逐句調整視窗的輪詢），已補上。
 
 ### 第 4 階段：刪除舊前端
 
@@ -134,8 +135,9 @@
   - 改寫 `test_default_frontend.py`。
 - `installer/build.sh` 第 8 行：不再複製 `index.html`、`app.js`。
 - `test_fork_update.py`：
-  - 版號檢查改看新前端。版號由 `/api/status` 帶，確認沒有寫死在 `frontend/` 裡的版號要檢查。
-  - 「下載連結指向 fork 的 releases」改查 `frontend/src`。
+  - 版號檢查改讀 `frontend/src/lib/jobs.ts` 的預設版號（`/api/status` 回來之前顯示的那個）。
+  - repo 網址的檢查改掃 `frontend/src`；`index.html` 的下載連結那兩行拿掉，新前端的更新連結由 `/api/update` 回傳。
+  - 細節見附錄「第 3 階段測試對照」的「改讀新檔」。
 - 修改這些文件與註解：
   - `CLAUDE.md`、`README.md`：舊前端已移除。
   - `frontend/vite.config.ts` 的註解。
@@ -159,12 +161,11 @@
 - **上游同步**：上游仍只改它自己的 `static/app.js`。
   - 凍結後，上游的改動不會自動進到任何地方，要照 `UPSTREAM-SYNC.md` 看 diff、判斷、移植到新前端。
   - `defmerge.py` 的「手動」會提醒，漏移檢查會擋住還沒看過的版本，但判斷要人做。
-- **CI 的 e2e 測的是舊前端**：`.github/workflows/test.yml` 的 e2e job 沒有建置 `static/v2`，`/` 開到的是舊前端。本機建置過就測新前端。
-  - `tests/e2e/test_frontend.py` 大多用 `openSong` 這個舊前端的全域函式開歌，新前端沒有。第 3 階段要改成點畫面開歌，CI 也要先建置。
+- **CI 的 e2e 原本測的是舊前端**（e2e job 沒有建置 `static/v2`）。第 3 階段已改成先建置、只測新前端，見上面第 3 階段。
 
 ## 附錄：第 2 階段功能對照（2026-12-13，`origin/refactor` e80d451）
 
-範圍：`app.js` 含「fork（」或「fork：」的 61 行，以及新前端找不到的 5 個 id 和 `.kana-pop`。方法：讀舊程式保護的行為，再讀新前端實際的邏輯比對，不只比函式名稱。沒有逐項實機操作。
+範圍：`app.js` 含「fork（」或「fork：」的 61 行（寫成「（fork）」的 4400 行沒搜到，第 3 階段才補上，見下表），以及新前端找不到的 5 個 id 和 `.kana-pop`。方法：讀舊程式保護的行為，再讀新前端實際的邏輯比對，不只比函式名稱。沒有逐項實機操作。
 
 **要補（已補）**
 
@@ -172,6 +173,7 @@
 |---|---|---|---|
 | `index.html` `#judge-btn`（`app.js` 3447、3452） | 「顯示 ▾」裡的「每句評分」開關，和「我的演唱」的勾選框是同一個設定。上游 v2.4.2 還在，`Changelog.vue` 也寫它在「顯示 ▾」裡；新前端移植時漏掉。 | `PracticeView.vue` 的 `#disp-pop` | `test_judge_toggle_in_display_menu` |
 | `app.js` 1498（F4 審查） | 排隊清單重排時，被搬動那列裡的焦點放回去。新前端靠 Vue 的 keyed `v-for` 重排，Chrome 搬動帶焦點的節點時焦點掉回 body，鍵盤按 ▲▼⤒ 後要從頭 Tab。 | `JobsList.vue` 的 `onBeforeUpdate`／`onUpdated` | `test_queue_reorder_keeps_focus`（拿掉 `focus()` 會失敗） |
+| `app.js` 4400（fork，第 3 階段盤點測試時才發現） | 逐句調整視窗關掉一分半鐘左右後清掉 `TP.owner`，`tpSync` 跟著停；重開時 `TP.idle` 歸零。新前端只停輪詢、沒清 owner，視窗關掉後仍定時 POST `/api/timing/state`；`idle` 是區域變數，重開也不歸零。 | `practice/lyricsPanel.ts` 的 `TP.idle`、`tpPoll` | `test_timing_window_poll_stops_and_reopen_restarts_count`（拿掉任一半都會失敗） |
 
 **不要**
 
@@ -214,3 +216,85 @@
 | 4766、4797 | 省記憶體模式 | `components/dialogs/SettingsDialog.vue:28、77、204、297` |
 | `#sh-vocal-v`、`#sh-back-v`、`#sh-inst-v` | — | `components/dialogs/ShareDialog.vue:24`（`:id="id + '-v'"` 動態產生，所以 grep 不到） |
 | `.kana-pop` | — | `practice/kana.ts:198-202`（執行期建立） |
+
+## 附錄：第 3 階段測試對照（2026-12-13 盤點）
+
+只列碰舊前端（讀 `static/app.js`、`index.html` 或用 `tests/jsslice.py` 切 `app.js`）的測試；其他測試測的是後端或還在用的檔案（`overlay.html`、`timing.html`、`style.css`），照留。「mts」是 `frontend/scripts/check-*.mts`，「e2e」是 `tests/e2e/test_frontend.py`。
+
+狀態：**已移植**＝新前端已有對應檢查，舊測試可以刪（第 4 階段一起刪）；**部分移植**＝只涵蓋一部分，補完才能刪；**待移植**＝還沒寫；**不適用**＝記理由，不移植；**改讀新檔**＝測的是檔案內容，第 4 階段改成讀新前端的檔案。
+
+**已移植**
+
+| 舊測試 | 新檢查 |
+|---|---|
+| `test_review_perf.py::test_timing_poll_stops_sync_after_window_closed`、`::test_timing_reopen_resets_idle_count` | e2e `test_timing_window_poll_stops_and_reopen_restarts_count` |
+| `test_frontend_live.py::test_escape_clicks_the_dialog_close_button`、`::test_escape_while_composing_keeps_the_dialog_open` | `check-keys.mts` 的 `escKey` |
+
+**部分移植**（還不能刪：缺的那半要補）
+
+| 舊測試 | 已有 | 待補 |
+|---|---|---|
+| `test_frontend_live.py::test_job_row_keeps_keyboard_focus_when_it_moves` | e2e `test_queue_reorder_keeps_focus` | 有焦點的那列消失時不把焦點塞回去 |
+| `test_frontend_live.py::test_toast_already_shown_moves_above_a_dialog_opened_later` | `check-keys.mts` 的 `restackToast` | e2e：`ModalDialog` 開啟時有呼叫它 |
+
+**待移植：mts（純邏輯，多數只要 export 或共用的 DOM stub）**
+
+| 舊測試 | 新前端 | 備註 |
+|---|---|---|
+| `test_romaji.py::test_nn_before_vowel_keeps_next_syllable` | `kana.ts` `roma2hira` | 10 組照搬 |
+| `test_frontend_live.py::test_api_errors_carry_the_status_code` | `lib/api.ts` `api` | |
+| `::test_slow_old_song_list_does_not_overwrite_a_newer_one` | `lib/library.ts` `loadSongs` | |
+| `::test_pitch_detection_matches_the_direct_formula` | `mic.ts` `detect` | 要 export |
+| `::test_canvas_fonts_are_read_only_when_the_font_changes` | `engine.ts` `fonts` | 要 export |
+| `::test_per_frame_drawing_uses_the_cached_fonts` | `engine.ts` `draw`、`drawCharLyrics` | 讀原始碼比對 |
+| `::test_setlist_counts_play_time_when_timers_are_throttled` | `engine.ts` `setlistTick` | 要 export 和完整重設 |
+| `::test_playback_checks_run_on_a_timer_too` | `engine.ts` `bindEls` | |
+| `::test_take_upload_retries_until_the_server_answers`、`::test_take_upload_stops_retrying_after_switching_library` | `mic.ts` `uploadTake` | 要 export |
+| `::test_mic_is_opened_once_while_starting`、`::test_mic_fallback_keeps_the_device_picked_while_starting`、`::test_mic_button_does_nothing_while_starting` | `mic.ts` `toggleMic`、`setMicDev` | 假的 `getUserMedia` |
+| `::test_furigana_request_runs_again_after_a_busy_one` | `kana.ts` `requestFuri` | |
+| `::test_open_song_does_not_wait_forever_for_a_stuck_lyrics_save`、`::test_reopening_a_song_waits_for_its_own_lyrics_save` | `engine.ts` `openSong` | |
+| `::test_lyrics_save_counts_queued_saves_of_the_same_song`、`::test_lyrics_save_gives_up_after_15_seconds_and_tracks_songs_being_saved` | `lyricsPanel.ts` `saveLyricsSoon`、`flushLyrics` | |
+| `::test_share_preview_keeps_a_single_tick_loop` | `share.ts` `shPlay`、`shJump` | 假的 `AudioContext` |
+| `::test_claude_align_result_is_applied_only_to_the_song_it_was_for` | `lyricsPanel.ts` `align` | |
+| `::test_playback_tick_ends_the_song_and_loops` | `engine.ts` `playbackTick` | 先把判斷抽成純函式 |
+| `test_upstream_242.py::test_fine_tune_voice_envelope_follows_the_audio_buffer`、`::test_closing_fine_tune_releases_the_audio_buffer` | `fineTune.ts` `ftEnv`、`closeFineTune` | 先把包絡快取抽出來 |
+| `::test_fine_tune_move_across_keeps_word_spaces` | `fineTune.ts` `ftNeedSp`、`ftMoveAcross` | 先把搬字抽成純函式 |
+| `test_frontend_raf.py::test_overlay_and_timing_sync_requests_time_out`、`::test_sync_requests_still_send_without_abortsignal_timeout` | `overlay.ts` `overlaySync`、`lyricsPanel.ts` `tpSync` | |
+| `test_frontend_live.py::test_every_dialog_has_the_button_escape_clicks` | 各 `<ModalDialog>` | 讀 `.vue` 檢查每個都有 `-close` 或 `ytn-ok` |
+| （新增，舊測試沒有）歌詞的 XSS | `kana.ts` `furiHTML`（`escH`），`engine.ts` 寫進 `innerHTML` 的歌詞 | 歌詞含 `<img onerror>` 時輸出沒有標籤 |
+| `::test_adopting_a_library_marks_pending_uploads_stale` | `StorageDialog.vue` | 讀原始碼：接用成功後才 `bumpLibGen()` |
+
+**待移植：e2e（畫面、鍵盤、焦點）**
+
+| 舊測試 | 新前端 |
+|---|---|
+| `test_frontend_live.py::test_space_on_a_keyboard_focused_button_presses_the_button` | `engine.ts` keydown |
+| `::test_fine_tune_keys_yield_to_a_dialog_on_top` | `fineTune.ts` `onKey` |
+| `::test_live_list_add_is_its_own_button_and_open_errors_are_shown` | `LibView.vue` 直播清單 |
+| `::test_mic_device_change_while_starting_reopens_with_the_new_device` | `mic.ts`（Chromium 假麥克風） |
+| `test_upstream_242.py::test_fine_tune_space_on_a_keyboard_focused_button` | `fineTune.ts` `onKey` |
+| `::test_fine_tune_closes_when_song_or_lyrics_change` | `engine.ts` `openSong`、`setLines` |
+| `::test_fine_tune_frame_keeps_scheduling_after_an_error` | `fineTune.ts` `ftLoopFrame` |
+| `::test_local_align_applies_only_to_the_same_song_and_library` | `lyricsPanel.ts` `alignLocal` |
+| `::test_reload_lyr_state_skips_after_library_swap` | `lyricsPanel.ts` `reloadLyrState`（新前端換庫時仍回傳歌詞狀態、只是不套用，期望值要改） |
+| `test_frontend_raf.py::test_frame_keeps_scheduling_after_an_error`、`::test_frame_schedules_exactly_one_next_frame_per_call`、`::test_frame_runs_playback_checks_every_frame` | `engine.ts` `frame` |
+
+**不適用**
+
+| 舊測試 | 理由 |
+|---|---|
+| `test_frontend_live.py::test_job_rows_are_updated_in_place` | 測舊前端手寫的 DOM 差異更新；新前端由 Vue 的 keyed `v-for` 負責。 |
+| `::test_toast_shown_in_a_dialog_survives_closing_it` | 新前端的 toast 是 body 層的 popover，不會搬進對話框。 |
+| `::test_fake_dom_finds_only_what_the_template_has` | 舊測試用的假 DOM 工具的自我測試，跟著上面的舊測試刪。 |
+| `test_review_dimensions.py::test_take_key_and_offset_are_not_html` | 錄音的 KEY、偏移：舊前端用字串拼 HTML；新前端用 Vue 的 `{{ }}`，`frontend/src`（說明頁以外）沒有 `v-html`。新前端仍用 `innerHTML` 的歌詞路徑另列在「待移植：mts」。 |
+
+**改讀新檔**（第 4 階段）
+
+| 舊測試 | 改成 |
+|---|---|
+| `test_frontend_live.py::test_take_upload_recognises_the_servers_moving_message` | 讀 `frontend/src/practice/mic.ts` |
+| `test_fork_update.py::test_version_matches_everywhere` | 讀 `frontend/src/lib/jobs.ts` 的預設版號 |
+| `test_fork_update.py::test_repo_urls_point_to_fork` | 改掃 `frontend/src`（說明頁另有檢查） |
+| `test_fork_update.py::test_open_url_whitelist_points_to_fork` | 拿掉 `index.html` 那兩行；更新連結由 `/api/update` 回傳 |
+| `test_contract_rules.py::test_leak_front_s1_rules_do_not_swallow_other_changes_on_the_line` | 測的是同步工具，`app.js` 只是取樣的那一行：寫成常數 |
+| `test_contract_rules.py::test_leak_front_caps_generic_lines` | 不讀 `app.js`，用的是 `OWN_CHANGES` 裡 `app.js` 的規則：第 4 階段刪這些規則時，改用別的檔的通用行規則 |

@@ -552,11 +552,11 @@ export const revealExport = () => LP.expPath && api("/api/reveal", { json: { pat
 
 /* ------------------------------------------------------------ 逐句調整的獨立視窗（1.6.5）
    歌詞和播放時間經由伺服器送給 /timing，那邊按的按鈕變成指令送回來 */
-const TP = { owner: "", seq: -1, polling: false, lines: "", sent: null as null | { t: number; playing: boolean; rate: number; at: number }, last: 0, busy: false };
+const TP = { owner: "", seq: -1, polling: false, lines: "", sent: null as null | { t: number; playing: boolean; rate: number; at: number }, last: 0, busy: false, idle: 0 };
 export async function openTimingPopup() {
   if (!S.song) return;
   TP.owner ||= Math.random().toString(36).slice(2, 12).replace(/[^a-z0-9]/g, "x").padEnd(6, "x");
-  TP.lines = ""; TP.sent = null;
+  TP.lines = ""; TP.sent = null; TP.idle = 0;   // 剛關掉又重開：還在跑的輪詢從頭數，不會把新視窗當成已關掉
   if (!TP.polling) tpPoll();
   // 桌面版：用練唱台自己的視窗開；瀏覽器（直播分享用視窗等）：開一個小視窗
   let ok = false;
@@ -571,13 +571,12 @@ export async function openTimingPopup() {
 }
 async function tpPoll() {
   TP.polling = true;
-  let idle = 0;
   while (TP.owner) {
     try {
       const r = await fetch(`/api/timing/cmds?owner=${TP.owner}&after=${TP.seq}`).then(x => x.json());
       TP.seq = r.seq;
       for (const c of r.cmds) { try { tpApply(c); } catch (e) { console.error(e); } }
-      if (r.alive || r.cmds.length) idle = 0; else if (++idle > 4) break;   // 視窗關掉約一分鐘後停止
+      if (r.alive || r.cmds.length) TP.idle = 0; else if (++TP.idle > 4) { TP.owner = ""; break; }   // 視窗關掉後（伺服器 40 秒沒看到它才回 alive:false，每次最多等 20 秒）約一分半鐘停止，tpSync 也跟著停（fork）
     } catch { await new Promise(res => setTimeout(res, 2000)); }
   }
   TP.polling = false;
