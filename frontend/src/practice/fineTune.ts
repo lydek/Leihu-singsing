@@ -1,6 +1,7 @@
 // 移植自 static/app.js 的「2.4.2 歌詞逐字微調視窗（一次看三句）」段（上游 8f4f4ff、bed2936，含 fork 2.4.2 同步的修正）
 import { reactive } from "vue";
 import { toast } from "../lib/api";
+import { spaceForButton } from "../lib/dialogs";
 import { clamp, fmt } from "../lib/util";
 import { changeVariant, colors, cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds } from "./engine";
 import { CJK, isPunct, unitsText } from "./lyrics";
@@ -122,7 +123,7 @@ function ftDraw() {
   if (px >= 0 && px <= W) { g.fillStyle = C.ink; g.fillRect(px - 1, FT_RULER, 2, H - FT_RULER); }
   ftSyncSel();
 }
-function ftLoopFrame() { if (FT.open) raf = requestAnimationFrame(ftLoopFrame); ftDraw(); }   // fork（F1）：先排下一幀，畫一次出錯不會整個停住
+export function ftLoopFrame() { if (FT.open) raf = requestAnimationFrame(ftLoopFrame); ftDraw(); }   // fork（F1）：先排下一幀，畫一次出錯不會整個停住；export：給 scripts/check-fine-tune.mts
 function ftSetLoop() {
   if (!FT.loop) { S.loopA = S.loopB = null; S.dirty = true; return; }
   const [t0, t1] = ftRange(); S.loopA = t0; S.loopB = t1; S.dirty = true;
@@ -237,7 +238,7 @@ function onKey(e: KeyboardEvent) {
   if (!FT.open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
   if (document.querySelector("dialog:modal")) return;   // 對話框蓋在微調視窗上面時，按鍵給對話框（Esc 關的是對話框，方向鍵不改歌詞時間）
   const k = e.code;
-  if (k === "Space" && document.activeElement?.matches(":is(button, summary, [role=button]):focus-visible")) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕
+  if (k === "Space" && spaceForButton()) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕
   let used = true;
   if (k === "Escape") closeFineTune();
   else if (k === "Space") ftPlay();

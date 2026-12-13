@@ -2,8 +2,8 @@
 // 移植自 tests/test_upstream_242.py 的逐字微調測試
 import assert from "node:assert/strict";
 await import("./stub-dom.mts");
-const { closeFineTune, FT, ftEnv, ftEnvBuf, ftMoveAcross } = await import("../src/practice/fineTune.ts");
-const { S } = await import("../src/practice/engine.ts");
+const { bindFineTune, closeFineTune, FT, ftEnv, ftEnvBuf, ftLoopFrame, ftMoveAcross, openFineTune } = await import("../src/practice/fineTune.ts");
+const { openSong, S, setLines } = await import("../src/practice/engine.ts");
 const { flushLyrics } = await import("../src/practice/lyricsPanel.ts");
 const { splitUnits } = await import("../src/practice/lyrics.ts");
 
@@ -46,6 +46,42 @@ for (const [lines, [li, i], dir, want] of [
   await flushLyrics();
   assert.deepEqual(S.lines.map(l => l.text), want);
   assert.equal(puts, 1, String(want));   // 改完自動存檔
+}
+
+// ---- 畫面迴圈先排下一幀，畫一次出錯不會整個停住（test_fine_tune_frame_keeps_scheduling_after_an_error）
+{
+  const next: (() => void)[] = [];   // 排進下一幀的函式
+  const rAF = globalThis.requestAnimationFrame;
+  globalThis.requestAnimationFrame = ((f: () => void) => (next.push(f), 0)) as any;
+  bindFineTune({ clientWidth: 100, clientHeight: 100, getContext() { throw new Error("畫壞了"); } } as any);
+  FT.open = true;
+  try {
+    assert.throws(() => ftLoopFrame(), /畫壞了/);
+    assert.throws(() => next[0](), /畫壞了/);   // 瀏覽器跑下一幀：照樣再排一次
+  } finally { globalThis.requestAnimationFrame = rAF; FT.open = false; }
+  assert.equal(next.length, 2);
+  assert.ok(next.every(f => f === ftLoopFrame), "排的下一幀要是 ftLoopFrame 本身");
+}
+
+// ---- 整份歌詞換掉、換歌時關掉視窗；換歌要先關再清循環點，不然關的時候會還原成上一首的循環
+// （test_fine_tune_closes_when_song_or_lyrics_change）
+{
+  S.song = { id: "a", title: "第一首" } as any; S.dur = 10;
+  setLines("[00:01.00]第一句\n[00:03.00]第二句");
+  S.loopA = 7; S.loopB = 8;
+  openFineTune();
+  assert.equal(FT.open, true);
+  setLines("[00:02.00]換掉");
+  assert.deepEqual([FT.open, S.loopA, S.loopB], [false, 7, 8]);   // 關掉時還原打開前的循環
+  openFineTune();
+  assert.equal(FT.open, true);
+  globalThis.fetch = (async (url: string) => {
+    if (url.endsWith("/variant")) throw new Error("不載音訊");   // 要看的在載入音訊之前
+    const body = url.endsWith("/pitch") ? { hop: 0.01, midi: [], notes: [] } : url.endsWith("/lyrics") ? { lrc: "[00:01.00]新歌" } : { id: "b", title: "第二首" };
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }) as any;
+  await openSong("b");
+  assert.deepEqual([S.song?.id, FT.open, S.loopA, S.loopB], ["b", false, null, null]);
 }
 
 console.log("逐字微調檢查通過");

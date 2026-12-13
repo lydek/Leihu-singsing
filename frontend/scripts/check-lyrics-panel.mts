@@ -6,7 +6,7 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, flushLyrics, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, flushLyrics, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlaySync } = await import("../src/practice/overlay.ts");
@@ -88,6 +88,45 @@ for (const during of ["none", "song", "adopt", "reopened"]) {
     assert.equal(S.lrc, "舊", during);
     assert.equal(puts, 0, during);
     assert.equal(toasts.length, 1, during);
+  }
+}
+
+// ---- 本機對齊：等待中換歌或改用別的歌曲庫，結果不套用到現在的畫面、不自動存檔，進度和錯誤也不寫到別首的畫面；
+// 讀歌詞狀態回來時已換庫，不套用舊庫那首的辨識結果
+// （test_local_align_applies_only_to_the_same_song_and_library、test_reload_lyr_state_skips_after_library_swap）
+for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"]) {
+  let puts = 0;
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") { puts++; return json({}); }
+    if (url === "/api/songs/a/align/local") return json({ job: "j" });
+    if (url === "/api/jobs/j") {
+      if (during === "wait") S.song = { id: "b" } as any;
+      return json({ status: "done", step: "對齊歌聲中" });
+    }
+    if (url === "/api/songs/a/lyrics") {
+      if (during === "reload") S.song = { id: "b" } as any;
+      if (during === "reload-adopt") bumpLibGen();
+      return json({ lrc: "[00:01.00]第一句", auto: "新的辨識結果" });
+    }
+    if (url === "/api/songs/a") {
+      if (during === "get") S.song = { id: "b" } as any;
+      if (during === "adopt") bumpLibGen();
+      return json({ align_ratio: 0.9 });
+    }
+    return json({ jobs: [] });   // pollJobs
+  }) as any;
+  S.song = { id: "a" } as any; S.lrc = "舊"; S.autoLrc = "舊的辨識結果"; LP.ref = "第一句"; LP.alignState = "";
+  await alignLocal();
+  await flushLyrics(); await tick();   // 存完會重讀這首的歌詞狀態：等它回來，不要拖到下一輪
+  assert.equal(LP.alignBusy, false, during);
+  if (during === "none") {
+    assert.deepEqual([S.lrc.trim(), puts, S.autoLrc], ["[00:01.00]第一句", 1, "新的辨識結果"]);
+    assert.match(LP.alignState, /^對齊完成，已儲存，對到 90% 的字/);
+  } else {
+    assert.deepEqual([S.lrc, puts], ["舊", 0], during);
+    // 讀完歌詞狀態才換的（get、adopt）：歌詞狀態是同一首、同一個庫的，照樣套用
+    assert.equal(S.autoLrc, during === "get" || during === "adopt" ? "新的辨識結果" : "舊的辨識結果", during);
+    assert.equal(LP.alignState, during === "wait" ? "本機對齊中…" : "對齊歌聲中", during);   // 換了之後的進度不寫上去
   }
 }
 

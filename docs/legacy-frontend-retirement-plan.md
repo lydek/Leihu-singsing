@@ -124,7 +124,9 @@
 - 每個測試記一行：舊測試名稱、新檢查位置。
 - 完成條件：每個舊測試都有對應的新檢查，或記好不適用的理由。
 - **2026-12-13 開始**：e2e 改測新前端；盤點結果和各測試的狀態見附錄。盤點時找到一個第 2 階段漏掉的 fork 修正（逐句調整視窗的輪詢），已補上。
-- **純邏輯這批已移植**：`frontend/scripts/check-*.mts` 共用 `stub-dom.mts`（假的 `document`、`localStorage`、記下顯示過的 toast），各檔自己換 `fetch`、計時器、`getUserMedia`、`AudioContext`。要測的函式在原檔加 `export`；播放判斷抽成 `playbackStep`。剩下 e2e 那批。
+- **純邏輯這批已移植**：`frontend/scripts/check-*.mts` 共用 `stub-dom.mts`（假的 `document`、`localStorage`、記下顯示過的 toast），各檔自己換 `fetch`、計時器、`getUserMedia`、`AudioContext`。要測的函式在原檔加 `export`；播放判斷抽成 `playbackStep`。
+- **e2e 這批已移植**：鍵盤、焦點、對話框、直播清單寫進 `tests/e2e/test_frontend.py`；其中只測邏輯的（畫面迴圈、本機對齊、換歌關微調視窗）改放 mts，比 e2e 好測。附錄的「部分移植」「待移植」都清空了，第 3 階段完成。
+  - 移植時找到 fork（F3）在 Chromium 沒生效：「滑鼠點過的按鈕按 Space 照舊播放」靠 `:focus-visible` 分辨，但 Chromium 在按鍵的當下就讓滑鼠點過的按鈕也變成 `:focus-visible`，結果一律變成按那個按鈕。新前端改用 `lib/dialogs.ts` 的 `spaceForButton()`：記下滑鼠最後按的按鈕；`static/timing.html` 照同樣做法改，e2e 加 `test_timing_window_space_on_buttons`（「照留」的 node 測試模擬不到這個瀏覽器行為）。
 
 ### 第 4 階段：刪除舊前端
 
@@ -249,27 +251,14 @@
 | `::test_fine_tune_move_across_keeps_word_spaces` | `check-fine-tune.mts`（`ftMoveAcross`） |
 | `test_frontend_live.py::test_every_dialog_has_the_button_escape_clicks` | `check-sources.mts`（每個 `<ModalDialog>` 有一個 `-close` 或 `ytn-ok` 按鈕） |
 | `::test_adopting_a_library_marks_pending_uploads_stale` | `check-sources.mts`（`StorageDialog.vue` 接用成功後才 `bumpLibGen()`） |
-
-**部分移植**（還不能刪：缺的那半要補）
-
-| 舊測試 | 已有 | 待補 |
-|---|---|---|
-| `test_frontend_live.py::test_job_row_keeps_keyboard_focus_when_it_moves` | e2e `test_queue_reorder_keeps_focus` | 有焦點的那列消失時不把焦點塞回去 |
-| `test_frontend_live.py::test_toast_already_shown_moves_above_a_dialog_opened_later` | `check-keys.mts` 的 `restackToast` | e2e：`ModalDialog` 開啟時有呼叫它 |
-
-**待移植：e2e（畫面、鍵盤、焦點）**
-
-| 舊測試 | 新前端 |
-|---|---|
-| `test_frontend_live.py::test_space_on_a_keyboard_focused_button_presses_the_button` | `engine.ts` keydown |
-| `::test_fine_tune_keys_yield_to_a_dialog_on_top` | `fineTune.ts` `onKey` |
-| `::test_live_list_add_is_its_own_button_and_open_errors_are_shown` | `LibView.vue` 直播清單 |
-| `test_upstream_242.py::test_fine_tune_space_on_a_keyboard_focused_button` | `fineTune.ts` `onKey` |
-| `::test_fine_tune_closes_when_song_or_lyrics_change` | `engine.ts` `openSong`、`setLines` |
-| `::test_fine_tune_frame_keeps_scheduling_after_an_error` | `fineTune.ts` `ftLoopFrame` |
-| `::test_local_align_applies_only_to_the_same_song_and_library` | `lyricsPanel.ts` `alignLocal` |
-| `::test_reload_lyr_state_skips_after_library_swap` | `lyricsPanel.ts` `reloadLyrState`（新前端換庫時仍回傳歌詞狀態、只是不套用，期望值要改） |
-| `test_frontend_raf.py::test_frame_keeps_scheduling_after_an_error`、`::test_frame_schedules_exactly_one_next_frame_per_call`、`::test_frame_runs_playback_checks_every_frame` | `engine.ts` `frame` |
+| `::test_job_row_keeps_keyboard_focus_when_it_moves` | e2e `test_queue_reorder_keeps_focus`（搬動後焦點還在；那列消失時焦點回到 body） |
+| `::test_toast_already_shown_moves_above_a_dialog_opened_later` | `check-keys.mts` 的 `restackToast`；e2e `test_toast_shown_before_a_dialog_stays_on_top`（`ModalDialog` 打開時重新顯示 toast） |
+| `::test_space_on_a_keyboard_focused_button_presses_the_button` | e2e `test_practice_keys_respect_keyboard_focus_and_dialogs` |
+| `::test_fine_tune_keys_yield_to_a_dialog_on_top`、`test_upstream_242.py::test_fine_tune_space_on_a_keyboard_focused_button` | e2e `test_fine_tune_keys_yield_to_focused_buttons_and_dialogs` |
+| `test_frontend_live.py::test_live_list_add_is_its_own_button_and_open_errors_are_shown` | e2e `test_live_list_add_button_and_open_errors` |
+| `test_upstream_242.py::test_fine_tune_closes_when_song_or_lyrics_change`、`::test_fine_tune_frame_keeps_scheduling_after_an_error` | `check-fine-tune.mts`（`setLines`、`openSong` 之後視窗關掉、循環點清掉；`ftLoopFrame`） |
+| `::test_local_align_applies_only_to_the_same_song_and_library`、`::test_reload_lyr_state_skips_after_library_swap` | `check-lyrics-panel.mts`（`alignLocal`；換庫時 `reloadLyrState` 照樣回傳、不套用） |
+| `test_frontend_raf.py::test_frame_keeps_scheduling_after_an_error`、`::test_frame_schedules_exactly_one_next_frame_per_call`、`::test_frame_runs_playback_checks_every_frame` | `check-engine.mts`（`frame`） |
 
 **不適用**
 

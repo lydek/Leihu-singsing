@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
-const { fonts, openSong, playbackStep, playbackTick, S } = await import("../src/practice/engine.ts");
+const { fonts, frame, openSong, playbackStep, playbackTick, S } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
 const { LIVE } = await import("../src/practice/live.ts");
 const { LIB } = await import("../src/lib/library.ts");
@@ -101,6 +101,39 @@ assert.equal(playbackStep(100, 2, 5, 100), "loop");   // 有 A-B 循環：先跳
 for (const fn of ["draw", "drawCharLyrics"]) {
   const body = fnBody(fn);
   assert.ok(body.includes("fonts()") && !body.includes("getComputedStyle"), fn);
+}
+
+// ---- 每一幀：先排好下一幀，中間丟例外也不會停；每一幀都跑播放判斷，A-B 循環不會晚一個 250 ms 計時器才跳
+// （test_frame_keeps_scheduling_after_an_error、test_frame_schedules_exactly_one_next_frame_per_call、test_frame_runs_playback_checks_every_frame）
+{
+  let overlay = 0, NOW = 0, fail = false;
+  const next: (() => void)[] = [];   // 排進下一幀的函式
+  const rAF = globalThis.requestAnimationFrame, perf = Object.getOwnPropertyDescriptor(globalThis, "performance")!;
+  const before = { view: app.view, live: app.live }, song = S.song;
+  try {
+    globalThis.requestAnimationFrame = ((f: () => void) => (next.push(f), 0)) as any;
+    Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => {
+      if (fail) throw new Error("壞了");
+      return (NOW += 10000);   // 每次都超過直播歌詞的節流
+    } } });
+    globalThis.fetch = (async (url: string) => {
+      if (url === "/api/overlay") overlay++;   // playbackTick 最後同步直播歌詞：每幀一次
+      return new Response("{}", { headers: { "content-type": "application/json" } });
+    }) as any;
+    app.view = "practice"; app.live = true; S.song = { id: "f", title: "t" } as any;   // 有開歌才同步
+    frame(); await tick();
+    next[0](); await tick();   // 瀏覽器跑下一幀
+    assert.equal(overlay, 2);
+    fail = true;
+    assert.throws(() => next[1](), /壞了/);
+    assert.equal(next.length, 3);
+    assert.ok(next.every(f => f === frame), "排的下一幀要是 frame 本身");
+  } finally {
+    globalThis.requestAnimationFrame = rAF;
+    Object.defineProperty(globalThis, "performance", perf);
+    globalThis.fetch = realFetch;
+    Object.assign(app, before); S.song = song;
+  }
 }
 
 // ---- 直播歌單：視窗藏起來、計時器每秒一次時照樣算滿 30 秒；一次跳 40 秒（睡眠喚醒）不整段算

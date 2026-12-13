@@ -1,4 +1,4 @@
-"""前端煙霧測試：只測高價值路徑（開頁、切頁、選單、暫停列、分享視窗）。每個測試結束時都檢查沒有 console 錯誤、頁面例外
+"""前端煙霧測試：只測高價值路徑（開頁、切頁、選單、暫停列、分享視窗、快捷鍵與焦點、直播清單）。每個測試結束時都檢查沒有 console 錯誤、頁面例外
 （conftest.py 的 page fixture）。測的是新前端（static/v2，conftest.py 要求先建置），只用畫面上的元素和 HTTP API 操作。"""
 
 from __future__ import annotations
@@ -33,6 +33,31 @@ def _remote_open(server: str, sid: str) -> None:
     req = urllib.request.Request(f"{server}/api/remote/open", data=json.dumps({"id": sid}).encode(),  # noqa: S310  本機伺服器
                                  headers={"Content-Type": "application/json"}, method="POST")
     urllib.request.urlopen(req, timeout=5).close()  # noqa: S310  本機伺服器
+
+
+def _kb_focus(page, selector: str) -> None:
+    """用鍵盤的方式把焦點移到按鈕上（:focus-visible）：先按一下 Shift，瀏覽器才把接下來的焦點當成鍵盤操作。"""
+    page.keyboard.press("Shift")
+    page.locator(selector).focus()
+    assert page.locator(selector).evaluate("e => e.matches(':focus-visible')"), selector
+
+
+def _watch_play(page) -> None:
+    """記下「播放」鈕文字的每一次變化。這幾首只有 1 秒：等一下再看現在的文字的話，錯誤開始播放的也早就播完了。"""
+    page.evaluate("""() => { const p = document.getElementById("play"); window.playLog = [];
+        new MutationObserver(() => window.playLog.push(p.textContent)).observe(p, { childList: true, characterData: true, subtree: true }); }""")
+
+
+def _played(page, want: bool) -> None:
+    """從上次看到現在有沒有開始播放（「播放」鈕換成「暫停」或「載入中…」）；有的話等它播完停下。看完清空紀錄。"""
+    if want:
+        page.wait_for_function("window.playLog.some(t => t !== '播放')")
+        page.wait_for_function("document.getElementById('play').textContent === '播放'", timeout=10_000)
+    else:
+        page.wait_for_timeout(300)
+        log = page.evaluate("window.playLog")
+        assert all(t == "播放" for t in log), log
+    page.evaluate("window.playLog = []")
 
 
 def test_home_loads(page):
@@ -178,6 +203,9 @@ def test_queue_reorder_keeps_focus(page):
         expect(rows.nth(after)).to_contain_text(f"#{after} {SONGS[SID1]}")
         text, job = page.evaluate(focused)
         assert text == arrow and f"#{after} {SONGS[SID1]}" in job, (arrow, text, job)
+    order.remove("e2ejob3")            # 有焦點的那列做完、消失了：不把焦點塞到別的地方
+    expect(rows).to_have_count(2)
+    assert page.evaluate("document.activeElement === document.body")
 
 
 def test_timing_window_poll_stops_and_reopen_restarts_count(page):
@@ -210,3 +238,180 @@ def test_timing_window_poll_stops_and_reopen_restarts_count(page):
     sent = len(posts)
     page.wait_for_timeout(6000)        # 同步在沒變化時也每 5 秒送一次
     assert len(posts) == sent, (sent, len(posts))
+
+
+def test_practice_keys_respect_keyboard_focus_and_dialogs(page):
+    """fork（F3）：練唱畫面鍵盤移到按鈕上時，Space 是按那個按鈕，不是播放／暫停；滑鼠點過的按鈕（包括選單選完把焦點還回去的
+    按鈕）、沒有焦點時照舊播放。對話框開著時方向鍵不跳（舊前端 test_space_on_a_keyboard_focused_button_presses_the_button）。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    seek = page.locator("#seek")
+    expect(page.locator("#time")).to_contain_text("/ 0:01")   # 音訊載好了：跳轉才有長度可以跳
+    _watch_play(page)
+    _kb_focus(page, "#disp-btn")
+    page.keyboard.press("Space")
+    expect(page.locator("#disp-pop")).to_be_visible()
+    _played(page, False)
+    page.keyboard.press("Escape")
+    page.click("#btn-settings")
+    expect(page.locator("#settings")).to_be_visible()
+    page.locator("#cfg-close").focus()   # 對話框裡的按鈕（不是輸入框：輸入框本來就不處理快捷鍵）
+    page.keyboard.press("ArrowRight")
+    page.wait_for_timeout(300)
+    expect(seek).to_have_value("0")
+    page.click("#cfg-close")
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("ArrowRight")    # 對話框關掉之後照常：往後 3 秒（這首只有 1 秒，到結尾）
+    expect(seek).to_have_value("1")
+    page.keyboard.press("ArrowLeft")
+    expect(seek).to_have_value("0")
+    page.click("#loop-btn")              # 滑鼠點過的按鈕：Space 照舊播放
+    assert not page.locator("#loop-btn").evaluate("e => e === document.activeElement && e.matches(':focus-visible')")
+    page.keyboard.press("Space")
+    _played(page, True)
+    page.click("#adj-btn")               # 滑鼠在選單裡選了一項：選單在 click 時把焦點還給「⋯」（popPick）
+    page.click("#adj-more-btn")
+    page.click("#lyr-drag")
+    expect(page.locator("#adj-pop")).to_be_hidden()
+    assert page.evaluate("document.activeElement.id") == "adj-more-btn"
+    page.keyboard.press("Space")         # 照舊播放，不是重開選單
+    _played(page, True)
+    expect(page.locator("#adj-pop")).to_be_hidden()
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Space")         # 沒有焦點：播放
+    _played(page, True)
+
+
+def test_fine_tune_keys_yield_to_focused_buttons_and_dialogs(page):
+    """逐字微調視窗（#ft）開著時鍵盤給它用，但鍵盤移到視窗裡的按鈕上時 Space 是按那個按鈕（fork F3）；對話框蓋在上面時
+    方向鍵、Esc 給對話框（Codex 審查）（舊前端 test_fine_tune_space_on_a_keyboard_focused_button、
+    test_fine_tune_keys_yield_to_a_dialog_on_top）。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    expect(page.locator("#time")).to_contain_text("/ 0:01")
+    page.click("#adj-btn")
+    page.click("#adj-more-btn")
+    page.click("#ft-open")
+    ft, sel, loop = page.locator("#ft"), page.locator("#ft-sel-c"), page.locator("#ft-loop")
+    expect(ft).to_be_visible()
+    expect(sel).to_have_text("測")
+    _watch_play(page)
+    on = loop.get_attribute("aria-pressed")
+    off = {"true": "false", "false": "true"}[on]
+    _kb_focus(page, "#ft-loop")
+    page.keyboard.press("Space")
+    expect(loop).to_have_attribute("aria-pressed", off)
+    _played(page, False)
+    loop.click()                         # 滑鼠點過的按鈕：Space 照舊播放這三句
+    expect(loop).to_have_attribute("aria-pressed", on)
+    page.keyboard.press("Space")
+    _played(page, True)
+    expect(loop).to_have_attribute("aria-pressed", on)
+    # 有對話框蓋在微調視窗上面：用一個一般的 <dialog>，Esc 由瀏覽器關（ModalDialog 的 Esc 要按它自己的關閉鈕）
+    page.evaluate("""document.body.insertAdjacentHTML("beforeend", '<dialog id="e2e-dlg">上面的對話框</dialog>');
+        document.getElementById("e2e-dlg").showModal();""")
+    dlg = page.locator("#e2e-dlg")
+    assert page.evaluate("document.activeElement.id") == "e2e-dlg"   # 不是輸入框：輸入框本來就不處理快捷鍵
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("Shift+ArrowRight")
+    page.keyboard.press("Escape")
+    expect(dlg).to_be_hidden()
+    expect(ft).to_be_visible()
+    expect(sel).to_have_text("測")
+    page.keyboard.press("ArrowRight")    # 對話框關掉之後照常：選下一個字
+    expect(sel).to_have_text("試")
+
+
+def test_live_list_add_button_and_open_errors(page):
+    """fork（F15）：直播模式的歌曲清單，「＋」是並排的按鈕（原本是按鈕裡的 span，鍵盤到不了），沒處理好的歌沒有；
+    開歌失敗要說（舊前端 test_live_list_add_is_its_own_button_and_open_errors_are_shown）。"""
+    queue: list[str] = []
+
+    def songs(route):
+        data = route.fetch().json()
+        data.append({"id": "e2esong09", "title": "還沒處理", "artist": "", "key": 0, "steps": {"import": True}})
+        route.fulfill(content_type="application/json", body=json.dumps(data))
+
+    def prefs(route):   # 待唱清單存在伺服器：這裡用假的，不留給後面的測試
+        if route.request.method == "GET":
+            route.fulfill(content_type="application/json", body=json.dumps({**route.fetch().json(), "liveQueue": queue}))
+            return
+        body = json.loads(route.request.post_data or "{}")
+        if "liveQueue" not in body:
+            route.continue_()
+            return
+        queue[:] = body["liveQueue"]
+        route.fulfill(content_type="application/json", body="{}")
+
+    page.route("**/api/songs", songs)
+    page.route("**/api/ui-prefs", prefs)
+    page.route(re.compile(rf".*/api/songs/{SID2}$"), lambda r: r.fulfill(
+        status=500, content_type="application/json", body=json.dumps({"error": "測試：開不起來"})))
+    page.goto("/")
+    expect = _expect()
+    page.click("#live-toggle")
+    rows = page.locator("#songs .live-row")
+    row = rows.filter(has_text=SONGS[SID1])
+    expect(row.locator(":scope > button")).to_have_count(2)
+    add = row.locator(":scope > button.add")
+    expect(add).to_have_attribute("aria-label", f"把「{SONGS[SID1]}」加進待唱清單")
+    expect(row.locator(".live-song")).not_to_contain_text("＋")
+    raw = rows.filter(has_text="還沒處理")
+    expect(raw.locator(":scope > button")).to_have_count(1)
+    expect(raw.locator(".live-song")).to_be_disabled()
+    _kb_focus(page, f"#songs .live-row:has-text('{SONGS[SID1]}') > button.add")
+    page.keyboard.press("Enter")
+    expect(page.locator("#toast")).to_have_text("已加入待唱清單（第 1 首）")
+    assert queue == [SID1], queue
+    rows.filter(has_text=SONGS[SID2]).locator(".live-song").click()
+    expect(page.locator("#toast")).to_have_text("測試：開不起來")
+    expect(page.locator("#view-lib")).to_be_visible()
+    page.errors[:] = [e for e in page.errors if "status of 500" not in e]   # 上面故意回 500：瀏覽器會記一筆載入失敗
+
+
+def test_toast_shown_before_a_dialog_stays_on_top(page):
+    """toast 顯示中才打開的對話框會蓋住它（頂層依顯示順序）：ModalDialog 打開時把 toast 重新顯示一次，排到最上面（sub agent 審查；
+    舊前端 test_toast_already_shown_moves_above_a_dialog_opened_later）。對話框開著時外面的元素是 inert，點擊判定會略過 toast，
+    看不出誰在上面：改記下 toast 每次顯示時開著的對話框。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Control+z")     # 沒有可以復原的修改：跳 toast
+    toast = page.locator("#toast")
+    expect(toast).to_have_text("沒有可以復原的歌詞修改")
+    toast.evaluate("""t => { const show = t.showPopover.bind(t); window.shownOver = [];
+        t.showPopover = () => { window.shownOver.push(document.querySelector("dialog:modal")?.id ?? null); show(); }; }""")
+    page.keyboard.press("?")             # 快捷鍵一覽
+    expect(page.locator("#keys-dlg")).to_be_visible()
+    assert page.evaluate("window.shownOver") == ["keys-dlg"]
+    expect(toast).to_be_visible()
+
+
+def test_timing_window_space_on_buttons(page):
+    """逐句調整視窗（static/timing.html）：鍵盤移到按鈕上時 Space 是按那個按鈕，滑鼠點過的按鈕、沒有焦點時照舊播放／暫停
+    （fork F3；Chromium 在按鍵當下讓滑鼠點過的按鈕也變成 :focus-visible，不能靠它分辨）。"""
+    sent: list[str] = []
+    page.route("**/api/timing/cmd", lambda r: sent.append(json.loads(r.request.post_data)["cmd"]["a"])
+               or r.fulfill(content_type="application/json", body="{}"))
+
+    def wait_sent(want: list[str]) -> None:
+        for _ in range(40):
+            if sent == want:
+                return
+            page.wait_for_timeout(50)
+        assert sent == want, sent
+
+    page.goto("/timing")
+    _kb_focus(page, "#b-back")
+    page.keyboard.press("Space")         # 按「−5 秒」
+    wait_sent(["seekrel"])
+    page.click("#b-back")
+    wait_sent(["seekrel", "seekrel"])
+    page.keyboard.press("Space")         # 滑鼠點過的按鈕：播放／暫停，不再按一次
+    wait_sent(["seekrel", "seekrel", "toggle"])
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Space")
+    wait_sent(["seekrel", "seekrel", "toggle", "toggle"])
