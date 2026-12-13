@@ -18,6 +18,12 @@ def test_version_is_fork_version():
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", VERSION)   # 上游版本＋第 4 段 fork 序號（VIProductVersion 也只接受 4 段）
 
 
+def _front_src():
+    """新前端的原始碼（frontend/src），說明頁（help/）不算：那邊另外逐行查。"""
+    src = ROOT / "frontend" / "src"
+    return [p for p in src.rglob("*") if p.suffix in (".ts", ".vue") and p.relative_to(src).parts[0] != "help"]
+
+
 def test_version_matches_everywhere(app_module):
     """review-refactor-dimensions.md A5、T13：發版要手動改好幾處，漏改任何一處都要失敗。"""
     import pipeline as P
@@ -26,9 +32,10 @@ def test_version_matches_everywhere(app_module):
     assert f"LeihuLiantai/{VERSION} (+{FORK})" == P.USER_AGENT
     nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
     assert f'!define VERSION "{VERSION}"' in nsi and f'VIProductVersion "{VERSION}"' in nsi
-    # 主畫面左上角：頁面裡每個 4 段版號都要是目前版本（127.0.0.1 不是版號）
-    text = (ROOT / "static" / "index.html").read_text("utf-8")
+    # 主畫面左上角：/api/status 回來前顯示 jobs.ts 的預設版號；前端原始碼（說明頁另外查）裡每個 4 段版號都要是目前版本
+    text = "\n".join(p.read_text("utf-8") for p in _front_src())
     found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
+    assert f'version: "{VERSION}"' in (ROOT / "frontend" / "src" / "lib" / "jobs.ts").read_text("utf-8")
     assert found and set(found) == {VERSION}, found
     # 說明頁（frontend/src/help）的標題、安裝檔檔名、頁尾從 VERSION 讀：不能寫死 4 段版號
     help_dir = ROOT / "frontend" / "src" / "help"
@@ -53,7 +60,7 @@ def test_repo_urls_point_to_fork(app_module):
     from leihu.web import update as U
 
     assert f"{FORK}/releases/latest" == common.RELEASES_URL and f"{FORK}/releases/download/" == U.ASSET_PREFIX
-    code = [*ROOT.glob("*.py"), *(ROOT / "leihu").rglob("*.py"), *(ROOT / "static").glob("*.js"),
+    code = [*ROOT.glob("*.py"), *(ROOT / "leihu").rglob("*.py"), *_front_src(),
             *(p for p in (ROOT / "static").glob("*.html") if p.name != "help.html")]
     # 原作來源只寫在授權相關的地方：LICENSE.md、installer/license.txt、說明頁的授權段落、release 說明。
     # 比對 repo 名稱而不是 github.com/LeihuTW：api.github.com/repos/LeihuTW/… 也要擋（desktop.py 的 APP_ID 不含 repo 名稱）
@@ -253,8 +260,6 @@ def test_installer_runs_silently_after_digest_matches(installer_run):
 def test_open_url_whitelist_points_to_fork(app_module):
     assert f"{FORK}" in app_module.EXTERNAL_URLS
     assert not any("LeihuTW" in u for u in app_module.EXTERNAL_URLS)
-    html = (ROOT / "static" / "index.html").read_text("utf-8")
-    assert f'href="{FORK}/releases/latest"' in html
     # 授權要求註明原作來源：LICENSE.md、安裝檔的版權聲明仍指向原專案
     assert "https://github.com/LeihuTW/Leihu-singsing" in (ROOT / "LICENSE.md").read_text("utf-8")
 

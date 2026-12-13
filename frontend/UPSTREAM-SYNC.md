@@ -9,12 +9,12 @@
 - 上游的版本用上游的 tag 看（例如 `v2.3.5`、`v2.4.2`），不依賴這個分支的 `static/` 是否和上游一致。
   - 新前端 `frontend/src` 是 `static/app.js` 的移植，起點是上游 **v2.3.5**。
   - 這個分支從 `origin/refactor` 開：後端與 `static/`（舊前端）已同步到上游 2.4.2，再加上 fork 的修正。
-  - **2026-12-13 起舊前端（`static/index.html`、`static/app.js`）凍結，不再同步上游**（`docs/legacy-frontend-retirement-plan.md` 第 1 階段）。
-    - 上游前端改了什麼，一律用 2.2 的指令看上游 tag 之間的差異。這是上游自己的檔案，不受凍結影響。
+  - **2026-12-13 起舊前端（`static/index.html`、`static/app.js`）凍結，不再同步上游**（`docs/legacy-frontend-retirement-plan.md` 第 1 階段）；2026-12-14 第 4 階段從這個分支刪除。
+    - 上游前端改了什麼，一律用 2.2 的指令看上游 tag 之間的差異。這是上游自己的檔案，這個分支刪掉了也照樣看得到。
     - 判斷後直接移植到 `frontend/src`。
     - 同步時 `defmerge.py --next`（或單次合併加 `--all`）會把這兩個檔案列為「手動」並附上同一個 `git diff`，`upstream_map.py` 的報告也會列出，提醒回來這裡處理。`defmerge.py` 單次合併不加 `--all` 時只處理後端，不會提醒。
     - `compare_upstream.py <新版本> --leak` 在 `frontend/UPSTREAM` 還沒看到新版本、上游又改了這些檔案時算一項漏移。看完改 `frontend/UPSTREAM`（2.1）才會過。
-  - 2.4.2 以前的移植照的是這個分支的 `static/app.js`，fork 的修正已經一起帶過來；之後 fork 的修正只改 `frontend/src`。
+  - 2.4.2 以前的移植照的是這個分支的 `static/app.js`，fork 的修正已經一起帶過來；之後 fork 的修正只改 `frontend/src`。要看刪除前的舊前端：`git show cd3f500:static/app.js`。
   - 後端的同步流程在 `docs/refactor-port-plan.md` 3.21，工具是 `tests/tools/defmerge.py`、`tests/contract/compare_upstream.py`。
 - 新前端需要的後端改動：`leihu/web/__init__.py` 的 `create_app()` 裡的 `mimetypes.add_type("text/javascript", ".js")`（ES module 在 Windows 登錄檔把 `.js` 設成 `text/plain` 時會被拒絕執行）。同步上游時不要蓋掉這行。
 - 樣式：`main.ts` 直接 `import "../../static/style.css"`。上游改了 `style.css`，`defmerge.py` 照常三方合併進 `static/style.css`（沒凍結），重新建置就生效。
