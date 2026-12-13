@@ -104,7 +104,7 @@ def test_frozen_legacy_frontend_left_out_of_patch(monkeypatch):
         return ""
 
     monkeypatch.setattr(U, "git", git)
-    other, split, report = U.commit_patch("abc", {})
+    _other, _split, report = U.commit_patch("abc", {})
     diff = next(a for a in calls if a[:2] == ("diff", "--binary"))
     assert ":!static/app.js" in diff and ":!static/index.html" in diff
     assert len(report) == 1 and "static/app.js" in report[0] and "UPSTREAM-SYNC" in report[0]
