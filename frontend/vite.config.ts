@@ -14,7 +14,7 @@ const api = {
 export default defineConfig({
   // /static/... 的圖片沿用 Flask 提供的原檔，不打包進 v2
   plugins: [vue({ template: { transformAssetUrls: { includeAbsolute: false } } }), {
-    // 開發時的說明頁：和建置（scripts/build-help.mts）一樣由 src/help/render.ts 產生
+    // 開發時的說明頁：和建置（scripts/build-help.mjs）一樣由 src/help/render.ts 產生
     name: "leihu-help",
     configureServer(server) {
       server.middlewares.use(async (req, res, next) => {

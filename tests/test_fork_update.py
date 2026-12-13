@@ -58,9 +58,12 @@ def test_repo_urls_point_to_fork(app_module):
     # 原作來源只寫在授權相關的地方：LICENSE.md、installer/license.txt、說明頁的授權段落、release 說明。
     # 比對 repo 名稱而不是 github.com/LeihuTW：api.github.com/repos/LeihuTW/… 也要擋（desktop.py 的 APP_ID 不含 repo 名稱）
     assert [p.relative_to(ROOT).as_posix() for p in code if "LeihuTW/Leihu-singsing" in p.read_text("utf-8")] == []
-    help_lines = (ROOT / "static" / "help.html").read_text("utf-8").splitlines()
+    # 說明頁逐行查原始檔（建置出來的 static/help.html 整個內文在同一行）
+    help_lines = [ln for p in (ROOT / "frontend" / "src" / "help").glob("*.vue") for ln in p.read_text("utf-8").splitlines()]
     assert [ln for ln in help_lines if "LeihuTW/Leihu-singsing" in ln
             and ("註明來源" not in ln or "LeihuTW/Leihu-singsing/" in ln)] == []   # 只有授權段落，而且只連 repo 首頁
+    built = (ROOT / "static" / "help.html").read_text("utf-8")
+    assert built.count("LeihuTW/Leihu-singsing") == sum(ln.count("LeihuTW/Leihu-singsing") for ln in help_lines)
 
 
 def test_ver_compares_four_parts(app_module):

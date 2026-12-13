@@ -1,4 +1,4 @@
-// 說明頁預先輸出：scripts/build-help.mts（建置）和 vite.config.ts（開發伺服器）都用這裡產生整頁 HTML。
+// 說明頁預先輸出：scripts/build-help.mjs（建置）和 vite.config.ts（開發伺服器）都用這裡產生整頁 HTML。
 // 輸出的是不需要 JS 的靜態頁：安裝程式也把它複製成「使用說明.html」，直接從檔案開啟
 import { createSSRApp } from "vue";
 import { renderToString } from "vue/server-renderer";
@@ -38,9 +38,14 @@ if (location.hostname === "127.0.0.1") document.addEventListener("click", e => {
 });
 </script>
 <script>
-// 連到收合的常見問題（#search 等）時展開那一題
-function openTarget() { const d = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1))); if (d instanceof HTMLDetailsElement) d.open = true; }
-openTarget(); addEventListener("hashchange", openTarget);
+// 連到收合的常見問題（#search 等）時展開那一題；再點同一個連結（網址沒變）也要展開
+function openTarget(hash) {
+  let id; try { id = decodeURIComponent(hash.slice(1)); } catch { return; }
+  const d = id && document.getElementById(id); if (d instanceof HTMLDetailsElement) d.open = true;
+}
+addEventListener("hashchange", () => openTarget(location.hash));
+document.addEventListener("click", e => { const a = e.target.closest('a[href^="#"]'); if (a) openTarget(a.getAttribute("href")); });
+openTarget(location.hash);
 </script>
 </body>
 </html>
