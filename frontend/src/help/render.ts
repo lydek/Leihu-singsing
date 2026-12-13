@@ -8,6 +8,7 @@ import HelpPage from "./HelpPage.vue";
 
 export async function renderPage(): Promise<string> {
   const body = await renderToString(createSSRApp(HelpPage));
+  // Windows 的 core.autocrlf 會讓原始檔是 CRLF：輸出一律 LF，各平台建出來的檔案才會一模一樣
   return `<!doctype html>
 <html lang="zh-Hant-TW">
 <head>
@@ -36,7 +37,12 @@ if (location.hostname === "127.0.0.1") document.addEventListener("click", e => {
     .then(r => { if (!r.ok) window.open(a.href, "_blank"); });
 });
 </script>
+<script>
+// 連到收合的常見問題（#search 等）時展開那一題
+function openTarget() { const d = location.hash && document.getElementById(decodeURIComponent(location.hash.slice(1))); if (d instanceof HTMLDetailsElement) d.open = true; }
+openTarget(); addEventListener("hashchange", openTarget);
+</script>
 </body>
 </html>
-`;
+`.replace(/\r\n/g, "\n");
 }

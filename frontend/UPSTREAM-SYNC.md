@@ -129,6 +129,6 @@ renderQueue      → views/LibView.vue（#live-queue）
 
 ## 5. 沒有涵蓋的部分
 
-- `static/help.html` 不在新前端裡，上游改了就照同樣的「已有／移植／不要」判斷。
+- `static/help.html` 由 `frontend/src/help/*.vue` 建置產生（`npm run build`，產物要 commit）。上游改了說明頁，照同樣的「已有／移植／不要」判斷，移植到 `.vue` 再重新建置；`compare_upstream.py --leak` 不逐行比這個檔，只列在「沒逐行核對」裡。
 - `/overlay`、`/timing` 這類伺服器頁面不屬於新前端。
 - 第 2 節建議的兩支工具（`upstream_map.py`、`check_parity.py`）和 `UPSTREAM-LOG.md` 還沒有建立；id 對照這次是用一次性的指令跑的。

@@ -1,2 +1,4 @@
 # sh 腳本一律用 LF：Windows 上 core.autocrlf 會轉成 CRLF，sh 執行時 set -e 等指令會因為 \r 失敗
 *.sh text eol=lf
+# 說明頁是 frontend/src/help 建置產生的（輸出一律 LF）：工作目錄也保持 LF，才和建置結果一樣；GitHub 的 PR 預設收起
+static/help.html text eol=lf linguist-generated
