@@ -129,7 +129,7 @@ export async function openSong(id: string) {
   S.editLyr = false; S.dirty = true;
   resetPanel(id);
   app.view = "practice";
-  await loadAudio();
+  await (audioLoad = loadAudio());
 }
 
 /* 整首歌的音域：用音高曲線的分布（不只音符），避免短促的高音被排除在外 */
@@ -149,6 +149,15 @@ function fitSpan(lo: number, hi: number, min: number): [number, number] {
   return [lo, hi];
 }
 
+let audioLoad: Promise<void> = Promise.resolve();   // 最新一次分軌載入（開歌、換 KEY／速度都經過這裡）
+/** 等到最新一次分軌載入結束：途中又換 KEY／速度，就等新的那次 */
+export async function audioSettled() {
+  while (S.loadingAudio) {
+    const p = audioLoad;
+    await p;
+    if (p === audioLoad) break;
+  }
+}
 async function loadAudio() {
   const id = S.song!.id;
   const q = `key=${S.key}&speed=${S.speed}`;
@@ -418,7 +427,7 @@ export async function changeVariant(key: number, speed: number) {
   computeRange();
   // 載入完由 loadAudio 依 wantPlay 開始播；被取代、失敗、載入中按暫停或換歌都不會播
   S.wantPlay = wasPlaying;
-  await loadAudio();
+  await (audioLoad = loadAudio());
 }
 export function saveSongPrefs() {
   store.set("lastVol", { lead: S.vol.lead, back: S.vol.back, inst: S.vol.inst, guide: S.vol.guide, take: S.vol.take });
