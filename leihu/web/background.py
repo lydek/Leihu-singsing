@@ -424,6 +424,27 @@ def live_light_upgrade() -> None:
         time.sleep(120)
 
 
+def hq_prefetch() -> None:
+    """fork（2.4.2.1 實測）：有顯示卡（NVIDIA 或 AMD 加速版）時，開程式就在背景下載平常會用的高品質分離模型（共約 1.5 GB）。
+    原本第一次處理歌曲才開始下載，升級或新裝後的第一首只能先用標準模型。沒有顯示卡、記憶體不夠時不下載；
+    直播中先不下載（不和直播搶網路），下播後再開始。"""
+    time.sleep(30)
+    while True:
+        try:
+            cfg = P.load_config()
+            if not P.live_status(cfg)["hold"]:
+                P.gpu_info()   # 等顯示卡探測完（有紀錄時直接回傳）；_uses_hq 要知道有沒有顯示卡、記憶體多大
+                if P._uses_hq(cfg, "vocal_quality"):
+                    P.start_hqv_download()
+                if P._uses_hq(cfg, "karaoke_quality"):
+                    P.start_hq_download()
+                return
+        except Exception as e:
+            P.log_error("hq_prefetch", e)
+            return
+        time.sleep(120)
+
+
 def loudness_backfill() -> None:
     """舊歌曲在背景補量各音軌組合的響度（每首約 2～3 秒）。
     有處理工作在跑時先暫停，不和分軌、辨識搶資源；沒補到的歌第一次開啟時會當場量。"""

@@ -165,9 +165,15 @@ def queue_max(sid: str) -> str:
     """1.6.5：用最高品質重新分離人聲（高品質模型＋最精細設定），再重新分析旋律、重新辨識歌詞。
     合唱、合音多的歌，標準處理常把合音算進主唱，旋律線和辨識都會亂；這個選項最慢但最乾淨。
     目前使用的線上／匯入歌詞不會被覆蓋（辨識結果另外保存，可以在歌詞面板切換）。"""
-    if not P.hq_ready():
+    # fork（2.4.2.1 實測）：有顯示卡時人聲也用高品質模型，兩個都要下載好再做。原本只等主唱／合音模型（約 900 MB），
+    # 再按一次時人聲模型（約 640 MB）才開始下載，這首的人聲就用了標準模型
+    vocal = P._uses_hq(P.load_config(), "vocal_quality")
+    if not P.hq_ready() or (vocal and not P.hqv_ready()):
         P.start_hq_download()
-        raise P.UserError("最高品質的分離模型（約 900 MB）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
+        if vocal:
+            P.start_hqv_download()
+        size = "約 1.5 GB" if vocal and not P.hq_ready() and not P.hqv_ready() else "約 640 MB" if P.hq_ready() else "約 900 MB"
+        raise P.UserError(f"最高品質的分離模型（{size}）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
     jid = jobs.find("process", sid, "max")
     if jid:
         return jid

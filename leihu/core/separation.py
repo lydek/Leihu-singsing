@@ -985,7 +985,8 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     if not vhq and not cpu and (not cuda_ok() or not hq_vram_ok()):
         with _META_LOCK:
             meta = read_meta(d)
-            msg = ("沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）" if not cuda_ok() else
+            # fork（2.4.2.1）：AMD 加速版（ROCm）也用高品質，原文只寫 NVIDIA
+            msg = ("沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 或支援的 AMD 顯示卡）" if not cuda_ok() else
                    f"顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，人聲與伴奏用標準模式分離（高品質模型放不下）")
             if msg not in meta.get("notes", []):
                 meta["notes"] = meta.get("notes", []) + [msg]

@@ -49,6 +49,9 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); }
+/* fork（2.4.2.1 實測）：捲軸改成跟主題一致的淡色；頁面以外（歌詞框、清單）用細的 */
+:root { scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }
+body * { scrollbar-width: thin; }
 [hidden] { display: none !important; }
 button, select, input, textarea { font: inherit; color: inherit; }
 h1 { font-size: 20px; margin: 0; font-weight: 600; letter-spacing: .02em; }
@@ -245,6 +248,8 @@ body:not(.live) #lv-flag { display: none; }   /* 平常用播放列上的「歌�
   .panels.two-col > .lyr-panel { grid-column: 2; grid-row: 1 / span 2; }
 }
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+/* fork（2.4.2.1 實測）：唯一的一欄不跟著最寬的內容撐開（麥克風名稱很長時 <select> 會把「我的演唱」撐到蓋住歌詞面板） */
+.panel { grid-template-columns: minmax(0, 1fr); }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .fader { display: grid; grid-template-columns: 70px minmax(0, 1fr) 36px; align-items: center; gap: 8px; }
 .fader span:last-child { text-align: right; color: var(--muted); font-size: 12px; }
@@ -581,6 +586,7 @@ body:not(.yt-on) .yt-only { display: none !important; }
 
 /* 2.4.2：歌詞逐字微調視窗（一次看三句） */
 .ft { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column; gap: 10px; padding: 0 0 10px; }
+html.ft-open { overflow: hidden; }   /* fork（2.4.2.1 實測）：逐字微調視窗蓋滿畫面，底下不捲動、不顯示捲軸 */
 .ft[hidden] { display: none; }
 .ft-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .ft-head > * { white-space: nowrap; }   /* 窄螢幕時整顆換行，不要把按鈕字擠成一字一行 */

@@ -15,6 +15,7 @@ from leihu import logstamp
 from leihu.web import create_app
 from leihu.web.background import (
     fix_hui_library,
+    hq_prefetch,
     lead_fix_sweep,
     live_light_upgrade,
     loudness_backfill,
@@ -46,6 +47,7 @@ def main():
         threading.Thread(target=prefetcher, daemon=True, name="prefetch").start()
         threading.Thread(target=loudness_backfill, daemon=True, name="loudness").start()
         threading.Thread(target=live_light_upgrade, daemon=True, name="live-light").start()
+        threading.Thread(target=hq_prefetch, daemon=True, name="hq-prefetch").start()
         threading.Thread(target=lead_fix_sweep, daemon=True, name="lead-fix").start()
         restore_queue()   # 先排回上次的佇列，再開始存新的
         threading.Thread(target=queue_saver, daemon=True, name="queue-saver").start()

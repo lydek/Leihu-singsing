@@ -145,6 +145,7 @@ class Api:
     def __init__(self, base: str):
         self._base = base
         self._timing = None
+        self.main = None   # 練唱台主視窗（main() 建好後設定）；逐句調整視窗開在它旁邊
 
     def open_timing(self, owner: str) -> bool:
         """1.6.5：逐句調整的獨立視窗，用練唱台自己的視窗開（不經過 Edge，不會帶出瀏覽器的擴充功能或還原舊視窗）。"""
@@ -163,7 +164,7 @@ class Api:
             except Exception:
                 self._timing = None
         w = webview.create_window("逐句調整 · 雷虎練唱台", url, width=560, height=860, min_size=(320, 360),
-                                  background_color="#0E1318", text_select=True)
+                                  background_color="#0E1318", text_select=True, **self._beside_main(560))
         set_window_icon("逐句調整 · 雷虎練唱台")
 
         def closed():
@@ -172,6 +173,17 @@ class Api:
         w.events.closed += closed
         self._timing = w
         return True
+
+    def _beside_main(self, width: int) -> dict:
+        """fork（2.4.2.1 實測）：小視窗開在練唱台主視窗的右側裡面（同一個螢幕、一定看得到），不是系統預設的位置。
+        桌面版只有主視窗能開逐句調整，所以照主視窗；拿不到位置（還沒顯示、已關閉）時交給系統決定。"""
+        m = self.main
+        if m is None:
+            return {}
+        try:
+            return {"x": max(m.x, m.x + m.width - width - 24), "y": m.y + 80}
+        except Exception:
+            return {}
 
     def pick_folder(self, start: str = "") -> str:
         """2.3.0：搬移歌曲庫時選資料夾（網頁本身打不開資料夾選擇視窗）。取消時回傳空字串。"""
@@ -387,10 +399,12 @@ def main():
             return
         title = app_title()
         set_window_icon(title)
+        api = Api(base)
         window = webview.create_window(
             title, base + "/", width=1380, height=920, min_size=(960, 640),
-            background_color="#0E1318", text_select=True, js_api=Api(base),
+            background_color="#0E1318", text_select=True, js_api=api,
         )
+        api.main = window
         done: list = []
         window.events.loaded += lambda: allow_microphone(window, base, done)
         if sys.platform == "win32":
