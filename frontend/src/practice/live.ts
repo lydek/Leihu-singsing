@@ -143,7 +143,13 @@ export const queueStep = (id: string, dir: -1 | 1) => queueOp(q => {
   return k < 0 || !other ? q : moveTo(q, id, q.indexOf(other));
 });
 export function queueClear() { if (LIVE.queue.length) queueOp(() => []); }   // 確認在按鈕上（LibView 的 lq-clear）
+let nextBusy = false;   // 連按兩次「下一首」：第二次不再開同一首
 export async function queueNext() {
+  if (nextBusy) return;
+  nextBusy = true;
+  try { await queueNextOnce(); } finally { nextBusy = false; }
+}
+async function queueNextOnce() {
   // 排在這個視窗的修改後面，用伺服器上最新的清單選歌：另一個視窗剛改過順序或已經載入過的，這裡可能還沒同步到
   let id = undefined as string | undefined;   // 在 queueOp 的回呼裡設
   if (!(await queueOp(q => ((id = q.find(x => songById(x))), null)))) return;
@@ -151,6 +157,9 @@ export async function queueNext() {
   pause();
   try { await openSong(id); }
   catch (e: any) { return toast("載入失敗，這首還留在待唱清單：" + e.message, 4000); }
+  if (S.song?.id !== id) return;   // 載入途中改開了別首：這首留在清單裡
+  // 音訊載入失敗（loadAudio 不丟例外，失敗時清掉分軌、在畫面上顯示原因）：留在清單裡
+  if (!S.bufs.inst) return toast("載入失敗，這首還留在待唱清單：" + (S.loadingText || "讀不到分軌"), 4000);
   // 載入成功才從清單拿掉
   if (!(await queueRemove(id))) return toast("已經載入，但沒能從待唱清單拿掉，下次按「下一首」會再載入這首", 5000);
   if (S.song && S.song.id === id) toast(`已載入：${S.song.title}，按播放開始`, 3000);

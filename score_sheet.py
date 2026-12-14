@@ -103,6 +103,8 @@ def render(d: Path, data: dict, out_dir: Path) -> tuple[list[Path], str]:
     key = int(data.get("key") or 0)
     show_parts = bool(data.get("parts"))
     names = data.get("names") or {"m": "男聲", "f": "女聲"}
+    if not (d / "pitch.json").exists():   # 旋律還沒分析好（或分析失敗）：說明原因，不是 500
+        raise P.UserError("這首歌還沒有旋律資料，等處理完成再匯出旋律譜")
     _midi, raw = P.load_pitch(d)
     notes = [(float(s), float(e), float(m) + key) for s, e, m in raw if e - s >= 0.05]
     if not notes:
@@ -291,4 +293,4 @@ def SH_time(t: float) -> str:
 
 
 def safe_name(s: str) -> str:
-    return (re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", s).strip(" .") or "旋律譜")[:60]
+    return (re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', " ", s).strip(" .") or "旋律譜")[:60]   # 控制字元 Windows 檔名也不能用

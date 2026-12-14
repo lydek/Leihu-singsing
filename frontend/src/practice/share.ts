@@ -66,21 +66,27 @@ async function fetchBuf(url: string) {
 export async function shPrepare(withBalance: boolean) {
   if (SH.sug == null) withBalance = true;   // 這筆錄音還沒拿到建議音量：切換效果也要一起算，偏移才套得上
   const req = ++SH.req;
+  const sid = S.song?.id, take = SH.take;   // 等待中關掉視窗或換錄音：SH.take 會變，後面一律用開始時的這筆
+  if (!sid || !take) return;
   const wasPlaying = SHR.playing; shStop();
   SHR.ready = false;
   SHR.pvMsg = withBalance ? "計算建議音量、準備試聽中…" : "套用人聲效果中…";
   try {
     let r: any;
     for (let i = 0; i < 3; i++) {
-      r = await api(`/api/songs/${S.song!.id}/takes/${SH.take.id}/mixprep${withBalance ? "?balance=1" : ""}`, { json: opts() });
+      r = await api(`/api/songs/${sid}/takes/${take.id}/mixprep${withBalance ? "?balance=1" : ""}`, { json: opts() });
+      if (req !== SH.req) return;
       if (!r.need_job) break;
-      await waitJob(r.need_job, j => (SHR.pvMsg = `先準備錄音時的 KEY ${fmtKey(SH.take.key)}／${Math.round(SH.take.speed * 100)}% 版本：${Math.round(j.progress * 100)}%`));
+      await waitJob(r.need_job, j => {
+        if (req !== SH.req) throw Object.assign(new Error("已切換"), { cancelled: true });
+        SHR.pvMsg = `先準備錄音時的 KEY ${fmtKey(take.key)}／${Math.round(take.speed * 100)}% 版本：${Math.round(j.progress * 100)}%`;
+      });
+      if (req !== SH.req) return;
     }
-    if (req !== SH.req) return;
     if (withBalance) setBalance(r.balance);
     // 合音、伴奏：和練唱畫面是同一個 KEY／速度就直接共用，不必重新載入
     const same = S.key === r.key && Math.abs(S.speed - r.speed) < 1e-3 && S.bufs.back;
-    const key = `${S.song!.id}:${r.key}:${r.speed}`;   // 含歌曲 id：換一首同 KEY/速度的歌時要重新載入
+    const key = `${sid}:${r.key}:${r.speed}`;   // 含歌曲 id：換一首同 KEY/速度的歌時要重新載入
     // 先放區域變數，確定還是最新的請求才換上：不然慢回來的舊請求會把別筆錄音的人聲配上去
     const bufs = SH.bufs.key === key ? SH.bufs
       : { key, back: same ? S.bufs.back : await fetchBuf(r.back), inst: same ? S.bufs.inst : await fetchBuf(r.inst) };

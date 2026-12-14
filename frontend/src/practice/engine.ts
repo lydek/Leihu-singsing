@@ -149,7 +149,8 @@ function fitSpan(lo: number, hi: number, min: number): [number, number] {
   return [lo, hi];
 }
 
-async function loadAudio() {
+/** 回傳 true：這次載入是最新的一次而且成功（被新的切換取代、失敗都是 false） */
+async function loadAudio(): Promise<boolean> {
   const id = S.song!.id;
   const q = `key=${S.key}&speed=${S.speed}`;
   S.loadingAudio = true;
@@ -166,7 +167,7 @@ async function loadAudio() {
           : `${j.step}（${Math.round(j.progress * 100)}%）　第一次轉換這個 KEY 需要一點時間，之後會存起來`;
       });
     }
-    if (req !== S.audioReq) return;
+    if (req !== S.audioReq) return false;
     S.loadingText = "解碼音訊…";
     const c = ac();
     const stems = await Promise.all(["lead", "back", "inst"].map(async s => {
@@ -174,17 +175,20 @@ async function loadAudio() {
       if (!r.ok) throw new Error("讀不到分軌檔");
       return c.decodeAudioData(await r.arrayBuffer());
     }));
-    if (!S.song || S.song.id !== id || req !== S.audioReq) return;
+    if (!S.song || S.song.id !== id || req !== S.audioReq) return false;
     S.bufs = { lead: stems[0], back: stems[1], inst: stems[2] };
     S.dur = S.song.duration || stems[2].duration * S.speed;
     const guide = await renderGuide();
-    if (req !== S.audioReq) return;
+    if (req !== S.audioReq) return false;
     S.guide = guide;
     S.loadingText = "";
+    return true;
   } catch (e: any) {
-    if (e.cancelled) return;   // 被新的切換取代：交給最新的那次處理
+    if (e.cancelled) return false;   // 被新的切換取代：交給最新的那次處理
+    if (req === S.audioReq) S.bufs = {};   // 載入失敗：不要繼續播放上一個 KEY／速度的分軌（畫面已經顯示新的）
     S.loadingText = e.message;
     if (S.wantPlay) { S.wantPlay = false; toast(e.message); }
+    return false;
   } finally {
     if (req === S.audioReq) {
       S.loadingAudio = false; S.dirty = true;
@@ -416,8 +420,8 @@ export async function changeVariant(key: number, speed: number) {
   saveSongPrefs();
   computeRange();
   const open = S.openReq;
-  await loadAudio();
-  if (S.openReq !== open) return;   // 轉調中換歌或重開同一首：位置和播放狀態不要套上去
+  // 被更新的切換取代、載入失敗、轉調中換歌或重開同一首：位置和播放狀態不要套上去
+  if (!(await loadAudio()) || S.openReq !== open) return;
   S.t = songT;
   if (wasPlaying) play();
 }
@@ -1054,6 +1058,8 @@ watch(() => app.song, s => { if (!s) S.song = null; });
 document.addEventListener("keydown", e => {
   if (!practiceShown() || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
   if (document.querySelector("dialog:modal")) return;   // fork（F3）：對話框開著時不跳歌、不播放
+  // 逐字微調視窗（不是原生 dialog）開著：它沒用到的鍵也不給主畫面（Ctrl+Z 會整份換掉歌詞、關掉視窗，九宮格 1／3 會改句子）
+  if (FT.open) return;
   if (e.code === "Space" && spaceForButton()) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);

@@ -162,6 +162,11 @@ def youtube_resolve():
 @bp.post("/api/youtube/batch")
 def youtube_batch():
     """把確認好的影片依順序加入下載佇列。"""
+    with _YT_ADD_LOCK:   # 和單首加入同一把鎖：連按兩次不會把同一批建兩次
+        return _youtube_batch()
+
+
+def _youtube_batch():
     body = json_body()
     cat = body.get("category") or None
     if cat not in P.load_categories():
@@ -185,7 +190,7 @@ def youtube_batch():
                 P.log_error("batch update", e)
             continue
         try:
-            url = P.clean_youtube_url(it.get("url", ""))
+            url = P.clean_youtube_url(body_field(it, "url", str, ""))
         except P.UserError:
             skipped += 1
             continue
@@ -530,8 +535,8 @@ def edit_categories():
         for m in P.list_songs():   # 歌曲不會刪掉，只是變成未分類
             if m.get("category") == name:
                 P.update_meta(P.song_dir(m["id"]), category=None)
-    elif act == "order":
-        order = [c for c in body.get("order") or [] if c in cats]
+    elif act == "order":   # 重複的名稱只留一個，不然會寫出重複的分類
+        order = [c for c in dict.fromkeys(x for x in body_field(body, "order", list, []) if isinstance(x, str)) if c in cats]
         cats = order + [c for c in cats if c not in order]
     else:
         raise P.UserError("不支援的操作")

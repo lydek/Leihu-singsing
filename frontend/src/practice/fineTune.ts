@@ -82,7 +82,7 @@ function ftDraw() {
     if (n.e < G.t0 || n.s > G.t1) continue;
     const owner = G.ks.slice().reverse().find(i => S.lines[i].t <= n.s + 0.05);
     g.fillStyle = owner == null ? C.line : ftColor(owner);
-    g.globalAlpha = 0.85; g.fillRect(G.x(n.s), G.y(n.m + S.key) - 4, Math.max(3, (n.e - n.s) * G.px), 8); g.globalAlpha = 1;
+    g.globalAlpha = 0.85; g.fillRect(G.x(n.s), G.y(n.m) - 4, Math.max(3, (n.e - n.s) * G.px), 8); g.globalAlpha = 1;
   }
   // 歌聲音量
   g.fillStyle = C.line; g.fillRect(0, G.waveTop - 6, W, 1); g.fillStyle = C.muted; g.fillText("歌聲音量", 8, G.waveTop - 2);
@@ -147,6 +147,7 @@ export function openFineTune() {
 export function closeFineTune() {
   if (!FT.open) return;
   FT.open = false; cancelAnimationFrame(raf);
+  drag = null;   // 拖到一半按 Esc：重開時不會一移滑鼠就接著拖
   [S.loopA, S.loopB] = saved || [null, null];
   S.dirty = true;
   env = envBuf = null;   // fork（2.4.2 同步）：放掉歌聲音量快取抓著的音訊，換歌清掉 S.bufs 後上一首才真的釋放

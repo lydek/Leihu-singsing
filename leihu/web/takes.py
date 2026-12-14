@@ -59,8 +59,10 @@ def _score(d, tid, report):
         j = d / "takes" / f"{tid}.json"
         try:
             info = json.loads(j.read_text("utf-8"))
-            info.update(status="error", error=f"評分失敗：{e}")
-            P.write_take_info(j.parent, tid, info)   # fork（M7）：錄音已刪就不寫
+            # 已經評分完成的錄音按「重新評分」又取消：原本的成績照舊，不改成失敗（不然不能試聽、分享）
+            if not (isinstance(e, P.JobCancelled) and info.get("status") in ("done", "empty")):
+                info.update(status="error", error=f"評分失敗：{e}")
+                P.write_take_info(j.parent, tid, info)   # fork（M7）：錄音已刪就不寫
         except Exception:
             pass
         raise
@@ -117,9 +119,12 @@ def _share_opts():
             return max(lo, min(hi, float(b.get(k, 0))))
         except (TypeError, ValueError):
             return 0.0
+    reverb = b.get("reverb")
+    fmts = [f for f in body_field(b, "formats", list, ["mp3"]) if isinstance(f, str)]
     return {"vocal_db": num("vocal_db", -40, 12), "back_db": num("back_db", -40, 6), "inst_db": num("inst_db", -40, 6),
-            "reverb": b.get("reverb") if b.get("reverb") in SH.REVERB else "light", "polish": bool(b.get("polish", True)),
-            "formats": [f for f in (b.get("formats") or ["mp3"]) if f in ("mp3", "wav", "mp4", "png")] or ["mp3"],
+            "reverb": reverb if isinstance(reverb, str) and reverb in SH.REVERB else "light", "polish": bool(b.get("polish", True)),
+            # 去掉重複：["png", "png"] 也要走只做成績卡的快速路徑
+            "formats": list(dict.fromkeys(f for f in fmts if f in ("mp3", "wav", "mp4", "png"))) or ["mp3"],
             "range": "take" if b.get("range") == "take" else "full"}
 
 

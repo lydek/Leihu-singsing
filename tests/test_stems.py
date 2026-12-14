@@ -7,6 +7,7 @@ KEY 版本跟著原調分軌失效（含資料夾刪不掉時的 .stale 記號�
 from __future__ import annotations
 
 import json
+import os
 import shutil
 
 import numpy as np
@@ -472,3 +473,28 @@ def test_replace_stems_ignores_backup_cleanup_failure(song, monkeypatch):
     monkeypatch.setattr(pathlib.Path, "unlink", unlink)
     P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
     assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+
+
+def test_variant_folder_deleted_by_reseparation_midway(song, monkeypatch):
+    """第三份審查：移調算到一半，重新分離的 invalidate_variants 真的把 KEY 版本資料夾刪掉了：寫檔、留記號都不能崩潰。"""
+    import pipeline as P
+
+    P.invalidate_variants(song)   # fixture 做好的 KEY 版本先清掉：要真的開始算
+    vd = P.variant_dir(song, 2, 1.0)
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    changed = []
+
+    def shift_piece(y, sr, k, s, a, b):
+        if not changed:
+            changed.append(1)
+            P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+            lead = P.stem_path(song, "lead")   # Windows 檔案時間約 15 ms 一格：真的重新分離要好幾秒，時間一定不同
+            os.utime(lead, ns=(lead.stat().st_atime_ns, lead.stat().st_mtime_ns + 10**9))
+            P.invalidate_variants(song)
+            assert not vd.exists()
+        sa = max(0, a - sr)
+        return y[:, sa:b + sr], sa
+
+    monkeypatch.setattr(P, "shift_piece", shift_piece)
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert not P.variant_ready(song, 2, 1.0)

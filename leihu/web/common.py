@@ -144,7 +144,9 @@ def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
             ch.update(key=k, key_set_at=time.time())
     if info.get("lang") in ("zh", "ja", "en", "ko", "yue"):
         ch["lyrics_language"] = info["lang"]
-    cat = batch_cat or (info.get("category") if not meta.get("category") else None)
+    raw = info.get("category")   # 表單來的分類：只收文字，長度同新增分類（存進 categories.json 的非文字會讓歌單匯出 500）
+    sheet_cat = raw.strip()[:30] if isinstance(raw, str) and raw.strip() else None
+    cat = batch_cat or (sheet_cat if not meta.get("category") else None)
     if cat:
         with _SETTINGS_LOCK:
             cats = P.load_categories()

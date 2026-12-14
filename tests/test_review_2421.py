@@ -577,3 +577,172 @@ def test_add_youtube_url_type_is_400(P, client, song):
     P.save_config(dict(P.load_config(), yt_enabled=True))   # 沒開 YouTube 下載時一律 400，測不到欄位檢查
     r = client.post("/api/youtube", json={"url": 123})
     assert r.status_code == 400 and "url" in r.get_json()["error"]
+
+
+# ---------------------------------------------------------------- 第三份審查（後端）
+
+
+def test_move_empty_library_creates_target(P, monkeypatch, tmp_path):
+    lib, tgt = tmp_path / "lib", tmp_path / "new"
+    lib.mkdir()
+    tgt.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "_apply_storage", lambda: None)
+    out = P.move_storage(str(tgt), ["library"], lambda *a: None)
+    assert Path(out["library"]).is_dir()   # 空的也要建：不然之後匯入一律「找不到歌曲庫資料夾」
+
+
+class _SyncPool:
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn):
+        self.jobs.append(fn)
+
+
+@pytest.mark.parametrize("same_lib", [True, False])
+def test_search_lyrics_later_network_outside_writer(P, song, monkeypatch, same_lib):
+    pool, seen = _SyncPool(), {}
+    monkeypatch.setattr(P, "_LYRICS_POOL", pool)
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 1)
+
+    def fetch(meta, *a, **k):
+        seen["writers"] = P._LIB_WRITERS[0]
+        return ([], {})
+
+    monkeypatch.setattr(P, "fetch_candidates", fetch)
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda d, cfg, **k: seen.setdefault("stored", k["pre"]))
+    P.search_lyrics_later(song, {})
+    if not same_lib:
+        P.STORAGE["adopt_gen"] = 2   # 排隊期間改用了另一份歌曲庫
+    pool.jobs[0]()
+    if same_lib:
+        assert seen["writers"] == 0 and seen["stored"] == ([], {})   # 上網時不佔寫入者，結果交給寫回
+    else:
+        assert seen == {}
+
+
+def test_repair_meta_bad_escapes_keep_raw_text(P, tmp_path):
+    d = tmp_path / "rv2421song"
+    d.mkdir()
+    text = '{"title": "壞掉\\x的\n歌名", "artist": "a\\qb", "steps": {'
+    meta = P._repair_meta(d, text, ValueError("x"))
+    assert meta["title"] == "壞掉\\x的\n歌名" and meta["artist"] == "a\\qb"
+
+
+def test_apply_sheet_ignores_non_text_category(P, song):
+    from leihu.web.common import apply_sheet
+
+    apply_sheet(song.name, {"category": ["JP"]})
+    assert ["JP"] not in P.load_categories() and P.read_meta(song).get("category") is None
+    apply_sheet(song.name, {"category": "  日文  "})
+    assert "日文" in P.load_categories() and P.read_meta(song)["category"] == "日文"
+
+
+def test_category_order_dedupes_and_checks_type(P, client, song):
+    P.save_categories(["a", "b", "c"])
+    assert client.post("/api/categories", json={"action": "order", "order": 5}).status_code == 400
+    r = client.post("/api/categories", json={"action": "order", "order": ["c", "c", ["x"], "a"]})
+    assert r.get_json() == ["c", "a", "b"]
+
+
+def _take(song, status="done", **extra):
+    import json
+
+    td = song / "takes"
+    td.mkdir(exist_ok=True)
+    (td / "t1.wav").write_bytes(b"x")
+    (td / "t1.json").write_text(json.dumps({"id": "t1", "status": status, "acc": 0.5, **extra}), "utf-8")
+    return td
+
+
+def test_cancelled_rescore_keeps_old_score(P, song, monkeypatch):
+    import json
+
+    from leihu.web import takes
+
+    td = _take(song)
+
+    def cancel(*a):
+        raise P.JobCancelled()
+
+    monkeypatch.setattr(P, "score_take", cancel)
+    with pytest.raises(P.JobCancelled):
+        takes._score(song, "t1", lambda *a: None)
+    assert json.loads((td / "t1.json").read_text("utf-8"))["status"] == "done"
+
+
+def test_save_score_keeps_coach_written_meanwhile(P, song):
+    import json
+
+    td = _take(song, coach="新的建議")
+    stale = {"id": "t1", "status": "done", "acc": 0.9, "pitch": {"t0": 0}}   # 開始評分時讀的舊資料（沒有建議）
+    assert P._save_score(td, "t1", stale)
+    info = json.loads((td / "t1.json").read_text("utf-8"))
+    assert info["acc"] == 0.9 and info["coach"] == "新的建議"
+    P._save_score(td, "t1", {"id": "t1", "status": "empty", "acc": None}, drop=("pitch",))
+    assert "pitch" not in json.loads((td / "t1.json").read_text("utf-8"))
+
+
+def test_adopt_storage_resets_gpu_probe(P, monkeypatch, tmp_path):
+    import json
+
+    root = tmp_path / "old-pc"
+    (root / "library" / "rv2421song").mkdir(parents=True)
+    (root / "library" / "rv2421song" / "meta.json").write_text(json.dumps({"id": "rv2421song"}), "utf-8")
+    (root / "models" / "uvr").mkdir(parents=True)
+    (root / "models" / "gpu_probe.json").write_text("{}", "utf-8")
+    monkeypatch.setattr(P, "LIB", P.LIB)
+    monkeypatch.setattr(P, "MODELS", P.MODELS)
+    monkeypatch.setattr(P, "_GPU_INFO", {"ok": False})
+    P.adopt_storage(str(root))
+    assert not (root / "models" / "gpu_probe.json").exists() and P._GPU_INFO is None
+
+
+def test_xlsx_drops_xml_illegal_characters(app_module):
+    import io
+    import zipfile
+
+    import exporter as EX
+
+    z = zipfile.ZipFile(io.BytesIO(EX.xlsx("s", ["歌名"], [["a\x01b\x0bc"]], [10])))
+    xml = next(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith("sheet1.xml"))
+    assert "abc" in xml and "\x01" not in xml
+
+
+def test_share_opts_types_and_duplicates(P, app_module):
+    from leihu.web import takes
+
+    with app_module.app.test_request_context(method="POST", json={"reverb": [], "formats": ["png", "png"]}):
+        o = takes._share_opts()
+    assert o["reverb"] == "light" and o["formats"] == ["png"]
+    with (app_module.app.test_request_context(method="POST", json={"formats": 123}),
+          pytest.raises(P.UserError)):
+        takes._share_opts()
+
+
+def test_score_sheet_safe_name_and_missing_pitch(P, client, song):
+    import score_sheet as SS
+
+    assert SS.safe_name("a\x01b\x7fc") == "a b c"
+    r = client.post(f"/api/songs/{song.name}/sheet", json={})
+    assert r.status_code == 400 and "旋律" in r.get_json()["error"]
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/setlist/remove", {"idx": ["--1"]}),
+    ("/api/setlist/remove", {"file": 5, "idx": [0]}),
+    ("/api/songs/rv2421song/kana", {"base": "字", "reading": "じ", "clear_keys": 5}),
+    ("/api/songs/rv2421song/lyrics/apply", {"candidate": {"synced": 5}}),
+    ("/api/songs/rv2421song/lyrics/apply", {"candidate": {"plain": "a", "duration": True}}),
+    ("/api/songs/rv2421song/lyrics/export", {"lrc": 5}),
+])
+def test_review3_field_types_are_400(P, client, song, url, body):
+    r = client.post(url, json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
+
+
+def test_youtube_batch_non_text_url_is_skipped(P, client, song):
+    P.save_config(dict(P.load_config(), yt_enabled=True))
+    r = client.post("/api/youtube/batch", json={"items": [{"url": 5}]})
+    assert r.status_code == 200 and r.get_json()["skipped"] == 1

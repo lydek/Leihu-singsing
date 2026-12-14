@@ -49,7 +49,7 @@ watch(() => FT.open, open => {
       <span class="hint">改了自動儲存</span>
     </div>
     <canvas ref="cv" id="ft-cv" class="ft-cv" aria-label="三句歌詞的旋律、歌聲音量與每個字的時間，可以拖曳字調整時間"
-      @pointerdown="ftDown" @pointermove="ftMovePtr" @pointerup="ftUp"></canvas>
+      @pointerdown="ftDown" @pointermove="ftMovePtr" @pointerup="ftUp" @pointercancel="ftUp"></canvas>
     <div class="row ft-sel">
       <b id="ft-sel-c" class="ft-sel-c">{{ FT.info.c }}</b>
       <span class="ft-sel-info"><span id="ft-sel-t" class="num">{{ FT.info.t }}</span><span id="ft-sel-o" class="hint">{{ FT.info.owner }}</span></span>

@@ -187,9 +187,11 @@ def test_background_lyrics_search_waits_for_move(song, moving, monkeypatch, tmp_
 
     seen = []
     done = threading.Event()
-    monkeypatch.setattr(P, "find_and_store_candidates", lambda d, cfg, apply_first=False: (seen.append(d), done.set()))
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda d, cfg, apply_first=False, pre=None: (seen.append(d), done.set()))
+    monkeypatch.setattr(P, "fetch_candidates", lambda meta, *a, **k: ([], {}))   # 上網搜尋移到寫入者外面（第三份審查）：不連網
     new_lib = tmp_path / "newlib"
     (new_lib / SID).mkdir(parents=True)
+    shutil.copy2(song / "meta.json", new_lib / SID / "meta.json")   # 搬完的新位置有這首歌的資料
     P.search_lyrics_later(song, {})
     assert waits.blocked()   # 背景執行緒卡在等搬完
     assert seen == []
