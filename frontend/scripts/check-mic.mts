@@ -32,7 +32,7 @@ globalThis.AudioContext = class {
 } as any;
 globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
 
-const { detect, nsdf, MIC, setMicDev, toggleMic, uploadTake } = await import("../src/practice/mic.ts");
+const { deleteTake, detect, nsdf, MIC, setMicDev, tkDelete, toggleMic, uploadTake } = await import("../src/practice/mic.ts");
 const { S } = await import("../src/practice/engine.ts");
 const { bumpLibGen } = await import("../src/lib/library.ts");
 const { store } = await import("../src/lib/store.ts");
@@ -174,6 +174,30 @@ adoptInWait = true;   // 第一次失敗、等著重傳時接用了別的歌曲�
 await upload([503]);
 assert.deepEqual([out.tries, out.takes], [1, 0]);
 assert.equal(toasts.at(-1), "錄音沒有存到：錄音之後改用了別的歌曲庫");
+
+// 刪除錄音等回應時換了歌或選了別筆：別首的選取、現在選的這筆不動（8d5d72c 審查）
+{
+  const held: ((r: Response) => void)[] = [], sent: string[] = [];
+  globalThis.fetch = ((url: string) => { sent.push(url); return new Promise<Response>(r => held.push(r)); }) as any;
+  const ok = () => held.shift()!(new Response("{}", { headers: { "content-type": "application/json" } }));
+  // 單筆刪除：等回應時選了別筆
+  S.song = { id: "s1" } as any; S.take = { id: "a" } as any;
+  const one = deleteTake("a");
+  await tick();
+  S.take = { id: "b" } as any;
+  ok(); await one;
+  assert.equal(S.take?.id, "b");
+  // 批次刪除：等回應時換了歌，那首的選取模式和勾選不動
+  held.length = 0; sent.length = 0;
+  MIC.tkOn = true; MIC.picked.clear(); MIC.picked.add("a");
+  const many = tkDelete();
+  await tick();
+  assert.deepEqual(sent, ["/api/songs/s1/takes/delete"]);
+  S.song = { id: "s2" } as any; MIC.picked.clear(); MIC.picked.add("x");
+  ok(); await many;
+  assert.deepEqual([MIC.tkOn, [...MIC.picked]], [true, ["x"]]);
+  MIC.tkOn = false; MIC.picked.clear(); S.take = null;
+}
 
 console.log("麥克風檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

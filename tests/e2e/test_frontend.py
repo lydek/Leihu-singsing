@@ -450,7 +450,7 @@ def test_fine_tune_locks_page_scroll(page):
 
 
 def test_fine_tune_moves_focus_in_and_back(page):
-    """逐字微調視窗不是原生 dialog：打開時焦點要進到「完成」，底下設成 inert；關掉後焦點回到開選單的按鈕（審查：原本掉在 body）。"""
+    """逐字微調視窗不是原生 dialog：打開時焦點要進到「播放這三句」，底下設成 inert；關掉後焦點回到開選單的按鈕（審查：原本掉在 body）。"""
     page.goto("/")
     expect = _expect()
     _open_song(page, SID1)
@@ -458,9 +458,27 @@ def test_fine_tune_moves_focus_in_and_back(page):
     page.click("#adj-more-btn")
     page.click("#ft-open")
     expect(page.locator("#ft")).to_be_visible()
-    expect(page.locator("#ft-done")).to_be_focused()
+    expect(page.locator("#ft-play")).to_be_focused()
     assert page.evaluate("document.querySelector('#app > main').inert")
     page.keyboard.press("Escape")
     expect(page.locator("#ft")).to_be_hidden()
     expect(page.locator("#adj-more-btn")).to_be_focused()
     assert not page.evaluate("document.querySelector('#app > main').inert")
+
+
+def test_fine_tune_opened_by_keyboard_space_plays(page):
+    """用鍵盤打開逐字微調視窗後按 Space：播放這三句，視窗不能被關掉（審查：焦點原本放在「完成」，Space 就按下「完成」）。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    expect(page.locator("#time")).to_contain_text("/ 0:01")
+    page.click("#adj-btn")
+    page.click("#adj-more-btn")
+    _kb_focus(page, "#ft-open")
+    page.keyboard.press("Enter")
+    expect(page.locator("#ft")).to_be_visible()
+    expect(page.locator("#ft-play")).to_be_focused()
+    _watch_play(page)
+    page.keyboard.press("Space")
+    _played(page, True)
+    expect(page.locator("#ft")).to_be_visible()

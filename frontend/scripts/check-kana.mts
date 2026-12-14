@@ -2,7 +2,8 @@
 // 移植自 tests/test_romaji.py、tests/test_frontend_live.py 的讀音標註測試
 import assert from "node:assert/strict";
 await import("./stub-dom.mts");
-const { roma2hira, requestFuri, furiHTML, KANA, KS } = await import("../src/practice/kana.ts");
+const { roma2hira, requestFuri, furiHTML, kanaClick, KANA, KS } = await import("../src/practice/kana.ts");
+const { fakeEl } = await import("./stub-dom.mts");
 const { S } = await import("../src/practice/engine.ts");
 
 // 手動跑的計時器：clearTimeout 要真的取消，不然同一個請求會跑兩次
@@ -63,6 +64,40 @@ for (const mode of ["hira", "romaji"]) {
     assert.doesNotMatch(html, /<(img|b)\b/, html);
     assert.ok(html.includes("&lt;img"), html);
   }
+}
+
+// 點讀音改字：輸入框開著時或送出途中換了歌，讀音不能存進新的這首，也不能用舊歌的讀音表蓋掉（8d5d72c 審查）
+{
+  KANA.mode = "hira"; (globalThis as any).innerWidth = 1000;
+  const rb = fakeEl(); rb.dataset = { b: "歌", k: "0:0" }; rb.closest = () => rb;
+  const box = fakeEl(), all = fakeEl(); box.select = () => {};
+  const realCreate = document.createElement;
+  (document as any).createElement = () => { const pop = fakeEl(); pop.querySelector = (q: string) => (q.includes("checkbox") ? all : box); return pop; };
+  const edit = (v: string) => {   // 點字、輸入讀音、按 Enter
+    kanaClick({ target: rb, stopPropagation() {} } as any);
+    box.value = v;
+    box.onkeydown({ key: "Enter", stopPropagation() {} });
+  };
+  const sent: string[] = [];
+  globalThis.fetch = ((url: string) => { sent.push(url); return new Promise<Response>(r => answers.push(r)); }) as any;
+  answers.length = 0;
+  // 輸入框開著時換歌：不送
+  S.song = { id: "s1" } as any; S.lines = [];
+  kanaClick({ target: rb, stopPropagation() {} } as any);
+  S.song = { id: "s2" } as any;
+  box.value = "うた"; box.onkeydown({ key: "Enter", stopPropagation() {} });
+  await settle();
+  assert.deepEqual(sent, []);
+  // 送出途中換歌：送到原本那首，回來的讀音表不套到新的這首
+  S.song = { id: "s1" } as any;
+  edit("か");
+  await settle();
+  assert.deepEqual(sent, ["/api/songs/s1/kana"]);
+  S.song = { id: "s2" } as any; KS.fix = { "新": "しん" };
+  answers.shift()!(json({ kana_fix: { "歌": "か" }, kana_at: {} }));
+  await settle(); await settle();
+  assert.deepEqual(KS.fix, { "新": "しん" });
+  (document as any).createElement = realCreate;
 }
 
 console.log("讀音檢查通過");

@@ -158,8 +158,9 @@ async function queueNextOnce() {
   try { await openSong(id); }
   catch (e: any) { return toast("載入失敗，這首還留在待唱清單：" + e.message, 4000); }
   if (S.song?.id !== id) return;   // 載入途中改開了別首：這首留在清單裡
-  // 音訊載入失敗（loadAudio 不丟例外，失敗時清掉分軌、在畫面上顯示原因）：留在清單裡
-  if (!S.bufs.inst) return toast("載入失敗，這首還留在待唱清單：" + (S.loadingText || "讀不到分軌"), 4000);
+  // 音訊載入失敗（loadAudio 不丟例外，失敗時清掉分軌、在畫面上顯示原因）：留在清單裡。
+  // 還在載入是途中換了 KEY／速度，這首已經開了，照成功處理
+  if (!S.bufs.inst && !S.loadingAudio) return toast("載入失敗，這首還留在待唱清單：" + (S.loadingText || "讀不到分軌"), 4000);
   // 載入成功才從清單拿掉
   if (!(await queueRemove(id))) return toast("已經載入，但沒能從待唱清單拿掉，下次按「下一首」會再載入這首", 5000);
   if (S.song && S.song.id === id) toast(`已載入：${S.song.title}，按播放開始`, 3000);

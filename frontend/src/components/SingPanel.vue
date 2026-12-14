@@ -84,8 +84,10 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
     <div id="takes" class="takes">
       <p v-if="!MIC.takes.length" class="hint">還沒有錄音。開啟麥克風後按「錄一次」，唱完按停止就會自動評分。</p>
       <div v-for="t in MIC.takes" :key="t.id" class="take" :class="{ sel: S.take && S.take.id === t.id && !MIC.tkOn, picked: MIC.picked.has(t.id) }" role="button" tabindex="0"
+        :aria-pressed="MIC.tkOn ? MIC.picked.has(t.id) : undefined"
         @click="takeClick(t)" @keydown.enter.self.prevent="takeClick(t)" @keydown.space.self="takeSpace($event, t)">
-        <input v-if="MIC.tkOn" type="checkbox" class="pick" :checked="MIC.picked.has(t.id)" aria-label="選取這筆錄音">
+        <!-- 選取狀態由整列的 aria-pressed 表達：裡面的勾選框只給眼睛看，不另外聚焦、不念（不要按鈕裡包互動元件） -->
+        <input v-if="MIC.tkOn" type="checkbox" class="pick" :checked="MIC.picked.has(t.id)" tabindex="-1" aria-hidden="true">
         <div><div class="sub">{{ when(t) }}・KEY {{ t.key > 0 ? "+" : "" }}{{ t.key }}・{{ Math.round(t.speed * 100) }}%・{{ fmt(t.duration || 0, 0) }}</div>
           <div class="sub">{{ sub2(t) }}</div></div>
         <div class="score">{{ t.acc == null ? "—" : Math.round(t.acc * 100) + "%" }}</div>

@@ -622,6 +622,32 @@ def test_search_lyrics_later_network_outside_writer(P, song, monkeypatch, same_l
         assert seen == {}
 
 
+@pytest.mark.parametrize("case", ["same", "adopted", "moving"])
+def test_lyrics_candidates_backfill_checks_library(P, client, song, monkeypatch, case):
+    """舊歌第一次開歌詞面板時補做線上比對：上網不佔寫入者；搜尋期間接用了別的歌曲庫（同編號不是這首）或正在搬移，就不寫回，
+    照樣回傳（沒有候選）。"""
+    import contextlib
+
+    (song / "lyrics_auto.lrc").write_text("[00:01.00]測", "utf-8")
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 1)
+    seen = {}
+
+    def fetch(meta, *a, **k):
+        seen["writers"] = P._LIB_WRITERS[0]
+        if case == "adopted":
+            P.STORAGE["adopt_gen"] = 2
+        return ([], {})
+
+    monkeypatch.setattr(P, "fetch_candidates", fetch)
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda d, cfg, **k: seen.setdefault("stored", k["pre"]))
+    if case == "moving":
+        monkeypatch.setattr(P, "library_write_slot", contextlib.contextmanager(lambda: (yield False)))
+    r = client.get(f"/api/songs/{song.name}/lyrics/candidates")
+    assert r.status_code == 200 and r.get_json()["results"] == []
+    assert seen["writers"] == 0
+    assert ("stored" in seen) is (case == "same")
+
+
 def test_repair_meta_bad_escapes_keep_raw_text(P, tmp_path):
     d = tmp_path / "rv2421song"
     d.mkdir()
@@ -695,8 +721,10 @@ def test_adopt_storage_resets_gpu_probe(P, monkeypatch, tmp_path):
     monkeypatch.setattr(P, "LIB", P.LIB)
     monkeypatch.setattr(P, "MODELS", P.MODELS)
     monkeypatch.setattr(P, "_GPU_INFO", {"ok": False})
+    monkeypatch.setitem(P._GPU_PROBING, "on", True)   # 這次開程式已經在背景探測過
     P.adopt_storage(str(root))
     assert not (root / "models" / "gpu_probe.json").exists() and P._GPU_INFO is None
+    assert P._GPU_PROBING["on"] is False   # 狀態輪詢會再開一次背景探測
 
 
 def test_xlsx_drops_xml_illegal_characters(app_module):

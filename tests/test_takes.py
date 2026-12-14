@@ -110,6 +110,32 @@ def test_mixprep_after_take_deleted_returns_404(app_module, take, monkeypatch, t
     assert _leftovers(take) == []
 
 
+
+def test_mixprep_keeps_old_vocal_when_new_one_fails(app_module, take, monkeypatch, tmp_path):
+    """換了人聲美化設定、新的試聽人聲做到一半失敗：畫面還在用的舊檔不能先被刪掉（先寫新檔再刪舊檔）。"""
+    import soundfile as sf
+
+    import pipeline as P
+    import share as SH
+    from leihu.web import takes
+
+    back = tmp_path / "back.wav"
+    sf.write(str(back), np.zeros((100, 2), dtype=np.float32), 44100)
+    old = take / "takes" / f"{TID}.vocal_v2_0_old.wav"
+    old.write_bytes(b"x")
+
+    def vocal_track(*a, **k):
+        raise RuntimeError("人聲處理失敗")
+
+    monkeypatch.setattr(takes, "_need_variant", lambda d, sid, tid: None)
+    monkeypatch.setattr(SH, "load_take", lambda d, tid: {})
+    monkeypatch.setattr(SH, "variant_needed", lambda d, info: (0, 1.0))
+    monkeypatch.setattr(P, "stem_path", lambda vd, name: back)
+    monkeypatch.setattr(SH, "vocal_track", vocal_track)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/takes/{TID}/mixprep", json={})
+    assert r.status_code == 500
+    assert old.exists()
+
 def test_batch_delete_removes_all_take_files(app_module, take):
     """批次刪除和單筆刪除刪掉同樣的檔案（JSON、錄音、暫存人聲、試聽檔）。"""
     td = take / "takes"
