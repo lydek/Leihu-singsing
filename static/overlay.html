@@ -53,10 +53,12 @@
   .now.plain .base { color: var(--fill); }
   /* 1.7：曲目資訊條（正在唱：歌名 － 歌手／KEY） */
   .info { position: fixed; display: none; align-items: center; gap: .6em; padding: .35em .9em; border-radius: .5em;
-    font: 700 calc(var(--size) * .36)/1.2 var(--font); color: #fff; background: rgba(0, 0, 0, .55); white-space: nowrap; max-width: 46vw; overflow: hidden; text-overflow: ellipsis; }
+    font: 700 calc(var(--size) * .36)/1.2 var(--font); color: #fff; background: rgba(0, 0, 0, .55); white-space: nowrap; max-width: 46vw; overflow: hidden; }
   .info.on { display: flex; }
-  .info .k { color: var(--fill); font-size: .85em; }
-  .info .mark { color: var(--fill); }
+  /* 省略號要掛在文字自己身上（掛在 flex 容器上沒作用）；符號和 KEY 不縮，只截歌名 */
+  .info .tx { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .info .k { color: var(--fill); font-size: .85em; flex: none; }
+  .info .mark { color: var(--fill); flex: none; }
   .info-tl { top: 3vh; left: 3vw; } .info-tr { top: 3vh; right: 3vw; } .info-bl { bottom: 3vh; left: 3vw; } .info-br { bottom: 3vh; right: 3vw; }
 </style>
 </head>

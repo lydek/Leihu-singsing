@@ -447,3 +447,20 @@ def test_fine_tune_locks_page_scroll(page):
     page.keyboard.press("Escape")
     expect(page.locator("#ft")).to_be_hidden()
     assert page.evaluate(overflow) != "hidden"
+
+
+def test_fine_tune_moves_focus_in_and_back(page):
+    """逐字微調視窗不是原生 dialog：打開時焦點要進到「完成」，底下設成 inert；關掉後焦點回到開選單的按鈕（審查：原本掉在 body）。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#adj-btn")
+    page.click("#adj-more-btn")
+    page.click("#ft-open")
+    expect(page.locator("#ft")).to_be_visible()
+    expect(page.locator("#ft-done")).to_be_focused()
+    assert page.evaluate("document.querySelector('#app > main').inert")
+    page.keyboard.press("Escape")
+    expect(page.locator("#ft")).to_be_hidden()
+    expect(page.locator("#adj-more-btn")).to_be_focused()
+    assert not page.evaluate("document.querySelector('#app > main').inert")

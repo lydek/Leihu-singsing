@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import threading
 import time
 import uuid
 
@@ -13,7 +14,7 @@ import claude_api as C
 import pipeline as P
 import share as SH
 
-from .common import _safe_name, jobs, vjobs
+from .common import _safe_name, body_field, jobs, json_body, vjobs
 
 bp = Blueprint("takes", __name__)
 
@@ -110,7 +111,7 @@ def rescore_take(sid, tid):
 # ---------------------------------------------------------------- 匯出／分享錄音（1.4）
 
 def _share_opts():
-    b = request.get_json(force=True) or {}
+    b = json_body()
     def num(k, lo, hi):
         try:
             return max(lo, min(hi, float(b.get(k, 0))))
@@ -133,6 +134,16 @@ def _need_variant(d, sid, tid):
         "variant", sid, lambda report: P.step_variant(P.song_dir(sid), key, speed, report), label=label)  # 開始時才取路徑
 
 
+_MIXPREP_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_MIXPREP_GUARD = threading.Lock()
+
+
+def _mixprep_lock(sid: str, tid: str) -> threading.Lock:
+    """同一筆錄音的試聽人聲一次只做一個：連按切換人聲美化時，不會一邊在寫、另一邊把它刪掉。"""
+    with _MIXPREP_GUARD:
+        return _MIXPREP_LOCKS.setdefault((sid, tid), threading.Lock())
+
+
 @bp.post("/api/songs/<sid>/takes/<tid>/mixprep")
 def take_mixprep(sid, tid):
     """即時試聽用：回傳處理好的人聲（和伴奏一樣長）、合音／伴奏的網址，以及自動平衡的建議音量。"""
@@ -148,12 +159,15 @@ def take_mixprep(sid, tid):
         sr, n = sf_info(back)
         tag = f"v2_{int(opts['polish'])}_{opts['reverb']}"   # v2：1.4.9 改了人聲處理，舊的暫存要重做
         vp = d / "takes" / f"{tid}.vocal_{tag}.wav"
-        if not vp.exists():
-            for old in (d / "takes").glob(f"{tid}.vocal_*.wav"):
-                old.unlink(missing_ok=True)
-            if not P.write_take_audio(d / "takes", tid, vp, SH.vocal_track(d, tid, opts, sr, n), sr):
-                abort(404)   # fork（9）：處理期間錄音被刪掉了
-        mtime = int(vp.stat().st_mtime)
+        with _mixprep_lock(sid, tid):
+            if not vp.exists():
+                if not P.write_take_audio(d / "takes", tid, vp, SH.vocal_track(d, tid, opts, sr, n), sr):
+                    abort(404)   # fork（9）：處理期間錄音被刪掉了
+                # 新的寫好才刪其他設定的舊檔：寫到一半失敗時，畫面還在用的舊檔不會先不見
+                for old in (d / "takes").glob(f"{tid}.vocal_*.wav"):
+                    if old != vp:
+                        old.unlink(missing_ok=True)
+            mtime = int(vp.stat().st_mtime)
         balance = SH.suggest_balance(d, tid, opts) if request.args.get("balance") else None
     q = f"key={key}&speed={speed}"
     start = (float(info.get("start", 0)) + float(info.get("offset", 0))) / speed
@@ -181,7 +195,7 @@ def take_vocal(sid, tid, tag):
 @bp.post("/api/songs/<sid>/takes/delete")
 def delete_takes(sid):
     """批次刪除錄音。"""
-    ids = (request.get_json(force=True) or {}).get("ids") or []
+    ids = body_field(json_body(), "ids", list, [])
     n = 0
     for tid in ids:
         _, _, w = _take_paths(sid, str(tid))
@@ -271,7 +285,7 @@ def delete_take(sid, tid):
 def claude_coach(sid):
     gen = P.library_gen()   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
     d = P.song_dir(sid)
-    tid = (request.get_json(force=True) or {}).get("take")
+    tid = json_body().get("take")
     if not isinstance(tid, str) or not tid:   # fork（2.3.6 審查）：沒給或不是字串：照舊回 400，不是 500
         raise P.UserError("找不到這次錄音")
     _, j, _ = _take_paths(sid, tid)

@@ -42,7 +42,7 @@ async function go() {
       <label v-show="fmt !== 'csv'" id="ex-title-f" class="field"><span>標題</span><input id="ex-title" v-model="title" type="text" maxlength="60" placeholder="點歌清單"></label>
       <div class="field"><span>範圍</span>
         <label class="row"><input v-model="scope" type="radio" name="ex-scope" value="all"> 全部分類</label>
-        <label class="row"><input v-model="scope" type="radio" name="ex-scope" value="cur" :disabled="noCur"> 只匯出目前的分類（<span id="ex-cur">{{ curName }}</span>）</label>
+        <label class="row"><input v-model="scope" type="radio" name="ex-scope" value="cur" :disabled="noCur"> <span>只匯出目前的分類（<span id="ex-cur">{{ curName }}</span>）</span></label>
         <label class="row"><input id="ex-ready" v-model="ready" type="checkbox"> 只列處理好、能唱的歌</label>
         <label v-show="fmt !== 'csv'" id="ex-key-f" class="row"><input id="ex-key" v-model="showKey" type="checkbox"> 顯示 KEY</label></div>
       <p class="hint">檔案會存到「下載\雷虎練唱台」，存好會在檔案總管裡顯示。</p>

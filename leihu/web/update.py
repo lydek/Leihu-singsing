@@ -75,7 +75,8 @@ def _download_and_install() -> None:
     try:
         folder = Path(tempfile.gettempdir()) / "LeihuLiantai-update"
         folder.mkdir(exist_ok=True)
-        exe, part = folder / a["name"], folder / (a["name"] + ".part")
+        name = Path(a["name"]).name   # 檔名來自 GitHub 回應：去掉路徑，不寫到暫存資料夾外面
+        exe, part = folder / name, folder / (name + ".part")
         h, got = hashlib.sha256(), 0
         req = urllib.request.Request(a["url"], headers={"User-Agent": P.USER_AGENT})
         with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as f:
@@ -109,9 +110,19 @@ def update_install():
     """畫面上按「更新」：在背景下載並執行新版安裝檔。"""
     if not UPDATE["can_install"]:
         raise P.UserError("這個版本沒辦法在程式裡更新，請到下載頁下載新版安裝檔")
-    with _update_lock:
-        if UPDATE["state"] in ("downloading", "installing"):
-            return jsonify(ok=True)
-        UPDATE.update(state="downloading", progress=0.0, error="")
+    from .common import jobs
+    from .storage import _STORAGE_OP   # 和送出搬移同一把鎖：檢查和開始下載之間不會插進一個搬移
+    if not _STORAGE_OP.acquire(blocking=False):
+        raise P.UserError("正在處理搬移或切換歌曲庫的要求，請稍後再試")
+    try:
+        # 安裝會關掉程式：搬到一半（或排隊中）的歌曲庫、模型會留在兩邊各一半
+        if P.STORAGE["moving"] or jobs.find("storage", "", "move"):
+            raise P.UserError("正在搬移歌曲庫或模型，搬完再更新")
+        with _update_lock:
+            if UPDATE["state"] in ("downloading", "installing"):
+                return jsonify(ok=True)
+            UPDATE.update(state="downloading", progress=0.0, error="")
+    finally:
+        _STORAGE_OP.release()
     threading.Thread(target=_download_and_install, daemon=True, name="update").start()
     return jsonify(ok=True)

@@ -291,15 +291,18 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom:
         lang, lang_note = P.pick_language(model, y16, want, per_song)
         progress("辨識歌詞", 0.75)
         stats: list = []
+        # 顯示卡和退回 CPU 用同一組參數：不然同一首歌會切出不同的句子與時間（faster-whisper 預設靜音 2000 ms）
+        kw = dict(language=lang, vad_filter=True, vad_parameters={"min_silence_duration_ms": 500},
+                  word_timestamps=True, condition_on_previous_text=False, beam_size=5)
         try:
-            segs, info = model.transcribe(
-                y16, language=lang, vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 500},
-                word_timestamps=True, condition_on_previous_text=False, beam_size=5)
+            segs, info = model.transcribe(y16, **kw)
             words = P._collect_words(segs, len(y16) / P.PITCH_SR, progress, stats)
         except RuntimeError as e:
-            if raise_oom and "out of memory" in str(e).lower():
+            msg = str(e).lower()
+            if raise_oom and "out of memory" in msg:
                 raise
+            if not any(k in msg for k in ("cuda", "cublas", "cudnn", "hip", "rocm", "rocblas", "miopen", ".dll", "out of memory")):
+                raise   # 不是顯示卡的問題：用 CPU 重跑一次 large-v3-turbo 也不會好，只是多等
             # 例如有顯示卡但缺 CUDA 函式庫：改用 CPU 重跑
             traceback.print_exc()
             from leihu import rocm
@@ -311,8 +314,7 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom:
                 pass
             model = WhisperModel(cfg.get("whisper_model") or "large-v3-turbo", device="cpu",
                                  compute_type="int8", download_root=str(P.MODELS / "whisper"))
-            segs, info = model.transcribe(y16, language=lang, vad_filter=True,
-                                          word_timestamps=True, condition_on_previous_text=False)
+            segs, info = model.transcribe(y16, **kw)
             stats = []
             words = P._collect_words(segs, len(y16) / P.PITCH_SR, progress, stats)
         return {"words": [{"word": w.word, "start": w.start, "end": w.end,
@@ -448,6 +450,7 @@ class _Worker:
 
 
 _JOB = {"h": None}
+_JOB_LOCK = threading.Lock()   # 同時開兩個子程式時只建一個工作物件
 
 
 def _bind_to_job(proc) -> None:
@@ -458,33 +461,34 @@ def _bind_to_job(proc) -> None:
     try:
         import ctypes
         from ctypes import wintypes
-        k = ctypes.windll.kernel32
+        k = ctypes.WinDLL("kernel32", use_last_error=True)   # 自己的實例：設型別不改到共用的 windll.kernel32
         k.CreateJobObjectW.restype = wintypes.HANDLE
         k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        if _JOB["h"] is None:
-            class BASIC(ctypes.Structure):
-                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                            ("SchedulingClass", wintypes.DWORD)]
+        with _JOB_LOCK:
+            if _JOB["h"] is None:
+                class BASIC(ctypes.Structure):
+                    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                                ("SchedulingClass", wintypes.DWORD)]
 
-            class IO(ctypes.Structure):
-                _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+                class IO(ctypes.Structure):
+                    _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
 
-            class EXT(ctypes.Structure):
-                _fields_ = [("Basic", BASIC), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
-                            ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                            ("PeakJobMemoryUsed", ctypes.c_size_t)]
-            h = k.CreateJobObjectW(None, None)
-            info = EXT()
-            info.Basic.LimitFlags = 0x2000   # KILL_ON_JOB_CLOSE
-            if not k.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
-                print(f"[gpu] 無法設定工作物件（{k.GetLastError()}）", flush=True)
-            _JOB["h"] = h
-        if not k.AssignProcessToJobObject(_JOB["h"], int(proc._handle)):
-            print(f"[gpu] 無法把處理程式放進工作物件（{k.GetLastError()}）", flush=True)
+                class EXT(ctypes.Structure):
+                    _fields_ = [("Basic", BASIC), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
+                                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+                h = k.CreateJobObjectW(None, None)
+                info = EXT()
+                info.Basic.LimitFlags = 0x2000   # KILL_ON_JOB_CLOSE
+                if not k.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                    print(f"[gpu] 無法設定工作物件（{ctypes.get_last_error()}）", flush=True)
+                _JOB["h"] = h
+            if not k.AssignProcessToJobObject(_JOB["h"], int(proc._handle)):
+                print(f"[gpu] 無法把處理程式放進工作物件（{ctypes.get_last_error()}）", flush=True)
     except Exception as e:
         print(f"[gpu] 工作物件設定失敗：{e}", flush=True)
 
@@ -785,41 +789,6 @@ class Pool:
                 self._release(w)
             else:
                 self._drop(w)
-
-
-def _is_child(pid: int, parent: int) -> bool:
-    """pid 是不是 parent 開出來的（Windows 虛擬環境的 python.exe 會再開一個真正的 Python）。"""
-    if sys.platform != "win32":
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                return int(f.read().rsplit(")", 1)[1].split()[1]) == parent
-        except Exception:
-            return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class PE(ctypes.Structure):
-            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_void_p),
-                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
-                        ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_char * 260)]
-        k = ctypes.windll.kernel32
-        snap = k.CreateToolhelp32Snapshot(0x2, 0)
-        e = PE()
-        e.dwSize = ctypes.sizeof(PE)
-        try:
-            ok = k.Process32First(snap, ctypes.byref(e))
-            while ok:
-                if e.th32ProcessID == pid:
-                    return e.th32ParentProcessID == parent
-                ok = k.Process32Next(snap, ctypes.byref(e))
-        finally:
-            k.CloseHandle(snap)
-    except Exception:
-        pass
-    return False
 
 
 POOL = Pool()

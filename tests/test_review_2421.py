@@ -1,0 +1,579 @@
+"""2.4.2.1 程式碼審查的回歸測試：歌曲庫在沒接上的外接硬碟、歌詞辨識退回 CPU、換顯示卡、AMD 沒有 nvidia-smi、
+yt-dlp 路徑裡的 %、分類名稱截斷、快捷鍵重複、請求格式錯誤回 400、搬移中不更新、刪除舊位置。"""
+
+from __future__ import annotations
+
+import importlib.util
+import io
+import os
+import shutil
+import subprocess
+import sys
+import types
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def client(app_module):
+    return app_module.app.test_client()
+
+
+@pytest.fixture
+def P(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+
+    monkeypatch.setattr(P, "CONFIG_PATH", tmp_path / "config.json")
+    monkeypatch.setattr(P, "_SONG_CACHE", {})
+    return P
+
+
+# ---------------------------------------------------------------- 歌曲庫不在
+
+
+def test_ensure_lib_default_creates_parents(P, monkeypatch, tmp_path):
+    lib = tmp_path / "a" / "b" / "library"
+    monkeypatch.setattr(P, "DEFAULT_LIB", lib)
+    monkeypatch.setattr(P, "LIB", lib)
+    P.ensure_lib()
+    assert lib.is_dir()
+
+
+def test_custom_missing_library_is_not_created(P, client, monkeypatch, tmp_path):
+    lib = tmp_path / "usb" / "library"   # 自訂位置，外接硬碟沒接上
+    monkeypatch.setattr(P, "LIB", lib)
+    with pytest.raises(P.UserError):
+        P.ensure_lib()
+    assert P.list_songs() == []
+    r = client.post("/api/songs", data={"file": (io.BytesIO(b"x"), "a.mp3")}, content_type="multipart/form-data")
+    assert r.status_code == 400 and "找不到歌曲庫資料夾" in r.get_json()["error"]
+    assert client.get("/api/songs").get_json() == []
+    assert not lib.exists() and not lib.parent.exists()   # 讀取、匯入都沒有悄悄建出空的歌曲庫
+
+
+# ---------------------------------------------------------------- gpu_worker.t_whisper
+
+
+def _whisper_stub(monkeypatch, err: str):
+    import gpu_worker as G
+    from leihu import rocm
+
+    built, calls = [], []
+
+    class GpuModel:
+        model = types.SimpleNamespace(unload_model=lambda: None)
+
+        def transcribe(self, y, **kw):
+            calls.append(("gpu", kw))
+            raise RuntimeError(err)
+
+    class CpuModel(GpuModel):
+        def transcribe(self, y, **kw):
+            calls.append(("cpu", kw))
+            return [], types.SimpleNamespace(language="zh")
+
+    monkeypatch.setattr(rocm, "active", lambda: False)
+    monkeypatch.setitem(sys.modules, "faster_whisper",
+                        types.SimpleNamespace(WhisperModel=lambda *a, **k: built.append(k) or CpuModel()))
+    stub = types.SimpleNamespace(_whisper_model=lambda cfg, **k: GpuModel(), pick_language=lambda *a: ("zh", ""),
+                                 PITCH_SR=16000, MODELS=Path("models"), _collect_words=lambda *a: [])
+    run = lambda: G.t_whisper(stub, lambda *a: None, np.zeros(16000, np.float32), {}, "", False)  # noqa: E731
+    return run, built, calls
+
+
+def test_t_whisper_cpu_fallback_uses_same_params(monkeypatch, capsys):
+    run, built, calls = _whisper_stub(monkeypatch, "CUDA failed with error cublas64_12.dll not found")
+    run()
+    assert built and built[0]["device"] == "cpu"
+    (_, gpu_kw), (_, cpu_kw) = calls
+    assert cpu_kw == gpu_kw   # 退回 CPU 也用 500 ms 的靜音切句、beam_size=5
+    assert cpu_kw["vad_parameters"] == {"min_silence_duration_ms": 500} and cpu_kw["beam_size"] == 5
+
+
+def test_t_whisper_non_gpu_error_is_not_rerun_on_cpu(monkeypatch):
+    run, built, calls = _whisper_stub(monkeypatch, "Invalid input features shape")
+    with pytest.raises(RuntimeError, match="Invalid input"):
+        run()
+    assert built == [] and [c[0] for c in calls] == ["gpu"]
+
+
+# ---------------------------------------------------------------- installer.detect_gpu
+
+
+@pytest.fixture
+def installer(tmp_path, monkeypatch):
+    shutil.copy2(ROOT / "installer.py", tmp_path / "installer.py")
+    spec = importlib.util.spec_from_file_location("installer_2421", tmp_path / "installer.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "say", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_smi_candidates", lambda: [])
+    yield mod
+    mod.LOG.close()
+
+
+def test_detect_gpu_rocm_chosen_then_switched_to_nvidia(installer, monkeypatch):
+    """上次選了 ROCm，這次換成 NVIDIA 卡：select 找不到 AMD 卡時要接著偵測 NVIDIA，不是直接裝 CPU 版。"""
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
+    monkeypatch.setattr(installer.rocm_install, "chosen", lambda: True)
+    monkeypatch.setattr(installer.rocm_install, "select", lambda _inst: ("cpu", "沒有 AMD 顯示卡"))
+    monkeypatch.setattr(installer, "_wmi_nvidia", lambda: ("NVIDIA GeForce RTX 4070", 580.0))
+    assert installer.detect_gpu()[0] == "cu128"
+
+
+def test_detect_gpu_forced_rocm_keeps_select_result(installer, monkeypatch):
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py", "--gpu=rocm"])
+    monkeypatch.setattr(installer.rocm_install, "select", lambda _inst: ("cpu", "沒有 AMD 顯示卡"))
+    monkeypatch.setattr(installer, "_wmi_nvidia", lambda: pytest.fail("--gpu=rocm 不偵測 NVIDIA"))
+    assert installer.detect_gpu() == ("cpu", "沒有 AMD 顯示卡")
+
+
+# ---------------------------------------------------------------- _sample_gpu_load
+
+
+@pytest.mark.parametrize("exc, has_err", [(FileNotFoundError("nvidia-smi"), False), (OSError("boom"), True)])
+def test_sample_gpu_load_without_nvidia_smi_is_not_an_error(P, monkeypatch, exc, has_err):
+    import gpu_worker as G
+
+    def run(*a, **k):
+        raise exc
+
+    monkeypatch.setattr(G.POOL, "count", lambda: 0)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(P.GPU_LOAD, "err", "")
+    P._sample_gpu_load()
+    assert bool(P.GPU_LOAD["err"]) is has_err   # AMD 使用者沒有 nvidia-smi：畫面不提示「讀不到顯示卡用量」
+
+
+# ---------------------------------------------------------------- yt-dlp 的 -o
+
+
+def test_youtube_output_path_escapes_percent(P, monkeypatch, tmp_path):
+    d = tmp_path / "100%歌" / "abcdef1234"
+    d.mkdir(parents=True)
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def popen(args, **kw):
+        seen.append(args)
+        raise Stop
+
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: object() if n == "yt_dlp" else find_spec(n, *a))
+    monkeypatch.setattr(P, "ffmpeg_path", lambda: str(tmp_path / "ffmpeg.exe"))
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(Stop):
+        P.step_youtube(d, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", lambda *a: None)
+    args = seen[0]
+    assert args[args.index("-o") + 1] == str(d).replace("%", "%%") + os.sep + "original.%(ext)s"
+    assert "100%%歌" in args[args.index("-o") + 1]
+
+
+# ---------------------------------------------------------------- 分類、快捷鍵
+
+
+def test_category_name_truncated_before_duplicate_check(P, client, monkeypatch, tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    assert client.post("/api/categories", json={"action": "add", "name": "甲" * 40}).status_code == 200
+    r = client.post("/api/categories", json={"action": "add", "name": "甲" * 30 + "乙"})
+    assert r.status_code == 400 and "已經有這個分類" in r.get_json()["error"]
+    assert P.load_categories() == ["甲" * 30]
+
+
+def test_hotkey_duplicate_compares_parsed_keys(P, client):
+    import hotkeys as HK
+
+    a, b = HK.ACTION_IDS[:2]
+    r = client.post("/api/hotkeys", json={"combos": {a: "Ctrl+Alt+X", b: "Alt+Ctrl+X"}})
+    assert r.status_code == 400 and "設定給了兩個功能" in r.get_json()["error"]
+    assert not P.CONFIG_PATH.exists()   # 沒有存進設定
+
+
+# ---------------------------------------------------------------- 請求格式錯誤回 400
+
+
+@pytest.mark.parametrize("method, url, body", [
+    ("post", "/api/categories", [1, 2]),                       # body 不是物件
+    ("post", "/api/categories", {"action": "add", "name": 5}),
+    ("post", "/api/hotkeys", {"combos": ["Ctrl+X"]}),
+    ("post", "/api/config", {"anthropic_api_key": 5}),
+    ("post", "/api/jobs/x/move", {"delta": "abc"}),
+    ("post", "/api/open-url", {"url": 5}),
+    ("post", "/api/storage/delete-old", "text"),
+])
+def test_bad_request_types_are_400(P, client, monkeypatch, tmp_path, method, url, body):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    r = getattr(client, method)(url, json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
+
+
+def test_key_speed_overflow_is_400(app_module):
+    import pipeline as P
+    from leihu.web.common import _key_speed
+
+    with (app_module.app.test_request_context(method="POST", data='{"key": 1e999}', content_type="application/json"),
+          pytest.raises(P.UserError)):
+        _key_speed()
+
+
+def test_pause_all_with_non_object_body_toggles(app_module, client, monkeypatch):
+    from leihu.web.common import jobs
+
+    monkeypatch.setattr(jobs, "set_paused", lambda on: None)
+    r = client.post("/api/jobs/pause-all", json=[1])
+    assert r.status_code == 200 and r.get_json()["paused"] == (not jobs.paused)
+
+
+# ---------------------------------------------------------------- 更新、刪除舊位置
+
+
+def test_update_refused_while_moving(P, client, monkeypatch):
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "can_install", True)
+    monkeypatch.setitem(UPDATE, "state", "")
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    r = client.post("/api/update/install")
+    assert r.status_code == 400 and "搬移" in r.get_json()["error"]
+    assert UPDATE["state"] == ""   # 沒有開始下載安裝檔
+
+
+@pytest.fixture
+def old_storage(P, monkeypatch, tmp_path):
+    lib, models, old = tmp_path / "lib", tmp_path / "models", tmp_path / "old"
+    for p in (lib, models, old / "library"):
+        p.mkdir(parents=True)
+    (old / "library" / "x.wav").write_bytes(b"x")
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "MODELS", models)
+    cfg = P.load_config()
+    cfg["storage_old"] = [str(old)]
+    P.save_config(cfg)
+    return old
+
+
+def test_delete_old_storage_keeps_entry_when_files_remain(P, old_storage, monkeypatch):
+    monkeypatch.setattr(P.shutil, "rmtree", lambda *a, **k: None)   # 例如檔案被其他程式開著，刪不掉
+    with pytest.raises(P.UserError, match="刪不掉"):
+        P.delete_old_storage(str(old_storage))
+    assert P.load_config()["storage_old"] == [str(old_storage)]   # 留著，之後還能再刪
+
+
+def test_delete_old_storage_removes_entry_after_delete(P, old_storage):
+    P.delete_old_storage(str(old_storage))
+    assert not old_storage.exists() and P.load_config()["storage_old"] == []
+
+
+def test_delete_old_storage_route_respects_storage_lock(P, client, old_storage):
+    from leihu.web import storage
+
+    assert storage._STORAGE_OP.acquire(blocking=False)
+    try:
+        r = client.post("/api/storage/delete-old", json={"path": str(old_storage)})
+    finally:
+        storage._STORAGE_OP.release()
+    assert r.status_code == 400 and old_storage.exists()
+
+
+# ---------------------------------------------------------------- Codex 審查（第 1 輪）
+
+
+@pytest.fixture
+def song(P, monkeypatch, tmp_path):
+    import json
+
+    lib = tmp_path / "lib"
+    d = lib / "rv2421song"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({"id": d.name, "title": "t", "steps": {}, "lyrics_source": "whisper"}), "utf-8")
+    monkeypatch.setattr(P, "LIB", lib)
+    return d
+
+
+def test_move_refused_while_update_downloading(P, client, monkeypatch, tmp_path):
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "state", "downloading")
+    r = client.post("/api/storage/move", json={"target": str(tmp_path / "new"), "library": True})
+    assert r.status_code == 400 and "更新" in r.get_json()["error"]
+
+
+def test_update_refused_while_move_queued(P, client, monkeypatch):
+    from leihu.web.common import jobs
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "can_install", True)
+    monkeypatch.setitem(UPDATE, "state", "")
+    monkeypatch.setattr(jobs, "find", lambda kind, song, label: "j1" if (kind, label) == ("storage", "move") else None)
+    r = client.post("/api/update/install")
+    assert r.status_code == 400 and UPDATE["state"] == ""
+
+
+def test_delete_old_refused_while_moving(P, client, old_storage, monkeypatch):
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    r = client.post("/api/storage/delete-old", json={"path": str(old_storage)})
+    assert r.status_code == 400 and old_storage.exists()
+
+
+def test_lyrics_get_rewrite_rechecks_source_under_lock(P, client, song, monkeypatch):
+    """GET 讀到的是辨識歌詞，寫回前使用者存了手動歌詞：不能照舊的來源把手動歌詞改掉。"""
+    (song / "lyrics.lrc").write_text("a\nX\n", "utf-8")
+    monkeypatch.setattr(P, "strip_hallucinations", lambda t: t.replace("X\n", ""))
+    rewrite = P.rewrite_text
+
+    def racing(path, fn):
+        P.update_meta(song, lyrics_source="manual")   # 寫回之前，手動歌詞剛存進來
+        return rewrite(path, fn)
+
+    monkeypatch.setattr(P, "rewrite_text", racing)
+    assert client.get(f"/api/songs/{song.name}/lyrics").status_code == 200
+    assert (song / "lyrics.lrc").read_text("utf-8") == "a\nX\n"
+
+
+def test_session_cost_read_error_is_not_cached(app_module, monkeypatch, tmp_path):
+    import json
+
+    import claude_api as C
+
+    p = tmp_path / "usage.json"
+    p.write_text(json.dumps({"calls": [{"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 1,
+                                        "cost_usd": 0.5}]}), "utf-8")
+    monkeypatch.setattr(C, "USAGE_PATH", p)
+    monkeypatch.setattr(C, "_COST", {"key": None, "usd": 0.0})
+    load = C._load
+
+    def locked():
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(C, "_load", locked)
+    assert C.session_cost() == 0.0
+    monkeypatch.setattr(C, "_load", load)
+    assert C.session_cost() == 0.5   # 檔案沒變，但上次沒讀到：這次要重讀
+
+
+@pytest.mark.parametrize("body", [[], False, 0, ""])
+def test_json_body_rejects_falsy_non_objects(P, client, song, body):
+    (song / "lyrics.lrc").write_text("a\n", "utf-8")
+    r = client.put(f"/api/songs/{song.name}/lyrics", json=body)
+    assert r.status_code == 400 and (song / "lyrics.lrc").read_text("utf-8") == "a\n"
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("patch", "", {"artist": 5}),
+    ("post", "/lyrics/apply", {"candidate": [1]}),
+    ("post", "/lyrics/import", {"text": 5}),
+])
+def test_song_field_types_are_400(P, client, song, method, path, body):
+    r = getattr(client, method)(f"/api/songs/{song.name}{path}", json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/youtube/batch", {"items": [1]}),
+    ("/api/setlist/remove", {"idx": 5}),
+    ("/api/furigana", {"lines": 5}),
+])
+def test_more_field_types_are_400(P, client, song, url, body):
+    assert client.post(url, json=body).status_code == 400
+
+
+# ---------------------------------------------------------------- 第二份後端審查（19 項）＋第二份整體審查
+
+
+def test_songlist_html_title_and_names_cannot_break_out(app_module):
+    import json
+    import re
+
+    import exporter as EX
+
+    rows = [{"title": "</script><img src=x onerror=alert(1)>", "artist": "a", "category": "", "key": 0}]
+    out = EX.songlist_html(rows, "我的 __DATA__ 歌單 <b>", True)
+    assert "<img" not in out and "</script><img" not in out
+    assert "我的 __DATA__ 歌單 &lt;b&gt;" in out   # 標題裡的 __DATA__ 不會被換成資料
+    m = re.search(r"\[\{.*?\}\]", out)
+    assert json.loads(m.group(0))[0]["title"] == rows[0]["title"]   # < 解回來還是原字
+
+
+def _stems_setup(monkeypatch, tmp_path, back, inst):
+    import soundfile as sf
+
+    import share as SH
+
+    vd = tmp_path / "v"
+    vd.mkdir()
+    sf.write(str(vd / "back.wav"), back, 8000)
+    sf.write(str(vd / "inst.wav"), inst, 8000)
+    monkeypatch.setattr(SH.P, "variant_ready", lambda d, k, s: True)
+    monkeypatch.setattr(SH.P, "variant_dir", lambda d, k, s: vd)
+    monkeypatch.setattr(SH.P, "stem_path", lambda base, name: base / f"{name}.wav")
+    return SH
+
+
+def test_stems_mono_and_length_mismatch(app_module, monkeypatch, tmp_path):
+    SH = _stems_setup(monkeypatch, tmp_path, np.zeros(100, np.float32), np.zeros((80, 2), np.float32))
+    back, inst, sr, *_ = SH._stems(tmp_path, {})
+    assert back.shape == inst.shape == (2, 80) and sr == 8000
+
+
+@pytest.mark.parametrize("start, n", [(100.0, 0), (0.0, 10)])
+def test_mix_take_short_or_outside_range(app_module, monkeypatch, tmp_path, start, n):
+    import soundfile as sf
+
+    import pipeline as P
+    import share as SH
+
+    (tmp_path / "takes").mkdir()
+    sf.write(str(tmp_path / "takes" / "t1.wav"), np.zeros(10, np.float32), 8000)   # 錄音只有 10 個取樣
+    z = np.zeros((2, 1000), np.float32)
+    monkeypatch.setattr(SH, "load_take", lambda d, tid: {"start": start, "speed": 1.0})
+    monkeypatch.setattr(SH, "_stems", lambda d, info: (z, z, 8000, 0, 1.0))
+    monkeypatch.setattr(SH, "vocal_track", lambda d, tid, opts, sr, total: np.zeros(total, np.float32))
+    if n == 0:
+        with pytest.raises(P.UserError, match="太短"):
+            SH.mix_take(tmp_path, "t1", {"range": "take"})
+    else:
+        assert SH.mix_take(tmp_path, "t1", {"range": "take"})[0].shape == (2, n)
+
+
+@pytest.mark.parametrize("combo, ok", [
+    ("Ctrl+A", True), ("F13", True), ("A", False), ("Ctrl+Ctrl+A", False),
+    ("Hyper+A", False), ("", False), (None, False), (" Ctrl + F5 ", True),
+])
+def test_hotkeys_parse(combo, ok):
+    import hotkeys as HK
+
+    assert (HK.parse(combo) is not None) is ok
+
+
+def test_gpu_info_cancel_is_not_recorded(P, monkeypatch, tmp_path):
+    import gpu_worker as G
+
+    monkeypatch.setattr(P, "_GPU_INFO", None)
+    monkeypatch.setattr(P, "_torch_version", lambda: "9.9")
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+
+    def call(*a, **k):
+        raise P.JobCancelled()
+
+    monkeypatch.setattr(G.POOL, "call", call)
+    with pytest.raises(P.JobCancelled):
+        P.gpu_info()
+    assert P._GPU_INFO is None and not (tmp_path / "gpu_probe.json").exists()   # 下次還會再探測
+
+
+def test_step_import_without_original_is_user_error(P, tmp_path):
+    with pytest.raises(P.UserError, match="原始音訊"):
+        P.step_import(tmp_path, lambda *a: None)
+
+
+@pytest.mark.parametrize("body, status", [
+    ({"pitch_model": "huge"}, 400), ({"karaoke_overlap": True}, 400), ({"karaoke_overlap": 3}, 400),
+    ({"separation_model": ["x"]}, 400), ({"pitch_model": "tiny"}, 200), ({"karaoke_overlap": 4}, 200),
+])
+def test_set_config_choices(P, client, body, status):
+    assert client.post("/api/config", json=body).status_code == status
+
+
+def test_set_config_unchanged_value_always_accepted(P, client):
+    P.save_config(dict(P.load_config(), karaoke_model="old-model.onnx"))   # 舊版留下、現在不在清單裡的值
+    assert client.post("/api/config", json={"karaoke_model": "old-model.onnx"}).status_code == 200
+
+
+def test_set_paused_persist_false_does_not_write_config(P, monkeypatch):
+    saved = []
+    monkeypatch.setattr(P, "save_config", lambda cfg: saved.append(cfg["queue_paused"]))
+    q = P.Jobs()
+    q.set_paused(True, persist=False)
+    assert q.paused and saved == []
+    q.set_paused(False)
+    assert saved == [False]
+
+
+def test_gpu_busy_reason_does_not_wait_for_sampler(P, monkeypatch):
+    monkeypatch.setitem(P.GPU_LOAD, "stalled_until", 0.0)
+    monkeypatch.setitem(P.GPU_LOAD, "busy", "上一次的結果")
+    with P._GPU_LOAD_LOCK:   # 另一個執行緒正在取樣
+        assert P.gpu_busy_reason() == "上一次的結果"
+
+
+def test_separate_uvr_removes_temp_on_failure(P, monkeypatch, tmp_path):
+    def boom(d, cfg, report, tmp):
+        (tmp / "vocals.wav").write_bytes(b"x")
+        raise P.JobCancelled()
+
+    monkeypatch.setattr(P, "_separate_uvr", boom)
+    with pytest.raises(P.JobCancelled):
+        P.separate_uvr(tmp_path, {}, lambda *a: None)
+    assert not (tmp_path / "_sep").exists()
+
+
+def test_timing_state_put_marks_owner_seen(P, client, monkeypatch):
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "TIMING", {"state": {"old": {}}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {"old": 0.0}})
+    assert client.post("/api/timing/state", json={"owner": "w1", "k": 1}).status_code == 200
+    assert "w1" in live.TIMING["seen"]
+    assert "old" not in live.TIMING["state"]   # 很久沒開的視窗照舊清掉
+
+
+def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, tmp_path):
+    import json
+
+    import claude_api as C
+
+    good = {"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
+    p = tmp_path / "usage.json"
+    p.write_text(json.dumps({"calls": [good, {"time": "x"}, 5, dict(good, cost_usd="?")]}), "utf-8")
+    monkeypatch.setattr(C, "USAGE_PATH", p)
+    monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": "abc", "balance_set_at": 1.0})
+    s = C.summary()
+    assert s["total"]["calls"] == 1 and s["balance"] is None
+    monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": "5", "balance_set_at": 1.0})
+    assert C.summary()["balance"]["estimated_usd"] == 4.5
+
+
+def test_installer_powershell_timeout_returns_empty(installer, monkeypatch):
+    def run(*a, **k):
+        raise subprocess.TimeoutExpired("powershell", k.get("timeout"))
+
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    assert installer.powershell("Get-CimInstance Win32_VideoController") == ""
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/open-overlay", {"query": 5}),
+    ("/api/remote/open", {"id": ["x"]}),
+    ("/api/reveal", {"path": 5}),
+    ("/api/songs/rv2421song/takes/delete", {"ids": 5}),
+    ("/api/songs/rv2421song/lyrics/use", {"which": ["auto"]}),
+    ("/api/songs/rv2421song/lyrics/export", {"fmt": 5}),
+])
+def test_review2_field_types_are_400(P, client, song, url, body):
+    r = client.post(url, json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
+
+
+@pytest.mark.parametrize("url", ["/api/storage/delete-old", "/api/storage/adopt"])
+def test_storage_ops_refused_while_update_downloading(P, client, old_storage, monkeypatch, url):
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "state", "downloading")
+    r = client.post(url, json={"path": str(old_storage)})
+    assert r.status_code == 400 and "更新" in r.get_json()["error"]
+    assert old_storage.exists()
+
+
+def test_add_youtube_url_type_is_400(P, client, song):
+    P.save_config(dict(P.load_config(), yt_enabled=True))   # 沒開 YouTube 下載時一律 400，測不到欄位檢查
+    r = client.post("/api/youtube", json={"url": 123})
+    assert r.status_code == 400 and "url" in r.get_json()["error"]

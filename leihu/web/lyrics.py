@@ -8,7 +8,7 @@ from flask import Blueprint, jsonify, request
 import claude_api as C
 import pipeline as P
 
-from .common import VERSION, _safe_name, jobs
+from .common import VERSION, _safe_name, body_field, jobs, json_body, num_arg
 
 bp = Blueprint("lyrics", __name__)
 
@@ -27,20 +27,17 @@ def _get_lyrics(sid, w):
     def rd(n):
         if not (d / n).exists():
             return ""
+        def fix(t, m):
+            if n == "lyrics_auto.lrc" or (n == "lyrics.lrc" and m.get("lyrics_source") in (None, "whisper")):
+                t = P.strip_hallucinations(t)   # 辨識結果裡「優優獨播劇場」之類的幻覺句子
+            if P.is_japanese(t):   # 1.5 以前把日文歌詞轉成了台灣繁體（来→來）：改回日文字形並存回去
+                t = P.tw_to_ja(t)
+            return t
         t = (d / n).read_text("utf-8")
-        if n == "lyrics_auto.lrc" or (n == "lyrics.lrc" and meta.get("lyrics_source") in (None, "whisper")):
-            c = P.strip_hallucinations(t)   # 辨識結果裡「優優獨播劇場」之類的幻覺句子
-            if c != t:
-                if w:
-                    P.atomic_write_text(d / n, c)
-                t = c
-        if P.is_japanese(t):   # 1.5 以前把日文歌詞轉成了台灣繁體（来→來）：改回日文字形並存回去
-            j = P.tw_to_ja(t)
-            if j != t:
-                if w:
-                    P.atomic_write_text(d / n, j)
-                t = j
-        return t
+        c = fix(t, meta)
+        if c != t and w:   # 在 _META_LOCK 裡重讀歌詞和來源再寫回：同時存進來的手動歌詞不會被當成辨識結果改掉
+            P.rewrite_text(d / n, lambda t2: fix(t2, P.read_meta(d)))
+        return c
     meta = P.read_meta(d)
     return jsonify(lrc=rd("lyrics.lrc"), auto=rd("lyrics_auto.lrc"), online=rd("lyrics_online.lrc"),
                    source=meta.get("lyrics_source"), online_info=meta.get("lyrics_online"),
@@ -54,7 +51,7 @@ def _get_lyrics(sid, w):
 @bp.post("/api/furigana")
 def furigana():
     """日文歌詞的假名標音。字典還沒裝好時先在背景安裝，回傳安裝狀態。"""
-    lines = [str(x)[:300] for x in ((request.get_json(force=True) or {}).get("lines") or [])][:500]
+    lines = [str(x)[:300] for x in body_field(json_body(), "lines", list, [])][:500]
     if not P.kana_ready():
         P.start_kana_install()
         return jsonify(state=P.kana_status())
@@ -73,7 +70,7 @@ def set_kana(sid):
     """修改這首歌某個漢字的讀音（每首歌各自記住）；讀音空白＝恢復。
     at：只改這一處（那句歌詞＋第幾次出現＋第幾個字，2.3.3）；沒有 at＝整首歌同字都套用。
     clear_keys：整首套用時，把這個字先前「只改這一處」的設定一起清掉，整首才會一致。"""
-    b = request.get_json(force=True) or {}
+    b = json_body()
     base, reading = str(b.get("base") or "").strip()[:40], str(b.get("reading") or "").strip()[:80]
     at = str(b.get("at") or "")[:600]
     if not base and not at:
@@ -104,7 +101,7 @@ def set_kana(sid):
 def use_lyrics(sid):
     """切換目前使用的歌詞：辨識結果或線上歌詞（兩份各自保存，切換不會互相覆蓋）。"""
     d = P.song_dir(sid)
-    which = (request.get_json(force=True) or {}).get("which")
+    which = body_field(json_body(), "which", str, None)
     src = {"auto": "lyrics_auto.lrc", "online": "lyrics_online.lrc"}.get(which)
     if not src or not (d / src).exists():
         raise P.UserError("沒有這份歌詞")
@@ -122,7 +119,7 @@ def use_lyrics(sid):
 @bp.put("/api/songs/<sid>/lyrics")
 def put_lyrics(sid):
     d = P.song_dir(sid)
-    lrc = (request.get_json(force=True) or {}).get("lrc", "")
+    lrc = body_field(json_body(), "lrc", str, "")
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
         P.atomic_write_text(d / "lyrics.lrc", lrc)
         P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
@@ -255,17 +252,26 @@ def lyrics_search(sid):
 
 @bp.get("/api/songs/<sid>/lyrics/candidates")
 def lyrics_candidates(sid):
-    with P.library_write_slot() as w:   # fork（70）：搬移中不補做（寫到舊位置搬完會不見，下次開啟再補）
-        d = P.song_dir(sid)
-        p = d / "lyrics_candidates.json"
-        meta = P.read_meta(d)
-        if w and not p.exists() and meta.get("lyrics_source") in (None, "whisper") and (d / "lyrics_auto.lrc").exists():
-            try:   # 1.1 之前匯入的歌：第一次開啟時補做線上歌詞比對
-                P.find_and_store_candidates(d, P.load_config())
-                meta = P.read_meta(d)
-            except Exception:
-                pass
-    cands = json.loads(p.read_text("utf-8")) if p.exists() else []
+    gen = P.library_gen()   # 連網搜尋要等一陣子：期間接用了別的歌曲庫就不寫回（同編號的不是這首）
+    d = P.song_dir(sid)
+    p = d / "lyrics_candidates.json"
+    meta = P.read_meta(d)
+    if not p.exists() and meta.get("lyrics_source") in (None, "whisper") and (d / "lyrics_auto.lrc").exists():
+        try:   # 1.1 之前匯入的歌：第一次開啟時補做線上歌詞比對
+            pre = P.fetch_candidates(meta)   # 上網搜尋不佔寫入槽：不擋搬移、接用歌曲庫
+            # fork（70）：搬移中不補做（寫到舊位置搬完會不見，下次開啟再補）
+            with P.library_write_slot() as w:
+                if w and P.library_gen() == gen:
+                    d = P.song_dir(sid)   # 搜尋期間可能搬移過：重新取路徑
+                    p = d / "lyrics_candidates.json"
+                    P.find_and_store_candidates(d, P.load_config(), pre=pre)
+                    meta = P.read_meta(d)
+        except Exception:
+            pass
+    try:
+        cands = P.loads_untrusted(p.read_text("utf-8")) if p.exists() else []
+    except (OSError, ValueError):   # 檔案壞掉或讀不到：當成沒有候選，不讓歌詞面板整個打不開
+        cands = []
     return jsonify(pending=bool(meta.get("lyrics_pending")), results=cands,
                    recognized=P.recognized_text(d)[:300])
 
@@ -273,15 +279,16 @@ def lyrics_candidates(sid):
 @bp.post("/api/songs/<sid>/lyrics/autoshift")
 def lyrics_autoshift(sid):
     """1.6.8：依主唱開口位置，算出目前歌詞整體要移多少秒（由畫面套用）。"""
-    times = (request.get_json(force=True) or {}).get("times") or []
-    sc, off = P.lyrics_shift(P.song_dir(sid), times[:2000])
+    times = body_field(json_body(), "times", list, [])[:2000]
+    times = [None if t is None else num_arg(t, float, "times") for t in times]   # lyrics_shift 會略過 None
+    sc, off = P.lyrics_shift(P.song_dir(sid), times)
     return jsonify(scale=sc, offset=off)
 
 
 @bp.post("/api/songs/<sid>/lyrics/apply")
 def lyrics_apply(sid):
     d = P.song_dir(sid)
-    cand = (request.get_json(force=True) or {}).get("candidate") or {}
+    cand = body_field(json_body(), "candidate", dict, {})
     if not (cand.get("synced") or cand.get("plain")):
         raise P.UserError("這筆歌詞沒有內容")
     lrc, how = P.apply_candidate(d, cand)
@@ -291,8 +298,8 @@ def lyrics_apply(sid):
 @bp.post("/api/songs/<sid>/lyrics/import")
 def lyrics_import(sid):
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
-    lrc, how = P.import_lyrics(d, body.get("text", ""), P.load_config(), body.get("name", ""))
+    body = json_body()
+    lrc, how = P.import_lyrics(d, body_field(body, "text", str, ""), P.load_config(), body_field(body, "name", str, ""))
     return jsonify(lrc=lrc, how=how)
 
 
@@ -313,8 +320,8 @@ def _srt_time(t: float) -> str:
 @bp.post("/api/songs/<sid>/lyrics/export")
 def export_lyrics(sid):
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
-    fmt = (body.get("fmt") or "lrc").lower()
+    body = json_body()
+    fmt = body_field(body, "fmt", str, "lrc").lower()
     if fmt not in ("lrc", "txt", "srt"):
         raise P.UserError("格式只支援 LRC、TXT、SRT")
     text = body.get("lrc")

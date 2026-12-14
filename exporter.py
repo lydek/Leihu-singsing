@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import io
 import json
+import re
 import time
 import zipfile
 from pathlib import Path
@@ -121,11 +122,11 @@ chips(); render();
 
 def songlist_html(rows: list[dict], title: str, show_key: bool) -> str:
     data = [{"title": r["title"], "artist": r["artist"], "category": r["category"], "key": r["key"]} for r in rows]
-    js = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    return (_PAGE.replace("__TITLE__", html.escape(title))
-            .replace("__DATE__", time.strftime("%Y/%m/%d"))
-            .replace("__KEY__", "true" if show_key else "false")
-            .replace("__DATA__", js))
+    js = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")   # 字串裡的 < 都跳脫：</script>、<!-- 都關不掉 script
+    # 一次換完：分開 replace 的話，標題裡的「__DATA__」會在下一步被換成整份資料
+    sub = {"TITLE": html.escape(title), "DATE": time.strftime("%Y/%m/%d"),
+           "KEY": "true" if show_key else "false", "DATA": js}
+    return re.sub(r"__(TITLE|DATE|KEY|DATA)__", lambda m: sub[m.group(1)], _PAGE)
 
 
 # ---------------------------------------------------------------- Excel（.xlsx，不需要額外套件）

@@ -202,13 +202,34 @@ def num_arg(value, cast, what: str):
     return v
 
 
+def json_body() -> dict:
+    """請求的 JSON 物件；送來的是陣列、字串之類丟 UserError（400），不是到 .get 才炸成 500。"""
+    b = request.get_json(force=True)
+    if b is None:   # JSON 的 null：和沒有欄位一樣
+        return {}
+    if not isinstance(b, dict):   # 先判斷再補 {}：不然 []、false、0、"" 會被 `or {}` 當成空物件放行
+        raise P.UserError("請求格式不正確")
+    return b
+
+
+def body_field(body: dict, key: str, kind, default):
+    """JSON 欄位：沒有或空值用 default；型別不對丟 UserError（400）。kind 同 isinstance 的第二個參數。"""
+    v = body.get(key)
+    if v is None or v == "":
+        return default
+    if not isinstance(v, kind):
+        raise P.UserError(f"{key} 格式不正確")
+    return v
+
+
 # ---------------------------------------------------------------- 音訊與移調
 
 def _key_speed():
     try:
-        key = int(request.args.get("key", request.json.get("key", 0) if request.is_json else 0))
-        speed = float(request.args.get("speed", request.json.get("speed", 1) if request.is_json else 1))
-    except (TypeError, ValueError):
+        body = json_body() if request.is_json else {}
+        key = int(request.args.get("key", body.get("key", 0)))
+        speed = float(request.args.get("speed", body.get("speed", 1)))
+    except (TypeError, ValueError, OverflowError):   # OverflowError：key=1e999（JSON 讀成 inf）
         raise P.UserError("KEY 或速度格式不正確")
     if not -6 <= key <= 6 or not 0.5 <= speed <= 1.5:
         raise P.UserError("KEY 範圍是 ±6，速度範圍是 50%–150%")

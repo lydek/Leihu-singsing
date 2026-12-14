@@ -250,6 +250,7 @@ function micLevel() {
   if (LV) {
     LV.bar.style.setProperty("--v", pos(db).toFixed(1) + "%");
     LV.pk.style.left = `calc(${pos(toDb(M.peak)).toFixed(1)}% - 1px)`;
+    LV.pk.style.visibility = toDb(M.peak) < -59 ? "hidden" : "";   // 沒有聲音（-∞ dB）時不在最左邊留一條峰值線
     LV.db.textContent = db < -59 ? "-∞ dB" : `${db.toFixed(0)} dB`;
   }
   if (rpk >= 0.985) M.clipRaw = now;
@@ -460,7 +461,9 @@ export function encodeWav(x: Float32Array, sr: number) {
 export async function refreshTakes(selectId?: string) {
   if (!S.song) return;
   const sid = S.song.id, gen = libGen;
-  const song = await api(`/api/songs/${sid}`);
+  let song: any;
+  try { song = await api(`/api/songs/${sid}`); }
+  catch (e: any) { toast(e.message); return; }   // 工作輪詢也會呼叫：不留未處理的 Promise 錯誤
   // 直播模式不重讀歌曲庫：「最常唱」要跟著錄音次數變（回應前換了歌也照樣同步；換了歌曲庫就不動，同編號的不一定是同一首）
   const e = libGen === gen && LIB.songs.find(x => x.id === sid);
   if (e) e.takes = (song.takes || []).length;
@@ -500,7 +503,9 @@ const rescored: Record<string, boolean> = {};
 let takeReq = 0;
 export async function selectTake(id: string) {
   const sid = S.song!.id, req = ++takeReq;   // 快速點兩筆：只有最後點的那筆有效
-  const t = await api(`/api/songs/${sid}/takes/${id}`);
+  let t: any;
+  try { t = await api(`/api/songs/${sid}/takes/${id}`); }
+  catch (e: any) { if (S.song?.id === sid && req === takeReq) toast(e.message); return; }
   if (S.song?.id !== sid || req !== takeReq) return;
   if (t.status === "done" && (t.algo || 1) < 5 && !rescored[id]) {
     // 1.2 以前的錄音：用新的分析方式（去掉音頭音尾往下掉的雜訊）自動重新評分一次
@@ -533,7 +538,8 @@ export async function coach() {
   finally { if (same()) MIC.coachBusy = false; }
 }
 export async function deleteTake(id: string) {
-  await api(`/api/songs/${S.song!.id}/takes/${id}`, { method: "DELETE" });
+  try { await api(`/api/songs/${S.song!.id}/takes/${id}`, { method: "DELETE" }); }
+  catch (e: any) { toast(e.message); return; }   // 同 tkDelete：刪不掉要說，不是悄悄沒反應
   S.take = null; S.takeBuf = null; refreshTakes();
 }
 // 開歌時重設（同原版 openSong）

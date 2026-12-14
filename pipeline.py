@@ -111,6 +111,15 @@ def _apply_storage() -> None:
 _apply_storage()
 
 
+def ensure_lib() -> None:
+    """寫進歌曲庫前確認資料夾在。預設位置不在就建；自訂位置（例如外接硬碟）不在就報錯，
+    不悄悄建出空的歌曲庫，設定畫面的 library_missing 會提示接上磁碟或換位置。"""
+    if LIB == DEFAULT_LIB:
+        LIB.mkdir(parents=True, exist_ok=True)
+    elif not LIB.is_dir():
+        raise UserError(f"找不到歌曲庫資料夾 {LIB}：外接硬碟請先接上，或到設定換位置")
+
+
 def spawned(kind: str, target: str) -> bool:
     """LIANTAI_NO_SPAWN=1 時，把要開的外部程式記到 DATA/spawn.log 並回傳 True，呼叫端就不真的開。"""
     if not NO_SPAWN:
@@ -279,6 +288,8 @@ def gpu_info(block: bool = True) -> dict | None:
         import gpu_worker as G
         try:
             info = G.POOL.call("probe")
+        except JobCancelled:   # 含 JobDeferred：是工作被停止／延後，不是顯示卡不能用；不記結果，下次再探測
+            raise
         except Exception as e:
             log_error("gpu probe", e)
             # fork：逾時、子程式掛掉不寫 gpu_probe.json，只記在這次執行；寫了之後同一版 torch 永遠不再探測
@@ -605,7 +616,8 @@ def usage_score(m: dict, setlist_ids: set | None = None) -> float:
 
 
 def list_songs() -> list[dict]:
-    LIB.mkdir(exist_ok=True)
+    if not LIB.is_dir():   # 歌曲庫在沒接上的外接硬碟：讀取時不建資料夾，回空清單
+        return []
     out = []
     for d in LIB.iterdir():
         # fork（S3）：資料夾名不是合法編號的歌本來就開不了（song_dir 擋掉），也不列出來
@@ -745,7 +757,7 @@ def search_songs(q: str, scope: str = "all") -> dict:
 
 
 def _blank_song(title: str, **extra) -> str:
-    LIB.mkdir(exist_ok=True)
+    ensure_lib()
     sid = uuid.uuid4().hex[:10]
     d = LIB / sid
     d.mkdir()
@@ -1073,17 +1085,6 @@ def _block_power(y: np.ndarray, sr: int) -> np.ndarray | None:
     return z.sum(axis=0)                                    # 左右聲道權重都是 1
 
 
-def _gate(zsum: np.ndarray) -> np.ndarray | None:
-    """BS.1770 的兩段門檻，回傳要計入的區塊。"""
-    lk = -0.691 + 10 * np.log10(np.maximum(zsum, 1e-12))
-    keep = lk > -70
-    if not keep.any():
-        return None
-    rel = -0.691 + 10 * np.log10(zsum[keep].mean()) - 10
-    keep &= lk > rel
-    return keep if keep.any() else None
-
-
 def integrated_loudness(y: np.ndarray, sr: int) -> float | None:
     """整首歌的響度（LUFS）。y 為 (聲道, 取樣) 或單聲道。太安靜量不到時回傳 None。"""
     zsum = _block_power(y, sr)
@@ -1166,7 +1167,9 @@ def norm_gain_db(meta: dict, gains: dict | None = None) -> float:
 
 def step_import(d: Path, report) -> None:
     report("讀取音訊", 0.02)
-    src = next(d.glob("original.*"))
+    src = next(d.glob("original.*"), None)
+    if src is None:
+        raise UserError("找不到這首歌的原始音訊檔，請重新匯入")
     try:
         y = read_audio(src)
     except Exception as e:
@@ -1174,8 +1177,6 @@ def step_import(d: Path, report) -> None:
             f"無法讀取這個音訊檔（{src.suffix}）。wav、mp3、flac、ogg 可直接讀；"
             "m4a/aac 需要先安裝 ffmpeg。") from e
     save_stem(d, "mix", y)
-    for f in d.glob("original.*"):   # mix 已經是同一首歌（統一成 44.1 kHz），原始檔不用再留
-        f.unlink(missing_ok=True)
     peak = float(np.max(np.abs(y))) if y.size else 0.0
     lufs = integrated_loudness(y, SR)
     with _META_LOCK:   # fork：讀出 steps 到寫回之間不讓別的執行緒改，免得蓋掉別人剛記下的步驟
@@ -1183,6 +1184,9 @@ def step_import(d: Path, report) -> None:
         steps["import"] = True
         update_meta(d, duration=round(y.shape[1] / SR, 3), steps=steps,
                     lufs=lufs, peak_db=round(20 * np.log10(max(peak, 1e-6)), 2))
+    # 記好「已匯入」才刪原始檔：中途失敗時原始檔還在，重做匯入讀得到（mix 已經是同一首歌，統一成 44.1 kHz）
+    for f in d.glob("original.*"):
+        f.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------- 分離
@@ -1246,7 +1250,7 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
     rms = librosa.feature.rms(y=y16, frame_length=1024, hop_length=HOP)[0]
     m = min(len(f0), len(rms), n_frames)
     f0, voiced, rms = f0[:m], voiced[:m], rms[:m]
-    gate = rms < max(float(rms.max()) * 0.03, 1e-4)
+    gate = rms < max(float(rms.max(initial=0.0)) * 0.03, 1e-4)   # 空音訊（m == 0）時 max() 會丟 ValueError
     if strict and m:
         floor = float(np.percentile(rms, 10))   # 背景噪音
         gate |= rms < max(floor * 4, float(np.percentile(rms, 95)) * 0.06)
@@ -2227,11 +2231,6 @@ except Exception:
 
 # ---------------------------------------------------------------- 線上歌詞搜尋（LRCLIB）
 
-LRCLIB = "https://lrclib.net/api/search"
-
-
-
-
 USER_AGENT = "LeihuLiantai/2.4.2.1 (+https://github.com/lydek/Leihu-singsing)"   # HTTP 標頭只能用英文字
 
 
@@ -2280,7 +2279,7 @@ def load_categories() -> list[str]:
 
 
 def save_categories(cats: list[str]) -> None:
-    LIB.mkdir(exist_ok=True)
+    ensure_lib()
     atomic_write_text(_cats_path(), json.dumps(cats, ensure_ascii=False))
 
 
@@ -2520,6 +2519,8 @@ def delete_old_storage(path: str) -> None:
     if _inside(LIB, p) or _inside(MODELS, p) or _inside(p, LIB) or _inside(p, MODELS):
         raise UserError("這是目前正在使用的位置，不能刪除")
     shutil.rmtree(p, ignore_errors=True)
+    if p.exists():   # 有檔案刪不掉：舊位置留在清單上，之後還能再刪（拿掉的話剩下的檔案就沒人管了）
+        raise UserError(f"舊位置 {p} 有些檔案刪不掉（可能被其他程式開著），關掉相關程式後再試一次")
     with CONFIG_LOCK:   # 刪很久：重新讀一次再改
         cfg = load_config()
         cfg["storage_old"] = [x for x in cfg.get("storage_old", []) if x != path]

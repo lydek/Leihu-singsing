@@ -96,6 +96,7 @@ def _chunks(line: dict, notes: list, max_chars: int, max_span: float) -> list[di
 def render(d: Path, data: dict, out_dir: Path) -> tuple[list[Path], str]:
     from PIL import Image, ImageDraw
 
+    SH.set_font_family(P.load_config().get("font"))   # 和其他匯出一樣照設定的字型（上一次匯出可能切成別的）
     layout = data.get("layout") if data.get("layout") in LAYOUTS else "phone"
     W, H, M, fs = LAYOUTS[layout]
     notation = data.get("notation") if data.get("notation") in ("name", "jianpu", "both") else "jianpu"
@@ -125,7 +126,7 @@ def render(d: Path, data: dict, out_dir: Path) -> tuple[list[Path], str]:
         chars = [{"c": str(c.get("c", "")), "t": float(c["t"])} for c in (l.get("chars") or [])
                  if c.get("t") is not None and str(c.get("c", "")).strip()]
         lines.append({"t": t, "end": max(end, t + 0.3), "text": str(l.get("text") or ""), "chars": chars,
-                      "part": l.get("p") or ""})
+                      "part": l.get("p") if l.get("p") in PART_COLOR else ""})   # 不認得的分段標記當成沒標，不讓匯出失敗
     if not lines:
         ph = []
         for s, e, _m in notes:

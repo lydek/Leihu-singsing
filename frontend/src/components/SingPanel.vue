@@ -2,6 +2,7 @@
 // 對照 static/index.html #view-practice 的「我的演唱」面板
 import { onMounted, reactive, ref, watch } from "vue";
 import { toast } from "../lib/api";
+import { spaceForButton } from "../lib/dialogs";
 import { fmt } from "../lib/util";
 import { changeVariant, loopLine, S, seek } from "../practice/engine";
 import {
@@ -20,6 +21,12 @@ const when = (t: any) => {
 const sub2 = (t: any) => t.acc != null ? `平均偏差 ${t.mean > 0 ? "+" : ""}${Math.round(t.mean)}¢${t.octave ? `・${t.octave < 0 ? "低" : "高"}八度` : ""}`
   : t.status === "scoring" ? "評分中…" : t.status === "error" ? "評分失敗" : "沒有偵測到歌聲";
 const takeClick = (t: any) => (MIC.tkOn ? tkPick(t.id) : selectTake(t.id));
+// 同 F3：鍵盤移到錄音列上，Space 是選這筆；滑鼠點過的照舊交給播放快捷鍵（engine 的 keydown 也看 spaceForButton）
+function takeSpace(e: KeyboardEvent, t: any) {
+  if (!spaceForButton()) return;
+  e.preventDefault();
+  takeClick(t);
+}
 const worst = () => ((S.take?.lines || []) as any[]).slice().sort((a, b) => a.acc - b.acc).slice(0, 3);
 
 // 刪除要按兩次（3 秒內）
@@ -76,7 +83,8 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
     </div>
     <div id="takes" class="takes">
       <p v-if="!MIC.takes.length" class="hint">還沒有錄音。開啟麥克風後按「錄一次」，唱完按停止就會自動評分。</p>
-      <div v-for="t in MIC.takes" :key="t.id" class="take" :class="{ sel: S.take && S.take.id === t.id && !MIC.tkOn, picked: MIC.picked.has(t.id) }" @click="takeClick(t)">
+      <div v-for="t in MIC.takes" :key="t.id" class="take" :class="{ sel: S.take && S.take.id === t.id && !MIC.tkOn, picked: MIC.picked.has(t.id) }" role="button" tabindex="0"
+        @click="takeClick(t)" @keydown.enter.self.prevent="takeClick(t)" @keydown.space.self="takeSpace($event, t)">
         <input v-if="MIC.tkOn" type="checkbox" class="pick" :checked="MIC.picked.has(t.id)" aria-label="選取這筆錄音">
         <div><div class="sub">{{ when(t) }}・KEY {{ t.key > 0 ? "+" : "" }}{{ t.key }}・{{ Math.round(t.speed * 100) }}%・{{ fmt(t.duration || 0, 0) }}</div>
           <div class="sub">{{ sub2(t) }}</div></div>
@@ -96,7 +104,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
           <div class="hint">命中率是落在原唱 ±50 音分內的比例（換音時早晚 0.1 秒內都算對）。已自動對齊 {{ S.take.offset > 0 ? "+" : "" }}{{ S.take.offset }}s 的錄音延遲{{ S.take.octave ? "，並換算八度" : "" }}。</div>
           <b v-if="worst().length">最需要練的句子</b>
           <div class="wl">
-            <div v-for="(l, k) in worst()" :key="k" class="line"><button class="ghost" style="justify-content:flex-start" @click="seek(Math.max(0, l.t - 1))">{{ fmt(l.t, 0) }}　{{ l.text }}</button><button class="ghost" title="反覆播放這一句" @click="loopLine(l.t)">循環</button><span class="num">{{ Math.round(l.acc * 100) }}%・{{ l.mean > 0 ? "+" : "" }}{{ Math.round(l.mean) }}¢</span></div>
+            <div v-for="(l, k) in worst()" :key="k" class="line"><button class="ghost" :title="l.text" @click="seek(Math.max(0, l.t - 1))">{{ fmt(l.t, 0) }}　{{ l.text }}</button><button class="ghost" title="反覆播放這一句" @click="loopLine(l.t)">循環</button><span class="num">{{ Math.round(l.acc * 100) }}%・{{ l.mean > 0 ? "+" : "" }}{{ Math.round(l.mean) }}¢</span></div>
           </div>
           <div class="row">
             <button id="share-take" class="primary" @click="openShare(S.take)">匯出／分享這次演唱</button><button id="coach" :disabled="MIC.coachBusy" @click="coach">請 Claude 給練習建議</button><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="armOr('del', () => deleteTake(S.take.id))">{{ armed.del ? "確定刪除？" : "刪除這次錄音" }}</button></div>

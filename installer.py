@@ -52,7 +52,6 @@ _SELF = _Self()
 TORCH = {"torch": "2.11.0", "torchaudio": "2.11.0", "torchvision": "0.26.0"}
 ORT_VERSION = "1.22.0"
 SEP_MODELS = ["UVR-MDX-NET-Inst_HQ_3.onnx", "UVR_MDXNET_KARA_2.onnx"]
-HQ_KARAOKE = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"   # 高品質主唱／合音分離（有顯示卡時使用）
 WHISPER = "large-v3-turbo"
 
 if sys.platform == "win32":
@@ -121,10 +120,6 @@ def progress(frac: float, detail: str = "") -> None:
         pass
 
 
-def step(n: int, total: int, title: str) -> None:
-    say(f"\n[{n}/{total}] {title}")
-
-
 RUN_TIMEOUT = 7200   # fork（O21）：pip 等子程序的整體逾時（秒）。PyTorch 約 2.8 GB，慢的網路也要留足時間
 
 
@@ -168,9 +163,13 @@ def powershell(script: str, **env: str) -> str:
     """env：傳給腳本的值（腳本裡用 $env:名稱 讀）。路徑一律這樣傳，不嵌進腳本字串（fork，38：
     路徑含「'」時腳本會語法錯誤，也能被注入指令）。"""
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                        "-EncodedCommand", enc], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                       env=dict(os.environ, **env))
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-EncodedCommand", enc], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=dict(os.environ, **env), timeout=120)
+    except subprocess.TimeoutExpired:   # WMI 卡住時不讓安裝程式一直停著：當成沒有輸出（找不到程序／顯示卡）
+        LOG.write("powershell timeout\n")
+        return ""
     return r.stdout.strip()
 
 
@@ -247,8 +246,13 @@ def _wmi_nvidia() -> tuple[str, float | None]:
 def detect_gpu() -> tuple[str, str]:
     """回傳 (PyTorch 套件來源標籤, 說明)。偵測過程全部寫進 install.log。"""
     forced = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--gpu=")), "")
-    if forced == "rocm" or (not forced and rocm_install.chosen()):   # fork（8c）：AMD 顯示卡加速，選了之後更新沿用
+    if forced == "rocm":   # fork（8c）：AMD 顯示卡加速
         return rocm_install.select(_SELF)
+    if not forced and rocm_install.chosen():   # 選了之後更新沿用
+        tag, why = rocm_install.select(_SELF)
+        if tag != "cpu":
+            return tag, why
+        LOG.write(f"上次選了 ROCm，這次不能用：{why}；改偵測 NVIDIA 顯示卡\n")   # 例如換成 NVIDIA 卡
     if forced in ("cu128", "cu126", "cpu"):
         if forced == "cpu":
             rocm_install.opt_out()   # 8d：之後不自動裝 ROCm
@@ -383,6 +387,8 @@ def download(url: str, dest: Path, sha256: str = "", label: str = "", part: tupl
                         frac = done / total if total else 0
                         progress(part[0] + (part[1] - part[0]) * frac,
                                  f"{label} {_fmt_mb(done)}/{_fmt_mb(total)}  {speed / 1e6:.1f} MB/s")
+                if total and done < total:   # 伺服器提早結束連線：當成網路錯誤，下一輪從斷點續傳
+                    raise OSError("連線中斷")
             break
         except Exception as e:
             LOG.write(f"download {url} attempt {attempt + 1}: {e}\n")

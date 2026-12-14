@@ -22,6 +22,16 @@ function setTab(name: string) {
   store.set("setTab", name);
   nextTick(() => document.querySelectorAll<HTMLElement>("#settings .set-pane").forEach(p => (p.scrollTop = 0)));   // 視窗固定高度，分頁內容自己捲動
 }
+// 分頁列用方向鍵左右、Home、End 切換（roving tabindex：Tab 只停在目前的分頁，再按 Tab 進到分頁內容）
+function tabKey(e: KeyboardEvent) {
+  if (e.altKey || e.ctrlKey || e.metaKey) return;   // Alt+← 等組合鍵留給瀏覽器和系統
+  const i = TABS.findIndex(t => t[0] === tab.value), n = TABS.length;
+  const j = ({ ArrowRight: (i + 1) % n, ArrowLeft: (i - 1 + n) % n, Home: 0, End: n - 1 } as Record<string, number>)[e.key];
+  if (j === undefined) return;
+  e.preventDefault();
+  setTab(TABS[j][0]);
+  nextTick(() => document.getElementById(`set-tab-${TABS[j][0]}`)?.focus());
+}
 
 const cfg = reactive({
   key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, hotkeys: true, font: "huninn",
@@ -229,8 +239,9 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
 <template>
   <ModalDialog id="settings" class="set-sheet" :open="DLG.settings && shown" closedby="any" aria-labelledby="set-title" @close="closeSettings">
       <h1 id="set-title">設定</h1>
-      <div class="set-tabs" role="tablist"><button v-for="[k, l] in TABS" :key="k" type="button" role="tab" :data-tab="k" :class="{ cur: tab === k }" :aria-selected="tab === k" @click="setTab(k)">{{ l }}</button></div>
-      <div :hidden="tab !== 'general'" class="set-pane" data-pane="general" role="tabpanel" aria-label="一般">
+      <div class="set-tabs" role="tablist"><button v-for="[k, l] in TABS" :id="`set-tab-${k}`" :key="k" type="button" role="tab" :data-tab="k" :class="{ cur: tab === k }"
+        :aria-selected="tab === k" :aria-controls="`set-pane-${k}`" :tabindex="tab === k ? 0 : -1" @click="setTab(k)" @keydown="tabKey">{{ l }}</button></div>
+      <div :hidden="tab !== 'general'" class="set-pane" data-pane="general" id="set-pane-general" role="tabpanel" aria-label="一般">
         <label class="field"><span>字體（練唱畫面、歌詞與匯出的影片／成績卡）</span>
           <select id="cfg-font" v-model="cfg.font"><option value="huninn">粉圓（內建 jf open 粉圓）</option><option value="kai">楷書（歌詞楷書、介面黑體）</option><option value="sans">黑體（微軟正黑體）</option></select></label>
         <div class="field"><span>已安裝的離線功能</span><div id="mods" class="mods">
@@ -238,7 +249,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           <div v-if="st.cuda_note" id="cuda-note" class="hint">{{ st.cuda_note }}</div></div></div>
         <div class="field"><span>關於</span><div class="row"><button id="cfg-about" type="button" @click="closeSettings(); if (!DLG.settings) app.view = 'about'">關於開發者</button></div></div>
       </div>
-      <div :hidden="tab !== 'audio'" class="set-pane" data-pane="audio" role="tabpanel" aria-label="聲音輸出">
+      <div :hidden="tab !== 'audio'" class="set-pane" data-pane="audio" id="set-pane-audio" role="tabpanel" aria-label="聲音輸出">
         <div id="out-field" class="field"><span>音樂輸出裝置（練唱、試聽的聲音從這裡播出）</span>
           <select id="cfg-out" v-model="cfg.out" :disabled="!sinkOk" :title="sinkOk ? undefined : '這個瀏覽器不支援選擇輸出裝置'"><option v-for="[v, t] in outOpts" :key="v" :value="v">{{ t }}</option></select>
           <span class="hint">Discord「分享應用程式」分享這個桌面視窗時沒有聲音。要給朋友看畫面又聽到音樂，按下面的按鈕開一個直播分享用的練唱台視窗（外觀一樣），Discord 分享那個視窗，畫面和音樂會一起送出。</span>
@@ -247,9 +258,9 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           <select id="cfg-mon" v-model="cfg.mon"><option v-for="[v, t] in monOpts" :key="v" :value="v">{{ t }}</option></select>
           <span class="hint">開啟「原唱只給我聽」後：上面的「音樂輸出裝置」只播伴奏和合音（給觀眾，OBS 收這個裝置），這裡選的裝置會多聽到原唱和導引音。兩個要選不同的裝置；只有一副耳機時，觀眾那邊可以裝免費的虛擬音效線 VB-Cable。</span></div>
       </div>
-      <div :hidden="tab !== 'live'" class="set-pane" data-pane="live" role="tabpanel" aria-label="直播">
+      <div :hidden="tab !== 'live'" class="set-pane" data-pane="live" id="set-pane-live" role="tabpanel" aria-label="直播">
         <div class="field">
-          <label class="row"><input id="cfg-numlyr" type="checkbox" :checked="numLyr" @change="setNumLyr(($event.target as HTMLInputElement).checked)"> 九宮格數字鍵對準歌詞：<b>1</b>＝上一句、<b>2</b>＝這一句、<b>3</b>＝下一句，改成從「現在」開始；<b>5</b>＝離現在最近的那個字對準（有逐字時間的句子才能用）</label>
+          <label class="row"><input id="cfg-numlyr" type="checkbox" :checked="numLyr" @change="setNumLyr(($event.target as HTMLInputElement).checked)"> <span>九宮格數字鍵對準歌詞：<b>1</b>＝上一句、<b>2</b>＝這一句、<b>3</b>＝下一句，改成從「現在」開始；<b>5</b>＝離現在最近的那個字對準（有逐字時間的句子才能用）</span></label>
           <span class="hint">練唱畫面在最前面時可用（播放中邊聽邊按最方便，暫停時也可以）。每次只移那一句，後面的句子不會跟著平移；只有撞到相鄰的句子時才會把它推開（推開的距離和原本的間隔相同）。練唱台不在最前面時，可以在下方全域快捷鍵設定「上一句對準」「這句對準」「下一句對準」。</span>
         </div>
         <div class="field hk-field">
@@ -267,7 +278,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         </div>
         <label class="row"><input id="cfg-pause-live" v-model="cfg.pauseLive" type="checkbox"> 直播中暫停背景處理：偵測到 OBS、VTube Studio 等直播軟體在跑，或直播模式開著時，不做分離、分析、辨識</label>
       </div>
-      <div :hidden="tab !== 'lyrics'" class="set-pane" data-pane="lyrics" role="tabpanel" aria-label="歌詞">
+      <div :hidden="tab !== 'lyrics'" class="set-pane" data-pane="lyrics" id="set-pane-lyrics" role="tabpanel" aria-label="歌詞">
         <label class="row"><input id="cfg-autorec" v-model="cfg.autorec" type="checkbox"> 匯入時自動辨識歌詞（關閉時直接套用線上搜尋到的第一個版本，處理也比較快）</label>
         <label class="row"><input id="cfg-tw" v-model="cfg.tw" type="checkbox"> 簡體歌詞轉成繁體（只轉字形，不改用詞）</label>
         <label class="field"><span>歌詞辨識模型</span>
@@ -283,7 +294,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
             <option value="en">英文</option><option value="ja">日文</option><option value="ko">韓文</option>
           </select></label>
       </div>
-      <div :hidden="tab !== 'process'" class="set-pane" data-pane="process" role="tabpanel" aria-label="處理品質">
+      <div :hidden="tab !== 'process'" class="set-pane" data-pane="process" id="set-pane-process" role="tabpanel" aria-label="處理品質">
         <div class="field"><span>分離品質</span>
           <div class="qual-box"><b>高品質</b><span id="qual-note" class="hint">{{ st.modules && !st.modules.cuda
             ? "這台電腦沒有偵測到可用的顯示卡（NVIDIA 或支援的 AMD 顯示卡），分離會自動改用標準模式（處理時會顯示原因）；裝好顯示卡和驅動後會自動改用高品質。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱歌分離」。"
@@ -293,7 +304,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <label class="field"><span>高品質分離的速度（大量匯入時建議「快速」）</span>
           <select id="cfg-kov" v-model="cfg.kov"><option value="2">快速（建議，結果幾乎相同）</option><option value="4">最精細（約慢一倍）</option></select></label>
         <label class="row"><input id="cfg-autofine" v-model="cfg.autofine" type="checkbox"> 合音多、需要更精細處理的歌，自動再用最精細的方式分一次（排在佇列最後，不影響其他歌的處理）</label>
-        <label class="row"><input id="cfg-parallel" v-model="cfg.parallel" type="checkbox" :disabled="st.parallel_ok === false"> 閒置時兩首同時分離（實驗性）：沒在直播時，大量匯入或升級可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上 <span id="cfg-parallel-note" class="hint">{{ parallelNote() }}</span></label>
+        <label class="row"><input id="cfg-parallel" v-model="cfg.parallel" type="checkbox" :disabled="st.parallel_ok === false"> <span>閒置時兩首同時分離（實驗性）：沒在直播時，大量匯入或升級可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上 <span id="cfg-parallel-note" class="hint">{{ parallelNote() }}</span></span></label>
         <label class="row"><input id="cfg-lowmem" v-model="cfg.lowmem" type="checkbox"> 省記憶體模式（電腦記憶體不夠時打開）：分離稍慢；沒有 NVIDIA 顯示卡時歌詞辨識比較快，但難唱的歌可能漏幾句</label>
         <div class="field"><span>已經處理過的歌</span>
           <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">用高品質人聲模型重做全部歌曲</button></div>
@@ -303,7 +314,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <input id="cfg-sep" v-model="cfg.sep" type="text" hidden aria-hidden="true">
         <input id="cfg-kara" v-model="cfg.kara" type="text" hidden aria-hidden="true">
       </div>
-      <div :hidden="tab !== 'storage'" class="set-pane" data-pane="storage" role="tabpanel" aria-label="儲存空間">
+      <div :hidden="tab !== 'storage'" class="set-pane" data-pane="storage" id="set-pane-storage" role="tabpanel" aria-label="儲存空間">
         <div class="field"><span>儲存空間</span>
           <div id="storage-info" class="hint">{{ storageInfo }}</div>
           <div><button v-show="compactShown" id="storage-compact" @click="compact">轉成 FLAC 節省空間</button></div></div>
@@ -318,7 +329,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
             <div v-for="p in STORE.loc?.old || []" :key="p" class="row"><span class="hint">搬移前的舊位置還留著：{{ p }}</span><button type="button" class="ghost danger" @click="confirm2(`old:${p}`) && deleteOld(p)">{{ armed === `old:${p}` ? "確定永久刪除？" : "刪除舊位置" }}</button></div>
           </div></div>
       </div>
-      <div :hidden="tab !== 'claude'" class="set-pane" data-pane="claude" role="tabpanel" aria-label="Claude">
+      <div :hidden="tab !== 'claude'" class="set-pane" data-pane="claude" id="set-pane-claude" role="tabpanel" aria-label="Claude">
         <label class="field"><span>Anthropic API 金鑰（只有對齊歌詞、練習建議會用到）</span>
           <input id="cfg-key" v-model="cfg.key" type="password" autocomplete="off" :placeholder="cfg.keyPh"></label>
         <label class="field"><span>Claude 模型</span><input id="cfg-model" v-model="cfg.model" type="text"></label>

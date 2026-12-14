@@ -30,7 +30,6 @@ PRICES = [
     ("claude-sonnet-4", 3.0, 15.0),
     ("claude-haiku-4-5", 1.0, 5.0),
 ]
-PURPOSES = {"align": "歌詞對齊", "coach": "練習建議"}
 
 
 def price_for(model: str, input_tokens: int):
@@ -87,6 +86,16 @@ def record(model: str, usage, purpose: str, song: str) -> dict:
     return entry
 
 
+def _num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool)
+
+
+def _good(calls) -> list:
+    """唯讀的統計只用格式正確的紀錄：手改或舊版留下的壞紀錄跳過，不讓 /api/status 變 500。"""
+    return [c for c in calls if isinstance(c, dict) and _num(c.get("time")) and _num(c.get("input_tokens"))
+            and _num(c.get("output_tokens")) and (c.get("cost_usd") is None or _num(c.get("cost_usd")))]
+
+
 def _sum(calls) -> dict:
     return {
         "calls": len(calls),
@@ -97,10 +106,31 @@ def _sum(calls) -> dict:
     }
 
 
+_COST: dict = {"key": None, "usd": 0.0}
+
+
+def session_cost() -> float:
+    """/api/status 每秒呼叫：usage.json（最多 2000 筆）沒變就不重讀，用上次算的這次開啟花費。"""
+    try:
+        st = USAGE_PATH.stat()
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None   # 沒有檔案：不快取，讀起來也只是空紀錄
+    if key is not None and key == _COST["key"]:
+        return _COST["usd"]
+    try:
+        calls = _good(_load()["calls"])
+    except (ValueError, OSError):
+        return _COST["usd"]   # 暫時讀不到（例如被其他程式鎖住）：用上次的數字，不記快取，下次再讀
+    usd = _sum([c for c in calls if c["time"] >= SESSION_START])["cost_usd"]
+    _COST.update(key=key, usd=usd)
+    return usd
+
+
 def summary() -> dict:
     cfg = P.load_config()
     try:
-        calls = _load()["calls"]
+        calls = _good(_load()["calls"])
     except (ValueError, OSError):
         calls = []   # 唯讀：/api/status 每秒呼叫，壞檔或讀不到時和原本一樣當成沒有紀錄，不改名
     out = {
@@ -111,10 +141,14 @@ def summary() -> dict:
         "balance": None,
     }
     bal, since = cfg.get("balance_usd"), cfg.get("balance_set_at")
-    if bal not in (None, "") and since:
+    try:   # 設定檔手改成非數字：當成沒填餘額
+        bal = float(bal) if bal not in (None, "") and _num(since) else None
+    except (TypeError, ValueError, OverflowError):
+        bal = None
+    if bal is not None:
         spent = _sum([c for c in calls if c["time"] >= since])["cost_usd"]
-        out["balance"] = {"entered_usd": float(bal), "entered_at": since, "spent_since_usd": spent,
-                          "estimated_usd": round(float(bal) - spent, 4)}
+        out["balance"] = {"entered_usd": bal, "entered_at": since, "spent_since_usd": spent,
+                          "estimated_usd": round(bal - spent, 4)}
     return out
 
 
