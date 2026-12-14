@@ -190,8 +190,8 @@ def _setlist_write(name: str | None, d: dict) -> None:
 def setlist_remove():
     """刪除一場裡勾選的歌（idx：第幾首，從 0 開始）。刪光了就連這一場一起刪。"""
     b = json_body()
-    name = b.get("file") or None
-    idx = {int(i) for i in body_field(b, "idx", list, []) if str(i).lstrip("-").isdigit()}
+    name = body_field(b, "file", str, None)
+    idx = {int(i) for i in body_field(b, "idx", list, []) if str(i).removeprefix("-").isdecimal()}   # "--1" 之類不算
     if not idx:
         raise P.UserError("請先勾選要刪除的歌")
     with _SETLIST_LOCK:

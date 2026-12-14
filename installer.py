@@ -773,6 +773,11 @@ def main() -> int:
     if tag is None:
         say("\n顯示卡運算測試失敗，改裝的版本也沒有裝好。請確認網路連線後重新執行，已下載的部分會接著下載。")
         return 1
+    # 程式的顯示卡探測結果只看 PyTorch 版本：更新驅動後修復（PyTorch 同版）要重新探測，不沿用「不能用」的舊結果
+    try:
+        (models_root() / "gpu_probe.json").unlink(missing_ok=True)
+    except OSError:   # 模型在沒接上的外接硬碟：下次開程式照舊用快取
+        pass
     stage(3, total, "安裝其他套件", 45, 70)
     if not install_packages(tag):
         say("\n套件安裝失敗。請確認網路連線後重新執行。")

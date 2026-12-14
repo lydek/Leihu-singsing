@@ -143,14 +143,31 @@ def search_lyrics_later(d: Path, cfg: dict, apply_first: bool = False) -> None:
     if _LYRICS_POOL is None:
         _LYRICS_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lyrics-search")
 
+    gen = library_gen()   # 排隊期間切換到另一份歌曲庫（可能有同編號的歌）：不寫進那份
+
     def run():
-        with library_writer():   # fork（69）：搬移中等搬完，再用新的位置
+        # fork（69）：搬移中等搬完，再用新的位置。上網搜尋（最久 45 秒）不佔寫入者：不然這段時間「改用現有歌曲庫」會等到逾時
+        err = None
+        try:
+            with library_writer_since(gen) as same:
+                dd = LIB / d.name
+                if not same or not dd.exists():
+                    return
+                meta = read_meta(dd)
+            pre = fetch_candidates(meta)
+        except Exception as e:
+            traceback.print_exc()   # 沒有網路或網站不通時，維持辨識結果
+            pre, err = None, e
+        with library_writer_since(gen) as same:
             dd = LIB / d.name
+            if not same or not dd.exists():
+                return
             try:
-                if dd.exists():
-                    find_and_store_candidates(dd, cfg, apply_first=apply_first)
+                if err is None:
+                    find_and_store_candidates(dd, cfg, apply_first=apply_first, pre=pre)
             except Exception as e:
-                traceback.print_exc()   # 沒有網路或網站不通時，維持辨識結果
-                if apply_first and dd.exists():
-                    _lyrics_note(dd, f"線上歌詞搜尋失敗（{e}）。可以在練唱畫面按「搜尋線上歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
+                traceback.print_exc()
+                err = e
+            if err is not None and apply_first:
+                _lyrics_note(dd, f"線上歌詞搜尋失敗（{err}）。可以在練唱畫面按「搜尋線上歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
     _LYRICS_POOL.submit(run)

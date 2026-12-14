@@ -983,7 +983,8 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     if vmodel == HQ_VOCAL and not _hq_model_ok(vmodel):   # fork（S2）：同大小的壞檔：這首先用標準模型
         vmodel = cfg.get("separation_model") or STD_VOCAL
     vhq = vmodel == HQ_VOCAL
-    missed = not vhq and _uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] >= 2   # 要高品質、但這次執行已停用
+    # 要高品質、這次卻用了標準模型（這次執行已停用、模型還在下載、壞檔）：直播補做的標記要留著，模型好了再補一次
+    missed = not vhq and _uses_hq(cfg, "vocal_quality")
     ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
     vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
     report(vlabel, 0.08)
@@ -1041,7 +1042,7 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     if kara == HQ_KARAOKE and not _hq_model_ok(kara):   # fork（S2）：同大小的壞檔：這首先用標準模型
         kara = cfg["karaoke_model"]
     hq = kara == HQ_KARAOKE
-    missed = missed or (not hq and _uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] >= 2)
+    missed = missed or (not hq and _uses_hq(cfg, "karaoke_quality"))
     waiting = not hq and HQ_DL["state"] == "downloading"
     label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
     if not hq:   # 高品質的在上面由 _hq_model_ok 核對（fork，S2）

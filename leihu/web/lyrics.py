@@ -90,7 +90,7 @@ def set_kana(sid):
                 fix[base] = reading
             else:
                 fix.pop(base, None)
-            for k in b.get("clear_keys") or []:   # 這個字先前「只改這一處」的設定（前端算好位置）
+            for k in body_field(b, "clear_keys", list, []):   # 這個字先前「只改這一處」的設定（前端算好位置）
                 pos.pop(str(k), None)
         meta["kana_fix"], meta["kana_at"] = fix, pos
         P.write_meta(d, meta)
@@ -289,6 +289,10 @@ def lyrics_autoshift(sid):
 def lyrics_apply(sid):
     d = P.song_dir(sid)
     cand = body_field(json_body(), "candidate", dict, {})
+    for k, kind in (("synced", str), ("plain", str), ("duration", (int, float))):
+        body_field(cand, k, kind, None)   # 只檢查型別：不對丟 400
+    if isinstance(cand.get("duration"), bool):
+        raise P.UserError("duration 格式不正確")
     if not (cand.get("synced") or cand.get("plain")):
         raise P.UserError("這筆歌詞沒有內容")
     lrc, how = P.apply_candidate(d, cand)
@@ -325,6 +329,8 @@ def export_lyrics(sid):
     if fmt not in ("lrc", "txt", "srt"):
         raise P.UserError("格式只支援 LRC、TXT、SRT")
     text = body.get("lrc")
+    if text is not None and not isinstance(text, str):
+        raise P.UserError("lrc 格式不正確")
     if text is None:
         p = d / "lyrics.lrc"
         text = p.read_text("utf-8") if p.exists() else ""

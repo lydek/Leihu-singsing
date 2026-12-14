@@ -28,5 +28,21 @@ oldSongs.r(json([{ id: "keep", title: "留下" }, { id: "gone", title: "刪掉�
 await a;
 assert.deepEqual(LIB.songs.map(s => s.id), ["keep"]);
 
+// 同時兩次 /api/status 輪詢（例如每秒輪詢和按了停止後立即刷新）：慢回來的舊回應不能蓋掉新的，也不能多排出一條輪詢（第三份審查）
+const { JOBS, pollJobs } = await import("../src/lib/jobs.ts");
+const timers = new Set<number>();
+let timerId = 0;
+globalThis.setTimeout = (() => { timers.add(++timerId); return timerId; }) as any;
+globalThis.clearTimeout = ((id: number) => { timers.delete(id); }) as any;
+pending.length = 0;
+globalThis.fetch = ((url: string) => new Promise<Response>(r => pending.push({ url, r }))) as any;
+const p1 = pollJobs(), p2 = pollJobs();
+await settle();
+const [s1, s2] = pending;
+s2.r(json({ jobs: [], version: "新" })); await p2;
+s1.r(json({ jobs: [], version: "舊" })); await p1;
+assert.equal(JOBS.st!.version, "新");
+assert.equal(timers.size, 1);
+
 console.log("lib 檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

@@ -490,8 +490,13 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
             return meta
     except Exception:
         pass
+    def jstr(raw: str) -> str:   # 撈到的字串裡有沒跳脫的換行、錯的反斜線時 json.loads 會失敗：用原字
+        try:
+            return str(json.loads(f'"{raw}"'))
+        except ValueError:
+            return raw
     m = re.search(r'"title"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
-    title = json.loads(f'"{m.group(1)}"') if m else f"（資料損壞的歌曲 {d.name}）"
+    title = jstr(m.group(1)) if m else f"（資料損壞的歌曲 {d.name}）"
     has = lambda n: any((d / f"{n}{e}").exists() for e in (".flac", ".wav"))
     meta = {"id": d.name, "title": title[:120], "created": d.stat().st_mtime, "duration": None,
             "steps": {"import": has("mix"), "separate": has("lead") and has("back") and has("inst"),
@@ -501,7 +506,7 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
     for key in ("source_url", "artist"):   # 能找到的欄位盡量救回來（還沒下載的歌靠 source_url 才能接著下載）
         m = re.search(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
         if m:
-            meta[key] = json.loads(f'"{m.group(1)}"')
+            meta[key] = jstr(m.group(1))
     m = re.search(r'"key"\s*:\s*(-?\d+)', text)
     if m and -6 <= int(m.group(1)) <= 6:
         meta["key"] = int(m.group(1))
@@ -1806,15 +1811,18 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
             left[stem] -= 1
             if not left[stem]:
                 # 這一軌的段落都好了：先接回、寫檔、放掉原音和各段，不等另外兩軌（其他段落照樣在背景處理）
+                if _stems_sig(d) != src:   # 原調分軌換過（重新分離、主唱補回）：做出來的是舊的，不寫了，結束時留記號
+                    break
                 y, sr, parts = data.pop(stem)
                 n = y.shape[1]
                 del y   # 接回只需要長度：原音先放掉，不和接回的整首重疊
+                vd.mkdir(exist_ok=True)   # 同時跑的重新分離 invalidate_variants 可能把整個資料夾刪掉了
                 save_stem(vd, stem, join_pieces(results.pop(stem), parts, n, sr, speed), sr)
     finally:
         ex.shutdown(wait=True, cancel_futures=True)   # 取消時，還沒開始的段落直接丟掉
     if _stems_sig(d) == src:
         (vd / VARIANT_STALE).unlink(missing_ok=True)
-    else:   # 期間原調分軌換過（重新分離、主唱補回）：留記號，下次整份重做
+    elif vd.exists():   # 期間原調分軌換過（重新分離、主唱補回）：留記號，下次整份重做（資料夾已經被刪掉就不用）
         (vd / VARIANT_STALE).write_text("1", "utf-8")
     report(f"{label}：完成", 1.0)
 
@@ -2106,6 +2114,19 @@ def delete_take_files(td: Path, take_id: str) -> None:
             f.unlink(missing_ok=True)
 
 
+_SCORE_KEEP = ("coach",)   # 評分期間別的工作寫進去的欄位（Claude 練唱建議）：寫回成績時保留最新的
+
+
+def _save_score(td: Path, take_id: str, info: dict, drop: tuple = ()) -> bool:
+    """寫回評分結果：在 _TAKE_LOCK 裡重讀錄音資料，只換掉評分算出來的欄位，評分期間寫進去的建議不被開始時讀的舊資料蓋掉。"""
+    def fn(cur: dict) -> None:
+        keep = {k: cur[k] for k in _SCORE_KEEP if k in cur}
+        cur.update(info, **keep)
+        for k in drop:
+            cur.pop(k, None)
+    return update_take_info(td, take_id, fn, dict(info))
+
+
 def score_take(d: Path, take_id: str, report) -> None:
     td = d / "takes"
     info = json.loads((td / f"{take_id}.json").read_text("utf-8"))
@@ -2188,7 +2209,7 @@ def score_take(d: Path, take_id: str, report) -> None:
                      "error": "沒有偵測到歌聲" + ("：錄音幾乎沒有聲音，請確認麥克風選對、音量表有動" if peak < 0.02
                                                 else "：這段時間原唱沒有旋律，或沒有唱到")})
         info.pop("pitch", None)
-        write_take_info(td, take_id, info)
+        _save_score(td, take_id, info, drop=("pitch",))
         return
     info.update({
         "offset": round(place_off, 2),
@@ -2207,7 +2228,7 @@ def score_take(d: Path, take_id: str, report) -> None:
         "algo": TAKE_ALGO,
         "key_hint": key_hint,
     })
-    if not write_take_info(td, take_id, info):
+    if not _save_score(td, take_id, info):
         return   # 評分期間錄音被刪掉了
     # 對齊位置可能變了：先前做好的人聲暫存（試聽、成品用）要重做
     for old in list(td.glob(f"{take_id}.vocal_*.wav")) + list(td.glob(f"{take_id}.preview.wav")):
@@ -2461,6 +2482,8 @@ def move_storage(target: str, what: list[str], report) -> dict:
         raise UserError(f"空間不夠：需要 {need / 1e9:.1f} GB，{tgt.anchor} 只剩 {free / 1e9:.1f} GB")
     done, t0, last = 0, time.time(), 0.0
     try:
+        for _k, _src, dst in plan:   # 空的歌曲庫／模型資料夾也要建：不然搬完自訂位置不存在，之後匯入一律「找不到歌曲庫資料夾」
+            dst.mkdir(parents=True, exist_ok=True)
         for s, d, size in files:
             d.parent.mkdir(parents=True, exist_ok=True)
             with open(s, "rb") as fi, open(d, "wb") as fo:
@@ -2530,7 +2553,7 @@ def delete_old_storage(path: str) -> None:
 def adopt_storage(path: str) -> dict:
     """換電腦、外接硬碟：直接改用一個已經有歌曲庫的資料夾（例如從舊電腦整個複製過來的），不複製檔案。
     path 可以是含有 library／models 的資料夾，或 library 資料夾本身。"""
-    global LIB, MODELS
+    global LIB, MODELS, _GPU_INFO
     p = Path(path.strip().strip('"'))
     if not p.is_absolute() or not p.exists():
         raise UserError("找不到這個資料夾")
@@ -2549,6 +2572,12 @@ def adopt_storage(path: str) -> dict:
             out["models"] = str(models)
         save_config(cfg)
     _apply_storage()
+    if "models" in out:   # 別台電腦複製來的模型資料夾：顯示卡探測結果是那台的，重新探測
+        try:
+            (MODELS / "gpu_probe.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        _GPU_INFO = None
     try:
         _SONG_CACHE.clear()
     except Exception:

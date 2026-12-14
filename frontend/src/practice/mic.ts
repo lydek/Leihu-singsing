@@ -483,8 +483,9 @@ export function tkAll() {
 export function tkPick(id: string) { MIC.picked.has(id) ? MIC.picked.delete(id) : MIC.picked.add(id); }
 export async function tkDelete() {
   try {
-    const ids = [...MIC.picked];
-    await api(`/api/songs/${S.song!.id}/takes/delete`, { json: { ids } });
+    const ids = [...MIC.picked], sid = S.song!.id;
+    await api(`/api/songs/${sid}/takes/delete`, { json: { ids } });
+    if (S.song?.id !== sid) return;   // 刪除時換了歌：別首的選取和清單不動
     if (S.take && ids.includes(S.take.id)) { S.take = null; S.takeBuf = null; }
     MIC.tkOn = false; MIC.picked.clear();
     toast(`已刪除 ${ids.length} 筆錄音`);
@@ -494,8 +495,10 @@ export async function tkDelete() {
 export async function rescoreTake(id: string, quiet?: boolean) {
   try {
     if (!quiet) toast("重新分析這次錄音…");
-    const r = await api(`/api/songs/${S.song!.id}/takes/${id}/rescore`, { json: {} });
+    const sid = S.song!.id;
+    const r = await api(`/api/songs/${sid}/takes/${id}/rescore`, { json: {} });
     await waitJob(r.job);
+    if (S.song?.id !== sid) return;   // 評分時換了歌：這筆錄音不在現在這首的清單裡
     await refreshTakes(id);
   } catch (e: any) { toast(e.message); }
 }
@@ -517,12 +520,13 @@ export async function selectTake(id: string) {
   MIC.coach = t.coach || ""; MIC.coachBusy = false;   // 原版每次選錄音都重建按鈕：上一筆還在等的建議不擋這一筆
   if (t.pitch) t.pitch.midiArr = Float32Array.from(t.pitch.midi, (v: number | null) => (v == null ? NaN : v));
   if (S.vol.take === 0) S.vol.take = 0.9;
+  let buf: AudioBuffer | null = null;
   try {
     const r = await fetch(`/api/songs/${sid}/takes/${id}/audio`);
-    const buf = await ac().decodeAudioData(await r.arrayBuffer());
-    if (S.song?.id !== sid || req !== takeReq) return;   // 解碼時又選了別筆：不要把這筆的聲音配到那筆
-    S.takeBuf = buf;
-  } catch {}
+    if (r.ok) buf = await ac().decodeAudioData(await r.arrayBuffer());
+  } catch {}   // 讀不到錄音檔：照樣顯示成績，只是不能一起播放
+  if (S.song?.id !== sid || req !== takeReq) return;   // 下載、解碼時又選了別筆：不要把這筆的聲音、提示、位置套到那筆
+  S.takeBuf = buf;
   if (t.status === "done" && Math.abs(t.speed - S.speed) > 1e-3) toast(`這次錄音用 ${Math.round(t.speed * 100)}% 速度，切換到相同速度才能一起播放`);
   if (t.pitch && !S.playing) seek(Math.max(0, t.pitch.t0 - 1));
   S.dirty = true;
@@ -538,9 +542,12 @@ export async function coach() {
   finally { if (same()) MIC.coachBusy = false; }
 }
 export async function deleteTake(id: string) {
-  try { await api(`/api/songs/${S.song!.id}/takes/${id}`, { method: "DELETE" }); }
+  const sid = S.song!.id;
+  try { await api(`/api/songs/${sid}/takes/${id}`, { method: "DELETE" }); }
   catch (e: any) { toast(e.message); return; }   // 同 tkDelete：刪不掉要說，不是悄悄沒反應
-  S.take = null; S.takeBuf = null; refreshTakes();
+  if (S.song?.id !== sid) return;
+  if (S.take?.id === id) { S.take = null; S.takeBuf = null; }   // 等回應時選了別筆：不清掉那筆
+  refreshTakes();
 }
 // 開歌時重設（同原版 openSong）
 export function resetMic(takes: any[]) {

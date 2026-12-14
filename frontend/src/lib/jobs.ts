@@ -21,13 +21,19 @@ export const JOBS = reactive({
 
 const jobSeen: Record<string, string> = {};
 let jobTimer: number | undefined;
+let pollSeq = 0;   // 同時有兩次輪詢時只認最後一次：舊的回應不倒蓋狀態，也不多排一條輪詢
 let liveHoldWas: boolean | null = null, gpuFbWas = false, gpuErrWas = false, ytPauseOn = false, updErr = "";
 let hqWas: string | null | undefined, hqvWas: string | null = null;
 
 export async function pollJobs() {
   clearTimeout(jobTimer);
+  const seq = ++pollSeq;
   let st: Record<string, any>;
-  try { st = await api(`/api/status${app.live ? "?live=1" : ""}`); } catch { jobTimer = window.setTimeout(pollJobs, 3000); return; }
+  try { st = await api(`/api/status${app.live ? "?live=1" : ""}`); } catch {
+    if (seq === pollSeq) { clearTimeout(jobTimer); jobTimer = window.setTimeout(pollJobs, 3000); }
+    return;
+  }
+  if (seq !== pollSeq) return;
   JOBS.st = st;
   JOBS.stopping.clear();
   JOBS.pausedNow = !!(st.live && st.live.paused);
@@ -66,6 +72,7 @@ export async function pollJobs() {
   hqWas = st.hq ? st.hq.state : null;
   if (finished && libShown()) loadSongs();
   const updating = st.update && ["downloading", "installing"].includes(st.update.state);   // 更新時每秒更新進度
+  clearTimeout(jobTimer);
   jobTimer = window.setTimeout(pollJobs, busy || updating ? 1000 : 5000);
 }
 

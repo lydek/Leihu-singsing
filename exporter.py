@@ -145,7 +145,8 @@ def xlsx(sheet: str, header: list[str], rows: list[list], widths: list[int]) -> 
         st = f' s="{style}"' if style else ""
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return f'<c r="{ref}"{st}><v>{v}</v></c>'
-        return f'<c r="{ref}" t="inlineStr"{st}><is><t xml:space="preserve">{escape(str(v or ""))}</t></is></c>'
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(v or ""))   # XML 1.0 不允許的字元：Excel 會說檔案損毀
+        return f'<c r="{ref}" t="inlineStr"{st}><is><t xml:space="preserve">{escape(text)}</t></is></c>'
     out = []
     for ri, r in enumerate([header] + rows, start=1):
         cs = "".join(cell(f"{_col(ci)}{ri}", v, 1 if ri == 1 else 0) for ci, v in enumerate(r))

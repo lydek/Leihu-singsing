@@ -233,8 +233,11 @@ export function kanaClick(e: MouseEvent) {
   e.stopPropagation();
   if (rb.dataset.parts) return romaEdit(rb);
   const base = rb.dataset.b!, at = rb.dataset.k || "", cur = rb.querySelector("rt")?.textContent || "";
+  const sid = S.song.id;   // 輸入框開著時換了歌：讀音不能存進別首、也不能用這首的讀音表蓋掉新的
   kanaPop(rb, "輸入讀音（平假名）", base, cur, base, !!at, async (v, whole) => {
-    const r = await api(`/api/songs/${S.song!.id}/kana`, { json: whole ? { base, reading: v, clear_keys: clearKeys(base) } : { at, base, reading: v } });
+    if (S.song?.id !== sid) return;
+    const r = await api(`/api/songs/${sid}/kana`, { json: whole ? { base, reading: v, clear_keys: clearKeys(base) } : { at, base, reading: v } });
+    if (S.song?.id !== sid) return;
     applyKana(r);
     toast(whole ? (v ? `「${base}」改唸「${v}」，整首歌都會套用` : `「${base}」恢復自動判斷的讀音`)
       : (v ? `這個「${base}」改唸「${v}」（只改這一處）` : `這個「${base}」恢復原本的讀音`), 2500);
@@ -245,7 +248,9 @@ function romaEdit(rb: HTMLElement) {
   const parts: Part[] = JSON.parse(rb.dataset.parts!), word = rb.dataset.b!, cur = rb.querySelector("rt")?.textContent || "";
   const kanjiParts = parts.filter(p => KANJI_RE.test(p[0]));
   const at = kanjiParts.every(p => p[2]);
+  const sid = S.song!.id;   // 同 kanaClick：換了歌就不存
   kanaPop(rb, "羅馬拼音或平假名，例如 kaze", kanjiParts.map(p => p[0]).join("、"), cur, word, at, async (raw, whole) => {
+    if (S.song?.id !== sid) return;
     const hira = toHira(/[a-zāīūēō]/i.test(raw) ? roma2hira(raw) : raw);
     // 依送假名把整個詞的讀音拆回每個漢字：漢字部分 (.+?)，假名部分照原樣
     let groups: string[] | null = null;
@@ -256,11 +261,13 @@ function romaEdit(rb: HTMLElement) {
       if (!m) { toast(`「${raw}」和「${word}」的送假名對不上，請確認拼法（例如 kie＝消え）`, 4000); return; }
       groups = m.slice(1);
     }
+    const clear = kanjiParts.map(p => clearKeys(p[0]));   // 先算好：送出途中換歌時 S.lines 已經是別首
     let r = null;
     for (let gi = 0; gi < kanjiParts.length; gi++) {
       const [b, , key] = kanjiParts[gi], v = groups ? groups[gi] : "";
-      r = await api(`/api/songs/${S.song!.id}/kana`, { json: whole ? { base: b, reading: v, clear_keys: clearKeys(b) } : { at: key, base: b, reading: v } });
+      r = await api(`/api/songs/${sid}/kana`, { json: whole ? { base: b, reading: v, clear_keys: clear[gi] } : { at: key, base: b, reading: v } });
     }
+    if (S.song?.id !== sid) return;
     applyKana(r);
     toast(hira ? `「${word}」改唸「${romaji(hira)}」${whole ? "，整首歌都會套用" : "（只改這一處）"}` : `「${word}」恢復原本的讀音`, 2500);
   });
