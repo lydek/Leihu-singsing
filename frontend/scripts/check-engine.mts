@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
-const { fonts, frame, openSong, playbackStep, playbackTick, S } = await import("../src/practice/engine.ts");
+const { changeVariant, fonts, frame, openSong, pause, playbackStep, playbackTick, S } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
 const { LIVE } = await import("../src/practice/live.ts");
 const { LIB } = await import("../src/lib/library.ts");
@@ -191,5 +191,25 @@ await Promise.race([openSong("s").catch(() => {}), new Promise(r => realSetTimeo
 assert.deepEqual([waited, apiCalls], [[2000], 3]);
 
 globalThis.setTimeout = realSetTimeout; globalThis.fetch = realFetch;
+
+// ---- 播放中連續切兩次 KEY：第二次切換時已經暫停，播放意圖要交給最新這次；載入中按暫停就取消
+{
+  const answers: ((r: Response) => void)[] = [];
+  globalThis.fetch = (() => new Promise<Response>(r => answers.push(r))) as any;   // 轉 KEY 的請求都先卡著
+  S.song = { id: "v", duration: 10 } as any; S.bufs = {}; S.notes = []; S.pitch = null as any;
+  S.playing = true; S.wantPlay = false; S.startCtx = 0; S.t = 5;
+  const first = changeVariant(1, 1), second = changeVariant(2, 1);
+  assert.equal(S.playing, false);
+  assert.equal(S.wantPlay, true);   // 舊版這裡是 false：最新這次載好也不續播
+  answers[0](new Response('{"ready":true}', { headers: { "content-type": "application/json" } }));
+  await first;   // 被取代的那次結束，不能把意圖清掉
+  assert.equal(S.wantPlay, true);
+  pause();   // 載入中按暫停（播放鍵顯示「載入中…」）
+  assert.equal(S.wantPlay, false);
+  answers[1](new Response("{}", { status: 500 }));
+  await second;
+  assert.equal(S.playing, false);
+}
+globalThis.fetch = realFetch;
 console.log("引擎檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

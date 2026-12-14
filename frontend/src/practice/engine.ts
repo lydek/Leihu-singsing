@@ -149,8 +149,7 @@ function fitSpan(lo: number, hi: number, min: number): [number, number] {
   return [lo, hi];
 }
 
-/** 回傳 true：這次載入是最新的一次而且成功（被新的切換取代、失敗都是 false） */
-async function loadAudio(): Promise<boolean> {
+async function loadAudio() {
   const id = S.song!.id;
   const q = `key=${S.key}&speed=${S.speed}`;
   S.loadingAudio = true;
@@ -167,7 +166,7 @@ async function loadAudio(): Promise<boolean> {
           : `${j.step}（${Math.round(j.progress * 100)}%）　第一次轉換這個 KEY 需要一點時間，之後會存起來`;
       });
     }
-    if (req !== S.audioReq) return false;
+    if (req !== S.audioReq) return;
     S.loadingText = "解碼音訊…";
     const c = ac();
     const stems = await Promise.all(["lead", "back", "inst"].map(async s => {
@@ -175,20 +174,18 @@ async function loadAudio(): Promise<boolean> {
       if (!r.ok) throw new Error("讀不到分軌檔");
       return c.decodeAudioData(await r.arrayBuffer());
     }));
-    if (!S.song || S.song.id !== id || req !== S.audioReq) return false;
+    if (!S.song || S.song.id !== id || req !== S.audioReq) return;
     S.bufs = { lead: stems[0], back: stems[1], inst: stems[2] };
     S.dur = S.song.duration || stems[2].duration * S.speed;
     const guide = await renderGuide();
-    if (req !== S.audioReq) return false;
+    if (req !== S.audioReq) return;
     S.guide = guide;
     S.loadingText = "";
-    return true;
   } catch (e: any) {
-    if (e.cancelled) return false;   // 被新的切換取代：交給最新的那次處理
+    if (e.cancelled) return;   // 被新的切換取代：交給最新的那次處理
     if (req === S.audioReq) S.bufs = {};   // 載入失敗：不要繼續播放上一個 KEY／速度的分軌（畫面已經顯示新的）
     S.loadingText = e.message;
     if (S.wantPlay) { S.wantPlay = false; toast(e.message); }
-    return false;
   } finally {
     if (req === S.audioReq) {
       S.loadingAudio = false; S.dirty = true;
@@ -412,18 +409,16 @@ export function skipIntro() {
 
 export const SPEEDS = [0.7, 0.8, 0.9, 1, 1.1];   // 練唱畫面和逐字微調視窗共用的速度選項
 export async function changeVariant(key: number, speed: number) {
-  const wasPlaying = S.playing;
-  const songT = cur();
-  pause();
+  // 連續切換時前一次已經暫停：播放意圖看 wantPlay，交給最新這次
+  const wasPlaying = S.playing || S.wantPlay;
+  pause();   // 位置存進 S.t
   if (S.key !== clamp(key, -6, 6)) keyHintReset();
   S.key = clamp(key, -6, 6); S.speed = speed;
   saveSongPrefs();
   computeRange();
-  const open = S.openReq;
-  // 被更新的切換取代、載入失敗、轉調中換歌或重開同一首：位置和播放狀態不要套上去
-  if (!(await loadAudio()) || S.openReq !== open) return;
-  S.t = songT;
-  if (wasPlaying) play();
+  // 載入完由 loadAudio 依 wantPlay 開始播；被取代、失敗、載入中按暫停或換歌都不會播
+  S.wantPlay = wasPlaying;
+  await loadAudio();
 }
 export function saveSongPrefs() {
   store.set("lastVol", { lead: S.vol.lead, back: S.vol.back, inst: S.vol.inst, guide: S.vol.guide, take: S.vol.take });
