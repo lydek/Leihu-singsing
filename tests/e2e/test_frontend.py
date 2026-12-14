@@ -415,3 +415,35 @@ def test_timing_window_space_on_buttons(page):
     page.evaluate("document.activeElement.blur()")
     page.keyboard.press("Space")
     wait_sent(["seekrel", "seekrel", "toggle", "toggle"])
+
+
+def test_sing_panel_stays_inside_with_long_mic_name(page):
+    """2.4.2.1 實測：麥克風名稱很長時，「我的演唱」的內容超出面板、蓋到右邊的歌詞面板。.panel 是 grid，唯一的那一欄
+    跟著最寬的內容撐開，而 <select> 有多寬看最長的選項。兩欄版面（寬 900 以上）左欄最窄時，面板裡的東西都要在面板內。"""
+    page.set_viewport_size({"width": 950, "height": 800})
+    page.goto("/")
+    _open_song(page, SID1)
+    page.locator("#mic-dev").evaluate("""s => { const o = document.createElement("option");
+        o.value = "e2e-long"; o.textContent = "麥克風 (2- Versati go AM310G2) (07ca:1003) 很長的裝置名稱"; s.append(o); }""")
+    out = page.locator("#mic-dev").evaluate("""s => { const p = s.closest(".panel"), r = p.getBoundingClientRect();
+        return [...p.querySelectorAll("*")].filter(e => e.getClientRects().length && e.getBoundingClientRect().right > r.right + 0.5)
+            .map(e => e.id || e.className || e.tagName); }""")
+    assert out == []
+
+
+def test_fine_tune_locks_page_scroll(page):
+    """2.4.2.1 實測：逐字微調視窗蓋滿畫面，但底下的練唱畫面還能捲動，右邊多一條用不到的捲軸。開著時頁面不捲動，關掉後恢復。"""
+    page.set_viewport_size({"width": 950, "height": 600})   # 練唱畫面比視窗高，頁面有捲軸
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    overflow = "() => getComputedStyle(document.documentElement).overflowY"
+    assert page.evaluate(overflow) != "hidden"
+    page.click("#adj-btn")
+    page.click("#adj-more-btn")
+    page.click("#ft-open")
+    expect(page.locator("#ft")).to_be_visible()
+    assert page.evaluate(overflow) == "hidden"
+    page.keyboard.press("Escape")
+    expect(page.locator("#ft")).to_be_hidden()
+    assert page.evaluate(overflow) != "hidden"

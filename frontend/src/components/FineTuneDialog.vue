@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #ft（2.4.2 歌詞逐字微調視窗）
-import { onMounted, ref } from "vue";
+import { onMounted, ref, watchEffect } from "vue";
 import { S, SPEEDS } from "../practice/engine";
 import {
   bindFineTune, closeFineTune, FT, ftDown, ftGo, ftMoveAcross, ftMovePtr, ftNow, ftNudge, ftPlay, ftRedist, ftSpeed, ftToggleLoop, ftUp,
@@ -8,6 +8,8 @@ import {
 
 const cv = ref<HTMLCanvasElement>();
 onMounted(() => bindFineTune(cv.value!));
+// fork（2.4.2.1 實測）：開著時底下的練唱畫面不能捲動，右邊不會多一條用不到的捲軸
+watchEffect(() => document.documentElement.classList.toggle("ft-open", FT.open));
 </script>
 
 <template>

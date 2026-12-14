@@ -563,7 +563,9 @@ export async function openTimingPopup() {
   const pw = (window as any).pywebview;
   try { if (pw?.api?.open_timing) ok = await pw.api.open_timing(TP.owner); } catch (e) { console.error(e); }
   if (!ok) {
-    const w = window.open(`/timing?owner=${TP.owner}`, "liantai-timing", "popup=yes,width=560,height=860");
+    // fork（2.4.2.1 實測）：開在按下按鈕的這個視窗右側裡面（有好幾個練唱台視窗時照按的那一個），不是瀏覽器預設的位置
+    const left = Math.max(window.screenX, window.screenX + window.outerWidth - 560 - 24), top = window.screenY + 80;
+    const w = window.open(`/timing?owner=${TP.owner}`, "liantai-timing", `popup=yes,width=560,height=860,left=${left},top=${top}`);
     if (!w) return toast("視窗被瀏覽器擋下來了，請允許這個網站開啟彈出式視窗");
     try { w.focus(); } catch {}
   }

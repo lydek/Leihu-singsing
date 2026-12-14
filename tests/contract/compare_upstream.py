@@ -477,6 +477,14 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/timing.html', r'\+document\.addEventListener\("keydown",\ \(\)\ =>\ \{\ pointing\ =\ false;\ \},\ true\);', 1),
     ('static/timing.html', r'\+document\.addEventListener\("focusin",\ e\ =>\ \{\ pointerFocus\ =\ pointing\ \?\ e\.target\ :\ null;\ \},\ true\);', 1),
     ('static/timing.html', r'\+\ \ if\ \(e\.code\ ===\ "Space"\ \&\&\ e\.target\.matches\?\.\(BTN\)\ \&\&\ e\.target\ !==\ pointerFocus\)\ return;', 1),
+    # static/style.css：2.4.2.1 實測，捲軸樣式、逐字微調視窗開著時頁面不捲動
+    ('static/style.css', r'\+/\*\ fork（2\.4\.2\.1\ 實測）：捲軸改成跟主題一致的淡色；頁面以外（歌詞框、清單）用細的\ \*/', 1),
+    ('static/style.css', r'\+:root\ \{\ scrollbar\-color:\ color\-mix\(in\ srgb,\ var\(\-\-muted\)\ 45%,\ transparent\)\ transparent;\ \}', 1),
+    ('static/style.css', r'\+body\ \*\ \{\ scrollbar\-width:\ thin;\ \}', 1),
+    ('static/style.css', r'\+html\.ft\-open\ \{\ overflow:\ hidden;\ \}\ \ \ /\*\ fork（2\.4\.2\.1\ 實測）：逐字微調視窗蓋滿畫面，底下不捲動、不顯示捲軸\ \*/', 1),
+    # static/style.css：2.4.2.1 實測，「我的演唱」被很長的麥克風名稱撐開、蓋住歌詞面板（.panel 的欄改成 minmax(0, 1fr)）
+    ('static/style.css', r'\+/\*\ fork（2\.4\.2\.1\ 實測）：唯一的一欄不跟著最寬的內容撐開（麥克風名稱很長時\ <select>\ 會把「我的演唱」撐到蓋住歌詞面板）\ \*/', 1),
+    ('static/style.css', r'\+\.panel\ \{\ grid\-template\-columns:\ minmax\(0,\ 1fr\);\ \}', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解
