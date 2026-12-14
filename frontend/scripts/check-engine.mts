@@ -212,7 +212,7 @@ globalThis.setTimeout = realSetTimeout; globalThis.fetch = realFetch;
 }
 globalThis.fetch = realFetch;
 
-// ---- 直播「下一首」：連按兩次只開一次；載入途中換了 KEY（分軌還在載），不是載入失敗：從待唱清單拿掉（8d5d72c 審查）
+// ---- 直播「下一首」：連按兩次只開一次；載入途中換了 KEY：等新的那次載完再判斷，還在載不算失敗、新的失敗了留在清單（8d5d72c 審查）
 {
   const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
   const sent: string[] = [], variants: ((r: Response) => void)[] = [];
@@ -239,11 +239,15 @@ globalThis.fetch = realFetch;
   assert.equal(variants.length, 1);
   void changeVariant(1, 1);   // 載入途中換 KEY：第一次載入被取代
   await settle();
-  variants.shift()!(json({ ready: true }));
-  await first; await second; await settle();
+  variants.shift()!(json({ ready: true }));   // 被取代的那次結束
+  await second; await settle();
   assert.equal(S.loadingAudio, true);   // 新的 KEY 還在載
-  assert.deepEqual(queue, []);   // 這首已經開了：從清單拿掉，不是「載入失敗，這首還留在待唱清單」
+  assert.deepEqual(queue, ["n"]);   // 還不知道成不成功：先不從清單拿掉
   assert.ok(!toastState.msg.startsWith("載入失敗"), toastState.msg);
+  variants.shift()!(new Response("{}", { status: 500 }));   // 新的 KEY 載入失敗
+  await first; await settle();
+  assert.deepEqual(queue, ["n"]);   // 留在清單裡，下次按「下一首」再載入
+  assert.ok(toastState.msg.startsWith("載入失敗，這首還留在待唱清單"), toastState.msg);
   app.live = false; LIVE.queue = []; LIB.songs = []; globalThis.setTimeout = realSetTimeout;
 }
 console.log("引擎檢查通過");
