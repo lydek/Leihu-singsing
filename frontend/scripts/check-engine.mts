@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
 const { changeVariant, fonts, frame, openSong, pause, playbackStep, playbackTick, S } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
-const { LIVE } = await import("../src/practice/live.ts");
+const { LIVE, queueNext } = await import("../src/practice/live.ts");
 const { LIB } = await import("../src/lib/library.ts");
 const { app } = await import("../src/lib/state.ts");
 const { toastState } = await import("../src/lib/api.ts");
@@ -211,5 +211,40 @@ globalThis.setTimeout = realSetTimeout; globalThis.fetch = realFetch;
   assert.equal(S.playing, false);
 }
 globalThis.fetch = realFetch;
+
+// ---- 直播「下一首」：連按兩次只開一次；載入途中換了 KEY（分軌還在載），不是載入失敗：從待唱清單拿掉（8d5d72c 審查）
+{
+  const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
+  const sent: string[] = [], variants: ((r: Response) => void)[] = [];
+  let queue = ["n"];
+  globalThis.fetch = ((url: string, o: RequestInit = {}) => {
+    sent.push(url);
+    if (url === "/api/ui-prefs") {
+      if (o.method === "POST" || o.body) queue = JSON.parse(String(o.body)).liveQueue;
+      return Promise.resolve(json({ liveQueue: queue }));
+    }
+    if (url === "/api/songs/n") return Promise.resolve(json({ id: "n", title: "下一首", takes: [] }));
+    if (url === "/api/songs/n/pitch") return Promise.resolve(json({ hop: 0.01, midi: [], notes: [] }));
+    if (url === "/api/songs/n/lyrics") return Promise.resolve(json({ lrc: "", auto: "" }));
+    if (url === "/api/songs/n/variant") return new Promise<Response>(r => variants.push(r));   // 分軌先卡著
+    return Promise.resolve(json({}));
+  }) as any;
+  const settle = async () => { for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r)); };
+  // 上面那段卡住的歌詞存檔：開歌最多等 2 秒，這裡不等
+  globalThis.setTimeout = ((f: () => void, ms: number) => (ms === 2000 ? (f(), 0) : realSetTimeout(f, ms))) as any;
+  LIB.songs = [{ id: "n", title: "下一首" }] as any; LIVE.queue = ["n"]; app.live = true;
+  const first = queueNext(), second = queueNext();
+  await settle();
+  assert.equal(sent.filter(u => u === "/api/songs/n").length, 1);   // 第二次按沒有再開一次
+  assert.equal(variants.length, 1);
+  void changeVariant(1, 1);   // 載入途中換 KEY：第一次載入被取代
+  await settle();
+  variants.shift()!(json({ ready: true }));
+  await first; await second; await settle();
+  assert.equal(S.loadingAudio, true);   // 新的 KEY 還在載
+  assert.deepEqual(queue, []);   // 這首已經開了：從清單拿掉，不是「載入失敗，這首還留在待唱清單」
+  assert.ok(!toastState.msg.startsWith("載入失敗"), toastState.msg);
+  app.live = false; LIVE.queue = []; LIB.songs = []; globalThis.setTimeout = realSetTimeout;
+}
 console.log("引擎檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

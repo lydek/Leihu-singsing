@@ -19,7 +19,8 @@ watch(() => FT.open, open => {
   for (const el of document.querySelectorAll<HTMLElement>("#app > header, #app > main")) el.inert = open;
   if (open) {
     // nextTick：v-show 的 display 在 post 佇列裡比這個 watcher 晚改，還沒顯示時 focus() 沒作用
-    void nextTick(() => { if (FT.open) box.value?.querySelector<HTMLElement>("#ft-done")?.focus(); });
+    // 放在「播放這三句」：用鍵盤打開時 Space 是按焦點所在的按鈕，放在「完成」會一按就關掉
+    void nextTick(() => { if (FT.open) box.value?.querySelector<HTMLElement>("#ft-play")?.focus(); });
   } else {
     if (back?.isConnected) back.focus();
     back = null;

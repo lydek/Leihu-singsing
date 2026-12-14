@@ -2578,6 +2578,7 @@ def adopt_storage(path: str) -> dict:
         except OSError:
             pass
         _GPU_INFO = None
+        _GPU_PROBING["on"] = False   # 這次開程式已經在背景探測過的話，不重設就不會再探測，狀態一直是「不知道」
     try:
         _SONG_CACHE.clear()
     except Exception:

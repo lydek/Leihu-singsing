@@ -544,3 +544,18 @@ def test_queue_retries_oom_right_after_other_song_finished(app_module, monkeypat
     q._work(jid, fn)
     st = q.get(jid)
     assert st["status"] == "queued" and st.get("oom_retry")
+
+
+@pytest.mark.parametrize("quality, missed", [("high", True), ("standard", False)])
+def test_hq_still_downloading_keeps_live_redo_mark(song, fake_sep, monkeypatch, quality, missed):
+    """要高品質、高品質模型還在下載（這次沒停用）：這首先用標準模型，回報「沒做到要求的品質」，直播補做的標記留著，
+    模型好了再補一次（原本只在連續失敗 2 次停用時才算）。本來就選標準品質的不算。"""
+    import pipeline as P
+
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: cfg["separation_model"])   # 高品質模型還沒下載好
+    monkeypatch.setattr(P, "cuda_ok", lambda: True)
+    monkeypatch.setattr(P, "hq_vram_ok", lambda: True)
+    _overlapping(monkeypatch, False)
+    cfg = dict(CFG, vocal_quality=quality, karaoke_quality="standard")
+    assert bool(P.separate_uvr(song, cfg, lambda *a: None)) is missed
+    assert P._HQ_FAIL == {"vocal": 0, "kara": 0}
