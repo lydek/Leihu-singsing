@@ -40,7 +40,10 @@ app = create_app()
 
 def main():
     logstamp.install()   # fork：app.log 每一行加時間
-    P.LIB.mkdir(exist_ok=True)
+    try:   # 歌曲庫在沒接上的外接硬碟時照常啟動，設定畫面會提示（library_missing）
+        P.ensure_lib()
+    except P.UserError as e:
+        print(e, flush=True)
     watch_parent()
     if not P.NO_BACKGROUND:
         resume_downloads()

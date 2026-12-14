@@ -6,12 +6,13 @@ import threading
 import time
 from pathlib import Path
 
-from flask import Blueprint, jsonify, request
+from flask import Blueprint, jsonify
 
 import pipeline as P
 
 from .background import save_queue
-from .common import jobs, vjobs
+from .common import jobs, json_body, vjobs
+from .update import UPDATE
 
 bp = Blueprint("storage", __name__)
 
@@ -68,7 +69,7 @@ def _library_frozen(report, timeout: float):
 def storage_move():
     """把歌曲庫（和可選的模型）搬到新位置。排進處理佇列：等手上的工作停下來才開始；
     搬移中處理佇列暫停、會寫進歌曲庫的操作先擋住，搬完恢復原本的暫停狀態。"""
-    b = request.get_json(force=True) or {}
+    b = json_body()
     target = str(b.get("target") or "").strip()
     what = [k for k in ("library", "models") if b.get(k)]
     if not target:
@@ -86,10 +87,12 @@ def storage_move():
 def _submit_move(target: str, what: list[str]):
     if P.STORAGE["moving"] or jobs.find("storage", "", "move"):
         raise P.UserError("已經在搬移中")
+    if UPDATE["state"] in ("downloading", "installing"):   # 安裝檔下載完會關掉程式：搬到一半會留在兩邊各一半
+        raise P.UserError("正在更新程式，更新完再搬移")
     if "models" in what and (P.HQ_DL.get("state") == "downloading" or P.HQV_DL.get("state") == "downloading"):
         raise P.UserError("模型還在下載中，下載完成後再搬移")
     was_paused = jobs.paused
-    jobs.set_paused(True)   # 處理中的歌先停下、讓出歌曲庫
+    jobs.set_paused(True, persist=False)   # 處理中的歌先停下、讓出歌曲庫；暫時的，不寫進設定
 
     def run(report):
         try:
@@ -101,9 +104,9 @@ def _submit_move(target: str, what: list[str]):
             _restart_workers()   # 顯示卡處理程式重開，才會用新的模型位置
             print(f"[storage] 搬移完成：{out}", flush=True)
         finally:
-            jobs.set_paused(was_paused)
+            jobs.set_paused(was_paused, persist=False)
     # fork（69）：還沒開始就被停止時，上面先暫停的佇列要恢復（原本會一直停在全部暫停，而且已經寫進設定）
-    jid = jobs.submit("storage", "", run, label="move", on_cancel=lambda: jobs.set_paused(was_paused))
+    jid = jobs.submit("storage", "", run, label="move", on_cancel=lambda: jobs.set_paused(was_paused, persist=False))
     return jsonify(job=jid)
 
 
@@ -131,7 +134,9 @@ def storage_adopt():
 def _adopt():
     if P.STORAGE["moving"] or jobs.any_running() or jobs.find("storage", "", "move"):   # fork：排隊中的搬移也算
         raise P.UserError("還有工作在處理，請先按「全部暫停」等它停下來，或等處理完再切換")
-    b = request.get_json(force=True) or {}
+    if UPDATE["state"] in ("downloading", "installing"):   # 安裝檔下載完會關掉程式：切換到一半會停在兩邊之間
+        raise P.UserError("正在更新程式，更新完再切換")
+    b = json_body()
     jobs.freeze(True)   # fork（70）：切換期間主佇列也不開始新的工作（排隊中的評分、匯出會抓住舊路徑）
     try:
         with _library_frozen(lambda *a: None, ADOPT_WAIT):   # KEY 轉換、背景寫入也要等（原本只看主佇列）
@@ -170,6 +175,16 @@ def _restart_workers():
 
 @bp.post("/api/storage/delete-old")
 def storage_delete_old():
-    b = request.get_json(force=True) or {}
-    P.delete_old_storage(str(b.get("path") or ""))
+    b = json_body()
+    if not _STORAGE_OP.acquire(blocking=False):   # 和搬移、接用歌曲庫同時改 storage_old 會互相蓋掉
+        raise P.UserError("正在處理另一個搬移或切換歌曲庫的要求，請稍後再試")
+    try:
+        # 搬移是背景工作，送出後就放開 _STORAGE_OP：排隊中、搬移中都不刪（目的地可能在舊位置底下）
+        if P.STORAGE["moving"] or jobs.find("storage", "", "move"):
+            raise P.UserError("正在搬移歌曲庫或模型，搬完再刪除舊位置")
+        if UPDATE["state"] in ("downloading", "installing"):   # 安裝檔會關掉程式：刪到一半會留下半個資料夾
+            raise P.UserError("正在更新程式，更新完再刪除舊位置")
+        P.delete_old_storage(str(b.get("path") or ""))
+    finally:
+        _STORAGE_OP.release()
     return jsonify(ok=True)

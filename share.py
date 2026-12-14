@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -72,10 +72,10 @@ def _stems(d: Path, info: dict):
     vd = P.variant_dir(d, key, speed)
     back, sr = sf.read(str(P.stem_path(vd, "back")), dtype="float32", always_2d=True)
     inst, _ = sf.read(str(P.stem_path(vd, "inst")), dtype="float32", always_2d=True)
-    back, inst = back.T, inst.T
-    if back.shape[0] == 1:
-        back, inst = np.repeat(back, 2, 0), np.repeat(inst, 2, 0)
-    return back, inst, sr, key, speed
+    # 兩軌各自轉成雙聲道（只有一軌是單聲道時，原本會變成 4 聲道或對不上），長度裁成一樣（相加時才不會出錯）
+    back, inst = (np.repeat(x.T, 2, 0) if x.shape[1] == 1 else x.T[:2] for x in (back, inst))
+    n = min(back.shape[1], inst.shape[1])
+    return back[:, :n], inst[:, :n], sr, key, speed
 
 
 def vocal_track(d: Path, tid: str, opts: dict, sr: int, length: int) -> np.ndarray:
@@ -200,7 +200,9 @@ def mix_take(d: Path, tid: str, opts: dict) -> tuple[np.ndarray, int, dict]:
         g *= 1.41 / pk
     out = out * g
     n = out.shape[1]
-    fi, fo = int(0.05 * sr), int(min(1.5, n / sr / 4) * sr)
+    if n == 0:
+        raise P.UserError("錄音的段落太短（或不在歌曲範圍內），沒有東西可以匯出")
+    fi, fo = min(n, int(0.05 * sr)), min(n, int(min(1.5, n / sr / 4) * sr))   # 淡入、淡出都不超過整段長度
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     out[:, n - fo:] *= np.linspace(1, 0, fo, dtype=np.float32)
     out = peak_limit(out, sr)
@@ -230,6 +232,9 @@ def export_audio(y: np.ndarray, sr: int, path: Path) -> Path:
     P.write_wav(tmp, y, sr)
     try:
         _run([_ffmpeg(), "-y", "-loglevel", "error", "-i", str(tmp), "-c:a", "libmp3lame", "-b:a", "256k", str(path)])
+    except BaseException:
+        path.unlink(missing_ok=True)   # 轉檔失敗、被停止：不在下載資料夾留下半個 mp3
+        raise
     finally:
         tmp.unlink(missing_ok=True)
     return path
@@ -383,7 +388,7 @@ class VideoPainter:
             mid = (self.hi + self.lo) / 2
             self.lo, self.hi = mid - 7, mid + 7
         self.f_title, self.f_sub = _font(56, True), _font(34)
-        self.f_now, self.f_next, self.f_note = _font(66, True), _font(42), _font(24)
+        self.f_now, self.f_next = _font(66, True), _font(42)
         self.title = title
         self.acc = info.get("acc")
         self.roll = (90, 360, W - 90, 1380)      # 卷軸範圍
@@ -520,6 +525,15 @@ def export_video(d: Path, info: dict, timing: dict, title: str, audio: Path, out
            "-i", str(audio), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)]
     proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+    tail = bytearray()
+
+    def drain():   # 一直讀空 stderr：ffmpeg 錯誤一多會塞滿管線、卡住寫影格；只留最後一段給錯誤訊息
+        for chunk in iter(lambda: proc.stderr.read(4096), b""):
+            tail.extend(chunk)
+            del tail[:-4096]
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
     t_last = 0.0
     done = False
     try:
@@ -536,9 +550,10 @@ def export_video(d: Path, info: dict, timing: dict, title: str, audio: Path, out
             proc.stdin.close()
         except OSError:
             pass
-        err = proc.stderr.read().decode("utf-8", "replace")
-        if proc.wait():
-            raise P.UserError("影片轉檔失敗：" + err[-300:])
+        code = proc.wait()
+        reader.join(5)
+        if code:
+            raise P.UserError("影片轉檔失敗：" + bytes(tail).decode("utf-8", "replace")[-300:])
         done = True
     finally:
         if not done:   # fork：按了停止或失敗：結束 ffmpeg、刪掉半截影片
@@ -647,11 +662,6 @@ def export_scorecard(d: Path, info: dict, title: str, out: Path) -> Path:
     dr.text((CW / 2, CH - 50), BRAND, font=_font(28), fill=_hex(MUTED, 220), anchor="mm")
     img.save(out, "PNG", optimize=True)
     return out
-
-
-def safe_name(s: str) -> str:
-    s = re.sub(r'[\\/:*?"<>|\r\n]+', " ", s or "").strip()
-    return (s[:60] or "我的演唱").rstrip(". ")
 
 
 def out_path(base: Path, suffix: str) -> Path:

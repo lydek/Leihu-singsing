@@ -21,7 +21,7 @@ function pickLrc() { if (!S.song) return; lrcFile.value!.value = ""; lrcFile.val
 function onLrcFile(e: Event) { const f = (e.target as HTMLInputElement).files?.[0]; if (f) importLrcFile(f); }
 function warnSearch() {
   LP.lsOpen = true;
-  lsBox.value!.scrollIntoView({ behavior: "smooth", block: "center" });
+  lsBox.value!.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
   searchLyrics("");
 }
 /* 2.4.2（上游 b18d838）：畫面上編輯的是 #lrc-view（平常不顯示逐字時間標記），真正的歌詞是 S.lrc（隱藏的 #lrc） */

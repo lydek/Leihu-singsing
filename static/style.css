@@ -9,10 +9,11 @@
   --line: #d5dbe2;
   --lane: #e8ecf0;
   --lane-k: #dde2e8;
-  --melody: #c06a14;
+  /* 淺色模式文字對比 ≥ 4.5:1（在 --bg、--panel 上都是；色相不變，只調暗） */
+  --melody: #a55b11;
   --voice: #1d78bb;
-  --good: #2c8f5c;
-  --bad: #cc4237;
+  --good: #267c50;
+  --bad: #c53d32;
   --accent: #0f6f73;
   --accent-ink: #ffffff;
   --shade: rgba(23, 32, 41, .06);
@@ -78,11 +79,11 @@ select, input[type=text], input[type=search], input[type=password], textarea {
 }
 input[type=range] { accent-color: var(--accent); }
 
-.bar {
-  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
+header.bar {   /* 頂部導覽列；只認 header，麥克風音量條（.meter .bar）不會套到 */
+  position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;   /* 窄視窗折成兩行，標題不被拆開 */
   padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
-.logo { font-family: var(--lyric); font-size: 22px; letter-spacing: .12em; }
+.logo { font-family: var(--lyric); font-size: 22px; letter-spacing: .12em; white-space: nowrap; }
 .logo small { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0; margin-left: 6px; }
 .tab { border: none; background: none; padding: 6px 10px; border-radius: 6px; color: var(--muted); }
 .tab.cur { color: var(--ink); background: var(--shade); font-weight: 600; }
@@ -112,6 +113,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .job.error { border-color: var(--bad); }
 .job .job-x, .job .job-stop { padding: 0 8px; line-height: 1.4; color: var(--muted); font-size: 13px; }
 .job .err { grid-column: 1 / -1; color: var(--bad); font-size: 13px; }
+.job .lbl, .job .err { min-width: 0; overflow-wrap: anywhere; }   /* 很長的歌名、路徑、錯誤訊息換行，不撐破卡片 */
 
 .songs { border-top: 1px solid var(--line); }
 .song {
@@ -262,7 +264,9 @@ textarea { width: 100%; min-height: 160px; resize: vertical; font-family: var(--
 .take .score { font-family: var(--mono); font-size: 18px; font-weight: 600; }
 .take .sub { font-size: 12px; color: var(--muted); }
 .detail { display: grid; gap: 6px; font-size: 13px; }
-.detail .line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.detail .line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }   /* 句子、循環、命中率 */
+/* 句子太長時截斷（按鈕預設 nowrap；inline-flex 上的 ellipsis 沒作用，改成 block） */
+.detail .line > button:first-child { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .coach { white-space: pre-wrap; font-size: 13.5px; line-height: 1.7; padding: 10px; background: var(--bg); border-radius: 8px; }
 .rec { color: var(--bad); }
 .rec.live { background: var(--bad); color: #fff; border-color: var(--bad); }
@@ -339,7 +343,7 @@ dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不�
 
 @media (max-width: 640px) {
   main { padding: 12px; }
-  .bar { padding: 8px 12px; flex-wrap: wrap; }
+  header.bar { padding: 8px 12px; }
   .logo small, #claude-chip { display: none; }
   .song { grid-template-columns: 1fr; }
   .song.picking { grid-template-columns: auto minmax(0, 1fr); }
@@ -347,7 +351,13 @@ dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不�
   .song .acts { justify-content: flex-start; }
   .pop.menu.todo-pop { min-width: 0; width: min(360px, 100%); }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+  /* 判定字不跳動、不位移，只停留後淡出（jpop 最後一格是透明：直接縮成 .01ms 會整個看不到判定）；倒數不脈動 */
+  .judge .j { animation: jfade 1.1s linear forwards !important; }
+  .lyr-count.pulse { animation: none !important; }
+}
+@keyframes jfade { 0%, 75% { opacity: 1; } 100% { opacity: 0; } }
 
 /* 1.2：旋律／歌詞比例分隔條 */
 .split { height: 10px; cursor: row-resize; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--line); touch-action: none; }
@@ -462,8 +472,10 @@ dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不�
 
 /* ------------------------------------------------------------ 直播模式（精簡版面） */
 .live-bar { display: none; }
+/* #app 排成上下兩塊：標題列折成兩行時，下面自動變矮（原本寫死 100vh - 56px，折行時底部會被切掉） */
+body.live #app { display: flex; flex-direction: column; height: 100vh; }
 body.live main { max-width: none; padding: 10px 12px; display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 12px;
-  height: calc(100vh - 56px); box-sizing: border-box; }
+  flex: 1; min-height: 0; width: 100%; box-sizing: border-box; }
 body.live #view-lib { display: flex; flex-direction: column; min-height: 0; }
 body.live #view-lib > :not(.lib-tools):not(#songs):not(#live-queue) { display: none !important; }
 body.live .lib-tools { flex-direction: column; align-items: stretch; gap: 6px; margin: 0 0 6px; }
@@ -483,7 +495,8 @@ body.live .p-head { margin: 0; }
 body.live .p-head h1 { font-size: 20px; }
 body.live .stage { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 body.live .stage .roll-wrap, body.live .stage .split { display: none; }
-body.live .stage .lyr { flex: 1; border-top: 0; display: flex; flex-direction: column; justify-content: center; gap: .35em; padding: 24px 72px; }
+body.live .stage .lyr { flex: 1; min-height: 0; overflow: hidden; border-top: 0; display: flex; flex-direction: column; justify-content: center; gap: .35em; padding: 24px 72px; }
+@media (max-height: 700px) { body.live .stage .lyr { padding: 8px 72px; } }   /* 矮視窗：只縮上下留白；左右照舊，避開右上角的 A−／A＋ */
 body.live .stage .lyr-more { display: block; }
 body.live .stage .lyr-prev { font-size: calc(22px * var(--ls)); }
 body.live .stage .lyr-now { font-size: calc(clamp(32px, 4.6vw, 60px) * var(--ls)); align-self: center; }
@@ -495,7 +508,7 @@ body.live .live-bar { display: grid; gap: 8px; background: var(--panel); border:
 body.live .live-bar .row { flex-wrap: wrap; gap: 6px; align-items: center; }
 .lv-vol { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
 .lv-vol input { width: 160px; }
-@media (max-width: 760px) { body.live main { grid-template-columns: 1fr; height: auto; } body.live #songs { max-height: 30vh; } }
+@media (max-width: 760px) { body.live #app { height: auto; } body.live main { grid-template-columns: 1fr; height: auto; } body.live #songs { max-height: 30vh; } }
 
 /* 待唱清單、前奏倒數 */
 .live-queue { display: none; }
@@ -520,12 +533,15 @@ body.live .lyr-count { font-size: calc(48px * var(--ls)); }
 
 /* 自訂快捷鍵 */
 .hk-field { display: grid; gap: 6px; }
-.hk-list { display: grid; gap: 4px; }
-.hk-row { display: grid; grid-template-columns: minmax(8em, 1fr) minmax(10em, auto) auto auto minmax(0, auto); gap: 6px; align-items: center; }
+/* 每列用 subgrid 共用 .hk-list 的欄：各列欄寬一致；「被其他程式佔用」放到下一行，不會把那一列往左推 */
+.hk-list { display: grid; gap: 4px 6px; grid-template-columns: minmax(8em, 1fr) minmax(12em, auto) auto auto; }
+.hk-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: 2px; align-items: center; }
+.hk-row .hk-st { grid-column: 2 / -1; }
+.hk-row .hk-st:empty { display: none; }
 .hk-row .hk-key { font-family: var(--mono); font-size: 13px; min-width: 12em; }
 .hk-row .hk-key.rec { border-color: var(--accent); color: var(--accent); }
 .hk-row .hk-st { color: var(--bad); font-size: 12px; }
-@media (max-width: 640px) { .hk-row { grid-template-columns: 1fr auto auto; } .hk-row .lb { grid-column: 1 / -1; } }
+@media (max-width: 640px) { .hk-list { grid-template-columns: 1fr auto auto; } .hk-row .lb, .hk-row .hk-st { grid-column: 1 / -1; } }
 .hk-field > label.row { display: flex; align-items: center; gap: 6px; }
 .hk-row .hk-key { justify-self: stretch; }
 .live-hold { border-color: var(--accent); }

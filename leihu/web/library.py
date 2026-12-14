@@ -23,7 +23,10 @@ from .common import (
     _safe_name,
     after_process,
     apply_sheet,
+    body_field,
     jobs,
+    json_body,
+    num_arg,
     prerender_key,
     queue_fine,
     queue_max,
@@ -75,7 +78,7 @@ def add_song():
     f = request.files.get("file")
     if not f or not f.filename:
         raise P.UserError("沒有收到檔案")
-    P.LIB.mkdir(exist_ok=True)
+    P.ensure_lib()
     fd, name = tempfile.mkstemp(suffix=Path(f.filename).suffix, dir=P.LIB)
     os.close(fd)  # Windows 上檔案開著就無法搬移
     tmp = Path(name)
@@ -101,9 +104,17 @@ def add_song():
     return jsonify(id=sid, job=jid)
 
 
+_YT_ADD_LOCK = threading.Lock()   # 連按兩次「加入」：同一個網址不建兩首
+
+
 @bp.post("/api/youtube")
 def add_youtube():
-    url = P.clean_youtube_url((request.get_json(force=True) or {}).get("url", ""))
+    with _YT_ADD_LOCK:
+        return _add_youtube()
+
+
+def _add_youtube():
+    url = P.clean_youtube_url(body_field(json_body(), "url", str, ""))
     for m in P.list_songs():
         if m.get("source_url") != url:
             continue
@@ -116,7 +127,7 @@ def add_youtube():
         jid = yt_submit(m["id"], url)
         return jsonify(id=m["id"], job=jid, retried=True)
     sid = P.new_youtube_song(url)
-    cat = (request.get_json(force=True) or {}).get("category") or None
+    cat = json_body().get("category") or None
     if cat in P.load_categories():
         P.update_meta(P.song_dir(sid), category=cat)
     jid = yt_submit(sid, url)
@@ -139,7 +150,7 @@ def sheet_template():
 @bp.post("/api/youtube/resolve")
 def youtube_resolve():
     """批次匯入：把多行輸入（影片網址、歌單網址、歌手＋歌名）解析成影片清單，讓使用者確認。"""
-    body = request.get_json(force=True) or {}
+    body = json_body()
     lines = body.get("lines") or []
     if not isinstance(lines, list):
         raise P.UserError("格式不正確")
@@ -151,7 +162,7 @@ def youtube_resolve():
 @bp.post("/api/youtube/batch")
 def youtube_batch():
     """把確認好的影片依順序加入下載佇列。"""
-    body = request.get_json(force=True) or {}
+    body = json_body()
     cat = body.get("category") or None
     if cat not in P.load_categories():
         cat = None
@@ -161,7 +172,9 @@ def youtube_batch():
     retry = {m["source_url"]: m["id"] for m in songs if m["source_url"] not in existing}   # 失敗／取消過的
     added, skipped = [], 0
     updated = 0
-    for it in (body.get("items") or [])[:P.BATCH_MAX]:
+    for it in body_field(body, "items", list, [])[:P.BATCH_MAX]:
+        if not isinstance(it, dict):
+            raise P.UserError("格式不正確")
         sheet = it.get("sheet") if isinstance(it.get("sheet"), dict) else None
         if it.get("update") and sheet:   # 歌曲庫已經有的歌：只更新資訊，不重新下載
             try:
@@ -214,14 +227,14 @@ def youtube_sheet():
 def mixdown(sid):
     """隱藏功能：依目前的 KEY、速度、各軌音量（含音量標準化）匯出混音，例如去掉主唱的伴奏。"""
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
+    body = json_body()
     key, speed = _key_speed()
     if not P.variant_ready(d, key, speed):
         raise P.UserError("這個 KEY／速度的版本還沒準備好，請先播放一次再匯出")
     import numpy as np
     import soundfile as sf
-    vol = body.get("vol") or {}
-    gains = {k: min(2.0, max(0.0, float(vol.get(k, 1.0) or 0))) for k in P.STEMS}
+    vol = body_field(body, "vol", dict, {})
+    gains = {k: min(2.0, max(0.0, num_arg(vol.get(k, 1.0) or 0, float, "音量"))) for k in P.STEMS}
     if not any(gains.values()):
         raise P.UserError("所有音軌都是靜音，沒有東西可以匯出")
     fmt = "wav" if body.get("fmt") == "wav" else "mp3"
@@ -294,8 +307,8 @@ def song(sid):
 @bp.post("/api/songs/<sid>/notes/dismiss")
 def dismiss_note(sid):
     """2.4.1：歌曲下方的說明按 ✕ 收掉。"""
-    body = request.get_json(force=True) or {}
-    texts = body.get("texts") if isinstance(body, dict) else None
+    body = json_body()
+    texts = body.get("texts")
     if not isinstance(texts, list) or not all(isinstance(x, str) for x in texts):   # fork（2.4.2 同步）：沒給會清掉全部
         raise P.UserError("要收掉的說明格式不正確")
     n = P.dismiss_notes(P.song_dir(sid), texts=texts)
@@ -317,10 +330,10 @@ def dismiss_all_notes():
 @bp.patch("/api/songs/<sid>")
 def rename(sid):
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
+    body = json_body()
     changes = {}
     if "title" in body:
-        title = (body.get("title") or "").strip()
+        title = body_field(body, "title", str, "").strip()
         if not title:
             raise P.UserError("歌名不能是空的")
         changes["title"] = title[:120]
@@ -330,7 +343,7 @@ def rename(sid):
             raise P.UserError("找不到這個分類")
         changes["category"] = cat
     if "artist" in body:
-        changes["artist"] = (body.get("artist") or "").strip()[:80]
+        changes["artist"] = body_field(body, "artist", str, "").strip()[:80]
     if "title" in body:
         changes["title_locked"] = True
     if "key" in body:   # 預設 KEY：打開這首歌時自動切到這個 KEY，並先做好移調版本
@@ -397,9 +410,9 @@ def delete_song(sid):
 @bp.post("/api/songs/<sid>/process")
 def reprocess(sid):
     P.song_dir(sid)
-    steps = (request.get_json(force=True) or {}).get("steps") or ["separate", "pitch", "lyrics"]
+    body = json_body()
+    steps = body_field(body, "steps", list, None) or ["separate", "pitch", "lyrics"]
     steps = [s for s in steps if s in ("import", "separate", "pitch", "lyrics")]
-    body = request.get_json(force=True) or {}
     if "vocal_mode" in body:   # 合唱模式：旋律與辨識改用主唱＋合音（多人輪流唱的歌）
         P.update_meta(P.song_dir(sid), vocal_mode="all" if body["vocal_mode"] == "all" else None,
                       vocal_mode_user=True, vocal_mode_auto=None)   # 使用者自己選的：之後不再自動切換
@@ -414,7 +427,7 @@ def reprocess(sid):
 def export_sheet(sid):
     """1.7：把旋律＋歌詞畫成一頁頁的圖片（旋律譜），存到下載資料夾。"""
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
+    body = json_body()
     meta = P.read_meta(d)
     body.setdefault("title", meta.get("title", ""))
     layout = "A4" if body.get("layout") == "a4" else "手機"
@@ -491,24 +504,26 @@ def categories():
 @bp.post("/api/categories")
 @_locked
 def edit_categories():
-    body = request.get_json(force=True) or {}
-    act, name, new = body.get("action"), (body.get("name") or "").strip(), (body.get("new") or "").strip()
+    body = json_body()
+    act, name, new = body.get("action"), body_field(body, "name", str, "").strip(), body_field(body, "new", str, "").strip()
     cats = P.load_categories()
     if act == "add":
+        name = name[:30]   # 先截斷再查重複：不然超過 30 字的兩個名稱截斷後會變成重複的分類
         if not name:
             raise P.UserError("分類名稱不能是空的")
         if name in cats:
             raise P.UserError("已經有這個分類")
-        cats.append(name[:30])
+        cats.append(name)
     elif act == "rename":
+        new = new[:30]
         if name not in cats or not new:
             raise P.UserError("找不到這個分類")
         if new in cats:
             raise P.UserError("已經有這個分類")
-        cats[cats.index(name)] = new[:30]
+        cats[cats.index(name)] = new
         for m in P.list_songs():
             if m.get("category") == name:
-                P.update_meta(P.song_dir(m["id"]), category=new[:30])
+                P.update_meta(P.song_dir(m["id"]), category=new)
     elif act == "delete":
         if name in cats:
             cats.remove(name)

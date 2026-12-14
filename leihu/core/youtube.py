@@ -63,8 +63,12 @@ def _upgrade_ytdlp() -> None:
     import subprocess
     # fork（review-refactor-dimensions.md S5）：只裝 wheel（不下載原始碼套件、不執行建置腳本），不連帶更新其他套件；
     # yt-dlp 有 py3-none-any 的 wheel、沒有必要的相依套件（2026-12 查 PyPI）。仍然信任 PyPI 上的 yt-dlp：它本身就會被執行
-    subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "--only-binary=:all:", "--no-deps",
-                    "--disable-pip-version-check"], capture_output=True, timeout=300)
+    try:   # 更新失敗（逾時、pip 開不起來）就用原本的 yt-dlp 再試一次，錯誤訊息照 yt-dlp 的
+        subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "--only-binary=:all:", "--no-deps",
+                        "--disable-pip-version-check"], capture_output=True, timeout=300,
+                       creationflags=0x08000000 if sys.platform == "win32" else 0)   # 不要跳出黑色視窗
+    except (subprocess.TimeoutExpired, OSError) as e:
+        log_error("更新 yt-dlp 失敗", e)
 
 
 YT_TIMEOUT = 1800   # fork（S8）：yt-dlp 整體逾時（秒），網路卡住時不會一直占著下載佇列
@@ -96,7 +100,8 @@ def step_youtube(d: Path, url: str, report) -> None:
     def attempt() -> tuple[int, str, str]:
         args = [sys.executable, "-m", "yt_dlp", "--no-playlist", "-f", "bestaudio/best",
                 "-x", "--audio-format", "wav", "--ffmpeg-location", str(Path(ff).parent),
-                "-o", str(d / "original.%(ext)s"), "--force-overwrites", "--no-simulate",
+                # 路徑裡的 % 要寫成 %%，不然 yt-dlp 會當成輸出範本（例如歌曲庫在 D:\100%歌）
+                "-o", str(d).replace("%", "%%") + os.sep + "original.%(ext)s", "--force-overwrites", "--no-simulate",
                 "--newline", "--progress", "--progress-template", "download:PROG %(progress._percent_str)s",
                 "--print", "before_dl:TITLE %(title)s",
                 "--print", "before_dl:META %(track)s\t%(artist)s\t%(uploader)s", "--no-warnings",

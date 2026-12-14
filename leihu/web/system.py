@@ -16,7 +16,7 @@ from flask import Blueprint, Response, abort, current_app, jsonify, request, sen
 import claude_api as C
 import pipeline as P
 
-from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, jobs, resume_steps, submit_unfinished, unfinished_steps, vjobs, yt_submit
+from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, body_field, jobs, json_body, num_arg, resume_steps, submit_unfinished, unfinished_steps, vjobs, yt_submit
 from .update import UPDATE
 
 bp = Blueprint("system", __name__)
@@ -56,7 +56,7 @@ def status():
                    vram=(P.gpu_info(block=False) or {}).get("vram"), parallel_ok=P.parallel_ok(),
                    hq_model=P.HQ_KARAOKE, hqv=hqv, live=live, yt=bool(cfg.get("yt_enabled")),
                    claude_ready=bool(cfg.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY")),
-                   session_cost=C.summary()["session"]["cost_usd"],
+                   session_cost=C.session_cost(),
                    remote=dict(REMOTE), yt_pause=dict(P.YT_PAUSE), update=dict(UPDATE), **_jobs_for_ui())
     # 桌面版用來分辨同一份程式、不同資料夾的伺服器（放標頭：不改回應內容的格式）
     resp.headers["X-Leihu-Data"] = quote(str(P.DATA.resolve()))
@@ -77,8 +77,8 @@ def remote_open():
     # 避免任何網站趁你開著練唱台時切換歌曲
     if request.headers.get("Origin"):
         abort(403)
-    body = request.get_json(force=True) or {}
-    sid = body.get("id") or ""
+    body = json_body()
+    sid = body_field(body, "id", str, "")
     P.song_dir(sid)
     try:
         key = int(body.get("key", 0))
@@ -138,9 +138,7 @@ def ui_prefs_get():
 @bp.post("/api/ui-prefs")
 @_locked   # fork：同時拖多個音量拉桿時，讀改寫不互相蓋掉
 def ui_prefs_set():
-    b = request.get_json(force=True) or {}
-    if not isinstance(b, dict):
-        raise P.UserError("設定的格式不正確")
+    b = json_body()
     b = {k: _UI_PREF_CLEAN[k](v) if k in _UI_PREF_CLEAN else v for k, v in b.items()}   # 先全部檢查完，不會只存一半
     try:
         cur = json.loads(UI_PREFS.read_text("utf-8")) if UI_PREFS.exists() else {}
@@ -181,6 +179,13 @@ def _balance(v) -> float | None:
 # fork（review-refactor-dimensions.md S6）：設定頁下拉選單的選項；空字串＝設定檔裡手動填了別的、選單對不到（照舊用預設）。
 # 不收任意的 HF repo、本機路徑：設定 API 被別的網頁打到時（配合 XSS）可以換掉模型來源
 WHISPER_MODELS = ("large-v3-turbo", "large-v3", "medium", "small", "")
+# 分離、音高模型同理：只收程式認得、能下載核對的。設定畫面原樣送回目前的值，所以「和目前一樣」也收（舊設定檔的值不會讓存檔失敗）
+CHOICES = {
+    "separation_model": (P.STD_VOCAL, P.HQ_VOCAL),
+    "karaoke_model": (P.DEFAULT_CONFIG["karaoke_model"], P.HQ_KARAOKE),
+    "pitch_model": ("auto", "full", "tiny"),
+    "karaoke_overlap": (2, 4),
+}
 
 
 def _streaming_apps(v) -> list:
@@ -193,7 +198,7 @@ def _streaming_apps(v) -> list:
 @bp.post("/api/config")
 @_locked
 def set_config():
-    body = request.get_json(force=True) or {}
+    body = json_body()
     cfg = P.load_config()
     for k in P.DEFAULT_CONFIG:
         if k not in body:
@@ -206,7 +211,7 @@ def set_config():
         if k == "balance_set_at":
             continue
         if k == "anthropic_api_key":
-            v = (body[k] or "").strip()
+            v = body_field(body, k, str, "").strip()
             if v == "" or "…" in v:
                 if body.get("clear_key"):
                     cfg[k] = ""
@@ -218,6 +223,11 @@ def set_config():
             cfg[k] = body[k]
         elif k == "streaming_apps":   # fork（S6）
             cfg[k] = _streaming_apps(body[k])
+        elif k in CHOICES:
+            v = body[k]
+            if v != cfg.get(k) and (isinstance(v, bool) or not isinstance(v, (str, int)) or v not in CHOICES[k]):
+                raise P.UserError(f"設定的值不正確：{k}")
+            cfg[k] = v
         else:
             cfg[k] = body[k]
     P.save_config(cfg)
@@ -227,7 +237,7 @@ def set_config():
 @bp.post("/api/jobs/<jid>/move")
 def job_move(jid):
     """調整排隊順序（往前／往後一個）。"""
-    delta = int((request.get_json(force=True) or {}).get("delta") or 0)
+    delta = num_arg(json_body().get("delta") or 0, int, "delta")
     if not jobs.move(jid, delta):
         raise P.UserError("無法移動（可能已經開始處理）")
     return jsonify(ok=True)
@@ -260,11 +270,11 @@ def job_cancel(jid):
         raise P.UserError("這個工作已經結束了")
     j = q.get(jid) or {}
     if j.get("label") == "youtube":   # 還在排隊的 YouTube 下載被取消：歌名標成「已取消下載」，之後可以重新下載
+        gen = P.library_gen()   # 先取：寫入槽拿不到時可能正在接用別的歌曲庫，之後才取會把新歌曲庫當成同一個
         with P.library_write_slot() as w:
             if w:
                 _mark_dl_cancelled(j["song"])
         if not w:   # fork（70）：搬移中，搬完再寫到新的位置（不讓這個請求等幾分鐘；不寫的話重開會自動重新下載）
-            gen = P.library_gen()
             threading.Thread(target=_mark_dl_cancelled_after_move, args=(j["song"], gen), daemon=True).start()
     return jsonify(ok=True)
 
@@ -388,8 +398,8 @@ def yt_unlock():
 def jobs_pause_all():
     """2.1.1「全部暫停」：處理歌曲的工作都先停（處理中的那首在下一個進度點停下、讓出顯示卡）。
     on 省略時切換。錄音評分、匯出、KEY 轉換照常。"""
-    body = request.get_json(force=True, silent=True) or {}
-    on = body.get("on")
+    body = request.get_json(force=True, silent=True)
+    on = body.get("on") if isinstance(body, dict) else None   # 沒有 body、不是物件都當成切換
     on = (not jobs.paused) if on is None else bool(on)
     jobs.set_paused(on)
     return jsonify(paused=on)
@@ -405,7 +415,7 @@ def live_override():
 @bp.post("/api/open-url")
 def open_url():
     """用系統預設瀏覽器開啟開發者頁面（只允許固定的幾個網址）。"""
-    url = (request.get_json(force=True) or {}).get("url", "").rstrip("/")
+    url = body_field(json_body(), "url", str, "").rstrip("/")
     if url not in EXTERNAL_URLS:
         raise P.UserError("不允許開啟這個網址")
     import webbrowser
@@ -417,7 +427,7 @@ def open_url():
 @bp.post("/api/reveal")
 def reveal():
     """在檔案總管裡顯示匯出的檔案（只允許下載資料夾裡的練唱台資料夾）。"""
-    path = Path((request.get_json(force=True) or {}).get("path", "")).resolve()
+    path = Path(body_field(json_body(), "path", str, "")).resolve()
     base = (P.downloads_dir() / P.APP_NAME).resolve()
     if base not in path.parents or not path.exists():
         raise P.UserError("找不到這個檔案")

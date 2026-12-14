@@ -81,11 +81,12 @@ export async function shPrepare(withBalance: boolean) {
     // 合音、伴奏：和練唱畫面是同一個 KEY／速度就直接共用，不必重新載入
     const same = S.key === r.key && Math.abs(S.speed - r.speed) < 1e-3 && S.bufs.back;
     const key = `${S.song!.id}:${r.key}:${r.speed}`;   // 含歌曲 id：換一首同 KEY/速度的歌時要重新載入
-    if (SH.bufs.key !== key) {
-      SH.bufs = { key, back: same ? S.bufs.back : await fetchBuf(r.back), inst: same ? S.bufs.inst : await fetchBuf(r.inst) };
-    }
-    SH.bufs.vocal = await fetchBuf(r.vocal);
+    // 先放區域變數，確定還是最新的請求才換上：不然慢回來的舊請求會把別筆錄音的人聲配上去
+    const bufs = SH.bufs.key === key ? SH.bufs
+      : { key, back: same ? S.bufs.back : await fetchBuf(r.back), inst: same ? S.bufs.inst : await fetchBuf(r.inst) };
+    const vocal = await fetchBuf(r.vocal);
     if (req !== SH.req) return;
+    SH.bufs = { ...bufs, vocal };
     SH.start = r.start; SH.master = r.master_db || 0;
     const dur = SH.bufs.inst.duration;
     SHR.max = dur;
@@ -202,4 +203,7 @@ export function shPublish(url: string) {
   if (SHR.files.length) reveal(SHR.files[SHR.files.length - 1]);   // 同時打開檔案位置，方便拖進網頁
   api("/api/open-url", { json: { url } }).catch(() => window.open(url, "_blank"));
 }
-export function shClose() { shStop(); SH.req++; SH.exp++; DLG.share = false; }
+export function shClose() {
+  shStop(); SH.req++; SH.exp++; DLG.share = false;
+  SH.bufs = {}; SH.take = null;   // 放掉整首歌的音訊緩衝（數十 MB），關掉後不再佔記憶體
+}

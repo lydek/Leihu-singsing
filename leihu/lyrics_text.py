@@ -1,6 +1,7 @@
 """歌詞文字處理：LRC／SRT 轉換、清理、搜尋關鍵字、繁簡轉換、相似度、對到辨識結果（從 pipeline.py 原封搬出；pipeline 轉出同樣的名稱）。"""
 from __future__ import annotations
 
+import functools
 import re
 from pathlib import Path
 
@@ -66,17 +67,27 @@ def lyric_queries(meta: dict) -> list[str]:
     return uniq[:3]
 
 
-def to_simplified(text: str) -> str:
+@functools.cache
+def _t2s():
+    """OpenCC 每次建立都要讀字典檔：建一次就重複用。沒裝或設定檔都讀不到時回 None。"""
     try:
         from opencc import OpenCC
     except ImportError:
-        return text
+        return None
     for conf in ("t2s", "t2s.json"):
         try:
-            return OpenCC(conf).convert(text)
+            return OpenCC(conf)
         except Exception:
             continue
-    return text
+    return None
+
+
+def to_simplified(text: str) -> str:
+    cc = _t2s()
+    try:
+        return cc.convert(text) if cc else text
+    except Exception:
+        return text
 
 
 _CREDIT = re.compile(r"^\s*(作词|作曲|编曲|作詞|編曲|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|混音|录音|錄音|和声|和聲|"

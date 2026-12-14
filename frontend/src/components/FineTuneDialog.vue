@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #ft（2.4.2 歌詞逐字微調視窗）
-import { onMounted, ref, watchEffect } from "vue";
+import { nextTick, onMounted, ref, watch, watchEffect } from "vue";
 import { S, SPEEDS } from "../practice/engine";
 import {
   bindFineTune, closeFineTune, FT, ftDown, ftGo, ftMoveAcross, ftMovePtr, ftNow, ftNudge, ftPlay, ftRedist, ftSpeed, ftToggleLoop, ftUp,
@@ -10,10 +10,25 @@ const cv = ref<HTMLCanvasElement>();
 onMounted(() => bindFineTune(cv.value!));
 // fork（2.4.2.1 實測）：開著時底下的練唱畫面不能捲動，右邊不會多一條用不到的捲軸
 watchEffect(() => document.documentElement.classList.toggle("ft-open", FT.open));
+// 不是原生的 dialog 元素：開著時自己把底下的標題列和練唱畫面設成 inert（Tab 走不出去、螢幕閱讀器只讀這個視窗），
+// 關掉後拿掉 inert、焦點回到打開前的按鈕
+const box = ref<HTMLElement>();
+let back: HTMLElement | null = null;
+watch(() => FT.open, open => {
+  if (open) back = document.activeElement as HTMLElement | null;   // 先記：設了 inert 之後焦點會被移到 body
+  for (const el of document.querySelectorAll<HTMLElement>("#app > header, #app > main")) el.inert = open;
+  if (open) {
+    // nextTick：v-show 的 display 在 post 佇列裡比這個 watcher 晚改，還沒顯示時 focus() 沒作用
+    void nextTick(() => { if (FT.open) box.value?.querySelector<HTMLElement>("#ft-done")?.focus(); });
+  } else {
+    if (back?.isConnected) back.focus();
+    back = null;
+  }
+});
 </script>
 
 <template>
-  <div v-show="FT.open" id="ft" class="ft" role="dialog" aria-modal="true" aria-labelledby="ft-title">
+  <div v-show="FT.open" id="ft" ref="box" class="ft" role="dialog" aria-modal="true" aria-labelledby="ft-title">
     <header class="ft-head">
       <b id="ft-title">歌詞逐字微調</b>
       <span id="ft-song" class="hint">{{ FT.song }}</span>

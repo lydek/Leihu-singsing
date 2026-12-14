@@ -349,7 +349,10 @@ def already_running() -> bool:
         from ctypes import wintypes
         k32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
         k32.CreateMutexW.restype = wintypes.HANDLE
-        name = "Local\\LeihuTW.LeihuLiantai." + hashlib.md5(os.path.normcase(str(ROOT)).encode("utf-8")).hexdigest()[:12]
+        key = os.path.normcase(str(ROOT))
+        if os.environ.get("LIANTAI_DATA"):   # 另一個資料夾算另一份（和 running_instance 一致）；沒設時鎖名和舊版相同
+            key += "|" + os.path.normcase(os.environ["LIANTAI_DATA"])
+        name = "Local\\LeihuTW.LeihuLiantai." + hashlib.md5(key.encode("utf-8")).hexdigest()[:12]
         _MUTEX = k32.CreateMutexW(None, False, name)
         if k32.GetLastError() != 183:   # ERROR_ALREADY_EXISTS
             return False

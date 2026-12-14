@@ -42,7 +42,7 @@ watch(() => DLG.sheet, on => { if (on) { msg.value = ""; first.value = ""; } });
         <label for="sd-tonic">1 ＝</label>
         <select id="sd-tonic" v-model="tonic"><option value="auto">自動判斷</option><option v-for="(n, i) in NAMES" :key="n" :value="String(i)">{{ n }}</option></select>
         <label for="sd-key">KEY</label>
-        <label class="row"><input id="sd-key" v-model="useKey" type="checkbox"> 套用目前的 KEY（<span id="sd-key-v">{{ S.key ? `KEY ${S.key > 0 ? "+" : ""}${S.key}` : "原調" }}</span>）</label>
+        <label class="row"><input id="sd-key" v-model="useKey" type="checkbox"> <span>套用目前的 KEY（<span id="sd-key-v">{{ S.key ? `KEY ${S.key > 0 ? "+" : ""}${S.key}` : "原調" }}</span>）</span></label>
       </div>
       <span class="hint">旋律是從原唱自動分析的，沒有節拍資訊，所以用時間位置排版，不是正式的五線譜或簡譜節奏。</span>
       <div class="row"><button id="sd-go" class="primary" :disabled="busy" @click="go">匯出</button><button v-show="first" id="sd-show" class="ghost" @click="reveal">顯示檔案</button><span id="sd-msg" class="hint">{{ msg }}</span></div>

@@ -160,12 +160,13 @@ function onPick(e: Event) {
 }
 const dragOver = ref(false);
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types?.includes("Files");
-function onDragIn(e: DragEvent) { if (libShown() && hasFiles(e)) { e.preventDefault(); dragOver.value = true; } }
+// 拖進來的是檔案就一律擋掉預設動作：不在歌曲庫畫面時，放開會讓視窗直接打開那個檔案、離開練唱台
+function onDragIn(e: DragEvent) { if (hasFiles(e)) { e.preventDefault(); dragOver.value = libShown(); } }
 function onDragOut() { dragOver.value = false; }
 function onDrop(e: DragEvent) {
-  if (!libShown() || !e.dataTransfer?.files?.length) return;
+  if (!hasFiles(e)) return;
   e.preventDefault();
-  importFiles([...e.dataTransfer.files]);
+  if (libShown() && e.dataTransfer?.files?.length) importFiles([...e.dataTransfer.files]);
 }
 const DRAG: [string, (e: any) => void][] = [["dragenter", onDragIn], ["dragover", onDragIn], ["dragleave", onDragOut], ["drop", onDragOut], ["drop", onDrop]];
 onMounted(() => DRAG.forEach(([ev, fn]) => document.addEventListener(ev, fn)));

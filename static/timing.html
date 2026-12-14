@@ -117,7 +117,7 @@ function tick() {
     ST.cur = k;
     document.querySelectorAll(".row").forEach(r => r.classList.toggle("cur", +r.dataset.i === k));
     const el = document.querySelector(`.row[data-i="${Math.max(0, k)}"]`);
-    if (el && $("#follow").checked && Date.now() - ST.userScroll > 4000) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (el && $("#follow").checked && Date.now() - ST.userScroll > 4000) el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
 }
 setInterval(tick, 100);

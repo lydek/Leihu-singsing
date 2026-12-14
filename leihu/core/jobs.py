@@ -130,6 +130,8 @@ def _sample_gpu_load() -> None:
                               "--format=csv,noheader,nounits"], capture_output=True, text=True,
                              timeout=8, creationflags=flags).stdout.strip().splitlines()
         used, total, util = (float(x) for x in out[0].split(","))
+    except FileNotFoundError:   # 沒有 nvidia-smi（例如 AMD 顯示卡）：本來就不支援，不算讀取失敗，畫面不提示
+        return
     except Exception as e:
         if not GPU_LOAD["err"]:   # fork：只在開始失敗時記一次（沒有 NVIDIA 顯示卡的電腦每 20 秒都會失敗）
             print(f"[live] 讀不到顯示卡用量（nvidia-smi：{type(e).__name__}: {e}），不依顯示卡用量暫停", flush=True)
@@ -143,10 +145,24 @@ def _sample_gpu_load() -> None:
                     calm=GPU_LOAD["calm"] + 1 if util < GPU_BUSY_UTIL and free >= _gpu_min_free(total * 2**20) else 0)
 
 
+_GPU_LOAD_LOCK = threading.Lock()
+
+
 def gpu_busy_reason() -> str:
     now = time.time()
     if now < GPU_LOAD["stalled_until"]:
         return "顯示卡剛剛處理沒有進度（可能被其他程式佔滿）"
+    # 檢查和更新 GPU_LOAD 一次只讓一個執行緒做（hot／calm 的計數不會被同時加兩次）。
+    # 別人正在取樣（nvidia-smi 最久 8 秒）時不等：用上一次的結果，/api/status 不會卡住
+    if not _GPU_LOAD_LOCK.acquire(blocking=False):
+        return GPU_LOAD["busy"]
+    try:
+        return _gpu_busy_locked(now)
+    finally:
+        _GPU_LOAD_LOCK.release()
+
+
+def _gpu_busy_locked(now: float) -> str:
     if now - GPU_LOAD["checked"] > 20:
         GPU_LOAD["checked"] = now
         _sample_gpu_load()
@@ -316,8 +332,9 @@ class Jobs:
     def _pausable(self, st: dict) -> bool:
         return st.get("kind") == "process"
 
-    def set_paused(self, on: bool) -> None:
-        """全部暫停／繼續處理。暫停時處理中的歌在下一個進度點停下、讓出顯示卡，繼續後從頭重做這首。"""
+    def set_paused(self, on: bool, persist: bool = True) -> None:
+        """全部暫停／繼續處理。暫停時處理中的歌在下一個進度點停下、讓出顯示卡，繼續後從頭重做這首。
+        persist=False：搬移用的暫時暫停，不寫進 config.json（搬到一半關掉程式，重開後不會一直停著）。"""
         with self.cv:
             self.paused = on
             for j in self.running:
@@ -326,6 +343,8 @@ class Jobs:
                 elif not on:   # fork：走到下一個檢查點前就按了繼續，不用讓位重做
                     (self.state.get(j) or {}).pop("pause", None)
             self.cv.notify_all()
+        if not persist:
+            return
         try:
             with CONFIG_LOCK:
                 cfg = load_config()

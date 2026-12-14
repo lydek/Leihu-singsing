@@ -965,6 +965,13 @@ def separate_uvr(d: Path, cfg: dict, report) -> bool:
     tmp = d / "_sep"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
+    try:
+        return _separate_uvr(d, cfg, report, tmp)
+    finally:   # 失敗、停止、延後也清掉暫存分軌（一首幾百 MB），不留在歌曲資料夾裡
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     (MODELS / "uvr").mkdir(parents=True, exist_ok=True)
     overlap = 4 if cfg.get("karaoke_overlap") == 4 else 2
     cpu = bool(cfg.get("_cpu"))   # 直播中：只用 CPU
