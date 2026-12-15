@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -87,7 +88,8 @@ def record(model: str, usage, purpose: str, song: str) -> dict:
 
 
 def _num(v) -> bool:
-    return isinstance(v, (int, float)) and not isinstance(v, bool)
+    # 手改的 usage.json 可能有 NaN／Infinity：算進去會讓 /api/status 回非標準 JSON，前端解析失敗
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
 
 
 def _good(calls) -> list:
@@ -143,6 +145,8 @@ def summary() -> dict:
     bal, since = cfg.get("balance_usd"), cfg.get("balance_set_at")
     try:   # 設定檔手改成非數字：當成沒填餘額
         bal = float(bal) if bal not in (None, "") and _num(since) else None
+        if bal is not None and not math.isfinite(bal):   # "NaN"、"Infinity" 也 float 得出來
+            bal = None
     except (TypeError, ValueError, OverflowError):
         bal = None
     if bal is not None:

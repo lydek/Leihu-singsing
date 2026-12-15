@@ -301,6 +301,8 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom:
             msg = str(e).lower()
             if raise_oom and "out of memory" in msg:
                 raise
+            if getattr(model.model, "device", None) == "cpu":
+                raise   # 本來就在 CPU 上（例如記憶體不足）：同樣的 CPU 模型重載再跑也不會好
             if not any(k in msg for k in ("cuda", "cublas", "cudnn", "hip", "rocm", "rocblas", "miopen", ".dll", "out of memory")):
                 raise   # 不是顯示卡的問題：用 CPU 重跑一次 large-v3-turbo 也不會好，只是多等
             # 例如有顯示卡但缺 CUDA 函式庫：改用 CPU 重跑
