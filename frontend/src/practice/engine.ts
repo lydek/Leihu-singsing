@@ -187,18 +187,18 @@ async function loadAudio() {
     S.bufs = { lead: stems[0], back: stems[1], inst: stems[2] };
     S.dur = S.song.duration || stems[2].duration * S.speed;
     const guide = await renderGuide();
-    if (req !== S.audioReq) return;
+    if (!S.song || S.song.id !== id || req !== S.audioReq) return;
     S.guide = guide;
     S.loadingText = "";
   } catch (e: any) {
-    if (e.cancelled) return;   // 被新的切換取代：交給最新的那次處理
-    if (req === S.audioReq) S.bufs = {};   // 載入失敗：不要繼續播放上一個 KEY／速度的分軌（畫面已經顯示新的）
+    if (e.cancelled || req !== S.audioReq) return;   // 被新的切換取代：交給最新的那次處理（舊的失敗不能改掉新的狀態）
+    S.bufs = {};   // 載入失敗：不要繼續播放上一個 KEY／速度的分軌（畫面已經顯示新的）
     S.loadingText = e.message;
     if (S.wantPlay) { S.wantPlay = false; toast(e.message); }
   } finally {
     if (req === S.audioReq) {
       S.loadingAudio = false; S.dirty = true;
-      if (S.wantPlay && S.bufs.inst) play();   // 載入期間按過播放：現在開始
+      if (S.wantPlay && S.bufs.inst && S.song?.id === id) play();   // 載入期間按過播放：現在開始
     }
   }
 }
@@ -383,11 +383,13 @@ function ensureMonitor() {
 }
 export async function setLeadPrivate(on: boolean, quiet: boolean) {
   S.leadPrivate = on; store.set("leadPrivate", on);
-  try { await setupMonitor(); }
-  catch (e: any) { S.leadPrivate = false; store.set("leadPrivate", false); if (S.mon) S.mon.ok = false; if (!quiet) toast(e.message, 6000); }
+  let ok = false;
+  // 接不上時照樣保持開著：原唱靜音、不送給觀眾（說明頁的承諾），要送給觀眾得自己按掉
+  try { ok = await setupMonitor(); }
+  catch (e: any) { if (S.mon) S.mon.ok = false; if (!quiet) toast(e.message + "。原唱目前靜音（沒有送給觀眾）", 7000); }
   syncNorm();
   if (S.playing) { pause(); play(); }   // 重新接線
-  if (!quiet && S.leadPrivate) toast(`原唱只從「${MON_LABEL}」播出，觀眾那邊只有伴奏和合音`, 4000);
+  if (!quiet && ok) toast(`原唱只從「${MON_LABEL}」播出，觀眾那邊只有伴奏和合音`, 4000);
 }
 /* 音量：只影響歌曲（主唱／合音／伴奏），導引音和麥克風不受影響 */
 export function setMasterVol(v: number) {
@@ -1057,7 +1059,13 @@ export function rollDblClick(e: MouseEvent) {
 
 // 離開練唱畫面就暫停（同原版 show("lib")／show("about")）；歌曲被刪掉時清掉目前的歌
 watch(() => app.view, () => { if (!practiceShown()) pause(); S.dirty = true; });
-watch(() => app.song, s => { if (!s) S.song = null; });
+watch(() => app.song, s => {
+  if (s) return;
+  // 歌被刪掉、換了歌曲庫：放掉這首的分軌和視窗，載入中的也作廢（不然按播放會播舊分軌、用到 S.song 的功能會出錯）
+  if (S.playing) pause();
+  closeFineTune(); shClose();
+  S.audioReq++; S.loadingAudio = false; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
+});
 
 document.addEventListener("keydown", e => {
   if (!practiceShown() || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;

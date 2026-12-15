@@ -6,7 +6,7 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, flushLyrics, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlaySync } = await import("../src/practice/overlay.ts");
@@ -168,6 +168,38 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   tpSync(); overlaySync();
   AbortSignal.timeout = realTimeout;
   assert.deepEqual(sent, [["/api/timing/state", true], ["/api/overlay", true], ["/api/timing/state", true], ["/api/overlay", true]]);
+}
+
+// ---- 匯入歌詞檔：讀檔途中換了歌，不能匯入到新開的那首（全專案 Codex 審查）
+{
+  const sent: string[] = [];
+  globalThis.fetch = ((u: string) => { sent.push(u); return Promise.resolve(json({ lrc: "", how: "" })); }) as any;
+  let release!: (b: ArrayBuffer) => void;
+  const f = { size: 20, name: "a.lrc", arrayBuffer: () => new Promise<ArrayBuffer>(r => (release = r)) } as any;
+  S.song = { id: "a" } as any;
+  const p = importLrcFile(f);
+  S.song = { id: "b" } as any;
+  release(new TextEncoder().encode("[00:01.00]x").buffer as ArrayBuffer);
+  await p;
+  assert.deepEqual(sent.filter(u => u.includes("/lyrics/import")), []);
+}
+
+// ---- 線上歌詞連選兩版：前一版還在套用時不送第二版，不然慢回來的舊版會蓋掉後選的（全專案 Codex 審查）
+{
+  const answers: ((r: Response) => void)[] = [];
+  globalThis.fetch = ((u: string) => (u.endsWith("/lyrics/apply") ? new Promise<Response>(r => answers.push(r)) : Promise.resolve(json({})))) as any;
+  S.song = { id: "a" } as any;
+  const first = applyCandidate({ track: "A", plain: "a" } as any);
+  for (let i = 0; i < 5; i++) await tick();
+  await applyCandidate({ track: "B", plain: "b" } as any);
+  assert.equal(answers.length, 1);   // 第二版沒有送出
+  answers[0](json({ lrc: "[00:01.00]a\n", how: "x" }));
+  await first;
+  const again = applyCandidate({ track: "B", plain: "b" } as any);   // 套用完可以再選
+  for (let i = 0; i < 5; i++) await tick();
+  assert.equal(answers.length, 2);
+  answers[1](json({ lrc: "[00:01.00]b\n", how: "x" }));
+  await again;
 }
 
 console.log("歌詞面板檢查通過");

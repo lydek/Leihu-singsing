@@ -116,9 +116,10 @@ def _share_opts():
     b = json_body()
     def num(k, lo, hi):
         try:
-            return max(lo, min(hi, float(b.get(k, 0))))
-        except (TypeError, ValueError):
+            v = float(b.get(k, 0))
+        except (TypeError, ValueError, OverflowError):
             return 0.0
+        return max(lo, min(hi, v)) if math.isfinite(v) else 0.0   # "nan" 夾起來會變成上限
     reverb = b.get("reverb")
     fmts = [f for f in body_field(b, "formats", list, ["mp3"]) if isinstance(f, str)]
     return {"vocal_db": num("vocal_db", -40, 12), "back_db": num("back_db", -40, 6), "inst_db": num("inst_db", -40, 6),

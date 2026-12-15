@@ -6,6 +6,10 @@ import { DLG } from "../../lib/dialogs";
 import { pollJobs } from "../../lib/jobs";
 import { bumpLibGen, LIB, loadSongs } from "../../lib/library";
 import { gb, loadStorage, STORE } from "../../lib/storage";
+import { app } from "../../lib/state";
+import { pause } from "../../practice/engine";
+import { flushLyrics } from "../../practice/lyricsPanel";
+import { MIC } from "../../practice/mic";
 import ModalDialog from "../ModalDialog.vue";
 import { useArm } from "../../lib/arm";
 
@@ -36,10 +40,16 @@ async function adopt() {
   const path = target.value.trim();
   if (!path) return toast("請選擇已經有歌曲庫的資料夾");
   if (LIB.busy) return toast("歌曲庫正在批次處理，做完再換位置");
+  if (MIC.recording) return toast("正在錄音：先按「■ 停止」再換歌曲庫");
+  if (MIC.uploading) return toast("錄音還在上傳，傳完再換歌曲庫");
   if (!confirm2("adopt")) return;
   try {
+    await flushLyrics();   // 排著的歌詞先存回原本的歌曲庫
     const r = await api("/api/storage/adopt", { json: { path } });
     bumpLibGen(); LIB.pick = null;   // 換了一份歌曲庫：舊的勾選（和刪除確認）不能沿用到同 ID 的歌
+    // 開著的歌是舊歌曲庫的：關掉，不然之後的修改會寫進新歌曲庫裡同 ID 的歌
+    if (app.song) { pause(); app.song = null; }
+    if (app.view === "practice") app.view = "lib";   // 練唱畫面沒有歌了：回歌曲庫
     toast(`已改用：${r.library}（${r.songs} 首）`, 5000);
     DLG.storage = false; loadSongs(); loadStorage();
   } catch (e: any) { toast(e.message); }

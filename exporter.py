@@ -266,11 +266,15 @@ def save_download(name: str, data: bytes | str) -> Path:
     base.mkdir(parents=True, exist_ok=True)
     p = base / name
     n = 2
-    while p.exists():
-        p = base / f"{Path(name).stem} ({n}){Path(name).suffix}"
-        n += 1
-    if isinstance(data, str):
-        p.write_text(data, "utf-8-sig")
-    else:
-        p.write_bytes(data)
-    return p
+    while True:   # 用 x 模式建檔：兩個請求同時匯出同名檔，不會先後寫進同一個檔案
+        try:
+            if isinstance(data, str):
+                with open(p, "x", encoding="utf-8-sig") as f:
+                    f.write(data)
+            else:
+                with open(p, "xb") as f:
+                    f.write(data)
+            return p
+        except FileExistsError:
+            p = base / f"{Path(name).stem} ({n}){Path(name).suffix}"
+            n += 1

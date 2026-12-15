@@ -58,14 +58,14 @@ def test_custom_missing_library_is_not_created(P, client, monkeypatch, tmp_path)
 # ---------------------------------------------------------------- gpu_worker.t_whisper
 
 
-def _whisper_stub(monkeypatch, err: str, device: str = "cuda"):
+def _whisper_stub(monkeypatch, err: str, device: str = "cuda", compute_type: str = "float16"):
     import gpu_worker as G
     from leihu import rocm
 
     built, calls = [], []
 
     class GpuModel:
-        model = types.SimpleNamespace(unload_model=lambda: None, device=device)
+        model = types.SimpleNamespace(unload_model=lambda: None, device=device, compute_type=compute_type)
 
         def transcribe(self, y, **kw):
             calls.append(("gpu", kw))
@@ -101,11 +101,17 @@ def test_t_whisper_non_gpu_error_is_not_rerun_on_cpu(monkeypatch):
     assert built == [] and [c[0] for c in calls] == ["gpu"]
 
 
-def test_t_whisper_already_on_cpu_is_not_rerun(monkeypatch):
-    run, built, calls = _whisper_stub(monkeypatch, "out of memory", device="cpu")
+def test_t_whisper_already_cpu_int8_is_not_rerun(monkeypatch):
+    run, built, calls = _whisper_stub(monkeypatch, "out of memory", device="cpu", compute_type="int8_float32")
     with pytest.raises(RuntimeError, match="out of memory"):
         run()
-    assert built == [] and [c[0] for c in calls] == ["gpu"]   # 本來就在 CPU：不重載同一個模型再跑
+    assert built == [] and [c[0] for c in calls] == ["gpu"]   # 本來就是 CPU int8：不重載同一個模型再跑
+
+
+def test_t_whisper_cpu_default_precision_still_falls_back_to_int8(monkeypatch, capsys):
+    run, built, calls = _whisper_stub(monkeypatch, "out of memory", device="cpu", compute_type="float32")
+    run()
+    assert built and built[0]["compute_type"] == "int8" and [c[0] for c in calls] == ["gpu", "cpu"]
 
 
 # ---------------------------------------------------------------- installer.detect_gpu
@@ -527,9 +533,9 @@ def test_separate_uvr_removes_temp_on_failure(P, monkeypatch, tmp_path):
 def test_timing_state_put_marks_owner_seen(P, client, monkeypatch):
     from leihu.web import live
 
-    monkeypatch.setattr(live, "TIMING", {"state": {"old": {}}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {"old": 0.0}})
+    monkeypatch.setattr(live, "TIMING", {"state": {"old": {}}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {"old": 0.0}, "pub": {}})
     assert client.post("/api/timing/state", json={"owner": "w1", "k": 1}).status_code == 200
-    assert "w1" in live.TIMING["seen"]
+    assert "w1" in live.TIMING["pub"]   # 只送不讀的練唱畫面也記時間，之後清得掉
     assert "old" not in live.TIMING["state"]   # 很久沒開的視窗照舊清掉
 
 
@@ -557,11 +563,12 @@ def test_claude_summary_non_finite_numbers_stay_valid_json(app_module, monkeypat
 
     good = {"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
     p = tmp_path / "usage.json"
-    p.write_text(json.dumps({"calls": [good, dict(good, cost_usd=float("nan")), dict(good, input_tokens=float("inf"))]}), "utf-8")
+    p.write_text(json.dumps({"calls": [good, dict(good, cost_usd=float("nan")), dict(good, input_tokens=float("inf")),
+                                       dict(good, time=10**400)]}), "utf-8")   # 超大整數：照算，不能讓統計丟例外
     monkeypatch.setattr(C, "USAGE_PATH", p)
     monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": bal, "balance_set_at": 1.0})
     s = C.summary()
-    assert s["total"]["calls"] == 1 and s["balance"] is None
+    assert s["total"]["calls"] == 2 and s["balance"] is None
     json.dumps(s, allow_nan=False)   # 前端 JSON.parse 讀得懂
 
 
@@ -576,6 +583,7 @@ def test_installer_powershell_timeout_returns_empty(installer, monkeypatch):
 @pytest.mark.parametrize("url, body", [
     ("/api/open-overlay", {"query": 5}),
     ("/api/remote/open", {"id": ["x"]}),
+    ("/api/remote/open", {"id": "rv2421song", "key": 1e999}),   # JSON 讀成 inf：int() 丟 OverflowError
     ("/api/reveal", {"path": 5}),
     ("/api/songs/rv2421song/takes/delete", {"ids": 5}),
     ("/api/songs/rv2421song/lyrics/use", {"which": ["auto"]}),
@@ -767,6 +775,9 @@ def test_share_opts_types_and_duplicates(P, app_module):
     with app_module.app.test_request_context(method="POST", json={"reverb": [], "formats": ["png", "png"]}):
         o = takes._share_opts()
     assert o["reverb"] == "light" and o["formats"] == ["png"]
+    with app_module.app.test_request_context(method="POST", json={"vocal_db": "nan", "back_db": 10**400}):
+        o = takes._share_opts()
+    assert o["vocal_db"] == 0.0 and o["back_db"] == 0.0   # nan 夾起來會變成上限 +12 dB；超大整數 OverflowError
     with (app_module.app.test_request_context(method="POST", json={"formats": 123}),
           pytest.raises(P.UserError)):
         takes._share_opts()
@@ -790,6 +801,9 @@ def test_score_sheet_safe_name_and_missing_pitch(P, client, song):
     ("/api/setlist/delete", {"file": 123}),
     ("/api/setlist/delete", {"file": 0}),   # 以前 0 會被當成「本場」整個清空
     ("/api/export/setlist", {"file": 123}),
+    ("/api/songs/rv2421song/sheet", {"layout": {}}),
+    ("/api/songs/rv2421song/sheet", {"key": "bad"}),
+    ("/api/config", {"audio_out": 1e400}),   # 存成 Infinity 之後 GET /api/config 不是標準 JSON
 ])
 def test_review3_field_types_are_400(P, client, song, url, body):
     r = client.post(url, json=body)
@@ -800,3 +814,91 @@ def test_youtube_batch_non_text_url_is_skipped(P, client, song):
     P.save_config(dict(P.load_config(), yt_enabled=True))
     r = client.post("/api/youtube/batch", json={"items": [{"url": 5}]})
     assert r.status_code == 200 and r.get_json()["skipped"] == 1
+
+
+# ---------------------------------------------------------------- 全專案 Codex 審查
+
+
+def test_timing_alive_only_counts_the_timing_window(P, client, monkeypatch):
+    """練唱畫面自己送狀態不算調整視窗還開著：不然關掉調整視窗後，同步和長輪詢永遠停不下來。"""
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "TIMING", {"state": {}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {}, "pub": {}})
+    client.post("/api/timing/state", json={"owner": "w1", "k": 1})
+    live.TIMING["cmds"].append({"seq": 1, "owner": "w1", "cmd": {}})
+    assert client.get("/api/timing/cmds?owner=w1&after=0").get_json()["alive"] is False
+    client.get("/api/timing/state?owner=w1&after=0")   # 調整視窗來讀
+    live.TIMING["cmds"].append({"seq": 2, "owner": "w1", "cmd": {}})
+    assert client.get("/api/timing/cmds?owner=w1&after=1").get_json()["alive"] is True
+
+
+def test_auto_apply_candidate_keeps_lyrics_saved_meanwhile(P, song, monkeypatch):
+    import json
+
+    (song / "meta.json").write_text(json.dumps({"id": song.name, "title": "t", "steps": {}}), "utf-8")
+    lrc = song / "lyrics.lrc"
+    cand = {"synced": "[00:01.00]線上\n", "duration": None}
+
+    def saved_meanwhile(lines, *a):   # 對齊途中使用者存了自己的歌詞
+        lrc.write_text("[00:01.00]手動\n", "utf-8")
+        return lines, "x"
+
+    monkeypatch.setattr(P, "align_synced_to_voice", saved_meanwhile)
+    assert P.apply_candidate(song, cand, only_if_empty=True) is None
+    assert lrc.read_text("utf-8") == "[00:01.00]手動\n" and not P.read_meta(song).get("lyrics_source")
+    lrc.unlink()
+    monkeypatch.setattr(P, "align_synced_to_voice", lambda lines, *a: (lines, "x"))
+    assert P.apply_candidate(song, cand, only_if_empty=True)   # 還是沒有歌詞：照常套用
+    assert "線上" in lrc.read_text("utf-8") and P.read_meta(song)["lyrics_source"] == "online"
+
+
+@pytest.mark.parametrize("cfg", ["[]", "null", '{"library_dir": 123, "models_dir": ["x"]}'])
+def test_apply_storage_survives_wrong_config_types(P, monkeypatch, cfg):
+    monkeypatch.setattr(P, "LIB", P.LIB)
+    monkeypatch.setattr(P, "MODELS", P.MODELS)
+    P.CONFIG_PATH.write_text(cfg, "utf-8")
+    P._apply_storage()   # 模組載入時就跑：丟例外的話伺服器起不來
+    assert P.LIB == P.DEFAULT_LIB and P.MODELS == P.DEFAULT_MODELS
+
+
+def test_read_sheet_bad_crc_is_user_error(P):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("xl/worksheets/sheet1.xml", "<worksheet>" + "x" * 50 + "</worksheet>")
+    data = buf.getvalue().replace(b"x" * 50, b"y" + b"x" * 49, 1)   # 內容改一個字：CRC 對不上
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(data, "a.xlsx")
+
+
+def test_save_download_never_overwrites_on_race(P, monkeypatch, tmp_path):
+    from pathlib import Path
+
+    import exporter as EX
+
+    monkeypatch.setattr(P, "downloads_dir", lambda: tmp_path)
+    (tmp_path / P.APP_NAME).mkdir()
+    first = tmp_path / P.APP_NAME / "a.txt"
+    first.write_text("第一份", "utf-8")
+    monkeypatch.setattr(Path, "exists", lambda self: False)   # 另一個請求剛好在檢查之後才建好檔案
+    p = EX.save_download("a.txt", "第二份")
+    monkeypatch.undo()
+    assert p.name == "a (2).txt" and first.read_text("utf-8") == "第一份"
+    assert p.read_text("utf-8-sig") == "第二份"
+
+
+def test_adopt_restarts_workers_while_queue_frozen(P, client, monkeypatch, tmp_path):
+    """解凍後才關處理程式的話，剛開始的評分工作用的程式會被殺掉。"""
+    from leihu.web import common, storage
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    seen = []
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(P.LIB)})
+    monkeypatch.setattr(storage, "_restart_workers", lambda: seen.append(common.jobs.frozen))
+    assert client.post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert seen == [True] and common.jobs.frozen is False

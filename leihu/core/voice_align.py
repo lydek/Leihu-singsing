@@ -474,6 +474,7 @@ def local_align_job(song_id: str, lines: list[str]):
         if not out:
             raise UserError("辨識結果裡找不到可以對齊的字，請改用「依歌聲自動校正」或手動對準")
         lrc = lines_to_lrc(out)
+        report("寫入歌詞", 0.98)   # 對齊途中按了停止：這裡就停下，不寫入（之後才發現取消會變成「已取消」卻換了歌詞）
 
         def save(m):   # fork（A2）：歌詞和來源在同一把鎖裡一起換；meta 已經被刪掉（歌刪了）就都不寫
             if not m:
@@ -526,8 +527,9 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
     return lrc, how
 
 
-def apply_candidate(d: Path, cand: dict) -> tuple[str, str]:
-    """套用一筆線上歌詞。長度相符的同步歌詞直接用；否則用辨識結果的時間對齊。回傳 (lrc, 說明)。"""
+def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[str, str] | None:
+    """套用一筆線上歌詞。長度相符的同步歌詞直接用；否則用辨識結果的時間對齊。回傳 (lrc, 說明)。
+    only_if_empty（背景自動套用）：寫入前在鎖裡再確認還沒有歌詞，對齊期間使用者存了歌詞就不寫、回傳 None。"""
     meta = read_meta(d)
     dur = meta.get("duration")
     synced = cand.get("synced") or ""
@@ -553,6 +555,9 @@ def apply_candidate(d: Path, cand: dict) -> tuple[str, str]:
             how = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
     lrc = to_lrc(lines)
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
+        cur = d / "lyrics.lrc"
+        if only_if_empty and (read_meta(d).get("lyrics_source") or (cur.exists() and cur.read_text("utf-8").strip())):
+            return None
         atomic_write_text(d / "lyrics.lrc", lrc)
         atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
         meta = read_meta(d)

@@ -176,9 +176,10 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
         def xml(name: str):   # fork：XML 壞掉原本丟 ParseError（500）
             if name in z.namelist() and z.getinfo(name).file_size > SHEET_MAX_XML:   # 解壓前先看大小
                 raise UserError("這個 Excel 檔太大，請只保留歌單需要的欄位和列再匯入")
+            import zlib
             try:
                 return ET.fromstring(z.read(name))
-            except ET.ParseError:
+            except (ET.ParseError, zipfile.BadZipFile, zlib.error, EOFError):   # 內容的 CRC、壓縮資料壞掉也一樣
                 raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
