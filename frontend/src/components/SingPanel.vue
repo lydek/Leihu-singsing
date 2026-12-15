@@ -25,6 +25,7 @@ const takeClick = (t: any) => (MIC.tkOn ? tkPick(t.id) : selectTake(t.id));
 function takeSpace(e: KeyboardEvent, t: any) {
   if (!spaceForButton()) return;
   e.preventDefault();
+  if (e.repeat) return;   // 按住不放：只算一次，不要連續切換勾選、連發請求
   takeClick(t);
 }
 const worst = () => ((S.take?.lines || []) as any[]).slice().sort((a, b) => a.acc - b.acc).slice(0, 3);

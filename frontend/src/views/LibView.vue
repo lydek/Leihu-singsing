@@ -161,7 +161,12 @@ function onPick(e: Event) {
 const dragOver = ref(false);
 const hasFiles = (e: DragEvent) => !!e.dataTransfer?.types?.includes("Files");
 // 拖進來的是檔案就一律擋掉預設動作：不在歌曲庫畫面時，放開會讓視窗直接打開那個檔案、離開練唱台
-function onDragIn(e: DragEvent) { if (hasFiles(e)) { e.preventDefault(); dragOver.value = libShown(); } }
+function onDragIn(e: DragEvent) {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragOver.value = libShown();
+  if (!dragOver.value && e.dataTransfer) e.dataTransfer.dropEffect = "none";   // 游標顯示不能放
+}
 function onDragOut() { dragOver.value = false; }
 function onDrop(e: DragEvent) {
   if (!hasFiles(e)) return;

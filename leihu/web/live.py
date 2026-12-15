@@ -210,7 +210,7 @@ def setlist_remove():
 def setlist_delete():
     """刪除整場（本場：清空、不保存；過去的場次：刪掉那個檔案）。"""
     b = json_body()
-    name = b.get("file") or None
+    name = body_field(b, "file", str, None)   # 不是字串回 400；0、false 也不能當成「本場」清空
     with _SETLIST_LOCK:
         if name:
             _setlist_load(name)
@@ -245,7 +245,7 @@ def export_setlist():
     """直播歌單回顧：存成文字檔（YouTube 章節或歌單文字，內容由畫面產生）或 Excel。"""
     b = json_body()
     with _SETLIST_LOCK:
-        d = _setlist_load(b.get("file") or None)
+        d = _setlist_load(body_field(b, "file", str, None))
     if not d.get("items"):
         raise P.UserError("這一場沒有唱過的歌")
     day = time.strftime("%Y%m%d", time.localtime(d.get("started") or d["items"][0]["t"]))

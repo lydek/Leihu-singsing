@@ -482,3 +482,43 @@ def test_fine_tune_opened_by_keyboard_space_plays(page):
     page.keyboard.press("Space")
     _played(page, True)
     expect(page.locator("#ft")).to_be_visible()
+
+
+
+def test_settings_tabs_arrow_keys(page):
+    """設定的分頁列：方向鍵左右切換分頁、焦點跟著走；Alt+← 留給瀏覽器，不攔截也不換分頁。"""
+    page.goto("/")
+    expect = _expect()
+    page.click("#btn-settings")
+    tabs = page.locator("#settings [role=tab]")
+    first, second = tabs.nth(0), tabs.nth(1)
+    first.click()
+    page.keyboard.press("ArrowRight")
+    expect(second).to_have_attribute("aria-selected", "true")
+    expect(second).to_be_focused()
+    prevented = second.evaluate("""e => !e.dispatchEvent(new KeyboardEvent("keydown",
+        { key: "ArrowLeft", altKey: true, bubbles: true, cancelable: true }))""")
+    assert prevented is False
+    expect(second).to_have_attribute("aria-selected", "true")
+    page.keyboard.press("ArrowLeft")
+    expect(first).to_have_attribute("aria-selected", "true")
+    expect(first).to_be_focused()
+
+
+def test_take_row_keyboard_space_selects_once(page):
+    """錄音列用鍵盤：Space 選這筆，不是播放；按住不放（自動重複）只選一次、只送一次請求。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.wait_for_load_state("networkidle")
+    reqs = []
+    page.on("request", lambda r: reqs.append(r.url) if r.method == "GET" and re.search(r"/takes/[^/]+$", urlparse(r.url).path) else None)
+    _watch_play(page)
+    _kb_focus(page, "#takes .take")
+    for _ in range(3):
+        page.keyboard.down(" ")
+    page.keyboard.up(" ")
+    expect(page.locator("#takes .take").first).to_have_class(re.compile(r"\bsel\b"))
+    page.wait_for_timeout(300)
+    assert len(reqs) == 1, reqs
+    _played(page, False)

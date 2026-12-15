@@ -58,14 +58,14 @@ def test_custom_missing_library_is_not_created(P, client, monkeypatch, tmp_path)
 # ---------------------------------------------------------------- gpu_worker.t_whisper
 
 
-def _whisper_stub(monkeypatch, err: str):
+def _whisper_stub(monkeypatch, err: str, device: str = "cuda"):
     import gpu_worker as G
     from leihu import rocm
 
     built, calls = [], []
 
     class GpuModel:
-        model = types.SimpleNamespace(unload_model=lambda: None)
+        model = types.SimpleNamespace(unload_model=lambda: None, device=device)
 
         def transcribe(self, y, **kw):
             calls.append(("gpu", kw))
@@ -99,6 +99,13 @@ def test_t_whisper_non_gpu_error_is_not_rerun_on_cpu(monkeypatch):
     with pytest.raises(RuntimeError, match="Invalid input"):
         run()
     assert built == [] and [c[0] for c in calls] == ["gpu"]
+
+
+def test_t_whisper_already_on_cpu_is_not_rerun(monkeypatch):
+    run, built, calls = _whisper_stub(monkeypatch, "out of memory", device="cpu")
+    with pytest.raises(RuntimeError, match="out of memory"):
+        run()
+    assert built == [] and [c[0] for c in calls] == ["gpu"]   # 本來就在 CPU：不重載同一個模型再跑
 
 
 # ---------------------------------------------------------------- installer.detect_gpu
@@ -542,6 +549,22 @@ def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, t
     assert C.summary()["balance"]["estimated_usd"] == 4.5
 
 
+@pytest.mark.parametrize("bal", ["NaN", "Infinity", "-inf"])
+def test_claude_summary_non_finite_numbers_stay_valid_json(app_module, monkeypatch, tmp_path, bal):
+    import json
+
+    import claude_api as C
+
+    good = {"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
+    p = tmp_path / "usage.json"
+    p.write_text(json.dumps({"calls": [good, dict(good, cost_usd=float("nan")), dict(good, input_tokens=float("inf"))]}), "utf-8")
+    monkeypatch.setattr(C, "USAGE_PATH", p)
+    monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": bal, "balance_set_at": 1.0})
+    s = C.summary()
+    assert s["total"]["calls"] == 1 and s["balance"] is None
+    json.dumps(s, allow_nan=False)   # 前端 JSON.parse 讀得懂
+
+
 def test_installer_powershell_timeout_returns_empty(installer, monkeypatch):
     def run(*a, **k):
         raise subprocess.TimeoutExpired("powershell", k.get("timeout"))
@@ -764,6 +787,9 @@ def test_score_sheet_safe_name_and_missing_pitch(P, client, song):
     ("/api/songs/rv2421song/lyrics/apply", {"candidate": {"synced": 5}}),
     ("/api/songs/rv2421song/lyrics/apply", {"candidate": {"plain": "a", "duration": True}}),
     ("/api/songs/rv2421song/lyrics/export", {"lrc": 5}),
+    ("/api/setlist/delete", {"file": 123}),
+    ("/api/setlist/delete", {"file": 0}),   # 以前 0 會被當成「本場」整個清空
+    ("/api/export/setlist", {"file": 123}),
 ])
 def test_review3_field_types_are_400(P, client, song, url, body):
     r = client.post(url, json=body)
