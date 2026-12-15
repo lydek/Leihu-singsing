@@ -32,7 +32,7 @@ globalThis.AudioContext = class {
 } as any;
 globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
 
-const { deleteTake, detect, nsdf, MIC, setMicDev, tkDelete, toggleMic, uploadTake } = await import("../src/practice/mic.ts");
+const { deleteTake, detect, nsdf, MIC, setMicDev, tkDelete, toggleMic, toggleRec, uploadTake } = await import("../src/practice/mic.ts");
 const { S } = await import("../src/practice/engine.ts");
 const { bumpLibGen } = await import("../src/lib/library.ts");
 const { store } = await import("../src/lib/store.ts");
@@ -154,7 +154,7 @@ S.song = { id: "other" } as any;   // 上傳前換了歌：存到錄音當時的
 async function upload(fail: (string | number)[]) {
   FAIL = fail; toasts.length = 0;
   out = { tries: 0, takes: 0, waits: [], shown: [], pcmHeld: true };
-  rec = { pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, song: "s" };
+  rec = { pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, song: "s", counted: true };
   await uploadTake(rec);
 }
 for (const [fail, tries, takes, waits, last] of [
@@ -163,7 +163,9 @@ for (const [fail, tries, takes, waits, last] of [
   [["net", "net", "net", "net", "net"], 5, 0, [3000, 10000, 30000, 60000], "錄音沒有存到：連不上練唱台"],
   [[...Array(6).fill("moving"), "net"], 8, 2, [...Array(6).fill(30000), 3000], null],   // 搬移歌曲庫中：搬完再傳，不算次數
 ] as [(string | number)[], number, number, number[], string | null][]) {
+  MIC.uploading = 1;   // endRec 停止時就算進去（離開頁面會丟的錄音）
   await upload(fail);
+  assert.equal(MIC.uploading, 0, String(fail));   // 傳完或放棄都要減掉，不然「說明」和換歌曲庫一直被擋
   assert.deepEqual([out.tries, out.takes, out.waits], [tries, takes, waits], String(fail));
   assert.equal(out.pcmHeld, false);
   assert.deepEqual(out.shown, waits);   // 提示留到下一次重傳，不是幾秒就不見
@@ -197,6 +199,28 @@ assert.equal(toasts.at(-1), "錄音沒有存到：錄音之後改用了別的歌
   ok(); await many;
   assert.deepEqual([MIC.tkOn, [...MIC.picked]], [true, ["x"]]);
   MIC.tkOn = false; MIC.picked.clear(); S.take = null;
+}
+
+// ---- 按停止後還在收尾（約 0.6 秒）就算「還沒存到的錄音」：這段時間點「說明」、換歌曲庫也要擋（sub agent 審查）
+{
+  toggleMic(); await tick();
+  answer!.ok(); await tick(); await tick();
+  assert.ok((S.mic as any)?.tap, "錄音要走 AudioWorklet");
+  const realST = globalThis.setTimeout, later: (() => void)[] = [];
+  globalThis.setTimeout = ((f: () => void, ms: number) => (ms === 600 ? (later.push(f), 0) : realST(f, ms))) as any;
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: "壞了" }), { status: 400, headers: { "content-type": "application/json" } })) as any;
+  S.song = { id: "s" } as any; S.bufs = { inst: {} as any }; S.loadingAudio = false; S.playing = true; MIC.judgeOn = false;
+  MIC.uploading = 0;
+  toggleRec();   // 開始錄
+  assert.equal(MIC.recording, true);
+  toggleRec();   // 停止：收尾要等一下
+  assert.equal(MIC.recording, false);
+  assert.equal(MIC.uploading, 1);   // 舊版這裡是 0：「說明」會直接換頁
+  later.shift()!();   // 收尾 → 上傳（被拒絕）
+  for (let i = 0; i < 10; i++) await tick();
+  assert.equal(MIC.uploading, 0);
+  globalThis.setTimeout = realST; S.playing = false; S.bufs = {};
+  toggleMic();
 }
 
 console.log("麥克風檢查通過");

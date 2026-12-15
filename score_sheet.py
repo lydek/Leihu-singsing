@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -110,6 +111,8 @@ def render(d: Path, data: dict, out_dir: Path) -> tuple[list[Path], str]:
     W, H, M, fs = LAYOUTS[layout]
     notation = opt("notation", ("name", "jianpu", "both"), "jianpu")
     key = whole("key", data.get("key") or 0)
+    if not -24 <= key <= 24:   # 超大整數之後和音高相減會 OverflowError
+        raise P.UserError("key 超出範圍")
     show_parts = bool(data.get("parts"))
     names = data.get("names") if isinstance(data.get("names"), dict) else {"m": "男聲", "f": "女聲"}
     if not (d / "pitch.json").exists():   # 旋律還沒分析好（或分析失敗）：說明原因，不是 500
@@ -130,12 +133,14 @@ def render(d: Path, data: dict, out_dir: Path) -> tuple[list[Path], str]:
     # 句子：前端送來的（含逐字時間、聲部）；沒有歌詞就用旋律的樂句
     lines = []
     for l in data.get("lines") or []:
-        try:
+        try:   # 時間（含每個字的）不是數字、不是有限數字的句子跳過，不讓匯出 500
             t, end = float(l["t"]), float(l.get("end") or l["t"] + 3)
-        except (KeyError, TypeError, ValueError):
+            chars = [{"c": str(c.get("c", "")), "t": float(c["t"])} for c in (l.get("chars") or [])
+                     if c.get("t") is not None and str(c.get("c", "")).strip()]
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             continue
-        chars = [{"c": str(c.get("c", "")), "t": float(c["t"])} for c in (l.get("chars") or [])
-                 if c.get("t") is not None and str(c.get("c", "")).strip()]
+        if not all(math.isfinite(x) for x in (t, end, *(c["t"] for c in chars))):
+            continue
         lines.append({"t": t, "end": max(end, t + 0.3), "text": str(l.get("text") or ""), "chars": chars,
                       "part": l.get("p") if isinstance(l.get("p"), str) and l.get("p") in PART_COLOR else ""})   # 不認得的分段標記當成沒標，不讓匯出失敗
     if not lines:

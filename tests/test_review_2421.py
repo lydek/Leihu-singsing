@@ -564,12 +564,14 @@ def test_claude_summary_non_finite_numbers_stay_valid_json(app_module, monkeypat
     good = {"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
     p = tmp_path / "usage.json"
     p.write_text(json.dumps({"calls": [good, dict(good, cost_usd=float("nan")), dict(good, input_tokens=float("inf")),
-                                       dict(good, time=10**400)]}), "utf-8")   # 超大整數：照算，不能讓統計丟例外
+                                       dict(good, time=10**400), dict(good, cost_usd=10**400),   # 超大整數：和 float 相加會 OverflowError
+                                       dict(good, cost_usd=10**308), dict(good, cost_usd=1e308)]}), "utf-8")   # 各自有限，加起來溢位
     monkeypatch.setattr(C, "USAGE_PATH", p)
     monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": bal, "balance_set_at": 1.0})
     s = C.summary()
-    assert s["total"]["calls"] == 2 and s["balance"] is None
+    assert s["total"]["calls"] == 1 and s["balance"] is None
     json.dumps(s, allow_nan=False)   # 前端 JSON.parse 讀得懂
+    assert C.session_cost() == 0.5   # /api/status 每秒呼叫：不能丟例外，只算格式正確的那筆   # 前端 JSON.parse 讀得懂
 
 
 def test_installer_powershell_timeout_returns_empty(installer, monkeypatch):
@@ -902,3 +904,29 @@ def test_adopt_restarts_workers_while_queue_frozen(P, client, monkeypatch, tmp_p
     monkeypatch.setattr(storage, "_restart_workers", lambda: seen.append(common.jobs.frozen))
     assert client.post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
     assert seen == [True] and common.jobs.frozen is False
+
+
+def test_read_sheet_unknown_xml_encoding_is_user_error(P):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0" encoding="foo"?><worksheet/>')   # ET 丟 LookupError
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(buf.getvalue(), "a.xlsx")
+
+
+def test_read_sheet_encrypted_member_is_user_error(P):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", "<worksheet/>")
+    data = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):   # 本地與中央目錄的旗標都標成有密碼：z.read 丟 RuntimeError
+        i = data.index(sig) + off
+        data[i] |= 0x1
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(bytes(data), "a.xlsx")

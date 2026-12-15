@@ -170,6 +170,18 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   assert.deepEqual(sent, [["/api/timing/state", true], ["/api/overlay", true], ["/api/timing/state", true], ["/api/overlay", true]]);
 }
 
+// ---- 存檔結果：存到 true、失敗 false，「說明」和換歌曲庫靠它決定要不要留在這頁（sub agent 審查）
+{
+  S.song = { id: "s" } as any; S.lrc = "a";
+  globalThis.fetch = (async () => new Response(JSON.stringify({ error: "壞了" }), { status: 500, headers: { "content-type": "application/json" } })) as any;
+  saveLyricsSoon();
+  assert.equal(await flushLyrics(), false);
+  assert.equal(await flushLyrics(), true);   // 沒有排著的：不卡在上一次的失敗
+  globalThis.fetch = (async () => json({ ok: true })) as any;
+  saveLyricsSoon();
+  assert.equal(await flushLyrics(), true);
+}
+
 // ---- 匯入歌詞檔：讀檔途中換了歌，不能匯入到新開的那首（全專案 Codex 審查）
 {
   const sent: string[] = [];

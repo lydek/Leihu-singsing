@@ -18,7 +18,7 @@ export const MIC = reactive({
   gain: store.get<number>("micGain", 1),
   warn: "", warnCls: "",
   recording: false,
-  uploading: 0,   // 還沒傳到伺服器的錄音（離開頁面會丟掉）
+  uploading: 0,   // 停止後還在收尾、還沒傳到伺服器的錄音（離開頁面會丟掉）
   judgeOn: store.get<boolean>("judgeOn", true),
   judge: null as null | { grade: string; label: string; sub: string; n: number },
   kh: null as null | { shift: number; share: number; suggest: number },
@@ -353,9 +353,12 @@ function finishRec(r: Rec) {
   if (r.keep) uploadTake(r);
 }
 function endRec(r: Rec) {
-  if (r.mr) { r.mr.stop(); return; }
-  r.f1 = Math.round(mc().currentTime * r.sr);
-  setTimeout(() => finishRec(r), 600);   // 保險：資料沒有再進來也會收尾
+  if (r.mr) r.mr.stop();   // 丟例外的話 onstop 不會來，下面也不算，免得計數一直卡著
+  else {
+    r.f1 = Math.round(mc().currentTime * r.sr);
+    setTimeout(() => finishRec(r), 600);   // 保險：資料沒有再進來也會收尾
+  }
+  if (r.keep) { MIC.uploading++; r.counted = true; }   // 從停止就開始算：收尾（約 0.6 秒）期間離開頁面也會丟，由 uploadTake 結束時減掉
 }
 function beginRecorder() {
   const M = S.mic as any;
@@ -406,9 +409,8 @@ const TAKE_RETRY = [3, 10, 30, 60];   // fork（F5）：上傳失敗後等幾秒
 const TAKE_MOVE_WAIT = 30;   // fork（F5 審查）：搬移歌曲庫中（要幾分鐘）每 30 秒再試，搬完就收，不算次數
 export async function uploadTake(r: Rec) {
   const gen = libGen;
-  MIC.uploading++;
   let sent = false;
-  const settle = () => { if (!sent) { sent = true; MIC.uploading--; } };
+  const settle = () => { if (!sent) { sent = true; if (r.counted) MIC.uploading--; } };
   try {
     let ch: Float32Array | null, sr: number;
     if (r.pcm) {   // 無損：直接把收到的原始取樣接起來

@@ -243,6 +243,7 @@ function stopNodes() {
   S.nodes = {};
 }
 export function play() {
+  if (!S.song) return;   // 歌被刪掉、換了歌曲庫：沒有東西可以播，也不要記下「載入完播放」
   if (S.loadingAudio || !S.bufs.inst) {
     // 1.4.9：剛開歌或換 KEY 時分軌還在載入，先記下來，載入完自動開始播放
     S.wantPlay = true;
@@ -373,20 +374,26 @@ async function setupMonitor() {
   syncMonGain();
   return true;
 }
-let monPending = false;
+let monPending = false, monErr = { msg: "", at: 0 };
+// 耳機沒接上時每次播放、跳轉都會再試：同一個錯誤 30 秒內只提示一次
+function monToast(msg: string) {
+  if (msg === monErr.msg && Date.now() - monErr.at < 30000) return;
+  monErr = { msg, at: Date.now() };
+  toast(msg + "。原唱目前靜音（沒有送給觀眾）", 7000);
+}
 function ensureMonitor() {
   if (monPending) return;
   monPending = true;
-  setupMonitor().then(() => { if (S.playing) { pause(); play(); } })
-    .catch(e => toast(e.message + "。原唱目前靜音（沒有送給觀眾）", 7000))
+  setupMonitor().then(() => { monErr = { msg: "", at: 0 }; if (S.playing) { pause(); play(); } })   // 接上了：之後再拔掉要再提示
+    .catch(e => monToast(e.message))
     .finally(() => { monPending = false; });
 }
 export async function setLeadPrivate(on: boolean, quiet: boolean) {
   S.leadPrivate = on; store.set("leadPrivate", on);
   let ok = false;
   // 接不上時照樣保持開著：原唱靜音、不送給觀眾（說明頁的承諾），要送給觀眾得自己按掉
-  try { ok = await setupMonitor(); }
-  catch (e: any) { if (S.mon) S.mon.ok = false; if (!quiet) toast(e.message + "。原唱目前靜音（沒有送給觀眾）", 7000); }
+  try { ok = await setupMonitor(); if (ok) monErr = { msg: "", at: 0 }; }
+  catch (e: any) { if (S.mon) S.mon.ok = false; if (!quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
   syncNorm();
   if (S.playing) { pause(); play(); }   // 重新接線
   if (!quiet && ok) toast(`原唱只從「${MON_LABEL}」播出，觀眾那邊只有伴奏和合音`, 4000);

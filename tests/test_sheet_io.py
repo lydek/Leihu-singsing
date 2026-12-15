@@ -242,3 +242,18 @@ def test_render_sheet_ignores_unhashable_part_mark(sheet, tmp_path):
     out.mkdir()
     files, _ = sheet.render(tmp_path / "song", {"lines": [{"t": 0.0, "end": 1.2, "text": "a", "p": {}}]}, out)
     assert files
+
+
+
+def test_render_sheet_huge_key_and_bad_char_times(P, sheet, tmp_path):
+    """超大的 key 回 400；字的時間不是數字、不是有限數字的句子跳過，不是 500。"""
+    _pitch_song(tmp_path / "song", [[0.0, 0.5, 60], [0.6, 1.1, 62]])
+    out = tmp_path / "out"
+    out.mkdir()
+    with pytest.raises(P.UserError):
+        sheet.render(tmp_path / "song", {"key": 10**400}, out)
+    lines = [{"t": 0.0, "end": 1.2, "text": "a", "chars": [{"c": "a", "t": "x"}]},
+             {"t": 0.0, "end": 1.2, "text": "n", "chars": [{"c": "n", "t": float("nan")}]},
+             {"t": float("inf"), "text": "b"}, {"t": 0.0, "end": 1.2, "text": "ok"}]
+    files, _ = sheet.render(tmp_path / "song", {"lines": lines}, out)
+    assert files
