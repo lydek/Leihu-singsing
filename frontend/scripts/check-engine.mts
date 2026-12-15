@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
-const { changeVariant, fonts, frame, openSong, pause, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
+const { changeVariant, fonts, frame, openSong, pause, play, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
 const { LIVE, queueAtEnd, queueNext } = await import("../src/practice/live.ts");
 const { LIB } = await import("../src/lib/library.ts");
@@ -297,6 +297,13 @@ globalThis.fetch = realFetch;
   assert.equal(S.wantPlay, false);
   assert.ok(S.audioReq > req);   // 載入中的那次回來也不會套用
   if (!hadAC) delete (globalThis as any).AudioContext; else globalThis.AudioContext = realAC;
+}
+
+// ---- 沒有開著的歌時按播放：不記下「載入完播放」（不然之後開歌、載好就自己播起來）（sub agent 審查）
+{
+  S.song = null; S.wantPlay = false; S.bufs = {};
+  play();
+  assert.equal(S.wantPlay, false);
 }
 
 // ---- 原唱只給我聽：接不上自己聽的裝置時保持開著（原唱靜音），不會改回送給觀眾（全專案 Codex 審查）

@@ -41,7 +41,7 @@ export function commitLines(save: boolean, undo = true) {
   if (save) saveLyricsSoon();
 }
 /* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 */
-let saveTimer: number | undefined, savePending: { id: string; gen: number; lrc: string } | null = null, saving: Promise<void> = Promise.resolve();
+let saveTimer: number | undefined, savePending: { id: string; gen: number; lrc: string } | null = null, saving: Promise<boolean> = Promise.resolve(true);
 export const LYR_SAVING = new Map<string, number>();   // fork（F7 審查）：每首歌還沒存完的歌詞次數；openSong 要開的這首還在存就等它
 export function saveLyricsSoon(ms = 700) {
   const id = S.song!.id;
@@ -50,21 +50,23 @@ export function saveLyricsSoon(ms = 700) {
   savePending = { id, gen: libGen, lrc: S.lrc };   // gen：等待中改用別的歌曲庫時，不能存進新歌曲庫裡同 ID 的歌
   saveTimer = window.setTimeout(flushLyrics, ms);
 }
-export function flushLyrics() {
+/** 排著的歌詞送出存檔；回傳這次排著的有沒有存到（沒有排著的：等送出中的存完，回傳 true） */
+export function flushLyrics(): Promise<boolean> {
   clearTimeout(saveTimer);
   const p = savePending;
-  if (!p) return saving;
+  if (!p) return saving.then(() => true);
   savePending = null;
   const lrc = S.song?.id === p.id ? S.lrc : p.lrc;
   LYR_SAVING.set(p.id, (LYR_SAVING.get(p.id) || 0) + 1);
   saving = saving.then(async () => {
     try {
-      if (p.gen !== libGen) return toast("已改用別的歌曲庫，上一個歌曲庫還沒存的歌詞沒有存到", 4000);
+      if (p.gen !== libGen) { toast("已改用別的歌曲庫，上一個歌曲庫還沒存的歌詞沒有存到", 4000); return false; }
       // fork（F7 審查）：15 秒沒回應就放棄，後面排著的存檔與開歌才不會一直等
       await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: { lrc }, signal: AbortSignal.timeout?.(15000) });
       if (S.song?.id === p.id) reloadLyrState().catch(() => {});
       toast("歌詞已儲存", 1500);
-    } catch (e: any) { toast(e.name === "TimeoutError" ? "歌詞存檔沒有回應，可能沒有存到" : e.message); }
+      return true;
+    } catch (e: any) { toast(e.name === "TimeoutError" ? "歌詞存檔沒有回應，可能沒有存到" : e.message); return false; }
     finally {
       const n = LYR_SAVING.get(p.id)! - 1;
       if (n) LYR_SAVING.set(p.id, n); else LYR_SAVING.delete(p.id);

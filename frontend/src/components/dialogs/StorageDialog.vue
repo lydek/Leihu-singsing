@@ -44,7 +44,7 @@ async function adopt() {
   if (MIC.uploading) return toast("錄音還在上傳，傳完再換歌曲庫");
   if (!confirm2("adopt")) return;
   try {
-    await flushLyrics();   // 排著的歌詞先存回原本的歌曲庫
+    if (!(await flushLyrics())) return;   // 排著的歌詞先存回原本的歌曲庫；沒存到（已經提示原因）就先不換
     const r = await api("/api/storage/adopt", { json: { path } });
     bumpLibGen(); LIB.pick = null;   // 換了一份歌曲庫：舊的勾選（和刪除確認）不能沿用到同 ID 的歌
     // 開著的歌是舊歌曲庫的：關掉，不然之後的修改會寫進新歌曲庫裡同 ID 的歌

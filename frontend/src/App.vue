@@ -48,7 +48,7 @@ async function openHelp(e: MouseEvent) {
   e.preventDefault();
   const busy = () => (MIC.recording ? "正在錄音：先按「■ 停止」再看說明" : MIC.uploading ? "錄音還在上傳，傳完再看說明" : "");
   if (busy()) return toast(busy());
-  await flushLyrics();
+  if (!(await flushLyrics())) return;   // 歌詞沒存到（已經提示原因）：留在這頁，不要丟掉
   if (busy()) return toast(busy());   // 等存檔的時候開始錄音了
   location.href = "/static/help.html";
 }

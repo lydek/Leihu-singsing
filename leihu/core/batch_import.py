@@ -179,7 +179,7 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
             import zlib
             try:
                 return ET.fromstring(z.read(name))
-            except (ET.ParseError, zipfile.BadZipFile, zlib.error, EOFError):   # 內容的 CRC、壓縮資料壞掉也一樣
+            except (ET.ParseError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError, LookupError):   # CRC、壓縮資料壞掉，有密碼、不支援的壓縮方式、XML 宣告不認得的編碼也一樣
                 raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
