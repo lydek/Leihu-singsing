@@ -134,6 +134,7 @@ async function poll() {
     }
   } catch {
     ST.sid = null;   // 練唱台關掉了：畫面清空
+    ST.ver = null;   // 重開後伺服器的版本從頭算：撞到同一號會省略歌詞，沿用舊歌的
     if (INFO) document.getElementById("info").classList.remove("on");
   }
   setTimeout(poll, 250);

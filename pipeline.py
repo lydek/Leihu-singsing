@@ -104,8 +104,10 @@ def _apply_storage() -> None:
         c = json.loads(CONFIG_PATH.read_text("utf-8"))
     except Exception:
         c = {}
-    LIB = Path(c["library_dir"]) if c.get("library_dir") else DEFAULT_LIB
-    MODELS = Path(c["models_dir"]) if c.get("models_dir") else DEFAULT_MODELS
+    if not isinstance(c, dict):   # 手改成 [] 或 null：模組載入時就丟例外，伺服器起不來、也進不了設定修正
+        c = {}
+    LIB = Path(c["library_dir"]) if isinstance(c.get("library_dir"), str) and c["library_dir"] else DEFAULT_LIB
+    MODELS = Path(c["models_dir"]) if isinstance(c.get("models_dir"), str) and c["models_dir"] else DEFAULT_MODELS
 
 
 _apply_storage()

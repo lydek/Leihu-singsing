@@ -80,10 +80,7 @@ def remote_open():
     body = json_body()
     sid = body_field(body, "id", str, "")
     P.song_dir(sid)
-    try:
-        key = int(body.get("key", 0))
-    except (TypeError, ValueError):
-        raise P.UserError("KEY 格式不正確")
+    key = num_arg(body.get("key", 0), int, "KEY")   # 1e999（inf）也回 400
     if not -6 <= key <= 6:
         raise P.UserError("KEY 範圍是 ±6")
     with _remote_lock:
@@ -229,6 +226,10 @@ def set_config():
                 raise P.UserError(f"設定的值不正確：{k}")
             cfg[k] = v
         else:
+            try:   # 1e400 之類存成 Infinity：之後 GET /api/config 不是標準 JSON，前端讀不到設定
+                json.dumps(body[k], allow_nan=False)
+            except ValueError:
+                raise P.UserError(f"設定的值不正確：{k}") from None
             cfg[k] = body[k]
     P.save_config(cfg)
     return get_config()

@@ -232,3 +232,13 @@ def test_chunks_falls_back_to_notes_when_char_cuts_cannot_advance():
     """字的時間都不能當切點時，改用音符之間切。"""
     line = {"t": 0.0, "end": 12.0, "text": "ab", "chars": [{"c": "a", "t": -1.0}, {"c": "b", "t": -0.5}]}
     assert _chunks_in_subprocess(line, 20, 9.0, [[6.0, 7.0, 60]]) == [[0.0, 6.0, "ab"], [6.0, 12.0, ""]]
+
+
+
+def test_render_sheet_ignores_unhashable_part_mark(sheet, tmp_path):
+    """分段標記不是字串（例如 {}）：當成沒標，不是 TypeError（500）。"""
+    _pitch_song(tmp_path / "song", [[0.0, 0.5, 60], [0.6, 1.1, 62]])
+    out = tmp_path / "out"
+    out.mkdir()
+    files, _ = sheet.render(tmp_path / "song", {"lines": [{"t": 0.0, "end": 1.2, "text": "a", "p": {}}]}, out)
+    assert files

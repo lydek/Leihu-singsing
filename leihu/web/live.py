@@ -384,7 +384,8 @@ def open_app():
 # 獨立視窗（/timing）和練唱畫面可能在不同的程式裡（桌面版視窗、Edge 視窗），所以透過伺服器轉送：
 # 練唱畫面把歌詞與播放時間送上來，獨立視窗用長輪詢讀；獨立視窗按的按鈕變成指令，練唱畫面用長輪詢收。
 # owner 是練唱畫面開視窗時產生的代號，指令只送給開它的那個畫面。
-TIMING: dict = {"state": {}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {}}
+# seen：調整視窗最後一次出現（alive 只看它）；pub：練唱畫面最後一次送狀態（只用來清掉很久沒用的）
+TIMING: dict = {"state": {}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {}, "pub": {}}
 
 
 _TCOND = threading.Condition()
@@ -397,9 +398,10 @@ def timing_state_put():
     if not owner:
         raise P.UserError("缺少 owner")
     with _TCOND:
-        for o in [o for o, t in TIMING["seen"].items() if time.time() - t > 3600 and o != owner]:   # 很久沒開的調整視窗
-            TIMING["seen"].pop(o, None); TIMING["state"].pop(o, None)
-        TIMING["seen"][owner] = time.time()   # 只寫不讀的視窗也要記時間：不然它的狀態永遠清不掉
+        last = lambda o: max(TIMING["seen"].get(o, 0), TIMING["pub"].get(o, 0))  # noqa: E731
+        for o in [o for o in set(TIMING["seen"]) | set(TIMING["pub"]) if time.time() - last(o) > 3600 and o != owner]:   # 很久沒開的調整視窗
+            TIMING["seen"].pop(o, None); TIMING["pub"].pop(o, None); TIMING["state"].pop(o, None)
+        TIMING["pub"][owner] = time.time()   # 只寫不讀的視窗也要記時間：不然它的狀態永遠清不掉（不算調整視窗還開著）
         st = TIMING["state"].setdefault(owner, {})
         st.update(body)
         TIMING["sseq"] += 1

@@ -7,7 +7,8 @@ import { JOBS, pollJobs } from "./lib/jobs";
 import { loadSongs } from "./lib/library";
 import { app, applyYt, libShown, practiceShown } from "./lib/state";
 import { initLive, LIVE, setLive } from "./practice/live";
-import { usd } from "./practice/lyricsPanel";
+import { flushLyrics, usd } from "./practice/lyricsPanel";
+import { MIC } from "./practice/mic";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
 import PracticeView from "./views/PracticeView.vue";
@@ -40,6 +41,16 @@ let clicks: number[] = [];
 function navLib() {
   if (app.view === "lib" && !app.live) loadSongs().catch(e => toast(e.message));
   app.view = "lib";
+}
+// 說明頁在同一個視窗：換頁前錄音要停好、傳完，排著的歌詞先存，不然頁面一換就丟了
+async function openHelp(e: MouseEvent) {
+  if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;   // 開在新視窗：這頁留著，照瀏覽器預設
+  e.preventDefault();
+  const busy = () => (MIC.recording ? "正在錄音：先按「■ 停止」再看說明" : MIC.uploading ? "錄音還在上傳，傳完再看說明" : "");
+  if (busy()) return toast(busy());
+  await flushLyrics();
+  if (busy()) return toast(busy());   // 等存檔的時候開始錄音了
+  location.href = "/static/help.html";
 }
 async function logoClick() {
   const now = Date.now();
@@ -87,7 +98,7 @@ async function updClick(e: MouseEvent) {
     <nav class="row">
       <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="navLib">歌曲庫</button>
       <button id="nav-practice" class="tab" :class="{ cur: app.view === 'practice' }" :disabled="!app.song" @click="app.view = 'practice'">練唱</button>
-      <a id="nav-help" class="tab" href="/static/help.html">說明</a>
+      <a id="nav-help" class="tab" href="/static/help.html" @click="openHelp">說明</a>
       <button id="nav-about" class="tab" hidden :class="{ cur: app.view === 'about' }" @click="app.view = 'about'">關於開發者</button>
     </nav>
     <span class="spacer"></span>

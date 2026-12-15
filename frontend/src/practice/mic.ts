@@ -18,6 +18,7 @@ export const MIC = reactive({
   gain: store.get<number>("micGain", 1),
   warn: "", warnCls: "",
   recording: false,
+  uploading: 0,   // 還沒傳到伺服器的錄音（離開頁面會丟掉）
   judgeOn: store.get<boolean>("judgeOn", true),
   judge: null as null | { grade: string; label: string; sub: string; n: number },
   kh: null as null | { shift: number; share: number; suggest: number },
@@ -405,6 +406,9 @@ const TAKE_RETRY = [3, 10, 30, 60];   // fork（F5）：上傳失敗後等幾秒
 const TAKE_MOVE_WAIT = 30;   // fork（F5 審查）：搬移歌曲庫中（要幾分鐘）每 30 秒再試，搬完就收，不算次數
 export async function uploadTake(r: Rec) {
   const gen = libGen;
+  MIC.uploading++;
+  let sent = false;
+  const settle = () => { if (!sent) { sent = true; MIC.uploading--; } };
   try {
     let ch: Float32Array | null, sr: number;
     if (r.pcm) {   // 無損：直接把收到的原始取樣接起來
@@ -440,11 +444,13 @@ export async function uploadTake(r: Rec) {
         await new Promise(ok => setTimeout(ok, wait * 1000));
       }
     }
+    settle();
     toast("錄音已上傳，正在評分…");
     await refreshTakes();   // 換歌了也照常：refreshTakes 讀的是現在這首，評分完再刷新一次
     await waitJob(res.job);
     await refreshTakes(S.song?.id === r.song ? res.id : undefined);   // 還是同一首才選取剛錄的
   } catch (e: any) { toast(e.message); }
+  finally { settle(); }
 }
 export function encodeWav(x: Float32Array, sr: number) {
   const n = x.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);

@@ -177,7 +177,9 @@ export async function redoLyrics() {
 /* 匯入歌詞檔（LRC／SRT／TXT），自動判斷 UTF-8、Big5、GBK 編碼 */
 export async function importLrcFile(f: File) {
   if (f.size > 2e6) return toast("檔案太大，不像是歌詞檔");
+  const sid = S.song!.id, gen = libGen;   // 讀檔途中換了歌或歌曲庫：不能匯入到別首
   const buf = await f.arrayBuffer();
+  if (S.song?.id !== sid || libGen !== gen) return;
   let text = new TextDecoder("utf-8").decode(buf);
   if (text.includes("\ufffd")) {
     // 不是 UTF-8：試繁體（Big5）和簡體（GBK），取亂碼最少的
@@ -186,7 +188,6 @@ export async function importLrcFile(f: File) {
     text = [text, ...tries].sort((a, b) => bad(a) - bad(b))[0];
   }
   try {
-    const sid = S.song!.id;
     await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const r = await api(`/api/songs/${sid}/lyrics/import`, { json: { text, name: f.name } });
     if (S.song?.id !== sid) return;
@@ -407,7 +408,10 @@ export function candHead(it: Cand) {
   return `${it.artist || "未知歌手"}・${dur}${it.diff != null ? `（長度差 ${it.diff} 秒）` : ""}`;
 }
 export const candPreview = (it: Cand) => it.preview || (it.plain || "").split(/\n/).filter(Boolean).slice(0, 3).join("\n");
+let applying = false;   // 套用中再按別版：後端會依序寫兩次，慢回來的舊版會蓋掉後選的
 export async function applyCandidate(it: Cand) {
+  if (applying) return toast("上一版還在套用，等它好了再選");
+  applying = true;
   try {
     const sid = S.song!.id;
     await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
@@ -421,6 +425,7 @@ export async function applyCandidate(it: Cand) {
     toast(`已套用「${it.track}」，${r.how}。時間不準可以用「逐句調整」或 Claude 對齊`, 5000);
     LP.timingOpen = true;
   } catch (e: any) { toast(e.message); }
+  finally { applying = false; }
 }
 let lsReq = 0;   // 線上歌詞清單（LP.lsResults）的請求編號：背景候選、搜尋、都不用共用
 async function checkCandidates(id: string) {

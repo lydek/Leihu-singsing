@@ -368,3 +368,16 @@ def test_align_routes_reject_bad_bodies(app_module, lyr_song, body):
     for path in ("align/local", "claude/align"):
         r = client.post(f"/api/songs/{SID}/{path}", json=body)
         assert r.status_code == 400 and "error" in r.get_json(), (path, r.get_data(as_text=True))
+
+
+def test_local_align_job_cancelled_before_write_keeps_lyrics(app_module, lyr_song):
+    """對齊途中按停止：寫入前就停下，不會「顯示已取消、歌詞卻換掉了」。"""
+    import pipeline as P
+
+    def report(msg, *a):
+        if msg == "寫入歌詞":
+            raise P.JobCancelled()
+
+    with pytest.raises(P.JobCancelled):
+        P.local_align_job(SID, ["第一句", "第二句"])(report)
+    assert not (lyr_song / "lyrics.lrc").exists() and P.read_meta(lyr_song).get("lyrics_source") != "aligned"

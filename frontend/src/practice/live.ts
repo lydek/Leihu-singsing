@@ -180,7 +180,8 @@ export function queuePrefetch(t: number) {
 }
 export function queueAtEnd() {   // 一首唱完：自動載入清單的下一首（不自動播放）
   if (!app.live || !queueSongs().length) return;
-  setTimeout(() => { if (!S.playing) queueNext(); }, 1500);
+  const id = S.song?.id;   // 這 1.5 秒內關了直播模式或自己開了別首：不要再換歌
+  setTimeout(() => { if (app.live && !S.playing && S.song?.id === id) queueNext(); }, 1500);
 }
 
 /* 抽歌：從目前分類／搜尋結果裡、處理好（有旋律）的歌隨機抽一首，轉一下名字再進練唱 */

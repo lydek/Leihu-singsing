@@ -3,9 +3,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
-const { changeVariant, fonts, frame, openSong, pause, playbackStep, playbackTick, S } = await import("../src/practice/engine.ts");
+const { changeVariant, fonts, frame, openSong, pause, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
-const { LIVE, queueNext } = await import("../src/practice/live.ts");
+const { LIVE, queueAtEnd, queueNext } = await import("../src/practice/live.ts");
 const { LIB } = await import("../src/lib/library.ts");
 const { app } = await import("../src/lib/state.ts");
 const { toastState } = await import("../src/lib/api.ts");
@@ -250,5 +250,62 @@ globalThis.fetch = realFetch;
   assert.ok(toastState.msg.startsWith("載入失敗，這首還留在待唱清單"), toastState.msg);
   app.live = false; LIVE.queue = []; LIB.songs = []; globalThis.setTimeout = realSetTimeout;
 }
+// ---- 被取代的舊 KEY 請求較晚失敗：不能清掉最新這次的播放意圖（全專案 Codex 審查）
+{
+  const answers: ((r: Response) => void)[] = [];
+  globalThis.fetch = (() => new Promise<Response>(r => answers.push(r))) as any;
+  S.song = { id: "v", duration: 10 } as any; S.bufs = {}; S.notes = []; S.pitch = null as any;
+  S.playing = true; S.wantPlay = false; S.startCtx = 0; S.t = 5;
+  const first = changeVariant(1, 1), second = changeVariant(2, 1);
+  answers[0](new Response("{}", { status: 500 }));   // 舊的那次失敗
+  await first;
+  assert.equal(S.wantPlay, true);   // 舊版這裡被清成 false：新的載好也不續播
+  assert.equal(S.loadingAudio, true);
+  pause();
+  answers[1](new Response("{}", { status: 500 }));
+  await second;
+}
+globalThis.fetch = realFetch;
+
+// ---- 唱完自動載入下一首：1.5 秒內關了直播模式，或自己開了別首，就不換（全專案 Codex 審查）
+{
+  const timers: (() => void)[] = [], sent: string[] = [];
+  globalThis.setTimeout = ((f: () => void, ms: number) => (ms === 1500 ? (timers.push(f), 0) : realSetTimeout(f, ms))) as any;
+  globalThis.fetch = ((url: string) => { sent.push(url); return Promise.resolve(new Response("{}", { headers: { "content-type": "application/json" } })); }) as any;
+  LIB.songs = [{ id: "n", title: "下一首" }] as any; LIVE.queue = ["n"]; app.live = true;
+  S.song = { id: "a" } as any; S.playing = false;
+  queueAtEnd(); app.live = false; timers.shift()!();   // 唱完後馬上關掉直播模式
+  app.live = true;
+  queueAtEnd(); S.song = { id: "c" } as any; timers.shift()!();   // 唱完後自己開了別首
+  for (let i = 0; i < 20; i++) await new Promise(r => setImmediate(r));
+  assert.ok(!sent.includes("/api/songs/n"), sent.join());
+  app.live = false; LIVE.queue = []; LIB.songs = []; globalThis.setTimeout = realSetTimeout; globalThis.fetch = realFetch;
+}
+
+// ---- 歌被刪掉或換了歌曲庫（app.song 清成 null）：分軌放掉、載入中的作廢，按播放不會播舊歌（整合審查）
+{
+  const { nextTick } = await import("vue");
+  // 上面 ?case= 載入的另一份 engine 也在看 app.song，它還在「播放中」：pause() 要建 AudioContext，這裡給假的
+  const hadAC = "AudioContext" in globalThis, realAC = globalThis.AudioContext;
+  if (!hadAC) globalThis.AudioContext = class { currentTime = 0; resume() {} } as any;
+  app.song = { id: "x", title: "x" } as any; await nextTick();
+  S.song = app.song as any; S.bufs = { inst: {} as any }; S.wantPlay = true; S.loadingAudio = true; S.playing = false;
+  const req = S.audioReq;
+  app.song = null; await nextTick();
+  assert.equal(S.song, null);
+  assert.deepEqual(S.bufs, {});
+  assert.equal(S.wantPlay, false);
+  assert.ok(S.audioReq > req);   // 載入中的那次回來也不會套用
+  if (!hadAC) delete (globalThis as any).AudioContext; else globalThis.AudioContext = realAC;
+}
+
+// ---- 原唱只給我聽：接不上自己聽的裝置時保持開著（原唱靜音），不會改回送給觀眾（全專案 Codex 審查）
+{
+  S.playing = false;
+  await setLeadPrivate(true, true);   // 還沒選自己聽的裝置
+  assert.equal(S.leadPrivate, true);
+  await setLeadPrivate(false, true);
+}
+
 console.log("引擎檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

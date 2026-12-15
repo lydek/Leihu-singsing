@@ -473,7 +473,11 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
                      + "貼上歌詞，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
         return
     c = likely[0]
-    _, how = apply_candidate(d, c)
+    res = apply_candidate(d, c, only_if_empty=True)
+    if res is None:
+        _lyrics_note(d, None)   # 對齊期間使用者存了歌詞：不覆蓋
+        return
+    _, how = res
     lang = guess_language((c.get("plain") or "") + (c.get("synced") or ""))
     if lang and not read_meta(d).get("language"):
         update_meta(d, language=lang)

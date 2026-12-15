@@ -158,9 +158,9 @@ def _adopt():
                 # 換成另一個歌曲庫的次數：等搬移結束才寫的收尾（例如取消下載的記號）看到它變了就不寫（不是同一首歌）
                 P.new_library_gen()
                 save_queue()   # 不等背景那 3 秒：馬上關掉的話，舊工作會在新歌曲庫復活
+        _restart_workers()   # 佇列還凍結時關：解凍後才關的話，剛開始的工作用的程式會被殺掉
     finally:
         jobs.freeze(False)
-    _restart_workers()
     return jsonify(out)
 
 

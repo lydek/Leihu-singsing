@@ -89,7 +89,8 @@ def record(model: str, usage, purpose: str, song: str) -> dict:
 
 def _num(v) -> bool:
     # 手改的 usage.json 可能有 NaN／Infinity：算進去會讓 /api/status 回非標準 JSON，前端解析失敗
-    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+    # 整數一律有限：超大整數丟進 math.isfinite 會 OverflowError
+    return (isinstance(v, int) and not isinstance(v, bool)) or (isinstance(v, float) and math.isfinite(v))
 
 
 def _good(calls) -> list:
