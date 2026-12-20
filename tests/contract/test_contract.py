@@ -124,6 +124,10 @@ CASES = [
     ("lyrics_search_missing", "GET", "/api/songs/zzzzzz/lyrics/search?q=x", {}),
     ("claude_align_empty", "POST", S + "/claude/align", {"json": {"text": ""}}),
     ("align_local_empty", "POST", S + "/align/local", {"json": {"text": ""}}),  # 2.4.2：空歌詞 400，不排工作
+    ("align_check_empty", "GET", S + "/align/check", {}),   # 2.4.3：沒有需檢查清單
+    ("align_check_resolve", "POST", S + "/align/check/resolve", {"json": {"text": "沒有這句"}}),
+    # 2.4.3：只錄找不到歌的情況（成功會排工作，影響後面的佇列案例）
+    ("back_ranges_missing", "POST", "/api/songs/nope0000/back-ranges", {"json": {"ranges": []}}),
     ("claude_coach_unscored", "POST", S + "/claude/coach", {"json": {"take": "{pending}"}}),
     ("audio_lead", "GET", S + "/audio/lead", {"file": "library/{new}/lead.flac"}),
     (
@@ -636,7 +640,7 @@ def test_contract_snapshot(tmp_path, app_module):
 
     missing, n = uncovered_routes(app_module)
     assert not missing, f"沒有案例的路由：{sorted(missing)}"
-    assert n == 97
+    assert n == 100
 
     compare_snapshot(result, SNAPSHOT)
 
