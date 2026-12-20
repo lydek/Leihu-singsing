@@ -2,9 +2,9 @@
 // 移植自 tests/test_upstream_242.py 的逐字微調測試
 import assert from "node:assert/strict";
 await import("./stub-dom.mts");
-const { bindFineTune, closeFineTune, FT, ftEnv, ftEnvBuf, ftLoopFrame, ftMoveAcross, openFineTune } = await import("../src/practice/fineTune.ts");
+const { bindFineTune, closeFineTune, FT, ftEnv, ftEnvBuf, ftLoopFrame, ftMoveAcross, ftNextCheck, ftNudge, openFineTune } = await import("../src/practice/fineTune.ts");
 const { openSong, S, setLines } = await import("../src/practice/engine.ts");
-const { flushLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { flushLyrics, LP } = await import("../src/practice/lyricsPanel.ts");
 const { splitUnits } = await import("../src/practice/lyrics.ts");
 
 // ---- 歌聲音量跟著音訊走：換到同速度的另一首歌要重算（test_fine_tune_voice_envelope_follows_the_audio_buffer）
@@ -82,6 +82,43 @@ for (const [lines, [li, i], dir, want] of [
   }) as any;
   await openSong("b");
   assert.deepEqual([S.song?.id, FT.open, S.loopA, S.loopB], ["b", false, null, null]);
+}
+
+// ---- 2.4.3：換歌時「貼上正確歌詞」框帶入這首的歌詞文字
+assert.equal(LP.ref, "新歌");
+
+// ---- 2.4.3：句子時間比第一個字早很多時跟著第一個字；前一句拉長的尾音不算這句的音符
+S.notes = [];
+setLines("[00:01.00]<00:05.00>晚<00:05.50>了");
+assert.equal(S.lines[0].t, 5);
+S.notes = [{ s: 4, e: 5, m: 60 }];
+setLines("[00:01.00]晚");
+assert.equal(S.lines[0].t, 4);
+S.notes = [{ s: 0.5, e: 3.5, m: 60 }, { s: 3.2, e: 3.6, m: 62 }, { s: 3.8, e: 4.2, m: 64 }];
+setLines("[00:03.00]兩字");
+assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
+
+// ---- 2.4.3：需檢查的句子：N 跳過去，調整過就不再標
+{
+  const sent: [string, any][] = [];
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    sent.push([url, o.body && JSON.parse(o.body as string)]);
+    const body = url.endsWith("/align/check") ? { lines: [{ line: 1, reasons: ["長音"], low: [0] }], texts: ["第一句", "第二句"] } : {};
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }) as any;
+  S.song = { id: "c", title: "t" } as any; S.dur = 20; S.notes = []; S.t = 0;
+  setLines("[00:01.00]第一句\n[00:05.00]第二句");
+  openFineTune();
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(FT.checkN, 1);
+  ftNextCheck();
+  assert.equal(FT.k, 1);
+  FT.sel = { li: 1, i: 0 };
+  ftNudge(0.05);
+  assert.equal(FT.checkN, 0);
+  assert.deepEqual(sent.find(s => s[0].endsWith("/align/check/resolve"))?.[1], { text: "第二句" });
+  closeFineTune();
+  await flushLyrics();
 }
 
 console.log("逐字微調檢查通過");

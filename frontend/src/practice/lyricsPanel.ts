@@ -7,7 +7,7 @@ import { libGen, reprocessMax, setVocalMode } from "../lib/library";
 import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { fmt } from "../lib/util";
-import { cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
+import { autoChars, cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
 import { KS, requestFuri } from "./kana";
 import { isPunct, lrcTime, parseLrc, toLrc, type Line } from "./lyrics";
 
@@ -26,7 +26,7 @@ export const LP = reactive({
   rows: [] as { t: string; text: string }[], timingCur: -1, timingOpen: false,
   tapOn: false, tapNext: "",
   // Claude 對齊、匯出
-  ref: "", alignBusy: false, alignState: "", alignCost: "",
+  ref: "", alignBusy: false, alignState: "", alignCost: "", notice: "", noticeFade: false,
   expFmt: "lrc", expMsg: "", expPath: "",
 });
 
@@ -200,8 +200,15 @@ export async function importLrcFile(f: File) {
   } catch (err: any) { toast(err.message); }
 }
 
+// 2.4.3（上游 3e0edce）：「貼上正確歌詞」框換歌時自動帶入這首目前的歌詞（只有文字、每行一句），不會留著上一首貼的
+const refFromLrc = (lrc: string) => String(lrc || "").split(/\r?\n/)
+  .map(x => x.replace(/^\s*(\[[^\]]*\])+/, "").replace(/<[^>]*>/g, "").trim())
+  .filter(Boolean).join("\n");
+
 /* 開歌時重設面板（同原版 openSong 裡的歌詞面板部分） */
-export function resetPanel(id: string) {
+export function resetPanel(id: string, lrc = "") {
+  LP.ref = refFromLrc(lrc);
+  clearNotice();
   stopTap();
   clearUndo();
   syncGroupBtn();
@@ -394,12 +401,10 @@ export function timingInput(i: number, el: HTMLInputElement) {
   if (v == null) { el.value = LP.rows[i].t = lrcTime(l.t); return toast("時間格式是 分:秒，例如 01:23.45"); }
   shiftLine(l, v);
 }
-function showLyrOnRoll() { if (!S.showLyr) { S.showLyr = true; store.set("showLyr", true); } S.dirty = true; }
 export function distributeAll() {
   if (!S.lines.length) return toast("先要有含時間的歌詞");
   S.lines.forEach((l, i) => { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = false; });
   setLineEnds(); commitLines(true);
-  showLyrOnRoll();
   toast("已依旋律分配每個字的時間，可以用「調整歌詞 › 逐字調整」拖曳微調");
 }
 
@@ -501,31 +506,42 @@ export const usd = (v: number | null | undefined) => v == null ? "—" : "US$" +
 export const num = (v: number) => (v || 0).toLocaleString("en-US");
 export const usageLine = (u: any) => u ? `這次用了 ${num(u.input_tokens + u.output_tokens)} tokens（輸入 ${num(u.input_tokens)}、輸出 ${num(u.output_tokens)}），約 ${usd(u.cost_usd)}` : "";
 /* 2.4.2：對齊歌詞。本機對齊：逐字對到歌聲（免費）；Claude 對齊：Claude 判斷每句對到哪一段，秒數由程式對準歌聲 */
+// 2.4.3（上游 dfa9eeb）：旋律區中間跳出提示，幾秒後自己消失
+let noticeT: number[] = [];
+function clearNotice() { noticeT.forEach(t => clearTimeout(t)); LP.notice = ""; LP.noticeFade = false; }
+function rollNotice(text: string, ms = 3000) {
+  clearNotice(); LP.notice = text;
+  noticeT = [window.setTimeout(() => (LP.noticeFade = true), ms), window.setTimeout(clearNotice, ms + 400)];
+}
 function afterAlign(lrc: string, msg: string) {
   pushUndo();
   S.lrc = lrc; setLines(lrc);
   S.lines.forEach((l, i) => {   // 有逐字時間就用；沒有的句子才依旋律分配
-    if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = true; }
+    if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) autoChars(l, i);
   });
   setLineEnds(); commitLines(true, false);   // 復原點在最上面已經記過（對齊前的歌詞），這裡再記會多一步對齊後的內容
-  LP.alignState = msg;
-  showLyrOnRoll();
+  LP.alignState = msg;   // 顯示方式維持使用者原本的設定（上游 384a4f5：不再自動改成「字在旋律上」）
+  rollNotice("自動對齊完成");
 }
 const pct = (r: number | null | undefined) => r == null ? "" : `，對到 ${Math.round(r * 100)}% 的字`;
 export async function align() {
   const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
-  LP.alignBusy = true; LP.alignState = "Claude 判斷每句的位置中…";
+  const sid = S.song!.id, title = S.song!.title || sid, gen = libGen;
+  const thinking = "Claude 逐字比對中（會仔細想，約 1～3 分鐘）…", t0 = Date.now();
+  LP.alignBusy = true; LP.alignState = thinking;
+  const tick = window.setInterval(() => {   // 換歌後不把秒數寫進別首的面板
+    if (S.song?.id === sid && libGen === gen) LP.alignState = `${thinking} ${Math.round((Date.now() - t0) / 1000)} 秒`;
+  }, 1000);
   try {
-    const sid = S.song!.id, title = S.song!.title || sid, gen = libGen;
     await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
     if (libGen !== gen) { LP.alignState = ""; return toast("對齊結果沒有套用：等待期間改用了別的歌曲庫"); }
     if (S.song?.id !== sid) { LP.alignState = ""; return toast(`「${title}」對齊完成，已儲存`); }   // 伺服器已存進原來那首，不要套到新歌
-    afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。可以打開「調整歌詞」微調`);
+    afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。${r.note ? r.note + " " : ""}可以打開「調整歌詞」微調`);
     LP.alignCost = usageLine(r.usage); pollJobs();
   } catch (e: any) { LP.alignState = e.message; }
-  finally { LP.alignBusy = false; }
+  finally { clearInterval(tick); LP.alignBusy = false; }
 }
 export async function alignLocal() {
   const text = LP.ref.trim();
@@ -542,7 +558,9 @@ export async function alignLocal() {
     if (!lyr || !here()) return;
     const m = await api(`/api/songs/${sid}`);
     if (!here()) return;
-    afterAlign(lyr.lrc || S.lrc, `對齊完成，已儲存${pct(m.align_ratio)}。可以打開「調整歌詞」微調`);
+    afterAlign(lyr.lrc || S.lrc, m.align_method === "mms"
+      ? `對齊完成，已儲存。${m.align_check ? `有 ${m.align_check} 句沒把握：打開「逐字微調視窗」按 N 一句一句檢查` : "每句都有把握"}`
+      : `對齊完成，已儲存${pct(m.align_ratio)}。可以打開「調整歌詞」微調`);
     LP.alignCost = "";
   } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消" : e.message; }
   finally { LP.alignBusy = false; }

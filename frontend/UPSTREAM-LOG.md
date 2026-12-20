@@ -37,6 +37,16 @@
 | 2.4.2 | 8f4f4ff, bed2936 | 逐字微調視窗（一次看三句、字方塊拖曳、鍵盤微調、移到前後句、循環三句、變速）；只有點上方時間列才跳播放位置 | 新功能 | 移植 | `practice/fineTune.ts`、`FineTuneDialog.vue`、`PracticeView.vue` 的 `#ft-open`；含本分支 `static/app.js` 的 fork 修正（換歌／整份歌詞換掉時關閉、歌聲音量快取跟著音訊重算、英文詞跨句隔空白、按鈕上的 Space） | 否 | 大 |
 | 2.4.2 | bed2936 | 逐字調整模式只有點上方句子列才跳播放位置；提示文案改寫 | bug 修正 | 移植 | `engine.ts` 的 `rollDown`／`rollMove`、`PracticeView.vue` | 否 | 小 |
 | 2.4.2 | 9898076 | 版號、help.html | 版號／文案 | 不要 | — | — | — |
+| 2.4.3 | 3f293da, f9b2ff7 | 對齊：句首黏字判斷（只改後端） | bug 修正 | 移植 | 同步 commit（`leihu/core/voice_align.py`） | 否 | — |
+| 2.4.3 | e071272 | 照旋律分配字時不用前一句拉長的尾音 | bug 修正 | 移植 | `engine.ts` 的 `distributeChars`；線上歌詞提示在後端 | 否 | 小 |
+| 2.4.3 | 1c25f0e | Claude 對齊精準版：進度秒數、說明（`note`）接在狀態後、按鈕提示 | 新功能 | 移植 | `lyricsPanel.ts` 的 `align`、`LyricsPanel.vue`、`HelpPage.vue` | 否 | 小 |
+| 2.4.3 | f3b609f | 句子時間比第一個字早 1.5 秒以上時跟著第一個字 | bug 修正 | 移植 | `engine.ts` 的 `followFirstChar`、`autoChars` | 否 | 小 |
+| 2.4.3 | dd69c18, e437aee | 手動歌詞保護與自動備份、`back_ranges`（只改後端，沒有介面） | bug 修正＋新功能 | 移植 | 同步 commit；fork 的調整寫在 commit 說明 | 部分（fork 原本只保護辨識期間存的手動版本） | — |
+| 2.4.3 | e27cbfa | 強制對齊：逐字微調視窗「下一句需檢查（N）」、沒把握的字紅線和原因、本機對齊完成訊息 | 新功能 | 移植 | `fineTune.ts`、`FineTuneDialog.vue`、`lyricsPanel.ts` 的 `alignLocal` | 否 | 中 |
+| 2.4.3 | 3e0edce | 「貼上正確歌詞」框換歌時帶入目前的歌詞 | 新功能 | 移植 | `lyricsPanel.ts` 的 `resetPanel` | 否 | 小 |
+| 2.4.3 | 384a4f5 | 對齊、自動分配後不再強制「字在旋律上」；逐字調整只暫時顯示 | 新功能 | 移植 | `PracticeView.vue`（`S.lyrBefore`）、`lyricsPanel.ts` | 否 | 小 |
+| 2.4.3 | dfa9eeb | 自動對齊完成時旋律區提示 3 秒 | 新功能 | 移植 | `lyricsPanel.ts` 的 `rollNotice`、`PracticeView.vue` 的 `#roll-notice`；樣式在 `static/style.css` | 否 | 小 |
+| 2.4.3 | 76ef854 | 版號、help.html | 版號／文案 | 移植 | 版號 2.4.3.1；版本紀錄和對齊說明在 `frontend/src/help` | 否 | 小 |
 
 初版誤列了「2.4.0 沒設定 Claude 就隱藏歌詞對齊區塊」：96eea6f 的 `c.hidden = !ready` 是右上角 Claude chip，已併入 2.4.1 那列，上表已刪。
 

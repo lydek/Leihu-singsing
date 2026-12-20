@@ -51,6 +51,7 @@ export const S = shallowReactive({
   lyrScale: store.get("lyrScale", 1),
   showLyr: store.get("showLyr", true),
   editLyr: false,
+  lyrBefore: null as boolean | null,   // 逐字調整前的「字在旋律上」，關掉調整時還原
   dragLyr: store.get("dragLyr", false),
   charColor: store.get("charColor", true),
   bus: null as GainNode | null, master: null as GainNode | null,
@@ -127,7 +128,7 @@ export async function openSong(id: string) {
   resetMic(song.takes);
   computeRange();
   S.editLyr = false; S.dirty = true;
-  resetPanel(id);
+  resetPanel(id, lyr.lrc);
   app.view = "practice";
   await (audioLoad = loadAudio());
 }
@@ -468,7 +469,8 @@ export function distributeChars(line: Line, limit: number) {
   const idx = units.map((u, i) => (isPunct(u.c) ? -1 : i)).filter(i => i >= 0);
   const U = idx.length;
   if (!U) return units;
-  const notes = S.notes.filter(n => n.e > line.t - 0.15 && n.s < limit);
+  // 只用這句開始之後才開始的音符：前一句拉長的尾音不算（以前會把下一句的字畫到上一句裡）
+  const notes = S.notes.filter(n => n.s > line.t - 0.15 && n.s < limit);
   const N = notes.length;
   const assign: number[] = [];
   if (N >= U) {
@@ -504,6 +506,15 @@ export function lineLimit(i: number) {
   const l = S.lines[i], next = S.lines[i + 1];
   return next ? next.t : (l.end || l.t + 6) + 0.5;
 }
+// 2.4.3（上游 f3b609f）：句子時間比第一個字早 1.5 秒以上（手動打的時間太早）時，句子開頭跟著第一個字
+function followFirstChar(l: Line) {
+  const f = l.chars!.find(u => !isPunct(u.c) && u.t != null);
+  if (f && f.t! - l.t > 1.5) l.t = f.t!;
+}
+export function autoChars(l: Line, i: number) {
+  l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = true;
+  followFirstChar(l);
+}
 export function setLines(text: string) {
   closeFineTune();   // 整份歌詞換掉（對齊、套用候選完成）時，微調視窗的句子編號就不對了
   const timed = parseLrc(text).filter(l => l.t != null && l.text).sort((a, b) => a.t! - b.t!) as Line[];
@@ -513,10 +524,10 @@ export function setLines(text: string) {
     for (const n of S.notes) if (n.s >= timed[i].t - 0.1 && n.s < next) end = Math.max(end, n.e);
     timed[i].end = end > timed[i].t + 0.3 ? end : Math.min(next, timed[i].t + 4);
   }
-  for (const l of timed) if (l.chars) fillCharTimes(l);
+  for (const l of timed) if (l.chars) { fillCharTimes(l); followFirstChar(l); }
   S.lines = timed;
   // 沒有逐字時間的句子先自動分配（只用於顯示，不寫回歌詞，除非使用者調整或按「自動分配」）
-  S.lines.forEach((l, i) => { if (!l.chars) { l.chars = distributeChars(l, lineLimit(i)); l.autoChars = true; } });
+  S.lines.forEach((l, i) => { if (!l.chars) autoChars(l, i); });
   S.dirty = true;
   renderTiming();
   requestFuri();
