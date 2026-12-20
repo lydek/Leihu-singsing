@@ -121,7 +121,7 @@ def put_lyrics(sid):
     d = P.song_dir(sid)
     lrc = body_field(json_body(), "lrc", str, "")
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
-        P.atomic_write_text(d / "lyrics.lrc", lrc)
+        P.atomic_write_text(d / "lyrics.lrc", lrc, throttle=True)   # fork：連續調整不必每次都備份
         P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
         meta = P.read_meta(d)
         meta["steps"]["lyrics"] = bool(lrc.strip())

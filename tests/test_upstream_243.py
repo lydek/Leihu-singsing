@@ -45,10 +45,13 @@ def test_lyrics_are_backed_up_before_being_rewritten(song):
     P.atomic_write_text(lrc, "一")   # 內容沒變：不備份
     assert not (song / "lyrics_history").exists()
     P.atomic_write_text(lrc, "二")
-    P.atomic_write_text(lrc, "三")   # 2 分鐘內連續調整：只留第一份
+    P.atomic_write_text(lrc, "三", throttle=True)   # 2 分鐘內連續手動調整：只留第一份
     assert _history(song) == ["一"]
-    P.atomic_write_text(lrc, "")     # 清空：就算剛備份過也要留
+    P.atomic_write_text(lrc, "", throttle=True)     # 清空：就算剛備份過也要留
     assert _history(song) == ["一", "三"]
+    P.atomic_write_text(lrc, "手動", throttle=True)
+    P.atomic_write_text(lrc, "對齊")   # fork：不是手動儲存的一定留，剛調好的版本找得回來
+    assert _history(song) == ["一", "三", "手動"]
     for p in (song / "lyrics_history").glob("*.lrc"):
         os.utime(p, (time.time() - 999,) * 2)
     for i in range(45):
@@ -263,3 +266,18 @@ def test_lead_fix_leaves_back_ranges_in_backing(song, monkeypatch):
     assert P.fix_lead_gaps(song) == 2.0
     lead = P.read_audio(P.stem_path(song, "lead"), fallback=False)
     assert abs(lead[0, P.SR * 3 // 2]) < 1e-3 and abs(lead[0, P.SR // 2] - 0.25) < 1e-3
+
+
+@pytest.mark.parametrize(("ranges", "flagged"), [(None, True), ([[0, 3]], False)])
+def test_mms_refine_counts_backing_vocals_in_back_ranges(song, ranges, flagged):
+    import numpy as np
+
+    import mms_align as M
+    import pipeline as P
+
+    n = P.SR * 3
+    P.write_wav(song / f"lead{P.STEM_EXT}", np.zeros((2, n), np.float32), P.SR)
+    P.write_wav(song / f"back{P.STEM_EXT}", np.full((2, n), 0.25, np.float32), P.SR)
+    units = [{"line": 0, "pos": 0, "start": 1.0, "end": 1.2, "ctc": 0.9, "nlet": 2, "reasons": []}]
+    M.refine(units, song, [], ranges)
+    assert (units[0]["conf"] < M.LOW) is flagged
