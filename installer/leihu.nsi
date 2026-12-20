@@ -37,7 +37,7 @@ VIAddVersionKey /LANG=1028 "LegalCopyright" "© 2026 雷虎肯茲 (Leihustore)"
 !define MUI_UNICON "payload\static\icon.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安裝 ${APPNAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "雷虎練唱台會把歌曲分成主唱、合音、伴奏，畫出主唱旋律並辨識歌詞，讓你調 KEY、放慢速度練唱。$\r$\n$\r$\n安裝時會自動下載 Python、AI 套件與模型，約 3–5 GB，依網路速度需要 15–40 分鐘。有 NVIDIA 顯示卡時會自動安裝顯示卡加速版。$\r$\n$\r$\n安裝過程會開啟一個黑色視窗顯示進度，請不要關閉它。"
+!define MUI_WELCOMEPAGE_TEXT "雷虎練唱台會把歌曲分成主唱、合音、伴奏，畫出主唱旋律並辨識歌詞，讓你調 KEY、放慢速度練唱。$\r$\n$\r$\n安裝時會自動下載 Python、AI 套件與模型，約 3–5 GB，依網路速度需要 15–40 分鐘。有 NVIDIA 或支援的 AMD 顯示卡時會自動安裝顯示卡加速版。$\r$\n$\r$\n安裝過程會開啟一個黑色視窗顯示進度，請不要關閉它。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "開啟雷虎練唱台"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
@@ -176,7 +176,10 @@ Section "Install"
   CreateDirectory "$SMPROGRAMS\${APPNAME}"
   CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME}.lnk" "$INSTDIR\python\pythonw.exe" '"$INSTDIR\desktop.py"' "$INSTDIR\static\icon.ico" 0
   CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME} 修復與更新.lnk" "$PS" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\install.ps1" -AppDir "$INSTDIR" -Repair' "$INSTDIR\static\icon.ico" 0
-  CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME} 修復（強制使用顯示卡加速）.lnk" "$PS" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\install.ps1" -AppDir "$INSTDIR" -Repair -Gpu cu128' "$INSTDIR\static\icon.ico" 0
+  ; 舊版的捷徑名稱：固定裝 NVIDIA 版，AMD 電腦點了會裝錯
+  Delete "$SMPROGRAMS\${APPNAME}\${APPNAME} 修復（強制使用顯示卡加速）.lnk"
+  CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME} 修復（強制使用 NVIDIA 顯示卡加速）.lnk" "$PS" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\install.ps1" -AppDir "$INSTDIR" -Repair -Gpu cu128' "$INSTDIR\static\icon.ico" 0
+  CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME} 修復（強制使用 AMD 顯示卡加速）.lnk" "$PS" '-NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\install.ps1" -AppDir "$INSTDIR" -Repair -Gpu rocm' "$INSTDIR\static\icon.ico" 0
   CreateShortCut "$SMPROGRAMS\${APPNAME}\${APPNAME} 使用說明.lnk" "$INSTDIR\使用說明.html"
   CreateShortCut "$SMPROGRAMS\${APPNAME}\解除安裝 ${APPNAME}.lnk" "$INSTDIR\uninstall.exe"
 
