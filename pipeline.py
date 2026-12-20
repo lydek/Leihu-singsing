@@ -421,9 +421,10 @@ def _replace_retry(src: Path, dst: Path) -> None:
             time.sleep(0.05 * (i + 1))
 
 
-def _lyrics_backup(path: Path, text: str) -> None:
-    """2.4.3：歌詞被改寫前先留一份舊的在 lyrics_history/（每 2 分鐘最多一份，保留最近 40 份），
-    不管是誰改的（手動調整、重新處理、對齊），都能找回來。"""
+def _lyrics_backup(path: Path, text: str, throttle: bool) -> None:
+    """2.4.3：歌詞被改寫前先留一份舊的在 lyrics_history/（保留最近 40 份），
+    不管是誰改的（手動調整、重新處理、對齊），都能找回來。
+    fork：只有手動儲存（throttle）每 2 分鐘最多一份；對齊、切換、匯入一定留，不然剛調好的版本會不見。"""
     try:
         if not path.exists():
             return
@@ -434,7 +435,7 @@ def _lyrics_backup(path: Path, text: str) -> None:
         h.mkdir(exist_ok=True)
         prev = sorted(h.glob("lyrics_*.lrc"))
         now = time.time()
-        if prev and now - prev[-1].stat().st_mtime < 120 and text.strip():
+        if throttle and prev and now - prev[-1].stat().st_mtime < 120 and text.strip():
             return   # 連續調整中：2 分鐘內已經留過一份
         (h / (time.strftime("lyrics_%Y%m%d_%H%M%S") + f"_{int(now * 1000) % 1000:03d}.lrc")).write_text(old, "utf-8")
         for f in prev[:-39]:
@@ -443,10 +444,10 @@ def _lyrics_backup(path: Path, text: str) -> None:
         print(f"[lyrics] 備份舊歌詞失敗：{e}", flush=True)
 
 
-def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
+def atomic_write_text(path: Path, text: str, encoding: str = "utf-8", throttle: bool = False) -> None:
     """先寫到自己專用的暫存檔，再一次取代正式檔：寫到一半當機或同時寫入，都不會留下壞掉的檔案。"""
     if path.name == "lyrics.lrc":
-        _lyrics_backup(path, text)
+        _lyrics_backup(path, text, throttle)
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         tmp.write_text(text, encoding)

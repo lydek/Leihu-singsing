@@ -279,12 +279,18 @@ def _rms(d: Path, name: str):
     return np.sqrt((y[: n * hop].reshape(n, hop) ** 2).mean(axis=1) + 1e-12)
 
 
-def refine(units: list[dict], d: Path, notes: list) -> None:
+def refine(units: list[dict], d: Path, notes: list, back_ranges=None) -> None:
     """結束時間、把握度（權重依〈童話鎮〉實測：各原因出現時該字的平均誤差）。"""
     for i in range(1, len(units)):
         if units[i]["start"] < units[i - 1]["start"] + 0.03:
             units[i]["start"] = units[i - 1]["start"] + 0.03
     lead, back = _rms(d, "lead"), _rms(d, "back")
+    if lead is not None and back is not None:
+        for a, z in back_ranges or []:   # fork：這些段落對齊聽的是主唱＋合音，判斷也用兩軌合起來的音量
+            i, j = max(0, int(float(a) * 100)), min(len(lead), len(back), int(float(z) * 100))
+            if j > i:
+                lead[i:j] = np.hypot(lead[i:j], back[i:j])
+                back[i:j] = 0
     for i, u in enumerate(units):
         nxt = units[i + 1] if i + 1 < len(units) else None
         if nxt is not None and nxt["line"] == u["line"]:
@@ -348,6 +354,6 @@ def align(d: Path, lines: list[str], models: Path, notes: list, back_ranges=None
         em, frame_s = emissions(y, models, device)
     prog("強制對齊", 0.85)
     units = force_align(em, frame_s, lines, models, device, skip=set(skip))
-    refine(units, d, notes)
+    refine(units, d, notes, back_ranges)
     return [{k: (round(v, 3) if isinstance(v, float) else v) for k, v in u.items() if k in
              ("line", "pos", "text", "start", "end", "conf", "reasons")} for u in units]

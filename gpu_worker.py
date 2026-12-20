@@ -343,8 +343,11 @@ def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu:
         notes = [(float(a), float(b), float(m)) for a, b, m in pj.get("notes", [])]
     except Exception:
         pass
-    return M.align(d, lines, P.MODELS, notes, back_ranges=back_ranges, skip=skip, progress=progress,
-                   device="cpu" if cpu else None)
+    try:
+        return M.align(d, lines, P.MODELS, notes, back_ranges=back_ranges, skip=skip, progress=progress,
+                       device="cpu" if cpu else None)
+    finally:
+        M._MODEL.clear()   # fork：和其他工作一樣做完就放掉模型（1.2 GB），不然接著分離可能顯示卡記憶體不夠
 
 
 TASKS = {"probe": t_probe, "separate": t_separate, "pitch": t_pitch, "whisper": t_whisper, "mms": t_mms}
