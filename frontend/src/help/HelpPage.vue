@@ -55,7 +55,7 @@ const VERSION = VERSION_RAW.trim();
         <li>上次安裝沒有完成：「是」接著安裝並自動修復不完整的檔案（建議）；「否」清除上次留下的檔案後重新安裝。</li>
       </ul>
       兩種方式都會保留歌曲庫、錄音、設定和已下載好的模型。</li>
-    <li>會跳出一個黑色視窗，自動下載 Python、AI 套件和模型。視窗裡有<b>總進度條</b>，下載時會顯示已下載的大小和速度，視窗標題也會顯示百分比。有 NVIDIA 顯示卡時會自動裝顯示卡加速版。依網路速度大約 15–40 分鐘，期間不要關掉這個視窗。</li>
+    <li>會跳出一個黑色視窗，自動下載 Python、AI 套件和模型。視窗裡有<b>總進度條</b>，下載時會顯示已下載的大小和速度，視窗標題也會顯示百分比。有 NVIDIA 或支援的 AMD 顯示卡時會自動裝顯示卡加速版。依網路速度大約 15–40 分鐘，期間不要關掉這個視窗。</li>
     <li>完成後桌面和開始選單會出現「雷虎練唱台」。</li>
   </ol>
   <div class="note">安裝中途斷網、當機或被關掉時，重新執行安裝程式並選「是」即可：已下載的部分會從斷點接著下載（PyTorch 下載完會核對檢查碼），不完整的 Python、套件和模型會被偵測出來並自動重裝。安裝紀錄在安裝資料夾的 <code>logs\install.log</code>。</div>
@@ -461,7 +461,7 @@ const VERSION = VERSION_RAW.trim();
     <tr><td>高品質分離的速度</td><td>「快速」（預設）每段音訊算 2 次再平均，和「最精細」（算 4 次）幾乎聽不出差別，時間約省一半；RTX 20 系列以後的顯示卡還會自動用混合精度再加快。只在意極致品質、不趕時間時可以選「最精細」</td></tr>
     <tr><td>自動精細處理</td><td>預設開啟。合音達到主唱一半以上的歌比較難分乾淨，歌曲庫會標「建議精細處理」；開啟時會自動再用最精細的方式分一次並重新分析旋律，排在佇列最後。歌詞和錄音不受影響</td></tr>
     <tr><td>閒置時兩首同時分離</td><td>實驗性，預設關閉。沒在直播時兩首歌同時分離，大量匯入或升級可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上才會啟用（8 GB 的顯示卡實測反而比較慢）</td></tr>
-    <tr><td>省記憶體模式</td><td>電腦記憶體不夠時打開：分離稍慢；沒有 NVIDIA 顯示卡時歌詞辨識比較快，但難唱的歌可能漏幾句</td></tr>
+    <tr><td>省記憶體模式</td><td>電腦記憶體不夠時打開：分離稍慢；沒有顯示卡加速時歌詞辨識比較快，但難唱的歌可能漏幾句</td></tr>
     <tr><td>用高品質人聲模型重做全部歌曲</td><td>把還沒用新模型處理的歌排進佇列重做分離與旋律，歌詞、錄音、KEY 保留</td></tr>
     <tr><th colspan="2" class="tab">儲存空間</th></tr>
     <tr><td>儲存空間</td><td>顯示歌曲庫佔用的空間。分軌存成 FLAC（無失真壓縮，音質和 WAV 完全相同，大小約一半），匯入完成後也不保留原始檔，一首 4 分半的歌約 100 MB（舊版約 245 MB）。舊版匯入的歌按「轉成 FLAC 節省空間」會在背景轉換，可以照常練唱</td></tr>
@@ -565,7 +565,7 @@ const VERSION = VERSION_RAW.trim();
   <p>YouTube 常改版，程式失敗時會自動更新下載工具再試一次。仍失敗的話，從開始選單執行「雷虎練唱台 修復與更新」。私人影片、會員限定或需要登入的影片無法下載。</p>
   </details>
   <details class="qa"><summary><h4>有 NVIDIA 顯示卡，安裝時卻說沒偵測到</h4></summary>
-  <p>先更新 NVIDIA 顯示卡驅動程式（建議 570 版以上），再從開始選單執行「雷虎練唱台 修復與更新」。還是不行的話，執行「雷虎練唱台 修復（強制使用顯示卡加速）」，會直接安裝顯示卡版。偵測過程記錄在 <code>logs\install.log</code>。</p>
+  <p>先更新 NVIDIA 顯示卡驅動程式（建議 570 版以上），再從開始選單執行「雷虎練唱台 修復與更新」。還是不行的話，執行「雷虎練唱台 修復（強制使用 NVIDIA 顯示卡加速）」，會直接安裝 NVIDIA 顯示卡版。偵測過程記錄在 <code>logs\install.log</code>。</p>
   </details>
   <details class="qa"><summary><h4>出現「no kernel image is available」或「顯示卡和 PyTorch 版本不相容」</h4></summary>
   <p>顯示卡比較舊（GTX 10 系列以前），和安裝的顯示卡加速版本不相容。程式會自動改用 CPU 繼續處理（比較慢）。執行開始選單的「雷虎練唱台 修復與更新」，會改裝支援這張顯示卡的版本，之後就能用顯示卡加速。</p>
@@ -574,7 +574,7 @@ const VERSION = VERSION_RAW.trim();
   <p>可以，所有功能都一樣。支援的 AMD 顯示卡會用顯示卡加速（見下一題）；沒有顯示卡加速時分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>
   </details>
   <details class="qa"><summary><h4>有 AMD 顯示卡可以用嗎</h4></summary>
-  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantai\installer.py" --repair --gpu=cpu</code>；要改用（或再試一次）AMD 顯示卡加速版，把最後的 <code>--gpu=cpu</code> 換成 <code>--gpu=rocm</code>。</p>
+  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantai\installer.py" --repair --gpu=cpu</code>；要改用（或再試一次）AMD 顯示卡加速版，從開始選單執行「雷虎練唱台 修復（強制使用 AMD 顯示卡加速）」；電腦裡沒有支援的 AMD 顯示卡時會改裝 CPU 版（NVIDIA 顯示卡也會變成不加速），這時執行「雷虎練唱台 修復與更新」就會裝回來。</p>
   </details>
   <details class="qa"><summary><h4>歌曲存在哪裡？怎麼備份</h4></summary>
   <p>在安裝資料夾的 <code>library</code> 資料夾（預設是 <code>%LOCALAPPDATA%\LeihuLiantai\library</code>，可以貼到檔案總管的網址列開啟）。備份這個資料夾即可。</p>

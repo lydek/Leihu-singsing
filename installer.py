@@ -5,7 +5,7 @@
 
 做的事：
   1. 關閉正在執行的雷虎練唱台
-  2. 偵測 NVIDIA 顯示卡，安裝相符的 PyTorch（CUDA 12.8／12.6 或 CPU 版）
+  2. 偵測 NVIDIA 或支援的 AMD 顯示卡，安裝相符的 PyTorch（CUDA 12.8／12.6、ROCm 或 CPU 版）
   3. 安裝其餘套件，並固定 ONNX Runtime 1.22（CUDA 12）
   4. 清掉舊版殘留檔案，檢查每個元件都能正常載入
   5. 預先下載 AI 模型
@@ -296,7 +296,7 @@ def detect_gpu() -> tuple[str, str]:
     if not gpu:   # 找不到 nvidia-smi 或它執行失敗：改看 Windows 的顯示卡清單
         gpu, driver = _wmi_nvidia()
     if not gpu:   # fork（8d）：沒有 NVIDIA 時，支援的 AMD 獨立顯示卡自動裝 ROCm 版
-        return rocm_install.auto(_SELF) or ("cpu", "沒有偵測到 NVIDIA 顯示卡，安裝 CPU 版（處理會比較慢）")
+        return rocm_install.auto(_SELF) or ("cpu", "沒有偵測到 NVIDIA 或支援的 AMD 顯示卡，安裝 CPU 版（處理會比較慢）")
     if cuda is None and driver:
         cuda = _driver_to_cuda(driver)
     say(f"  偵測到 {gpu}（驅動 {driver or '版本不明'}，支援 CUDA {'%d.%d' % cuda if cuda else '不明'}"

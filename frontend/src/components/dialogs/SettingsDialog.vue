@@ -305,7 +305,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           <select id="cfg-kov" v-model="cfg.kov"><option value="2">快速（建議，結果幾乎相同）</option><option value="4">最精細（約慢一倍）</option></select></label>
         <label class="row"><input id="cfg-autofine" v-model="cfg.autofine" type="checkbox"> 合音多、需要更精細處理的歌，自動再用最精細的方式分一次（排在佇列最後，不影響其他歌的處理）</label>
         <label class="row"><input id="cfg-parallel" v-model="cfg.parallel" type="checkbox" :disabled="st.parallel_ok === false"> <span>閒置時兩首同時分離（實驗性）：沒在直播時，大量匯入或升級可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上 <span id="cfg-parallel-note" class="hint">{{ parallelNote() }}</span></span></label>
-        <label class="row"><input id="cfg-lowmem" v-model="cfg.lowmem" type="checkbox"> 省記憶體模式（電腦記憶體不夠時打開）：分離稍慢；沒有 NVIDIA 顯示卡時歌詞辨識比較快，但難唱的歌可能漏幾句</label>
+        <label class="row"><input id="cfg-lowmem" v-model="cfg.lowmem" type="checkbox"> 省記憶體模式（電腦記憶體不夠時打開）：分離稍慢；沒有顯示卡加速時歌詞辨識比較快，但難唱的歌可能漏幾句</label>
         <div class="field"><span>已經處理過的歌</span>
           <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">用高品質人聲模型重做全部歌曲</button></div>
           <span class="hint">把還沒用新模型處理的歌排進佇列，重新分離人聲與伴奏、重新分析旋律；歌詞、錄音、KEY 設定都保留。排在最後、直播中會暫停，可以放著慢慢跑（有顯示卡一首約 1～2 分鐘）。</span></div>
