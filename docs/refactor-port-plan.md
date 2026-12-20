@@ -638,9 +638,10 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 和上游改法不同的地方：手動版歌詞保護併上 fork 的「清空也算」規則（`_keep_manual` 從此沒有作用，待清）；`back_ranges` 改分軌走 `invalidate_variants`、`pitch_stale`、`_replace_stems`，工作標籤 `back`、輸入驗證；本機對齊、Claude 對齊保留取消、`library_writer_since`、`mutate_meta`。
 - 行為改變：自己調整過的歌詞重新辨識不再覆蓋（`test_review_issues.py` 原本要求覆蓋的測試改成保留）。
 - Codex CLI 審查一輪，7 項都是上游就有的，修了 6 項（另一個 fork commit）：主唱補回不動指定合音段落、合唱模式的強制對齊用主唱＋合音、韓文不走強制對齊、沒唱的句子用內插時間、需檢查標記只拿掉處理的那一句、Claude 對齊缺逐字辨識時的提示。沒修：改小或清掉 `back_ranges` 不會把已搬到合音的聲音搬回來（要留原始分軌；重新分離即可還原）。
+- sub agent 審查兩輪（Sonnet、high）：合音段落的需檢查判斷用主唱＋合音、歌詞備份只有連續手動儲存才節流（契約 `L1`）、對齊完放掉 MMS 模型、沒時間的句子從前一句最後一個字起算、需檢查標記在全形空白與移字到別句時的處理。沒修：`_keep_manual`／`RESTORING` 閒置、`_romanize`／`force_align` 沒有測試（要 `pypinyin`、torch）。
 - 契約：3 條新路由加案例，路由數 97→100；匯出放一頁空殼新前端（舊前端刪除後 `page_index` 是 503）；`lyrics_history` 檔名遮罩。
 - 逐行核對：上游 diff 的後端行只缺改寫過的行和版號；`app.js`、`index.html`、`help.html` 的中文字串都在 `frontend/src`（除了本次改過的韓文說明）。
-- 驗證：`pytest` 1331 passed、`-m e2e` 24 passed、`npm ci && npm run build && npm test`、`ruff`、`check_snapshot.py`（150 個案例兩次相同、100 條路由）、漏移檢查 0 項。
+- 驗證：`pytest` 1336 passed、`-m e2e` 24 passed、`npm ci && npm run build && npm test`、`ruff`、`check_snapshot.py`（150 個案例兩次相同、100 條路由）、漏移檢查 0 項。
 - 沒有驗證：MMS 模型下載與實際對齊、顯示卡路徑、Claude 實際呼叫、安裝檔打包、數值基準、瀏覽器裡手動操作。MMS 模型下載沒有核對 SHA-256（同上游）。
 
 ## 4. 要先決定的事
