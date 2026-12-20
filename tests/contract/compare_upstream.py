@@ -166,9 +166,9 @@ FRONT_SKIP = ["static/help.html", "static/index.html", "static/app.js"]
 # 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
 # 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
-    # fork 版號 2.4.2.x（3.15）；只升 fork 序號時不用改這裡（T13）
-    ("VERSION", r"-2\.4\.2", 1),
-    ("VERSION", r"\+2\.4\.2\.\d+", 1),
+    # fork 版號 2.4.3.x（3.15）；只升 fork 序號時不用改這裡（T13）
+    ("VERSION", r"-2\.4\.3", 1),
+    ("VERSION", r"\+2\.4\.3\.\d+", 1),
     ("static/help.html", r"[-+].*2\.4\.2.*", 8),  # 標題、版號、安裝檔名
     # 第 8 批 8d：AMD 顯示卡加速轉正式（docs/batch8d-plan.md）；整行比對，改到同一行的其他內容也會報漏移
     ("static/help.html", r'\-\ \ \ \ <tr><td>硬碟空間</td><td>有\ NVIDIA\ 顯示卡約\ 7\ GB；沒有約\ 4\ GB。之後每首歌約\ 50–100\ MB</td></tr>', 1),
@@ -203,7 +203,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("installer/leihu.nsi", r'\+\s*RMDir /r "\$INSTDIR\\(library|setlists)"', 2),
     ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR"', 1),
     ("installer/leihu.nsi", r'\+\s*RMDir "\$INSTDIR"', 1),
-    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter)\.py"', 10),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter|mms_align)\.py"', 11),
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|\.hui_fixed|\.twp_fixed\.json|spawn\.log)"', 11),
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(config|usage|setlist|ui_prefs|queue|hotkeys_status)\.json\*"', 6),
     # 舊前端已移除（legacy-frontend-retirement-plan.md 第 4 階段）：「更新」不清 static，舊版留下的兩個檔要另外刪
@@ -343,6 +343,10 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     # installer/build.sh：c08e21f 2.4.2.1: 說明頁輸出改回 static/help.html 並 commit 進 repo（Codex 審查）
     ('installer/build.sh', r'\-cp\ \.\./static/help\.html\ payload/使用說明\.html', 1),
     ('installer/build.sh', r'\+cp\ \.\./static/help\.html\ payload/static/\ \&\&\ cp\ \.\./static/help\.html\ payload/使用說明\.html\ \ \ \#\ 說明頁由\ frontend/src/help\ 在上面的\ npm\ run\ build\ 預先輸出成不需要\ JS\ 的靜態頁', 1),
+    # 2.4.3 同步時補登記（2.4.2.1 多輪審查修正留下的，PR #88）
+    ('static/overlay.html', r'\+\ \ \ \ ST\.ver\ =\ null;\ \ \ //\ 重開後伺服器的版本從頭算：.*', 1),
+    ('static/style.css', r'-button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, \.btn:focus-within \{', 1),
+    ('static/style.css', r'\+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, \.btn:focus-within, \.take:focus-visible \{', 1),
     # static/overlay.html：4343b3a 2.4.2.1: 待唱清單共用與排序、直播歌詞樣式存伺服器、YouTube 章節第一首
     ('static/overlay.html', r'\-', 1),
     ('static/overlay.html', r'\-const\ Q\ =\ new\ URLSearchParams\(location\.search\);', 1),
