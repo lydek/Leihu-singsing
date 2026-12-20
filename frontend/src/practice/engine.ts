@@ -94,7 +94,7 @@ export async function openSong(id: string) {
   if (DELETING.has(id)) throw new Error("這首歌正在刪除");
   pause();
   stopTap();
-  const req = ++S.openReq;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
+  const req = ++S.openReq, gen = libGen;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
   // 還沒送出的歌詞時間先存好，下面讀到的才是新的；fork（F7）：存歌詞卡住時最多等 2 秒，按了不會沒反應（沒存完的在背景繼續送）。
   // fork（F7 審查）：要開的就是還在存的那首時等存完（每次最多 15 秒）：不然讀到舊的，改完再存會蓋掉剛才的修改
   const flush = flushLyrics();
@@ -102,7 +102,7 @@ export async function openSong(id: string) {
   const [song, pitch, lyr] = await Promise.all([
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
   ]);
-  if (req !== S.openReq) return;
+  if (req !== S.openReq || gen !== libGen) return;   // 等待中又開了別首，或改用了別的歌曲庫（讀到的是舊歌曲庫的）
   if (DELETING.has(id)) throw new Error("這首歌正在刪除");
   pause();
   closeFineTune();   // 逐字微調視窗開著時換歌，先關掉（還原的循環點下面會清掉）
@@ -252,13 +252,17 @@ export function play() {
     return;
   }
   S.wantPlay = false;
-  const c = ac(); c.resume();
-  stopNodes();
+  ac().resume();
   if (S.t >= S.dur - 0.05) S.t = 0;
   if (S.autoSkip && S.t < 0.05 && S.loopA == null) {   // 從頭播放時自動跳過前奏
     const t = introSkipTime();
     if (t != null && t >= 0.5) S.t = t;
   }
+  startNodes();
+}
+function startNodes() {
+  const c = ac();
+  stopNodes();
   const now = c.currentTime + 0.06;
   const pos = S.t / S.speed;
   const srcs: Record<string, AudioBuffer | null> = { lead: S.bufs.lead, back: S.bufs.back, inst: S.bufs.inst, guide: S.guide };
@@ -287,6 +291,11 @@ export function seek(t: number) {
   if (S.playing) play();
   if (recording()) splitRecording();   // 錄音中跳轉：從新位置重新對齊
   S.dirty = true;
+}
+// 重新接線（耳機接上、切換「原唱只給我聽」）：從目前位置接著播。不經過 pause()，錄音不會被停掉；
+// 新的音軌 0.06 秒後才開始，位置先往前算這段，歌和錄音的時間軸不會錯開
+function rewire() {
+  if (S.playing) { S.t = cur() + 0.06 * S.speed; startNodes(); }
 }
 export const togglePlay = () => (S.playing || S.wantPlay ? pause() : play());
 
@@ -385,7 +394,7 @@ function monToast(msg: string) {
 function ensureMonitor() {
   if (monPending) return;
   monPending = true;
-  setupMonitor().then(() => { monErr = { msg: "", at: 0 }; if (S.playing) { pause(); play(); } })   // 接上了：之後再拔掉要再提示
+  setupMonitor().then(() => { monErr = { msg: "", at: 0 }; rewire(); })   // 接上了：之後再拔掉要再提示
     .catch(e => monToast(e.message))
     .finally(() => { monPending = false; });
 }
@@ -396,7 +405,7 @@ export async function setLeadPrivate(on: boolean, quiet: boolean) {
   try { ok = await setupMonitor(); if (ok) monErr = { msg: "", at: 0 }; }
   catch (e: any) { if (S.mon) S.mon.ok = false; if (!quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
   syncNorm();
-  if (S.playing) { pause(); play(); }   // 重新接線
+  rewire();
   if (!quiet && ok) toast(`原唱只從「${MON_LABEL}」播出，觀眾那邊只有伴奏和合音`, 4000);
 }
 /* 音量：只影響歌曲（主唱／合音／伴奏），導引音和麥克風不受影響 */
@@ -1086,7 +1095,7 @@ watch(() => app.song, s => {
   // 歌被刪掉、換了歌曲庫：放掉這首的分軌和視窗，載入中的也作廢（不然按播放會播舊分軌、用到 S.song 的功能會出錯）
   if (S.playing) pause();
   closeFineTune(); shClose();
-  S.audioReq++; S.loadingAudio = false; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
+  S.openReq++; S.audioReq++; S.loadingAudio = false; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
 });
 
 document.addEventListener("keydown", e => {
