@@ -290,12 +290,13 @@ globalThis.fetch = realFetch;
   if (!hadAC) globalThis.AudioContext = class { currentTime = 0; resume() {} } as any;
   app.song = { id: "x", title: "x" } as any; await nextTick();
   S.song = app.song as any; S.bufs = { inst: {} as any }; S.wantPlay = true; S.loadingAudio = true; S.playing = false;
-  const req = S.audioReq;
+  const req = S.audioReq, openReq = S.openReq;
   app.song = null; await nextTick();
   assert.equal(S.song, null);
   assert.deepEqual(S.bufs, {});
   assert.equal(S.wantPlay, false);
   assert.ok(S.audioReq > req);   // 載入中的那次回來也不會套用
+  assert.ok(S.openReq > openReq);   // 開到一半的歌回來也不會再開起來
   if (!hadAC) delete (globalThis as any).AudioContext; else globalThis.AudioContext = realAC;
 }
 
@@ -312,6 +313,29 @@ globalThis.fetch = realFetch;
   await setLeadPrivate(true, true);   // 還沒選自己聽的裝置
   assert.equal(S.leadPrivate, true);
   await setLeadPrivate(false, true);
+}
+
+// ---- 開歌讀資料途中改用了別的歌曲庫：讀到的是舊歌曲庫的歌，不能開起來（範圍外舊問題）
+{
+  const { bumpLibGen } = await import("../src/lib/library.ts");
+  let release!: () => void;
+  const gate = new Promise<void>(r => (release = r));
+  const body = (url: string) => (url.endsWith("/pitch") ? { hop: 0.01, midi: [], notes: [] }
+    : url.endsWith("/lyrics") ? { lrc: "", auto: false } : { id: "old", title: "舊歌曲庫的歌" });
+  globalThis.fetch = (async (url: string) => {
+    await gate;
+    return new Response(JSON.stringify(body(url)), { headers: { "content-type": "application/json" } });
+  }) as any;
+  S.song = null; S.playing = false;
+  // 上面那次歌詞存檔永遠不回：openSong 最多等 2 秒，這裡讓 2 秒馬上到
+  globalThis.setTimeout = ((f: () => void, ms: number) => (ms === 2000 ? (f(), 0) : realSetTimeout(f, ms))) as any;
+  openSong("old").catch(() => {});
+  for (let i = 0; i < 5; i++) await tick();
+  bumpLibGen(); release();
+  for (let i = 0; i < 10; i++) await tick();
+  assert.notEqual(S.song?.id, "old");
+  assert.notEqual(app.song?.id, "old");
+  globalThis.fetch = realFetch; globalThis.setTimeout = realSetTimeout;
 }
 
 console.log("引擎檢查通過");

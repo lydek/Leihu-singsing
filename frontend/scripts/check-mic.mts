@@ -33,7 +33,7 @@ globalThis.AudioContext = class {
 globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
 
 const { deleteTake, detect, nsdf, MIC, setMicDev, tkDelete, toggleMic, toggleRec, uploadTake } = await import("../src/practice/mic.ts");
-const { S } = await import("../src/practice/engine.ts");
+const { S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const { bumpLibGen } = await import("../src/lib/library.ts");
 const { store } = await import("../src/lib/store.ts");
 const tick = () => new Promise(r => setImmediate(r));
@@ -220,6 +220,23 @@ assert.equal(toasts.at(-1), "錄音沒有存到：錄音之後改用了別的歌
   for (let i = 0; i < 10; i++) await tick();
   assert.equal(MIC.uploading, 0);
   globalThis.setTimeout = realST; S.playing = false; S.bufs = {};
+  toggleMic();
+}
+
+// ---- 錄音中重新接線（耳機晚接上、切換「原唱只給我聽」）：歌接著播，錄音不能被停掉（範圍外舊問題）
+{
+  toggleMic(); await tick();
+  answer!.ok(); await tick(); await tick();
+  S.song = { id: "s" } as any; S.bufs = { inst: {} as any }; S.guide = null; S.take = null; S.loadingAudio = false;
+  S.playing = true; S.speed = 1; S.t = 0; MIC.judgeOn = false;
+  toggleRec();
+  S.bufs = {};   // 重新接線時不真的建音軌（假的 AudioContext 沒有 createBufferSource）
+  assert.equal(MIC.recording, true);
+  await setLeadPrivate(true, true);   // 還沒選自己聽的裝置：接不上，照樣重新接線
+  assert.equal(S.playing, true);
+  assert.equal(MIC.recording, true);   // 舊版經過 pause()：錄音被停掉
+  await setLeadPrivate(false, true);
+  S.playing = false; S.t = 0;
   toggleMic();
 }
 
