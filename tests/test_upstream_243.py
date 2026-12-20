@@ -1,0 +1,223 @@
+"""上游 2.4.3 同步：新行為和 fork 的調整（docs/refactor-port-plan.md 3.21「v2.4.3 同步」）。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+from test_upstream_242 import claude_reply, heard
+
+SID = "upstr24301"
+CHECK = {"lines": [{"line": 0, "reasons": ["長音"], "low": [0]}, {"line": 1, "reasons": [], "low": [1]}],
+         "texts": ["第一句", "第二句"]}
+
+
+@pytest.fixture
+def song(app_module):
+    import pipeline as P
+
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {"import": True}}), "utf-8")
+    heard(d)
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def client(app_module):
+    return app_module.app.test_client()
+
+
+def _history(d):
+    return [p.read_text("utf-8") for p in sorted((d / "lyrics_history").glob("*.lrc"))]
+
+
+def test_lyrics_are_backed_up_before_being_rewritten(song):
+    import os
+    import time
+
+    import pipeline as P
+
+    lrc = song / "lyrics.lrc"
+    P.atomic_write_text(lrc, "一")
+    P.atomic_write_text(lrc, "一")   # 內容沒變：不備份
+    assert not (song / "lyrics_history").exists()
+    P.atomic_write_text(lrc, "二")
+    P.atomic_write_text(lrc, "三")   # 2 分鐘內連續調整：只留第一份
+    assert _history(song) == ["一"]
+    P.atomic_write_text(lrc, "")     # 清空：就算剛備份過也要留
+    assert _history(song) == ["一", "三"]
+    for p in (song / "lyrics_history").glob("*.lrc"):
+        os.utime(p, (time.time() - 999,) * 2)
+    for i in range(45):
+        (song / "lyrics_history" / f"lyrics_00000000_0000{i:02d}_000.lrc").write_text("舊", "utf-8")
+        os.utime(song / "lyrics_history" / f"lyrics_00000000_0000{i:02d}_000.lrc", (0, 0))
+    P.atomic_write_text(lrc, "四")
+    P.atomic_write_text(lrc, "五")
+    assert len(_history(song)) <= 40
+
+
+def test_recognition_never_overwrites_manual_lyrics(song, monkeypatch):
+    """上游 dd69c18：排入前就手動調好的歌詞，重新辨識也不覆蓋（fork 原本只保護辨識期間存的）。"""
+    import numpy as np
+
+    import gpu_worker as G
+    import pipeline as P
+
+    (song / "lyrics.lrc").write_text("[00:01.00]手動調好的", "utf-8")
+    P.update_meta(song, lyrics_source="manual")
+    monkeypatch.setattr(G, "call", lambda *a, **k: {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [],
+                                                    "lang": "zh", "lang_note": "", "language": "zh"})
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
+    P.step_lyrics(song, {}, lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == "[00:01.00]手動調好的"
+    assert P.read_meta(song)["lyrics_source"] == "manual"
+
+
+def test_back_ranges_move_lead_into_backing(song):
+    import numpy as np
+
+    import pipeline as P
+
+    y = np.full((2, P.SR * 3), 0.25, np.float32)
+    P.write_wav(song / f"lead{P.STEM_EXT}", y, P.SR)
+    P.write_wav(song / f"back{P.STEM_EXT}", np.zeros_like(y), P.SR)
+    (song / "v2_k+1_s100").mkdir()
+    P.update_meta(song, back_ranges=[[1.0, 2.0]])
+    assert P.apply_back_ranges(song) is True
+    lead, back = (P.read_audio(P.stem_path(song, n), fallback=False) for n in ("lead", "back"))
+    mid, out = P.SR * 3 // 2, P.SR // 2
+    assert abs(lead[0, mid]) < 1e-3 and abs(back[0, mid] - 0.25) < 1e-3
+    assert abs(lead[0, out] - 0.25) < 1e-3 and abs(back[0, out]) < 1e-3
+    assert P.read_meta(song)["pitch_stale"] is True and not (song / "v2_k+1_s100").exists()
+
+
+@pytest.mark.parametrize("ranges", ["x", [[1]], [1, 2], [["a", 2]], [[1, "nan"]]])
+def test_back_ranges_rejects_bad_input(song, client, ranges):
+    assert client.post(f"/api/songs/{SID}/back-ranges", json={"ranges": ranges}).status_code == 400
+
+
+def test_back_ranges_job_counts_as_writing_stems_and_is_restored(song, client, monkeypatch):
+    import pipeline as P
+    from leihu.web import background, common
+
+    seen = []
+    monkeypatch.setattr(common.jobs, "submit", lambda kind, sid, fn, label=None, **k: seen.append((kind, sid, label)) or "j1")
+    r = client.post(f"/api/songs/{SID}/back-ranges", json={"ranges": [[5, 6], [3, 3], ["1", "2.5"]]})
+    assert r.get_json() == {"job": "j1", "ranges": [[5.0, 6.0], [1.0, 2.5]]}
+    assert P.read_meta(song)["back_ranges"] == [[5.0, 6.0], [1.0, 2.5]]
+    assert seen == [("process", SID, "back")]
+    monkeypatch.setattr(common.jobs, "state", {"j": {"song": SID, "status": "running", "kind": "process", "label": "back"}})
+    assert common.jobs.stems_busy(SID) is True
+    assert background._restorable("back") is True
+    monkeypatch.setattr(common.jobs, "find", lambda *a: None)
+    background._resubmit(SID, "back")
+    assert seen[-1] == ("process", SID, "back")
+
+
+def test_align_check_resolve_drops_only_that_line(song, client):
+    import pipeline as P
+
+    url = f"/api/songs/{SID}/align/check"
+    assert client.get(url).get_json() == {"lines": [], "texts": []}
+    assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200   # 沒有清單
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+    assert client.get(url).get_json() == CHECK
+    assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200
+    assert [c["line"] for c in client.get(url).get_json()["lines"]] == [1]
+    assert client.post(url + "/resolve", json=[1]).status_code == 400
+    (song / P.CHECK_FILE).write_text("壞掉", "utf-8")
+    assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200
+
+
+def test_mms_align_lines_places_unaligned_lines_between_neighbours(song, monkeypatch):
+    import gpu_worker as G
+    import mms_align as M
+    import pipeline as P
+
+    monkeypatch.setattr(M, "can_align", lambda lines: True)
+    units = [{"line": 0, "pos": 0, "start": 1.0, "conf": 1.0, "reasons": []},
+             {"line": 2, "pos": 0, "start": 5.0, "conf": 0.2, "reasons": ["長音"]}]
+    monkeypatch.setattr(G, "call", lambda *a, **k: units)
+    out, check = P.mms_align_lines(song, ["一", "二", "三"], skip=[1])
+    assert [o["t"] for o in out] == [1.0, 3.0, 5.0] and out[1]["chars"] == []
+    assert check == [{"line": 2, "reasons": ["長音"], "low": [0]}]
+
+
+def _mms(lines):
+    return [{"t": 1.0 + 4 * i, "text": t, "chars": [(0, 1.0 + 4 * i)]} for i, t in enumerate(lines)]
+
+
+def test_local_align_job_uses_forced_alignment_result(song, monkeypatch):
+    import pipeline as P
+
+    P.update_meta(song, align_ratio=0.5)   # 上一次舊方法留下的
+    monkeypatch.setattr(P, "mms_align_lines", lambda d, lines, **k: (_mms(lines), [CHECK["lines"][0]]))
+    monkeypatch.setattr(P, "ensure_words", lambda *a: pytest.fail("強制對齊成功不用舊方法"))
+    P.local_align_job(SID, ["第一句", "第二句"])(lambda *a: None)
+    meta = P.read_meta(song)
+    assert (meta["lyrics_source"], meta["align_method"], meta["align_check"]) == ("aligned", "mms", 1)
+    assert "align_ratio" not in meta
+    assert json.loads((song / P.CHECK_FILE).read_text("utf-8"))["lines"] == [CHECK["lines"][0]]
+
+
+def test_local_align_job_falls_back_and_clears_the_old_check_list(song, monkeypatch):
+    import pipeline as P
+
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+
+    def broken(*a, **k):
+        raise RuntimeError("模型下載失敗")
+
+    monkeypatch.setattr(P, "mms_align_lines", broken)
+    P.local_align_job(SID, ["第一句", "第二句"])(lambda *a: None)
+    assert P.read_meta(song)["align_method"] == "words" and not (song / P.CHECK_FILE).exists()
+
+
+def test_local_align_job_cancel_does_not_fall_back(song, monkeypatch):
+    """fork：按停止不能當成強制對齊失敗、改跑舊方法再寫入。"""
+    import pipeline as P
+
+    def cancelled(*a, **k):
+        raise P.JobCancelled()
+
+    monkeypatch.setattr(P, "mms_align_lines", cancelled)
+    monkeypatch.setattr(P, "ensure_words", lambda *a: pytest.fail("取消後不該改跑舊方法"))
+    with pytest.raises(P.JobCancelled):
+        P.local_align_job(SID, ["第一句", "第二句"])(lambda *a: None)
+    assert not (song / "lyrics.lrc").exists()
+
+
+def test_claude_align_uses_forced_alignment_for_sung_lines(song, client, monkeypatch):
+    import claude_api as C
+    import pipeline as P
+
+    reply = claude_reply()
+    reply["lines"][1]["sung"] = False
+    seen = []
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (reply, {}))
+    monkeypatch.setattr(P, "mms_align_lines", lambda d, lines, skip=(), **k: seen.append(skip) or (_mms(lines), []))
+    r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert seen == [[1]] and "第 2 句" in r.get_json()["note"]
+    assert P.read_meta(song)["align_method"] == "claude+mms" and (song / P.CHECK_FILE).exists()
+
+
+def test_claude_align_tolerates_malformed_items(song, client, monkeypatch):
+    """fork：Claude 回傳的元素格式不對時當成沒配到，不要 500；沒做成強制對齊就不留上一次的需檢查清單。"""
+    import claude_api as C
+    import pipeline as P
+
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+    reply = claude_reply()
+    reply["lines"][1] = "壞掉"
+    reply["notes"] = 7
+    reply["lines"][0]["anchors"].append({"a": 1})
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (reply, {}))
+    r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert P.read_meta(song)["align_method"] == "claude" and not (song / P.CHECK_FILE).exists()

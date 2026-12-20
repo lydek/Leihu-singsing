@@ -4,9 +4,9 @@ from pathlib import Path
 
 
 def test_app_imports_with_98_routes(app_module):
-    # 含 /api/debug/stacks；契約快照的路由涵蓋（97 條）不含它
+    # 含 /api/debug/stacks；契約快照的路由涵蓋（100 條）不含它
     rules = [r for r in app_module.app.url_map.iter_rules() if r.endpoint != "static"]
-    assert len(rules) == 98
+    assert len(rules) == 101
 
 
 def test_installer_check_still_works(app_module):
