@@ -654,8 +654,9 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
 def save_check(d: Path, check: list[dict], lines: list[str]) -> bool:
     """回傳有沒有存到。fork：寫不進去（被防毒、雲端同步開著）只記錄、不丟例外：這時歌詞已經換好，
     不能因此回報失敗、丟掉 Claude 對齊已經付費的結果。上一份清單是舊歌詞的，盡量刪掉。"""
+    import mms_align as M
     try:
-        atomic_write_text(d / CHECK_FILE, json.dumps({"lines": check, "texts": lines}, ensure_ascii=False))
+        atomic_write_text(d / CHECK_FILE, json.dumps({"v": M.CHECK_V, "lines": check, "texts": lines}, ensure_ascii=False))
         return True
     except OSError as e:
         log_error("save_check", e)

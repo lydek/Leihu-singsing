@@ -145,7 +145,7 @@ def test_align_check_resolve_drops_only_that_line(song, client):
     assert client.get(url).get_json() == {"lines": [], "texts": []}
     assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200   # 沒有清單
     P.save_check(song, CHECK["lines"], CHECK["texts"])
-    assert client.get(url).get_json() == CHECK
+    assert client.get(url).get_json() == {"v": 2, **CHECK}
     assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200
     assert [c["line"] for c in client.get(url).get_json()["lines"]] == [1]
     assert client.post(url + "/resolve", json=[1]).status_code == 400
@@ -322,7 +322,7 @@ def test_check_list_held_open_by_another_program_does_not_fail_the_request(song,
          "import": lambda: client.post(f"/api/songs/{SID}/lyrics/import", json={"text": lrc, "name": "a.lrc"}),
          "undo": lambda: client.put(f"/api/songs/{SID}/lyrics", json={"lrc": lrc, "clear_check": True})}[how]()
     assert r.status_code == 200, r.get_data(as_text=True)
-    assert client.get(f"/api/songs/{SID}/align/check").json == {"lines": [], "texts": []}
+    assert client.get(f"/api/songs/{SID}/align/check").json == {"v": 2, "lines": [], "texts": []}
     meta = P.read_meta(song)
     assert meta["lyrics_source"] == {"use": "online", "import": "import", "undo": "manual"}[how] and "align_check" not in meta
 
