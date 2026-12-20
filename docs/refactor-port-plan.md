@@ -633,6 +633,16 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 驗證：`pytest` 1196 passed（exit 0；`test_upstream_242.py` 36 個）、`-m upstream` 13 passed、`ruff check --select E9,F .` 和 `ruff check tests` 都過；漏移檢查（`compare_upstream.py v2.4.2 --leak`）0 項。契約（內嵌 Python，`--record --base=v2.4.2 --twice`）147 個案例 112 個相同、35 個已登記、未預期 0、異常 0，兩次相同；`check_snapshot.py` 兩次相同、97 條路由都有案例。
 - 沒有驗證：數值基準、效能基準（這個 worktree 沒有接 `Leihu-singsing-private`）；本機對齊實際跑 faster-whisper、Claude 對齊實際連線（測試用假的辨識結果和回覆）；逐字微調視窗在瀏覽器裡的操作（只有 node 測試切出來的函式）；直播與安裝的實機測試。
 
+**v2.4.3 同步（2026-12-21）**：上游 12 個 commit 各一個同步 commit（`defmerge.py v2.4.2 v2.4.3 --next`，`9898076..dfa9eeb`；3 個只改舊前端的是空 commit），新前端另一個移植 commit，版號 2.4.3.1。
+
+- 和上游改法不同的地方：手動版歌詞保護併上 fork 的「清空也算」規則（`_keep_manual` 從此沒有作用，待清）；`back_ranges` 改分軌走 `invalidate_variants`、`pitch_stale`、`_replace_stems`，工作標籤 `back`、輸入驗證；本機對齊、Claude 對齊保留取消、`library_writer_since`、`mutate_meta`。
+- 行為改變：自己調整過的歌詞重新辨識不再覆蓋（`test_review_issues.py` 原本要求覆蓋的測試改成保留）。
+- Codex CLI 審查一輪，7 項都是上游就有的，修了 6 項（另一個 fork commit）：主唱補回不動指定合音段落、合唱模式的強制對齊用主唱＋合音、韓文不走強制對齊、沒唱的句子用內插時間、需檢查標記只拿掉處理的那一句、Claude 對齊缺逐字辨識時的提示。沒修：改小或清掉 `back_ranges` 不會把已搬到合音的聲音搬回來（要留原始分軌；重新分離即可還原）。
+- 契約：3 條新路由加案例，路由數 97→100；匯出放一頁空殼新前端（舊前端刪除後 `page_index` 是 503）；`lyrics_history` 檔名遮罩。
+- 逐行核對：上游 diff 的後端行只缺改寫過的行和版號；`app.js`、`index.html`、`help.html` 的中文字串都在 `frontend/src`（除了本次改過的韓文說明）。
+- 驗證：`pytest` 1331 passed、`-m e2e` 24 passed、`npm ci && npm run build && npm test`、`ruff`、`check_snapshot.py`（150 個案例兩次相同、100 條路由）、漏移檢查 0 項。
+- 沒有驗證：MMS 模型下載與實際對齊、顯示卡路徑、Claude 實際呼叫、安裝檔打包、數值基準、瀏覽器裡手動操作。MMS 模型下載沒有核對 SHA-256（同上游）。
+
 ## 4. 要先決定的事
 - 舊分支要留著（唯讀）還是封存成 tag，`claude/original-refactor-behavior-comparison-d469de` 也一樣。在搬完之前不要刪。
 - 測試歌曲的清單和授權（3.8）。
