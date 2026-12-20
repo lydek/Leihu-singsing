@@ -620,3 +620,6 @@ html.ft-open { overflow: hidden; }   /* fork（2.4.2.1 實測）：逐字微調�
 .keys-tbl td { padding: 4px 12px 4px 0; vertical-align: top; }
 .keys-tbl td:first-child { white-space: nowrap; }
 .keys-tbl kbd { font: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
+
+.ft-why { color: var(--warn, #e0a040); margin-left: 8px; font-size: 12px; }
+#ft-check[hidden] { display: none; }

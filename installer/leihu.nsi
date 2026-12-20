@@ -106,6 +106,7 @@ FunctionEnd
   Delete "$INSTDIR\hotkeys.py"
   Delete "$INSTDIR\gpu_worker.py"
   Delete "$INSTDIR\exporter.py"
+  Delete "$INSTDIR\mms_align.py"
   Delete "$INSTDIR\requirements-win.txt"
   Delete "$INSTDIR\installed.json"
 !macroend
