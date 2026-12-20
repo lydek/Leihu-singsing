@@ -724,6 +724,13 @@ def fix_lead_gaps(d: Path) -> float:
     n = min(lead.shape[-1], back.shape[-1])
     lead, back = lead[..., :n], back[..., :n]
     g, sec, stats = _lead_gap_gain(lead.mean(axis=0), back.mean(axis=0), SR, _lyric_spans(d))
+    ranges = _back_ranges(read_meta(d))
+    if g is not None and ranges:   # fork：使用者指定當合音的段落（主唱本來就是空的）不搬回去
+        for start, end in ranges:
+            g[max(0, int(start * SR)):max(0, int(end * SR))] = 0
+        sec = round(float((g > 0).sum()) / SR, 1)
+        if not g.any():
+            g = None
     if g is not None:
         # fork（69、70）：改分軌之前先標記：舊的 KEY 版本是用修正前的分軌做的、旋律要重新分析（step_pitch 做完才清）。
         # 換分軌途中失敗或被關掉，最多多做一次 KEY 版本和旋律，不會把舊的當成有效
@@ -1220,11 +1227,15 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
     return light or method == "dsp"   # 聲像分離不算做到要求的品質：live_light 要留著
 
 
+def _back_ranges(meta: dict) -> list[tuple[float, float]]:
+    return [(float(r[0]), float(r[1])) for r in (meta.get("back_ranges") or []) if isinstance(r, (list, tuple)) and len(r) == 2]
+
+
 def apply_back_ranges(d: Path) -> bool:
     """2.4.3：使用者指定「這段整段當合音」（meta["back_ranges"] = [[開始秒, 結束秒], ...]）：
     主唱軌在這段的聲音全部搬到合音軌。例如〈醉清風〉男聲 RAP：卡拉OK（伴奏＋合音）要聽得到、主唱軌和旋律線不要有。
     每次重新分離後都會自動再做一次。"""
-    rs = [r for r in (read_meta(d).get("back_ranges") or []) if isinstance(r, (list, tuple)) and len(r) == 2]
+    rs = _back_ranges(read_meta(d))
     if not rs:
         return False
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
@@ -1238,7 +1249,7 @@ def apply_back_ranges(d: Path) -> bool:
     mask = np.zeros(n)
     fade = int(0.08 * sr)
     for a, b in rs:
-        i, j = max(0, int(float(a) * sr)), min(n, int(float(b) * sr))
+        i, j = max(0, int(a * sr)), min(n, int(b * sr))
         if j <= i:
             continue
         m = np.ones(j - i)

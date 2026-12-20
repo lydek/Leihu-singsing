@@ -162,7 +162,7 @@ def claude_align(sid):
     meta = P.read_meta(d)
     words = P.load_words(d)
     if not words:
-        raise P.UserError("這首還沒有逐字的辨識結果：先按一次「本機對齊」（會順便重新聽一次），再用 Claude 校正")
+        raise P.UserError("這首還沒有逐字的辨識結果：先在歌詞面板按「重新辨識歌詞」（不會蓋掉你的歌詞），再用 Claude 校正")
     stream, stimes = P.word_stream(words)
     n = len(ref_lines)
     # 辨識結果：照停頓分段，每個字都有編號和秒數
@@ -250,13 +250,11 @@ def claude_align(sid):
     out, ratio = P.align_lines_to_words(ref_lines, d, words=words, hints=hints, anchors=anchors)
     if not out:
         raise P.UserError("對齊失敗：辨識結果裡找不到可以對齊的字")
-    # 2.5.0：Claude 判斷哪些句子這版有唱，實際時間用強制對齊（最準）；沒唱的句子沿用上面推算的時間
+    # 2.5.0：Claude 判斷哪些句子這版有唱，實際時間用強制對齊（最準）；沒唱的句子放在前後句之間
     method, check = "claude", None
     try:
         mout, check = P.mms_align_lines(d, ref_lines, skip=[i - 1 for i in unsung])
-        for i in range(len(out)):
-            if (i + 1) not in unsung:
-                out[i] = mout[i]
+        out = mout   # fork：沒唱的句子也用 mout 內插的時間；混用前面推算的時間，句子順序會亂掉
         method = "claude+mms"
     except P.UserError:
         pass
@@ -295,13 +293,15 @@ def align_check(sid):
 def align_check_resolve(sid):
     """這句已經看過、調整過：從需檢查清單拿掉。"""
     f = P.song_dir(sid) / P.CHECK_FILE
-    text = body_field(json_body(), "text", str, "")
+    body = json_body()
+    text = body_field(body, "text", str, "")
+    line = body_field(body, "line", int, None)   # fork：副歌重複時只拿掉處理的那一句
 
     def drop(raw: str) -> str:
         try:
             data = json.loads(raw)
             texts = data.get("texts") or []
-            data["lines"] = [c for c in data.get("lines", []) if not (c["line"] < len(texts) and texts[c["line"]] == text)]
+            data["lines"] = [c for c in data.get("lines", []) if not (c["line"] < len(texts) and texts[c["line"]] == text and line in (None, c["line"]))]
         except (ValueError, KeyError, TypeError, AttributeError):
             return raw   # fork：清單壞掉就原樣留著，不回 500
         return json.dumps(data, ensure_ascii=False)
