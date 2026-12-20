@@ -151,6 +151,13 @@ RULES: list[tuple[str, str, object]] = [
             d in ('- /headers/Accept-Ranges="bytes"', '- /headers/Cache-Control="no-cache, max-age=0"')
             or re.fullmatch(r'~ /sha256: "[0-9a-f]{16}" -> "[0-9a-f]{16}"', d) is not None),
     ),
+    (
+        "L1",
+        "fork（2.4.3 同步審查）：套用候選、匯入歌詞一定把舊歌詞備份到 lyrics_history（上游 2 分鐘內不再備份），"
+        "剛手動調好的版本才找得回來",
+        lambda c, d: c in ("lyrics_apply", "lyrics_import")
+        and re.match(r"[+-] /files/DATA/\+library/songnew001/lyrics_history/lyrics_<ts>\.lrc=", d) is not None,
+    ),
 ]
 
 # 刻意不移植的上游名稱 → 原因（refactor 從 v2.3.2 開始，目前沒有）
