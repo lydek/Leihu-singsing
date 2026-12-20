@@ -96,6 +96,7 @@ def _no_mms_align():
     import mms_align
 
     # 不能用共用的 monkeypatch：autouse 會讓它比其他 fixture 早建立、晚還原，那些 fixture 收尾時還踩到測試換掉的東西
+    real = mms_align.can_align
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(mms_align, "can_align", lambda lines: False)
-        yield
+        yield real   # 要測 can_align 本身的測試拿原本的函式

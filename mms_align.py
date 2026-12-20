@@ -51,8 +51,8 @@ def model_file(models: Path) -> Path:
 
 
 def can_align(lines: list[str]) -> bool:
-    """日文（假名）先不用這個方法：要另外的讀音轉換，還是走舊方法。"""
-    return not any(KANA.search(l) for l in lines)
+    """日文（假名）、韓文（fork）先不用這個方法：要另外的讀音轉換，不然整句的讀音都變成 a；還是走舊方法。"""
+    return not any(KANA.search(l) or re.search(r"[가-힯]", l) for l in lines)
 
 
 # ───────────────────────── 套件、模型 ─────────────────────────

@@ -164,9 +164,11 @@ export function ftNextCheck() {
   if (!S.playing) { seek(ftRange()[0]); play(); }
 }
 function ftResolve(l: Line) {   // 這句調整過：不再標需檢查
-  if (!flags.delete(l)) return;
+  const c = flags.get(l);
+  if (!c) return;
+  flags.delete(l);
   FT.checkN = flags.size;
-  api(`/api/songs/${S.song!.id}/align/check/resolve`, { json: { text: l.text } }).catch(() => {});
+  api(`/api/songs/${S.song!.id}/align/check/resolve`, { json: { text: l.text, line: c.line } }).catch(() => {});
 }
 function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應需檢查清單裡沒把握的字）
   let at = 0;

@@ -130,6 +130,10 @@ def test_align_check_resolve_drops_only_that_line(song, client):
     assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200
     assert [c["line"] for c in client.get(url).get_json()["lines"]] == [1]
     assert client.post(url + "/resolve", json=[1]).status_code == 400
+    P.save_check(song, CHECK["lines"], ["副歌", "副歌"])   # fork：文字相同的兩句只拿掉指定的那句
+    assert client.post(url + "/resolve", json={"text": "副歌", "line": 1}).status_code == 200
+    assert [c["line"] for c in client.get(url).get_json()["lines"]] == [0]
+    assert client.post(url + "/resolve", json={"text": "副歌", "line": "1"}).status_code == 400
     (song / P.CHECK_FILE).write_text("壞掉", "utf-8")
     assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200
 
@@ -204,6 +208,7 @@ def test_claude_align_uses_forced_alignment_for_sung_lines(song, client, monkeyp
     r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert seen == [[1]] and "第 2 句" in r.get_json()["note"]
+    assert "[00:05.00]" in r.get_json()["lrc"]   # fork：沒唱的句子也用強制對齊內插的時間
     assert P.read_meta(song)["align_method"] == "claude+mms" and (song / P.CHECK_FILE).exists()
 
 
@@ -221,3 +226,40 @@ def test_claude_align_tolerates_malformed_items(song, client, monkeypatch):
     r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert P.read_meta(song)["align_method"] == "claude" and not (song / P.CHECK_FILE).exists()
+
+
+def test_korean_lyrics_skip_forced_alignment(_no_mms_align):
+    assert _no_mms_align(["사랑해"]) is False
+    assert _no_mms_align(["愛 love"]) is True
+
+
+@pytest.mark.parametrize(("meta", "want"), [({}, None), ({"back_ranges": [[1, 2]]}, [[1, 2]]),
+                                            ({"vocal_mode": "all", "back_ranges": [[1, 2]]}, [[0, 1e9]])])
+def test_mms_align_hears_backing_vocals_in_chorus_mode(song, monkeypatch, meta, want):
+    import gpu_worker as G
+    import mms_align as M
+    import pipeline as P
+
+    P.update_meta(song, **meta)
+    seen = []
+    monkeypatch.setattr(M, "can_align", lambda lines: True)
+    monkeypatch.setattr(G, "call", lambda name, d, lines, skip, ranges, *a, **k:
+                        seen.append(ranges) or [{"line": 0, "pos": 0, "start": 1.0, "conf": 1.0, "reasons": []}])
+    P.mms_align_lines(song, ["一"])
+    assert seen == [want]
+
+
+def test_lead_fix_leaves_back_ranges_in_backing(song, monkeypatch):
+    import numpy as np
+
+    import pipeline as P
+
+    n = P.SR * 3
+    P.write_wav(song / f"lead{P.STEM_EXT}", np.zeros((2, n), np.float32), P.SR)
+    P.write_wav(song / f"back{P.STEM_EXT}", np.full((2, n), 0.25, np.float32), P.SR)
+    P.update_meta(song, back_ranges=[[1.0, 2.0]])
+    monkeypatch.setattr(P, "_lead_gap_gain",
+                        lambda *a: (np.ones(n, np.float32), 3.0, {"lines": 1, "moved_lines": 1, "weak": 0}))
+    assert P.fix_lead_gaps(song) == 2.0
+    lead = P.read_audio(P.stem_path(song, "lead"), fallback=False)
+    assert abs(lead[0, P.SR * 3 // 2]) < 1e-3 and abs(lead[0, P.SR // 2] - 0.25) < 1e-3

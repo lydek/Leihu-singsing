@@ -116,7 +116,7 @@ assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
   FT.sel = { li: 1, i: 0 };
   ftNudge(0.05);
   assert.equal(FT.checkN, 0);
-  assert.deepEqual(sent.find(s => s[0].endsWith("/align/check/resolve"))?.[1], { text: "第二句" });
+  assert.deepEqual(sent.find(s => s[0].endsWith("/align/check/resolve"))?.[1], { text: "第二句", line: 1 });
   closeFineTune();
   await flushLyrics();
 }

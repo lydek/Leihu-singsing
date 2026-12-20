@@ -609,10 +609,12 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
     import gpu_worker as G
     import mms_align as M
     if not M.can_align(lines):
-        raise UserError("日文歌詞先用舊的對齊方式")
+        raise UserError("日文、韓文歌詞先用舊的對齊方式")
     meta = read_meta(d)
     cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
-    units = G.call("mms", str(d), list(lines), list(skip), meta.get("back_ranges") or None, cpu,
+    # fork：合唱模式整首用主唱＋合音（同 analysis_vocal），不然另一位歌手的句子對到沒聲音的地方
+    ranges = [[0, 1e9]] if meta.get("vocal_mode") == "all" else meta.get("back_ranges") or None
+    units = G.call("mms", str(d), list(lines), list(skip), ranges, cpu,
                    progress=report, cpu=cpu)
     by = {}
     for u in units:
