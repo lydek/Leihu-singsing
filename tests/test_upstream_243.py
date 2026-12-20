@@ -44,7 +44,7 @@ def test_lyrics_are_backed_up_before_being_rewritten(song):
     P.atomic_write_text(lrc, "一")
     P.atomic_write_text(lrc, "一")   # 內容沒變：不備份
     assert not (song / "lyrics_history").exists()
-    P.atomic_write_text(lrc, "二")
+    P.atomic_write_text(lrc, "二", throttle=True)
     P.atomic_write_text(lrc, "三", throttle=True)   # 2 分鐘內連續手動調整：只留第一份
     assert _history(song) == ["一"]
     P.atomic_write_text(lrc, "", throttle=True)     # 清空：就算剛備份過也要留
@@ -52,6 +52,8 @@ def test_lyrics_are_backed_up_before_being_rewritten(song):
     P.atomic_write_text(lrc, "手動", throttle=True)
     P.atomic_write_text(lrc, "對齊")   # fork：不是手動儲存的一定留，剛調好的版本找得回來
     assert _history(song) == ["一", "三", "手動"]
+    P.atomic_write_text(lrc, "再調", throttle=True)   # fork：對齊寫的版本，第一次手動調整時留下
+    assert _history(song) == ["一", "三", "手動", "對齊"]
     for p in (song / "lyrics_history").glob("*.lrc"):
         os.utime(p, (time.time() - 999,) * 2)
     for i in range(45):
@@ -153,6 +155,13 @@ def test_mms_align_lines_places_unaligned_lines_between_neighbours(song, monkeyp
     out, check = P.mms_align_lines(song, ["一", "二", "三"], skip=[1])
     assert [o["t"] for o in out] == [1.0, 3.0, 5.0] and out[1]["chars"] == []
     assert check == [{"line": 2, "reasons": ["長音"], "low": [0]}]
+    units.insert(1, {"line": 0, "pos": 1, "start": 4.0, "conf": 1.0, "reasons": []})
+    out, _ = P.mms_align_lines(song, ["一啊", "二", "三"], skip=[1])
+    assert out[1]["t"] == 4.5   # fork：從前一句最後一個字起算
+    units[2]["line"] = 0
+    units[2]["pos"] = 1
+    out, _ = P.mms_align_lines(song, ["一啊", "二"], skip=[1])
+    assert out[1]["t"] == 8.0
 
 
 def _mms(lines):
@@ -281,3 +290,12 @@ def test_mms_refine_counts_backing_vocals_in_back_ranges(song, ranges, flagged):
     units = [{"line": 0, "pos": 0, "start": 1.0, "end": 1.2, "ctc": 0.9, "nlet": 2, "reasons": []}]
     M.refine(units, song, [], ranges)
     assert (units[0]["conf"] < M.LOW) is flagged
+
+
+@pytest.mark.parametrize("line", ["月色正朦朧　與清風把酒相送", "Say I love you, 好嗎？", "Don't stop 123 사랑"])
+def test_mms_line_units_match_lyric_unit_positions(line):
+    """LRC 逐字時間和需檢查的位置靠兩邊切法一致（mms_align.line_units、pipeline._unit_spans）。"""
+    import mms_align as M
+    import pipeline as P
+
+    assert [p for p, _ in M.line_units(line)] == [p for p, _ in P._unit_spans(line)]

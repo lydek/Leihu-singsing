@@ -421,10 +421,14 @@ def _replace_retry(src: Path, dst: Path) -> None:
             time.sleep(0.05 * (i + 1))
 
 
+_MANUAL_LRC: set[Path] = set()   # fork：目前內容是手動儲存寫的歌詞檔
+
+
 def _lyrics_backup(path: Path, text: str, throttle: bool) -> None:
     """2.4.3：歌詞被改寫前先留一份舊的在 lyrics_history/（保留最近 40 份），
     不管是誰改的（手動調整、重新處理、對齊），都能找回來。
-    fork：只有手動儲存（throttle）每 2 分鐘最多一份；對齊、切換、匯入一定留，不然剛調好的版本會不見。"""
+    fork：只有連續手動儲存（throttle）每 2 分鐘最多一份；對齊、切換、匯入一定留，不然剛調好的版本會不見；
+    它們寫進來的內容在第一次手動儲存時也一定留。"""
     try:
         if not path.exists():
             return
@@ -435,7 +439,7 @@ def _lyrics_backup(path: Path, text: str, throttle: bool) -> None:
         h.mkdir(exist_ok=True)
         prev = sorted(h.glob("lyrics_*.lrc"))
         now = time.time()
-        if throttle and prev and now - prev[-1].stat().st_mtime < 120 and text.strip():
+        if throttle and path in _MANUAL_LRC and prev and now - prev[-1].stat().st_mtime < 120 and text.strip():
             return   # 連續調整中：2 分鐘內已經留過一份
         (h / (time.strftime("lyrics_%Y%m%d_%H%M%S") + f"_{int(now * 1000) % 1000:03d}.lrc")).write_text(old, "utf-8")
         for f in prev[:-39]:
@@ -454,6 +458,8 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8", throttle: 
         _replace_retry(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
+    if path.name == "lyrics.lrc":
+        (_MANUAL_LRC.add if throttle else _MANUAL_LRC.discard)(path)
 
 
 def _finite_or_none(s: str):

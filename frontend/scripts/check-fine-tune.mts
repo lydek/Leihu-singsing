@@ -121,5 +121,27 @@ assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
   await flushLyrics();
 }
 
+// ---- fork：清單裡是全形空白的句子也標得到，resolve 送回清單的原文；字移到別句兩句都解除
+{
+  const sent: [string, any][] = [];
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    sent.push([url, o.body && JSON.parse(o.body as string)]);
+    const body = url.endsWith("/align/check") ? { lines: [{ line: 1, reasons: ["長音"], low: [2] }], texts: ["第一句", "月　色"] } : {};
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }) as any;
+  S.song = { id: "w", title: "t" } as any; S.t = 0;
+  setLines("[00:01.00]第一句\n[00:05.00]<00:05.00>月 <00:06.00>色");
+  openFineTune();
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(FT.checkN, 1);
+  ftNextCheck();
+  FT.sel = { li: 1, i: 0 };
+  ftMoveAcross(-1);
+  assert.equal(FT.checkN, 0);
+  assert.deepEqual(sent.find(s => s[0].endsWith("/align/check/resolve"))?.[1], { text: "月　色", line: 1 });
+  closeFineTune();
+  await flushLyrics();
+}
+
 console.log("逐字微調檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

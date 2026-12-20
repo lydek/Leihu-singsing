@@ -642,10 +642,12 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
         n = min((k for k in known if k > i), default=None)
         if p is None:
             o["t"] = max(0.0, out[n]["t"] - 3.0 * (n - i))
-        elif n is None:
-            o["t"] = out[p]["t"] + 3.0 * (i - p)
+            continue
+        base = out[p]["chars"][-1][1]   # fork：從前一句最後一個字起算，不是句首（不然會插到前一句還在唱的地方）
+        if n is None:
+            o["t"] = round(base + 3.0 * (i - p), 2)
         else:
-            o["t"] = round(out[p]["t"] + (out[n]["t"] - out[p]["t"]) * (i - p) / (n - p), 2)
+            o["t"] = round(base + max(0.0, out[n]["t"] - base) * (i - p) / (n - p), 2)
     return out, check
 
 
