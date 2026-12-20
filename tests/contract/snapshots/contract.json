@@ -997,6 +997,7 @@
   },
   "content_type": "application/json",
   "files": {
+   "DATA/+library/songnew001/lyrics_history/lyrics_<ts>.lrc": "[00:00.30]改過的第一句\n[00:01.20]改過的第二句",
    "DATA/~library/songnew001/lyrics.lrc": "[00:00.20]線上第一句\n[00:01.10]線上第二句\n",
    "DATA/~library/songnew001/lyrics_online.lrc": "[00:00.20]線上第一句\n[00:01.10]線上第二句\n",
    "DATA/~library/songnew001/meta.json": {
@@ -1135,6 +1136,7 @@
   },
   "content_type": "application/json",
   "files": {
+   "DATA/+library/songnew001/lyrics_history/lyrics_<ts>.lrc": "[00:00.20]線上第一句\n[00:01.10]線上第二句\n",
    "DATA/~library/songnew001/lyrics.lrc": "[00:00.40]匯入第一句\n[00:01.30]匯入第二句\n",
    "DATA/~library/songnew001/meta.json": {
     "acapella": false,
