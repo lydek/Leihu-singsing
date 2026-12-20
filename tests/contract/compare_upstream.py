@@ -778,6 +778,9 @@ def export(ref: str) -> tuple[str, Path]:
         with tarfile.open(fileobj=f) as t:
             t.extractall(fresh, filter="data")
     (fresh / ".leihu-commit").write_text(full, "utf-8")
+    if (fresh / "frontend").is_dir():  # 新前端的建置結果不在 git：放一頁空殼，page_index 才和建置好的版本一樣（不然是 503）
+        (fresh / "static" / "v2").mkdir(parents=True, exist_ok=True)
+        (fresh / "static" / "v2" / "index.html").write_text("<!doctype html>\n", "utf-8")
     return name, fresh
 
 
