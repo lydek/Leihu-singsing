@@ -250,6 +250,18 @@ def claude_align(sid):
     out, ratio = P.align_lines_to_words(ref_lines, d, words=words, hints=hints, anchors=anchors)
     if not out:
         raise P.UserError("對齊失敗：辨識結果裡找不到可以對齊的字")
+    # 2.5.0：Claude 判斷哪些句子這版有唱，實際時間用強制對齊（最準）；沒唱的句子沿用上面推算的時間
+    method, check = "claude", None
+    try:
+        mout, check = P.mms_align_lines(d, ref_lines, skip=[i - 1 for i in unsung])
+        for i in range(len(out)):
+            if (i + 1) not in unsung:
+                out[i] = mout[i]
+        method = "claude+mms"
+    except P.UserError:
+        pass
+    except Exception as e:
+        P.log_error("mms align (claude)", e)
     lrc = P.lines_to_lrc(out)
     note = str(data.get("notes") or "").strip()
     if unsung:
@@ -263,10 +275,39 @@ def claude_align(sid):
         # 檢查通過之後才刪掉時寫檔會找不到資料夾（Codex 全面審查）
         try:
             d = P.song_dir(sid)
-            P.mutate_meta(d, lambda m: _save_aligned(d, m, lrc, ratio))   # A2：歌詞和來源在同一把鎖裡一起換
+            P.mutate_meta(d, lambda m: _save_aligned(d, m, lrc, ratio, method, check, ref_lines))   # A2：歌詞和來源在同一把鎖裡一起換
         except (P.UserError, FileNotFoundError):
             pass
     return jsonify(lrc=lrc, usage=usage, ratio=ratio, note=note)
+
+
+@bp.get("/api/songs/<sid>/align/check")
+def align_check(sid):
+    """2.5.0：強制對齊後沒把握的句子（逐字微調視窗標出來）。"""
+    f = P.song_dir(sid) / P.CHECK_FILE
+    try:
+        return jsonify(json.loads(f.read_text("utf-8")) if f.exists() else {"lines": [], "texts": []})
+    except Exception:
+        return jsonify({"lines": [], "texts": []})
+
+
+@bp.post("/api/songs/<sid>/align/check/resolve")
+def align_check_resolve(sid):
+    """這句已經看過、調整過：從需檢查清單拿掉。"""
+    f = P.song_dir(sid) / P.CHECK_FILE
+    text = body_field(json_body(), "text", str, "")
+
+    def drop(raw: str) -> str:
+        try:
+            data = json.loads(raw)
+            texts = data.get("texts") or []
+            data["lines"] = [c for c in data.get("lines", []) if not (c["line"] < len(texts) and texts[c["line"]] == text)]
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return raw   # fork：清單壞掉就原樣留著，不回 500
+        return json.dumps(data, ensure_ascii=False)
+
+    P.rewrite_text(f, drop)   # fork（A2）：鎖內讀改寫，同時的另一次 resolve 不會蓋掉
+    return jsonify(ok=True)
 
 
 @bp.post("/api/songs/<sid>/back-ranges")
@@ -294,10 +335,16 @@ def local_align(sid):
     return jsonify(job=jid)
 
 
-def _save_aligned(d, m: dict, lrc: str, ratio: float) -> bool:
+def _save_aligned(d, m: dict, lrc: str, ratio: float, method: str, check: list | None, lines: list[str]) -> bool:
     if not m:   # meta.json 已經被刪掉：歌詞也不寫，不要寫出只有這兩個欄位的 meta
         return False
     P.atomic_write_text(d / "lyrics.lrc", lrc)
+    if check is None:   # fork：這次沒做成強制對齊，上一次的需檢查清單不算數
+        (d / P.CHECK_FILE).unlink(missing_ok=True)
+    else:
+        P.save_check(d, check, lines)
+    m["align_method"] = method
+    m.pop("align_check", None)
     m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
     m["lyrics_source"] = "claude"
     m["align_ratio"] = round(ratio, 2)   # 2.4.2
