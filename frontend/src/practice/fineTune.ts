@@ -1,10 +1,10 @@
 // 移植自 static/app.js 的「2.4.2 歌詞逐字微調視窗（一次看三句）」段（上游 8f4f4ff、bed2936，含 fork 2.4.2 同步的修正）
 import { reactive } from "vue";
-import { toast } from "../lib/api";
+import { api, toast } from "../lib/api";
 import { spaceForButton } from "../lib/dialogs";
 import { clamp, fmt } from "../lib/util";
 import { changeVariant, colors, cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds } from "./engine";
-import { CJK, isPunct, unitsText } from "./lyrics";
+import { CJK, isPunct, unitsText, type Line } from "./lyrics";
 import { commitLines, liveAdjust } from "./lyricsPanel";
 
 type Sel = { li: number; i: number };
@@ -13,7 +13,8 @@ type Hit = { x0: number; x1: number; y0: number; y1: number; li: number; i: numb
 export const FT = reactive({
   open: false, k: 0, total: 0, loop: true, song: "",
   sel: null as Sel | null,
-  info: { c: "—", t: "", owner: "點一個字來選取", canPrev: false, canNext: false },
+  checkN: 0,   // 還有幾句需檢查
+  info: { c: "—", t: "", owner: "點一個字來選取", why: "", canPrev: false, canNext: false },
 });
 let cv: HTMLCanvasElement | null = null, raf = 0, saved: [number | null, number | null] | null = null;
 let drag: (Sel & { dx: number; moved: boolean }) | { seek: true } | null = null;
@@ -100,6 +101,7 @@ function ftDraw() {
   // 字
   g.fillStyle = C.line; g.fillRect(0, G.chipY - 14, W, 1); g.fillStyle = C.muted; g.fillText("字（拖曳調整時間）", 8, G.chipY - 12);
   hits = [];
+  const pos = new Map(G.ks.map(i => [i, ftCharPos(S.lines[i])]));
   g.font = "bold 20px system-ui, sans-serif"; g.textBaseline = "middle"; g.textAlign = "center";
   const rowEnd = [-1e9, -1e9];   // 字靠太近時改排第二排，不會互相蓋住
   for (const i of G.ks) {
@@ -113,6 +115,7 @@ function ftDraw() {
       g.fillStyle = sel ? C.ink : ftColor(i); g.globalAlpha = l.autoChars && !sel ? 0.55 : 1;
       g.fillRect(x, y + 2, w, 40); g.globalAlpha = 1;
       g.fillRect(x, G.chipY - 6, 2, 8 + row * 46);
+      if (flags.get(l)?.low?.includes(pos.get(i)![j])) { g.fillStyle = "#e05050"; g.fillRect(x, y + 43, w, 3); }
       g.fillStyle = sel ? C.panel : (ftRole(i) === "prev" ? C.panel : C.bg); g.fillText(u.c, x + w / 2, y + 22);
       hits.push({ x0: x, x1: x + w, y0: y, y1: y + 44, li: i, i: j });
     });
@@ -136,11 +139,45 @@ export function ftGo(k: number) {
   ftSetLoop();
   if (!S.playing) seek(ftRange()[0]);
 }
+// 2.4.3（上游 e27cbfa）：強制對齊沒把握的句子（lyrics_check.json）。用句子文字對回目前的歌詞，改過字的句子就不再標
+type Check = { line: number; reasons?: string[]; low?: number[] };
+let flags = new Map<Line, Check>(), checkReq = 0;
+async function ftLoadCheck() {
+  flags = new Map(); FT.checkN = 0;
+  const req = ++checkReq, sid = S.song!.id;
+  try {
+    const r = await api(`/api/songs/${sid}/align/check`);
+    if (req !== checkReq || !FT.open || S.song?.id !== sid) return;   // 回應前已關掉、重開或換歌
+    for (const c of (r.lines || []) as Check[]) {
+      const text = (r.texts || [])[c.line];
+      let best = -1;
+      S.lines.forEach((l, i) => { if (l.text === text && (best < 0 || Math.abs(i - c.line) < Math.abs(best - c.line))) best = i; });
+      if (best >= 0) flags.set(S.lines[best], c);
+    }
+    FT.checkN = flags.size;
+  } catch {}   // 沒有就算了
+}
+export function ftNextCheck() {
+  const idx = [...flags.keys()].map(l => S.lines.indexOf(l)).filter(i => i >= 0).sort((a, b) => a - b);
+  if (!idx.length) return toast("沒有需要檢查的句子了", 1500);
+  ftGo(idx.find(i => i > FT.k) ?? idx[0]);
+  if (!S.playing) { seek(ftRange()[0]); play(); }
+}
+function ftResolve(l: Line) {   // 這句調整過：不再標需檢查
+  if (!flags.delete(l)) return;
+  FT.checkN = flags.size;
+  api(`/api/songs/${S.song!.id}/align/check/resolve`, { json: { text: l.text } }).catch(() => {});
+}
+function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應需檢查清單裡沒把握的字）
+  let at = 0;
+  return (l.chars || []).map(u => { const p = l.text.indexOf(u.c, at); if (p >= 0) at = p + u.c.length; return p; });
+}
 export function openFineTune() {
   if (!S.song || !S.lines.length) return toast("這首歌還沒有含時間的歌詞");
   saved = [S.loopA, S.loopB];
   FT.song = `${S.song.title}${S.song.artist ? " · " + S.song.artist : ""}`;
   FT.open = true;
+  ftLoadCheck();
   ftGo(Math.max(0, lineIndexAt(cur())));
   cancelAnimationFrame(raf); raf = requestAnimationFrame(ftLoopFrame);
 }
@@ -153,7 +190,7 @@ export function closeFineTune() {
   env = envBuf = null;   // fork（2.4.2 同步）：放掉歌聲音量快取抓著的音訊，換歌清掉 S.bufs 後上一首才真的釋放
 }
 function ftChanged(li: number) {
-  const l = S.lines[li]; l.autoChars = false;
+  const l = S.lines[li]; l.autoChars = false; ftResolve(l);
   const first = l.chars!.find(u => !isPunct(u.c) && u.t != null);
   if (first) l.t = first.t!;
   setLineEnds(); commitLines(true);
@@ -178,6 +215,8 @@ function ftSyncSel() {
   FT.info.c = f ? f.c : "—";
   FT.info.t = f && f.t != null ? fmt(f.t, 2) : "";
   FT.info.owner = f ? `屬於：${{ prev: "上一句", cur: "這一句", next: "下一句" }[ftRole(s!.li)]}` : "點一個字來選取";
+  const fl = f ? flags.get(S.lines[s!.li]) : undefined;
+  FT.info.why = fl ? (fl.low?.includes(ftCharPos(S.lines[s!.li])[s!.i]) ? "這個字沒把握：" : "這句需檢查：") + (fl.reasons || []).join("、") : "";
   FT.info.canPrev = !!f && s!.i === first && s!.li > 0 && n >= 2;
   FT.info.canNext = !!f && s!.i === last && s!.li < S.lines.length - 1 && n >= 2;
 }
@@ -246,6 +285,7 @@ function onKey(e: KeyboardEvent) {
   else if (k === "ArrowLeft" || k === "ArrowRight") { const d = k === "ArrowLeft" ? -1 : 1; if (e.shiftKey) ftNudge(0.05 * d); else ftSelStep(d); }
   else if (k === "Numpad5" || k === "Digit5") ftNow();
   else if (k === "Numpad2" || k === "Digit2") { liveAdjust("cur", null, false); ftLines().forEach(ftEnsureChars); }
+  else if (k === "KeyN") ftNextCheck();
   else if (k === "PageUp") ftGo(FT.k - 1);
   else if (k === "PageDown") ftGo(FT.k + 1);
   else used = false;

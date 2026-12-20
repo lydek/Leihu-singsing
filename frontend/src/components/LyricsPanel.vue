@@ -180,8 +180,8 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
       <div class="detail" style="margin-top:8px">
         <textarea id="ref-lyrics" v-model="LP.ref" placeholder="每行一句，照演唱順序貼上" style="min-height:120px"></textarea>
         <div class="row">
-          <button id="align-local" class="primary" :disabled="LP.alignBusy" title="在這台電腦上把每個字對到歌聲上，連逐字時間都有，不花 API 費用。舊歌第一次要重新聽一次（約 1 分鐘）" @click="alignLocal">本機對齊（免費）</button>
-          <button id="align" :disabled="LP.alignBusy" title="辨識錯字很多、或歌詞是假名／漢字寫法不同時用：Claude 判斷每句對到哪一段，秒數仍由程式對準歌聲（需連網、會花一點 API 費用）" @click="align">用 Claude 對齊</button>
+          <button id="align-local" class="primary" :disabled="LP.alignBusy" title="建議先用這個：強制對齊直接找出每個字的發音在歌聲的哪裡，一首約 10～30 秒，不花 API 費用。第一次會下載對齊模型（約 1.2 GB）" @click="alignLocal">本機對齊（免費）</button>
+          <button id="align" :disabled="LP.alignBusy" title="歌詞和這個版本不完全一樣時用：Claude 判斷哪些句子這版沒唱，其他句子用強制對齊找出每個字的時間。需連網，一首約 1～3 分鐘、台幣十元上下的 API 費用" @click="align">用 Claude 對齊</button>
           <span id="align-state" class="hint">{{ LP.alignState }}</span></div>
         <span id="align-cost" class="hint">{{ LP.alignCost }}</span>
       </div>

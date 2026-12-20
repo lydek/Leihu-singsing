@@ -17,7 +17,7 @@ import LyricsPanel from "../components/LyricsPanel.vue";
 import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
 import { openFineTune } from "../practice/fineTune";
-import { charAdjust, openTimingPopup } from "../practice/lyricsPanel";
+import { charAdjust, LP, openTimingPopup } from "../practice/lyricsPanel";
 import { MIC, setJudge } from "../practice/mic";
 import { DLG } from "../lib/dialogs";
 
@@ -49,9 +49,11 @@ function setShowMel(on: boolean) {
   if (on) window.dispatchEvent(new Event("resize"));   // 畫布重新量尺寸
 }
 function onLyrSize() {
+  S.lyrBefore = null;
   if (!S.showLyr) { S.showLyr = true; store.set("showLyr", true); }
 }
 function toggleShowLyr() {
+  S.lyrBefore = null;
   S.showLyr = !S.showLyr;
   if (S.showLyr && !S.showMel) setShowMel(true);
   if (!S.showLyr) S.editLyr = false;
@@ -63,9 +65,10 @@ function toggleDrag() {
   if (S.dragLyr && !S.showMel) setShowMel(true);
   toast(S.dragLyr ? "播放中拖句子：練唱中或暫停時，拖曳卷軸上方的句子標記就能調整那一句開始的時間" : "已關閉播放中拖句子", 3500);
 }
+// 逐字調整時暫時把字顯示在旋律上（要看得到才能拖），關掉後回到使用者原本的顯示方式，不改設定
 function toggleEdit() {
   S.editLyr = !S.editLyr;
-  if (S.editLyr) { if (!S.showMel) setShowMel(true); S.showLyr = true; store.set("showLyr", true); if (S.playing) pause(); }
+  if (S.editLyr) { S.lyrBefore = S.showLyr; if (!S.showMel) setShowMel(true); S.showLyr = true; if (S.playing) pause(); }
   S.dirty = true;
 }
 function toggleColor() {
@@ -107,6 +110,7 @@ const editHint = ref(false);
 let editHintT: number | undefined;
 watch(() => S.editLyr, on => {
   clearTimeout(editHintT); editHint.value = on;
+  if (!on && S.lyrBefore != null) { S.showLyr = S.lyrBefore; S.lyrBefore = null; S.dirty = true; }
   if (on) editHintT = window.setTimeout(() => (editHint.value = false), 6000);
 });
 const rollH = ref(0);
@@ -171,6 +175,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
           @pointerdown="rollDown" @pointermove="rollMove" @pointerup="rollUp" @pointercancel="rollUp" @dblclick="rollDblClick"></canvas>
         <div ref="hud" id="hud" class="hud"></div>
         <div v-show="editHint" id="edit-hint" class="edit-hint" @click="editHint = false">調整模式：拖曳上方的句子標記移動整句，拖曳旋律上的字調整時間，雙擊字可以修改文字；要換播放位置請點上方的句子列</div>
+        <div v-show="LP.notice" id="roll-notice" class="roll-notice" :class="{ fade: LP.noticeFade }" role="status" aria-live="polite">{{ LP.notice }}</div>
         <input ref="charEdit" id="char-edit" class="char-edit" type="text" hidden aria-label="修改這個字">
         <div id="loading" class="loading" v-show="S.loadingText">{{ S.loadingText }}</div>
       </div>

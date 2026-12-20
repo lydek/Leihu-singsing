@@ -214,5 +214,20 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   await again;
 }
 
+// ---- 2.4.3：對齊完不改顯示方式，旋律區提示「自動對齊完成」，Claude 的說明接在狀態後面
+{
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") return json({});
+    if (url === "/api/songs/a/claude/align") return json({ lrc: "[00:01.00]第一句", usage: {}, note: "第 2 句沒有唱。" });
+    return json({ jobs: [] });
+  }) as any;
+  S.song = { id: "a" } as any; LP.ref = "第一句"; S.showLyr = false;
+  await align();
+  assert.equal(S.showLyr, false);
+  assert.equal(LP.notice, "自動對齊完成");
+  assert.match(LP.alignState, /第 2 句沒有唱。 可以打開/);
+  await flushLyrics();
+}
+
 console.log("歌詞面板檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

@@ -3,7 +3,7 @@
 import { nextTick, onMounted, ref, watch, watchEffect } from "vue";
 import { S, SPEEDS } from "../practice/engine";
 import {
-  bindFineTune, closeFineTune, FT, ftDown, ftGo, ftMoveAcross, ftMovePtr, ftNow, ftNudge, ftPlay, ftRedist, ftSpeed, ftToggleLoop, ftUp,
+  bindFineTune, closeFineTune, FT, ftDown, ftGo, ftMoveAcross, ftMovePtr, ftNextCheck, ftNow, ftNudge, ftPlay, ftRedist, ftSpeed, ftToggleLoop, ftUp,
 } from "../practice/fineTune";
 
 const cv = ref<HTMLCanvasElement>();
@@ -37,6 +37,7 @@ watch(() => FT.open, open => {
       <button id="ft-prev" type="button" title="上一句（PageUp）" @click="ftGo(FT.k - 1)">◀ 上一句</button>
       <span id="ft-pos" class="num">第 {{ FT.k + 1 }} / {{ FT.total }} 句</span>
       <button id="ft-next" type="button" title="下一句（PageDown）" @click="ftGo(FT.k + 1)">下一句 ▶</button>
+      <button id="ft-check" v-show="FT.checkN" type="button" title="跳到下一句自動對齊沒把握的句子（N）" @click="ftNextCheck">下一句需檢查（N）<span id="ft-check-n" class="num">（剩 {{ FT.checkN }} 句）</span></button>
       <button id="ft-done" type="button" class="primary" title="關閉（Esc）。改過的地方都已經自動儲存" @click="closeFineTune">完成</button>
     </header>
     <div class="row ft-bar">
@@ -53,7 +54,7 @@ watch(() => FT.open, open => {
       @pointerdown="ftDown" @pointermove="ftMovePtr" @pointerup="ftUp" @pointercancel="ftUp"></canvas>
     <div class="row ft-sel">
       <b id="ft-sel-c" class="ft-sel-c">{{ FT.info.c }}</b>
-      <span class="ft-sel-info"><span id="ft-sel-t" class="num">{{ FT.info.t }}</span><span id="ft-sel-o" class="hint">{{ FT.info.owner }}</span></span>
+      <span class="ft-sel-info"><span id="ft-sel-t" class="num">{{ FT.info.t }}</span><span id="ft-sel-o" class="hint">{{ FT.info.owner }}</span><span id="ft-sel-why" class="ft-why">{{ FT.info.why }}</span></span>
       <button id="ft-minus" type="button" title="提早 0.05 秒（Shift+←）" @click="ftNudge(-0.05)">−0.05</button>
       <button id="ft-plus" type="button" title="延後 0.05 秒（Shift+→）" @click="ftNudge(0.05)">＋0.05</button>
       <button id="ft-now" type="button" class="primary" title="選取的字移到播放位置（5）" @click="ftNow">對準播放位置（5）</button>
