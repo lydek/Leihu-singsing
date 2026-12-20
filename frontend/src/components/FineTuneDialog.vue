@@ -8,7 +8,7 @@ import {
 
 const cv = ref<HTMLCanvasElement>();
 onMounted(() => bindFineTune(cv.value!));
-// fork（2.4.2.1 實測）：開著時底下的練唱畫面不能捲動，右邊不會多一條用不到的捲軸
+// fork（2.4.2 實測）：開著時底下的練唱畫面不能捲動，右邊不會多一條用不到的捲軸
 watchEffect(() => document.documentElement.classList.toggle("ft-open", FT.open));
 // 不是原生的 dialog 元素：開著時自己把底下的標題列和練唱畫面設成 inert（Tab 走不出去、螢幕閱讀器只讀這個視窗），
 // 關掉後拿掉 inert、焦點回到打開前的按鈕
