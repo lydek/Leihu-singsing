@@ -140,7 +140,7 @@ export function ftGo(k: number) {
   if (!S.playing) seek(ftRange()[0]);
 }
 // 2.4.3（上游 e27cbfa）：強制對齊沒把握的句子（lyrics_check.json）。用句子文字對回目前的歌詞，改過字的句子就不再標
-type Check = { line: number; reasons?: string[]; low?: number[] };
+type Check = { line: number; reasons?: string[]; low?: number[]; text?: string };   // text：清單存的那句原文
 let flags = new Map<Line, Check>(), checkReq = 0;
 async function ftLoadCheck() {
   flags = new Map(); FT.checkN = 0;
@@ -148,11 +148,12 @@ async function ftLoadCheck() {
   try {
     const r = await api(`/api/songs/${sid}/align/check`);
     if (req !== checkReq || !FT.open || S.song?.id !== sid) return;   // 回應前已關掉、重開或換歌
+    const norm = (s: string) => s.replace(/\s+/g, " ").trim();   // 逐字歌詞會把全形、連續空白收成一個半形
     for (const c of (r.lines || []) as Check[]) {
-      const text = (r.texts || [])[c.line];
+      const text: string = (r.texts || [])[c.line] ?? "";
       let best = -1;
-      S.lines.forEach((l, i) => { if (l.text === text && (best < 0 || Math.abs(i - c.line) < Math.abs(best - c.line))) best = i; });
-      if (best >= 0) flags.set(S.lines[best], c);
+      S.lines.forEach((l, i) => { if (norm(l.text) === norm(text) && (best < 0 || Math.abs(i - c.line) < Math.abs(best - c.line))) best = i; });
+      if (best >= 0) flags.set(S.lines[best], { ...c, text });
     }
     FT.checkN = flags.size;
   } catch {}   // 沒有就算了
@@ -168,11 +169,12 @@ function ftResolve(l: Line) {   // 這句調整過：不再標需檢查
   if (!c) return;
   flags.delete(l);
   FT.checkN = flags.size;
-  api(`/api/songs/${S.song!.id}/align/check/resolve`, { json: { text: l.text, line: c.line } }).catch(() => {});
+  api(`/api/songs/${S.song!.id}/align/check/resolve`, { json: { text: c.text, line: c.line } }).catch(() => {});
 }
-function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應需檢查清單裡沒把握的字）
+function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應需檢查清單裡沒把握的字；用清單存的原文算）
+  const text = flags.get(l)?.text ?? l.text;
   let at = 0;
-  return (l.chars || []).map(u => { const p = l.text.indexOf(u.c, at); if (p >= 0) at = p + u.c.length; return p; });
+  return (l.chars || []).map(u => { const p = text.indexOf(u.c, at); if (p >= 0) at = p + u.c.length; return p; });
 }
 export function openFineTune() {
   if (!S.song || !S.lines.length) return toast("這首歌還沒有含時間的歌詞");
@@ -240,6 +242,7 @@ export function ftMoveAcross(dir: number) {   // 句首的字移到上一句結�
   const li = FT.sel.li, l = S.lines[li], u = l.chars![FT.sel.i], o = S.lines[li + dir];
   if (!o) return;
   ftEnsureChars(li + dir);
+  ftResolve(l); ftResolve(o);   // 字搬過句子了：兩句的沒把握位置都不準了
   l.chars!.splice(FT.sel.i, 1);
   const oc = o.chars!;
   if (dir < 0) { const lastU = oc[oc.length - 1]; if (lastU) lastU.sp = ftNeedSp(lastU, u); oc.push({ ...u, sp: false }); }   // fork：英文詞移過去不黏在一起
