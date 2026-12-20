@@ -155,15 +155,17 @@ def test_n1_lyrics_saved_while_queued_are_kept(song, monkeypatch, app_module):
     assert (song / "lyrics.lrc").read_text("utf-8") == mine
 
 
-def test_n1_rerecognizing_an_untouched_manual_song_still_overwrites(song, monkeypatch, app_module):
+def test_n1_rerecognizing_an_untouched_manual_song_keeps_it(song, monkeypatch, app_module):
     import pipeline as P
 
     (song / "lyrics.lrc").write_text("[00:01.00]舊的手動版本", "utf-8")
     P.update_meta(song, lyrics_source="manual")
     _recognize(monkeypatch, P, True, lambda: None)
     P.step_lyrics(song, {}, lambda *a: None)
-    assert "辨識" in (song / "lyrics.lrc").read_text("utf-8")
-    assert _meta(song)["lyrics_source"] == "whisper"
+    # 上游 2.4.3：自己調整過的歌詞重新辨識也不覆蓋；辨識結果另存，可以切換
+    assert (song / "lyrics.lrc").read_text("utf-8") == "[00:01.00]舊的手動版本"
+    assert _meta(song)["lyrics_source"] == "manual"
+    assert "辨識" in (song / "lyrics_auto.lrc").read_text("utf-8")
 
 
 # ---------------------------------------------------------------- R1、R2、N3：顯示卡／CPU 子程序

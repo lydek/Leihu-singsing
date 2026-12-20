@@ -90,9 +90,12 @@ def pytest_sessionfinish(session, exitstatus):
 
 
 @pytest.fixture(autouse=True)
-def _no_mms_align(monkeypatch):
+def _no_mms_align():
     """2.4.3 強制對齊會開顯示卡子程式、第一次用還要下載 1.2 GB 模型：測試一律當成不能用（走舊方法）。
     要測強制對齊的結果就替換 pipeline.mms_align_lines。"""
     import mms_align
 
-    monkeypatch.setattr(mms_align, "can_align", lambda lines: False)
+    # 不能用共用的 monkeypatch：autouse 會讓它比其他 fixture 早建立、晚還原，那些 fixture 收尾時還踩到測試換掉的東西
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(mms_align, "can_align", lambda lines: False)
+        yield
