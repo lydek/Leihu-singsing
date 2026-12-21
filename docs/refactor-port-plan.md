@@ -639,6 +639,7 @@ Codex 第 7 次審查後補的（同類問題和繞過路徑）：
 - 行為改變：自己調整過的歌詞重新辨識不再覆蓋（`test_review_issues.py` 原本要求覆蓋的測試改成保留）。
 - Codex CLI 審查一輪，7 項都是上游就有的，修了 6 項（另一個 fork commit）：主唱補回不動指定合音段落、合唱模式的強制對齊用主唱＋合音、韓文不走強制對齊、沒唱的句子用內插時間、需檢查標記只拿掉處理的那一句、Claude 對齊缺逐字辨識時的提示。沒修：改小或清掉 `back_ranges` 不會把已搬到合音的聲音搬回來（要留原始分軌；重新分離即可還原）。
 - sub agent 審查兩輪（Sonnet、high）：合音段落的需檢查判斷用主唱＋合音、歌詞備份只有連續手動儲存才節流（契約 `L1`）、對齊完放掉 MMS 模型、沒時間的句子從前一句最後一個字起算、需檢查標記在全形空白與移字到別句時的處理。沒修：`_keep_manual`／`RESTORING` 閒置、`_romanize`／`force_align` 沒有測試（要 `pypinyin`、torch）。
+- 再審一輪（Opus、high，review-hub）：沒有必改。修了 `fix_lead_gaps` 歸零 `back_ranges` 後剩不到 1 秒仍照搬、契約 `L1` 也放行「-」（漏移）、同名備份遮罩後撞 key（加 `#2`）、帶重音符號和西里爾字母的歌詞改走舊對齊（`can_align`）、切換／匯入／套用歌詞時清掉 `lyrics_check.json`。審查說註解「2.4.2.1 實測」被改成「2.4.2」是誤判：`test_version_matches_everywhere` 不允許前端原始碼有非目前版本的 4 段版號。契約快照重錄後內容不變，`check_snapshot.py` 150 案例兩次相同，`--leak` 0 項。
 - 契約：3 條新路由加案例，路由數 97→100；匯出放一頁空殼新前端（舊前端刪除後 `page_index` 是 503）；`lyrics_history` 檔名遮罩。
 - 逐行核對：上游 diff 的後端行只缺改寫過的行和版號；`app.js`、`index.html`、`help.html` 的中文字串都在 `frontend/src`（除了本次改過的韓文說明）。
 - 驗證：`pytest` 1336 passed、`-m e2e` 24 passed、`npm ci && npm run build && npm test`、`ruff`、`check_snapshot.py`（150 個案例兩次相同、100 條路由）、漏移檢查 0 項。
