@@ -173,13 +173,17 @@ def load_vocal(d: Path, back_ranges=None) -> np.ndarray:
     y = rd(lead)
     back = next((d / f"back{e}" for e in (".flac", ".wav") if (d / f"back{e}").exists()), None)
     if back_ranges and back is not None:
-        b = rd(back)
-        n = min(len(y), len(b))
-        for a, z in back_ranges:
-            i, j = max(0, int(float(a) * SR)), min(n, int(float(z) * SR))
-            if j > i:
-                y[i:j] += b[i:j]
+        mix_back(y, rd(back), back_ranges)
     return y
+
+
+def mix_back(y: np.ndarray, b: np.ndarray, back_ranges) -> None:
+    """把合音軌 b 加進 y 的指定段落（原地）。fork：段落重疊也只加一次（和分軌搬移一樣取聯集）。"""
+    n = min(len(y), len(b))
+    mask = np.zeros(n, bool)
+    for a, z in back_ranges:
+        mask[max(0, int(float(a) * SR)):max(0, min(n, int(float(z) * SR)))] = True
+    y[:n][mask] += b[:n][mask]
 
 
 def emissions(y: np.ndarray, models: Path, device: str, chunk_s: float = 20.0, ctx_s: float = 2.0):

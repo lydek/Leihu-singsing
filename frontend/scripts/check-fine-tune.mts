@@ -143,5 +143,21 @@ assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
   await flushLyrics();
 }
 
+// ---- fork：副歌重複的兩句都標需檢查，前面插入歌詞之後也各配一句，不會都配到同一句
+{
+  globalThis.fetch = (async (url: string) => {
+    const body = url.endsWith("/align/check")
+      ? { lines: [{ line: 0, reasons: [], low: [0] }, { line: 2, reasons: [], low: [0] }], texts: ["副歌", "間奏詞", "副歌"] } : {};
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }) as any;
+  S.song = { id: "r", title: "t" } as any; S.t = 0;
+  setLines("[00:01.00]新一\n[00:02.00]新二\n[00:03.00]新三\n[00:04.00]副歌\n[00:05.00]間奏詞\n[00:06.00]副歌");
+  openFineTune();
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(FT.checkN, 2);
+  closeFineTune();
+  await flushLyrics();
+}
+
 console.log("逐字微調檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

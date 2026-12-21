@@ -728,9 +728,11 @@ def fix_lead_gaps(d: Path) -> float:
     if g is not None and ranges:   # fork：使用者指定當合音的段落（主唱本來就是空的）不搬回去
         for start, end in ranges:
             g[max(0, int(start * SR)):max(0, int(end * SR))] = 0
-        sec = round(float((g > 0).sum()) / SR, 1)
-        if sec < 1.0:   # 歸零之後剩的不到 1 秒：和 _lead_gap_gain 一樣不搬（不重寫兩軌、不作廢 KEY 版本）
+        sec = float((g > 0).sum()) / SR
+        if sec < 1.0:   # 歸零之後剩的不到 1 秒：和 _lead_gap_gain 一樣不搬（不重寫兩軌、不作廢 KEY 版本）；先比較再四捨五入，0.96 秒不會進位成 1.0
             g, sec = None, 0.0
+        else:
+            sec = round(sec, 1)
     if g is not None:
         # fork（69、70）：改分軌之前先標記：舊的 KEY 版本是用修正前的分軌做的、旋律要重新分析（step_pitch 做完才清）。
         # 換分軌途中失敗或被關掉，最多多做一次 KEY 版本和旋律，不會把舊的當成有效
