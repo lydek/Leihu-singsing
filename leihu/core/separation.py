@@ -729,8 +729,8 @@ def fix_lead_gaps(d: Path) -> float:
         for start, end in ranges:
             g[max(0, int(start * SR)):max(0, int(end * SR))] = 0
         sec = round(float((g > 0).sum()) / SR, 1)
-        if not g.any():
-            g = None
+        if sec < 1.0:   # 歸零之後剩的不到 1 秒：和 _lead_gap_gain 一樣不搬（不重寫兩軌、不作廢 KEY 版本）
+            g, sec = None, 0.0
     if g is not None:
         # fork（69、70）：改分軌之前先標記：舊的 KEY 版本是用修正前的分軌做的、旋律要重新分析（step_pitch 做完才清）。
         # 換分軌途中失敗或被關掉，最多多做一次 KEY 版本和旋律，不會把舊的當成有效

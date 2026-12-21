@@ -245,6 +245,30 @@ def test_korean_lyrics_skip_forced_alignment(_no_mms_align):
     assert _no_mms_align(["愛 love"]) is True
 
 
+@pytest.mark.parametrize("line", ["canción de amor", "Привет мир", "Ａ愛"])
+def test_accented_and_cyrillic_lyrics_skip_forced_alignment(_no_mms_align, line):
+    """UNIT_RE 只認 ASCII 英數：重音字母會把一個詞切開、整句西里爾字母沒有任何單位，所以走舊方法。"""
+    assert _no_mms_align([line]) is False
+
+
+@pytest.mark.parametrize("how", ["use", "import", "apply"])
+def test_replacing_the_whole_lyrics_clears_the_check_list(song, client, how):
+    import pipeline as P
+
+    (song / "lyrics_online.lrc").write_text("[00:01.00]第一句\n", "utf-8")
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+    P.update_meta(song, align_check=2)
+    if how == "use":
+        r = client.post(f"/api/songs/{SID}/lyrics/use", json={"which": "online"})
+    elif how == "import":
+        r = client.post(f"/api/songs/{SID}/lyrics/import", json={"text": "[00:01.00]第一句\n[00:05.00]第二句", "name": "a.lrc"})
+    else:
+        r = client.post(f"/api/songs/{SID}/lyrics/apply",
+                        json={"candidate": {"synced": "[00:01.00]第一句\n[00:05.00]第二句", "source": "t"}})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert not (song / P.CHECK_FILE).exists() and "align_check" not in P.read_meta(song)
+
+
 @pytest.mark.parametrize(("meta", "want"), [({}, None), ({"back_ranges": [[1, 2]]}, [[1, 2]]),
                                             ({"vocal_mode": "all", "back_ranges": [[1, 2]]}, [[0, 1e9]])])
 def test_mms_align_hears_backing_vocals_in_chorus_mode(song, monkeypatch, meta, want):
@@ -275,6 +299,24 @@ def test_lead_fix_leaves_back_ranges_in_backing(song, monkeypatch):
     assert P.fix_lead_gaps(song) == 2.0
     lead = P.read_audio(P.stem_path(song, "lead"), fallback=False)
     assert abs(lead[0, P.SR * 3 // 2]) < 1e-3 and abs(lead[0, P.SR // 2] - 0.25) < 1e-3
+
+
+def test_lead_fix_skips_when_back_ranges_leave_less_than_one_second(song, monkeypatch):
+    """上游的門檻是搬不到 1 秒就不動；歸零使用者指定的合音段之後也要照這個規則（不重寫兩軌、不作廢 KEY 版本）。"""
+    import numpy as np
+
+    import pipeline as P
+
+    n = P.SR * 3
+    P.write_wav(song / f"lead{P.STEM_EXT}", np.zeros((2, n), np.float32), P.SR)
+    P.write_wav(song / f"back{P.STEM_EXT}", np.full((2, n), 0.25, np.float32), P.SR)
+    P.update_meta(song, back_ranges=[[0.0, 2.15]])   # 剩 0.85 秒
+    monkeypatch.setattr(P, "_lead_gap_gain",
+                        lambda *a: (np.ones(n, np.float32), 3.0, {"lines": 1, "moved_lines": 1, "weak": 0}))
+    assert P.fix_lead_gaps(song) == 0.0
+    lead = P.read_audio(P.stem_path(song, "lead"), fallback=False)
+    meta = P.read_meta(song)
+    assert abs(lead[0, P.SR * 5 // 2]) < 1e-3 and not meta.get("pitch_stale") and meta["lead_fix_sec"] == 0.0
 
 
 @pytest.mark.parametrize(("ranges", "flagged"), [(None, True), ([[0, 3]], False)])

@@ -609,7 +609,7 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
     import gpu_worker as G
     import mms_align as M
     if not M.can_align(lines):
-        raise UserError("日文、韓文歌詞先用舊的對齊方式")
+        raise UserError("日文、韓文和帶重音符號、西里爾字母的歌詞先用舊的對齊方式")
     meta = read_meta(d)
     cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
     # fork：合唱模式整首用主唱＋合音（同 analysis_vocal），不然另一位歌手的句子對到沒聲音的地方
@@ -735,7 +735,9 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
         lrc = to_taiwan(lrc)
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
         atomic_write_text(d / "lyrics.lrc", lrc)
+        (d / CHECK_FILE).unlink(missing_ok=True)   # fork：換整份歌詞，上一份的「需檢查」清單不算數
         meta = read_meta(d)
+        meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "import"
         meta["lyrics_pending"] = False
@@ -777,7 +779,9 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
             return None
         atomic_write_text(d / "lyrics.lrc", lrc)
         atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
+        (d / CHECK_FILE).unlink(missing_ok=True)   # fork：換整份歌詞，上一份的「需檢查」清單不算數
         meta = read_meta(d)
+        meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "online"
         meta["lyrics_pending"] = False

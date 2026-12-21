@@ -108,7 +108,9 @@ def use_lyrics(sid):
     lrc = (d / src).read_text("utf-8")
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
         P.atomic_write_text(d / "lyrics.lrc", lrc)
+        (d / P.CHECK_FILE).unlink(missing_ok=True)   # fork：換整份歌詞，上一份的「需檢查」清單不算數
         meta = P.read_meta(d)
+        meta.pop("align_check", None)
         meta["lyrics_source"] = "online" if which == "online" else "whisper"
         meta["lyrics_pending"] = False
         meta["steps"]["lyrics"] = True
