@@ -154,9 +154,10 @@ RULES: list[tuple[str, str, object]] = [
     (
         "L1",
         "fork（2.4.3 同步審查）：套用候選、匯入歌詞、切換後第一次手動儲存一定把舊歌詞備份到 lyrics_history（上游 2 分鐘內不再備份），"
-        "剛手動調好的版本才找得回來",
+        "剛手動調好的版本才找得回來。只放行「+」（只有 fork 有）：fork 的節流條件比上游嚴，備份時機一定涵蓋上游，"
+        "出現「-」（上游有、fork 沒有）就是漏移",
         lambda c, d: c in ("lyrics_apply", "lyrics_import", "lyrics_put")
-        and re.match(r"[+-] /files/DATA/\+library/songnew001/lyrics_history/lyrics_<ts>\.lrc=", d) is not None,
+        and re.match(r"\+ /files/DATA/\+library/songnew001/lyrics_history/lyrics_<ts>\.lrc(#\d+)?=", d) is not None,
     ),
 ]
 

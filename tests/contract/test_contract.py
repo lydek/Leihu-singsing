@@ -412,14 +412,23 @@ def _content(p: Path, n: Normalizer):
 
 def _diff(before: dict, after: dict, roots: dict[str, Path], n: Normalizer) -> dict:
     out = {}
+
+    def put(key: str, val) -> None:
+        # 遮掉時間之後同名的檔（lyrics_history 同一案例的多份備份）加 #2、#3，份數多或少一份才看得出來
+        k, i = n.text(key), 1
+        while k in out:
+            i += 1
+            k = f"{n.text(key)}#{i}"
+        out[k] = val
+
     for tag, base in roots.items():
         b, a = before[tag], after[tag]
         for k in sorted(a.keys() - b.keys()):
-            out[n.text(f"{tag}/+{k}")] = _content(base / k, n)
+            put(f"{tag}/+{k}", _content(base / k, n))
         for k in sorted(k for k in a.keys() & b.keys() if a[k] != b[k]):
-            out[n.text(f"{tag}/~{k}")] = _content(base / k, n)
+            put(f"{tag}/~{k}", _content(base / k, n))
         for k in sorted(b.keys() - a.keys()):
-            out[n.text(f"{tag}/-{k}")] = None
+            put(f"{tag}/-{k}", None)
     return out
 
 
