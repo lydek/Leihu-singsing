@@ -149,11 +149,12 @@ async function ftLoadCheck() {
     const r = await api(`/api/songs/${sid}/align/check`);
     if (req !== checkReq || !FT.open || S.song?.id !== sid) return;   // 回應前已關掉、重開或換歌
     const norm = (s: string) => s.replace(/\s+/g, " ").trim();   // 逐字歌詞會把全形、連續空白收成一個半形
+    const taken = new Set<number>();   // fork：副歌重複的幾句各配一句，插入歌詞後不會都配到同一句
     for (const c of (r.lines || []) as Check[]) {
       const text: string = (r.texts || [])[c.line] ?? "";
       let best = -1;
-      S.lines.forEach((l, i) => { if (norm(l.text) === norm(text) && (best < 0 || Math.abs(i - c.line) < Math.abs(best - c.line))) best = i; });
-      if (best >= 0) flags.set(S.lines[best], { ...c, text });
+      S.lines.forEach((l, i) => { if (!taken.has(i) && norm(l.text) === norm(text) && (best < 0 || Math.abs(i - c.line) < Math.abs(best - c.line))) best = i; });
+      if (best >= 0) { taken.add(best); flags.set(S.lines[best], { ...c, text }); }
     }
     FT.checkN = flags.size;
   } catch {}   // 沒有就算了

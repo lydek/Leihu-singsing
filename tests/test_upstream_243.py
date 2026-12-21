@@ -301,7 +301,8 @@ def test_lead_fix_leaves_back_ranges_in_backing(song, monkeypatch):
     assert abs(lead[0, P.SR * 3 // 2]) < 1e-3 and abs(lead[0, P.SR // 2] - 0.25) < 1e-3
 
 
-def test_lead_fix_skips_when_back_ranges_leave_less_than_one_second(song, monkeypatch):
+@pytest.mark.parametrize("end", [2.15, 2.04])   # 剩 0.85、0.96 秒（四捨五入成 1.0 也不算）
+def test_lead_fix_skips_when_back_ranges_leave_less_than_one_second(song, monkeypatch, end):
     """上游的門檻是搬不到 1 秒就不動；歸零使用者指定的合音段之後也要照這個規則（不重寫兩軌、不作廢 KEY 版本）。"""
     import numpy as np
 
@@ -310,13 +311,36 @@ def test_lead_fix_skips_when_back_ranges_leave_less_than_one_second(song, monkey
     n = P.SR * 3
     P.write_wav(song / f"lead{P.STEM_EXT}", np.zeros((2, n), np.float32), P.SR)
     P.write_wav(song / f"back{P.STEM_EXT}", np.full((2, n), 0.25, np.float32), P.SR)
-    P.update_meta(song, back_ranges=[[0.0, 2.15]])   # 剩 0.85 秒
+    P.update_meta(song, back_ranges=[[0.0, end]])
     monkeypatch.setattr(P, "_lead_gap_gain",
                         lambda *a: (np.ones(n, np.float32), 3.0, {"lines": 1, "moved_lines": 1, "weak": 0}))
     assert P.fix_lead_gaps(song) == 0.0
     lead = P.read_audio(P.stem_path(song, "lead"), fallback=False)
     meta = P.read_meta(song)
     assert abs(lead[0, P.SR * 5 // 2]) < 1e-3 and not meta.get("pitch_stale") and meta["lead_fix_sec"] == 0.0
+
+
+def test_overlapping_back_ranges_add_backing_once():
+    import numpy as np
+
+    import mms_align as M
+
+    y, b = np.full(M.SR * 4, 0.1, np.float32), np.full(M.SR * 4, 0.2, np.float32)
+    M.mix_back(y, b, [[0, 2], [1, 3]])
+    assert np.allclose(y[[0, M.SR + 1, M.SR * 5 // 2]], 0.3) and abs(y[M.SR * 7 // 2] - 0.1) < 1e-6
+    M.mix_back(y, b, [[3.5, 99], [-5, -1]])   # 超出長度、負的段落不出錯
+    assert abs(y[-1] - 0.3) < 1e-6
+
+
+def test_same_millisecond_lyrics_backups_do_not_overwrite(song, monkeypatch):
+    import pipeline as P
+
+    monkeypatch.setattr(P.time, "time", lambda: 1_800_000_000.123)
+    lrc = song / "lyrics.lrc"
+    P.atomic_write_text(lrc, "一")
+    P.atomic_write_text(lrc, "二")
+    P.atomic_write_text(lrc, "三")
+    assert _history(song) == ["一", "二"]
 
 
 @pytest.mark.parametrize(("ranges", "flagged"), [(None, True), ([[0, 3]], False)])

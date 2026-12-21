@@ -441,7 +441,12 @@ def _lyrics_backup(path: Path, text: str, throttle: bool) -> None:
         now = time.time()
         if throttle and path in _MANUAL_LRC and prev and now - prev[-1].stat().st_mtime < 120 and text.strip():
             return   # 連續調整中：2 分鐘內已經留過一份
-        (h / (time.strftime("lyrics_%Y%m%d_%H%M%S") + f"_{int(now * 1000) % 1000:03d}.lrc")).write_text(old, "utf-8")
+        stem = time.strftime("lyrics_%Y%m%d_%H%M%S", time.localtime(now)) + f"_{int(now * 1000) % 1000:03d}"
+        dst, i = h / f"{stem}.lrc", 1
+        while dst.exists():   # fork：同一毫秒的第二份備份不蓋掉前一份
+            i += 1
+            dst = h / f"{stem}_{i}.lrc"
+        dst.write_text(old, "utf-8")
         for f in prev[:-39]:
             f.unlink(missing_ok=True)
     except Exception as e:
