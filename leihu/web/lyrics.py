@@ -325,7 +325,10 @@ def set_back_ranges(sid):
     raw = body_field(json_body(), "ranges", list, [])
     if len(raw) > 200 or any(not isinstance(r, list) or len(r) != 2 for r in raw):
         raise P.UserError("ranges 格式不正確")
-    rs = [[round(num_arg(x, float, "ranges"), 2) for x in r] for r in raw]
+    # True、False 轉得成 1.0、0.0：保留原樣，讓 range_num 擋下
+    rs = [[x if isinstance(x, bool) else round(num_arg(x, float, "ranges"), 2) for x in r] for r in raw]
+    if not all(P.range_num(x) for r in rs for x in r):
+        raise P.UserError("ranges 格式不正確")
     rs = [r for r in rs if r[1] > r[0]]
     P.update_meta(d, back_ranges=rs)
     # fork：標籤不用上游的 "pitch"：這個工作會改分軌（stems_busy 要擋 KEY 轉換），重開後也要重新套用

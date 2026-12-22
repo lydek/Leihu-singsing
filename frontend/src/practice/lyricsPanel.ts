@@ -204,9 +204,12 @@ export async function importLrcFile(f: File) {
 }
 
 // 2.4.3（上游 3e0edce）：「貼上正確歌詞」框換歌時自動帶入這首目前的歌詞（只有文字、每行一句），不會留著上一首貼的
-const refFromLrc = (lrc: string) => String(lrc || "").split(/\r?\n/)
-  .map(x => x.replace(/^\s*(\[[^\]]*\])+/, "").replace(/<[^>]*>/g, "").trim())
-  .filter(Boolean).join("\n");
+// fork：一行有好幾個時間（副歌重複）時展開成好幾句，照演唱順序排；沒有時間的句子跟在前一句後面
+function refFromLrc(lrc: string) {
+  let t = 0;
+  return parseLrc(String(lrc || "")).filter(l => l.text).map(l => ({ text: l.text, t: (t = l.t ?? t) }))
+    .sort((a, b) => a.t - b.t).map(l => l.text).join("\n");
+}
 
 /* 開歌時重設面板（同原版 openSong 裡的歌詞面板部分） */
 export function resetPanel(id: string, lrc = "") {
@@ -565,7 +568,8 @@ export async function alignLocal() {
     const m = await api(`/api/songs/${sid}`);
     if (!here()) return;
     afterAlign(lyr.lrc || S.lrc, m.align_method === "mms"
-      ? `對齊完成，已儲存。${m.align_check ? `有 ${m.align_check} 句沒把握：打開「逐字微調視窗」按 N 一句一句檢查` : "每句都有把握"}`
+      ? `對齊完成，已儲存。${m.align_check == null ? "有幾句沒把握，但需檢查清單沒有存到；再按一次本機對齊就會有"
+        : m.align_check ? `有 ${m.align_check} 句沒把握：打開「逐字微調視窗」按 N 一句一句檢查` : "每句都有把握"}`
       : `對齊完成，已儲存${pct(m.align_ratio)}。可以打開「調整歌詞」微調`);
     LP.alignCost = "";
   } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消" : e.message; }

@@ -3,8 +3,8 @@
 import assert from "node:assert/strict";
 await import("./stub-dom.mts");
 const { bindFineTune, closeFineTune, FT, ftEnv, ftEnvBuf, ftLoopFrame, ftMoveAcross, ftNextCheck, ftNudge, openFineTune } = await import("../src/practice/fineTune.ts");
-const { openSong, S, setLines } = await import("../src/practice/engine.ts");
-const { flushLyrics, LP } = await import("../src/practice/lyricsPanel.ts");
+const { lineIndexAt, openSong, S, setLines } = await import("../src/practice/engine.ts");
+const { flushLyrics, LP, resetPanel } = await import("../src/practice/lyricsPanel.ts");
 const { splitUnits } = await import("../src/practice/lyrics.ts");
 
 // ---- 歌聲音量跟著音訊走：換到同速度的另一首歌要重算（test_fine_tune_voice_envelope_follows_the_audio_buffer）
@@ -86,6 +86,13 @@ for (const [lines, [li, i], dir, want] of [
 
 // ---- 2.4.3：換歌時「貼上正確歌詞」框帶入這首的歌詞文字
 assert.equal(LP.ref, "新歌");
+// fork：一行好幾個時間的副歌展開、照演唱順序；沒有時間的句子留在原本的位置；標題資訊不帶入
+for (const [lrc, want] of [
+  ["[ar:某人]\n[00:10.00][01:30.00]我還是愛你\n[00:20.00]第一段", "我還是愛你\n第一段\n我還是愛你"],
+  ["[00:01.00]甲\n沒有時間\n\n[00:05.00]<00:05.00>乙 <00:06.00>丙", "甲\n沒有時間\n乙 丙"],
+  ["第二\n第一", "第二\n第一"],
+  ["", ""],
+]) { resetPanel("b", lrc); assert.equal(LP.ref, want); }
 
 // ---- 2.4.3：句子時間比第一個字早很多時跟著第一個字；前一句拉長的尾音不算這句的音符
 S.notes = [];
@@ -94,6 +101,18 @@ assert.equal(S.lines[0].t, 5);
 S.notes = [{ s: 4, e: 5, m: 60 }];
 setLines("[00:01.00]晚");
 assert.equal(S.lines[0].t, 4);
+// fork：跟著第一個字不能排到下一句後面（播放時會找不到下一句）；下一句自己也往後跟時照樣跟；結束時間在開頭之後
+S.notes = [];
+for (const [lrc, want] of [
+  ["[00:01.00]<00:05.00>甲\n[00:03.00]乙", [1, 3]],
+  ["[00:01.00]<00:05.00>甲\n[00:03.00]<00:06.00>乙", [5, 6]],
+  ["[00:01.00]<00:05.00>甲\n[00:09.00]乙", [5, 9]],
+] as [string, number[]][]) {
+  setLines(lrc);
+  assert.deepEqual(S.lines.map(l => l.t), want);
+  want.forEach((t, i) => assert.equal(lineIndexAt(t), i, lrc));
+  assert.ok(S.lines.every(l => l.end! > l.t), lrc);
+}
 S.notes = [{ s: 0.5, e: 3.5, m: 60 }, { s: 3.2, e: 3.6, m: 62 }, { s: 3.8, e: 4.2, m: 64 }];
 setLines("[00:03.00]兩字");
 assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);

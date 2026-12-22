@@ -559,3 +559,13 @@ def test_hq_still_downloading_keeps_live_redo_mark(song, fake_sep, monkeypatch, 
     cfg = dict(CFG, vocal_quality=quality, karaoke_quality="standard")
     assert bool(P.separate_uvr(song, cfg, lambda *a: None)) is missed
     assert P._HQ_FAIL == {"vocal": 0, "kara": 0}
+
+
+def test_ai_separation_forgets_applied_back_ranges(song, fake_sep, monkeypatch):
+    """2.4.3：換上新分軌之前清掉「已套用的合音段落」，不然重新分離後 apply_back_ranges 會以為搬過了。"""
+    import pipeline as P
+
+    _overlapping(monkeypatch, False)
+    P.update_meta(song, back_ranges_done=[[1.0, 2.0]])
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert P.read_meta(song)["back_ranges_done"] == []
