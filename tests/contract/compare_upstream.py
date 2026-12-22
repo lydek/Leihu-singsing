@@ -162,7 +162,9 @@ RULES: list[tuple[str, str, object]] = [
 ]
 
 # 刻意不移植的上游名稱 → 原因（refactor 從 v2.3.2 開始，目前沒有）
-NOT_PORTED: dict[str, str] = {}
+NOT_PORTED: dict[str, str] = {
+    "_step_separate": "2.4.4 用它在分離結束時清掉 _sep；fork 的 separate_uvr 在 finally 裡已經會清",
+}
 # 目前這一邊對前端、安裝檔的改動：(檔案, 改動行要符合的 regex)；和上游比，其他改動行都算漏移
 # 安裝流程的 install.ps1、build.sh 和依賴清單也照上游同步，一起逐行檢查（Codex 擴大審查）
 FRONT = ["static", "hotkeys.py", "VERSION", "installer/leihu.nsi", "setup/install.ps1", "installer/build.sh", "requirements.txt", "requirements-win.txt"]
