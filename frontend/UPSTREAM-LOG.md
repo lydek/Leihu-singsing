@@ -47,6 +47,11 @@
 | 2.4.3 | 384a4f5 | 對齊、自動分配後不再強制「字在旋律上」；逐字調整只暫時顯示 | 新功能 | 移植 | `PracticeView.vue`（`S.lyrBefore`）、`lyricsPanel.ts` | 否 | 小 |
 | 2.4.3 | dfa9eeb | 自動對齊完成時旋律區提示 3 秒 | 新功能 | 移植 | `lyricsPanel.ts` 的 `rollNotice`、`PracticeView.vue` 的 `#roll-notice`；樣式在 `static/style.css` | 否 | 小 |
 | 2.4.3 | 76ef854 | 版號、help.html | 版號／文案 | 移植 | 版號 2.4.3.1；版本紀錄和對齊說明在 `frontend/src/help` | 否 | 小 |
+| 2.4.4 | 3911d83 | 「需檢查」標準放寬，舊清單用新標準重篩 | 行為調整 | 已有 | 只改後端（同步 commit），前端照讀 `align/check` | 是（同步 commit） | — |
+| 2.4.4 | e63f7ae | 移調版本只留預設 KEY：轉換 KEY 的提示、移調說明 | 文案 | 移植 | `engine.ts` 的 `loadAudio`、`PracticeView.vue`；fork 另在 `mixdown` 匯出前先備妥移調版本 | 是（同步 commit） | 小 |
+| 2.4.4 | 54be566 | 導引音直接合成波形，不再每個音符開一個振盪器 | 效能 | 移植 | `engine.ts` 的 `renderGuide` | 否 | 小 |
+| 2.4.4 | 54be566 | 歌曲清單畫面外的列不排版（`content-visibility`） | 效能 | 移植 | `static/style.css` | 否 | 小 |
+| 2.4.4 | 2a357d5 | 版號、help.html | 版號／文案 | 移植 | 版號 2.4.4.1；版本紀錄在 `frontend/src/help/Changelog.vue` | 否 | 小 |
 
 初版誤列了「2.4.0 沒設定 Claude 就隱藏歌詞對齊區塊」：96eea6f 的 `c.hidden = !ready` 是右上角 Claude chip，已併入 2.4.1 那列，上表已刪。
 
