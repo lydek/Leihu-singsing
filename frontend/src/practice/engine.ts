@@ -293,9 +293,10 @@ export function seek(t: number) {
   S.dirty = true;
 }
 // 重新接線（耳機接上、切換「原唱只給我聽」）：從目前位置接著播。不經過 pause()，錄音不會被停掉；
-// 新的音軌 0.06 秒後才開始，位置先往前算這段，歌和錄音的時間軸不會錯開
+// 新的音軌 0.06 秒後才開始，位置先往前算到那時候，歌和錄音的時間軸不會錯開。
+// 不用 cur()：剛按播放、原本的音軌還沒開始時它停在開頭，會多算最多 0.06 秒
 function rewire() {
-  if (S.playing) { S.t = cur() + 0.06 * S.speed; startNodes(); }
+  if (S.playing) { S.t += (ac().currentTime + 0.06 - S.startCtx) * S.speed; startNodes(); }
 }
 export const togglePlay = () => (S.playing || S.wantPlay ? pause() : play());
 
