@@ -45,7 +45,8 @@ def resume_downloads() -> None:
     try:
         with P.restoring():
             for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
-                if m["dl_state"] == "queued":
+                # fork：排回佇列時畫面已經能用，使用者可能先按了重新下載或加入新歌
+                if m["dl_state"] == "queued" and not jobs.song_queued_or_running(m["id"], kind="process"):
                     yt_submit(m["id"], m["source_url"])
     except Exception as e:
         P.log_error("resume_downloads", e)
@@ -279,6 +280,10 @@ def _lead_fix_scan() -> None:
         with _SETLIST_LOCK:
             sl = {i.get("id") for i in _setlist_read()["items"]}
         lib0 = P.LIB.resolve()
+        if ("lib", lib0) not in _LEAD_TRIED:   # fork：換了歌曲庫：編號相同的歌（備份）要重新檢查
+            _LEAD_TRIED.clear()
+            _PITCH_RETRIED.clear()
+            _LEAD_TRIED.add(("lib", lib0))
         songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))
         for s in songs:
             # 2.4.4：指定為合音的段落（例如男聲 RAP）以前可能被下面的檢查搬回主唱：重新套用一次
@@ -351,8 +356,10 @@ def storage_cleaner() -> None:
     while True:
         try:
             _clean_library()
-            P.list_songs()
-            P.save_song_cache()
+            with P.library_write_slot() as w:   # fork：存到一半不能換歌曲庫（舊清單會記成新歌曲庫的）
+                if w:
+                    P.list_songs()
+                    P.save_song_cache()
         except Exception as e:
             P.log_error("storage_cleaner", e)
         time.sleep(600)
@@ -368,12 +375,13 @@ def _clean_library() -> int:
         with P.library_write_slot() as w:   # fork（69）：會刪檔：登記成寫入者，搬移不會在刪到一半時開始
             if not w or P.LIB.resolve() != lib0:
                 break
-            if not d.is_dir() or not (d / "meta.json").exists():
+            # fork：不是歌曲編號的資料夾（使用者自己放的備份）不碰，和 list_songs 一樣
+            if not d.is_dir() or not P._SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists():
                 continue
             if any(q.song_queued_or_running(d.name) for q in (jobs, vjobs)):
                 continue
             try:
-                got = P.clean_song(d, _VARIANT_USED.get(d.name, 0.0), idle)
+                got = P.clean_song(d, lambda sid=d.name: _VARIANT_USED.get(sid, 0.0), idle)
             except Exception as e:
                 P.log_error(f"clean {d.name}", e)
                 continue

@@ -87,6 +87,15 @@ def test_back_ranges_are_reapplied_once_in_background(song, bg, monkeypatch, P):
     assert sent == [(SID, P.back_ranges_job)]
 
 
+def test_switching_library_checks_same_song_ids_again(song, bg, monkeypatch, P):
+    P.update_meta(song, back_ranges=[[1.0, 2.0]])
+    sent = []
+    monkeypatch.setattr(bg, "_submit_leadfix", lambda sid, lib0, job=None: sent.append(sid) or True)
+    bg._LEAD_TRIED.update({("lib", "別的歌曲庫"), ("ranges", SID)})
+    bg._lead_fix_scan()
+    assert sent == [SID]
+
+
 def test_already_moved_back_ranges_are_only_marked(song, P):
     """fork：已經搬好的（back_ranges_done）補記版本就好，分軌不動，下次開程式不用再排。"""
     P.update_meta(song, back_ranges=[[1.0, 2.0]], back_ranges_done=[[1.0, 2.0]])
@@ -134,9 +143,48 @@ def test_clean_song_only_removes_what_can_be_remade(song, P):
 
 def test_clean_song_keeps_versions_used_lately_and_unreadable_songs(song, P):
     v = _file(song / f"v2_k+1_s100/lead{P.STEM_EXT}")
-    assert P.clean_song(song, used=time.time() - 60) == 0 and v.exists()
+    assert P.clean_song(song, used=lambda: time.time() - 60) == 0 and v.exists()
     (song / "meta.json").unlink()   # 讀不到資料：不知道預設 KEY，什麼都不動
     assert P.clean_song(song) == 0 and v.exists()
+
+
+def test_clean_song_keeps_originals_and_unknown_folders(song, bg, P):
+    ext = P.STEM_EXT
+    keep = [_file(song / n) for n in ("original.tmp", "original.tmp.wav", "v2_key_backup/a.wav")]
+    other = _file(P.LIB / "old-backup" / f"v2_k+1_s100/lead{ext}")   # 使用者自己放的資料夾，不是歌曲編號
+    (P.LIB / "old-backup" / "meta.json").write_text("{}", "utf-8")
+    try:
+        bg._clean_library()
+        assert all(p.exists() for p in [*keep, other])
+    finally:
+        shutil.rmtree(P.LIB / "old-backup")
+
+
+def test_clean_song_never_half_deletes_a_stale_version(song, monkeypatch, P):
+    """檔案正在讀、移不走時整份留著：只刪掉 .stale 的話，過期的分軌會被當成有效的。"""
+    vd = song / "v2_k+1_s100"
+    for s in P.STEMS:
+        _file(vd / f"{s}{P.STEM_EXT}")
+    _file(vd / P.VARIANT_STALE)
+    with monkeypatch.context() as m:
+        def locked(self, target):
+            raise PermissionError
+        m.setattr(type(vd), "rename", locked)
+        assert P.clean_song(song) == 0
+    assert P.variant_stale(vd) and not P.variant_ready(song, 1, 1.0)
+    _file(song / "_old_v2_k+2_s100/lead.flac")   # 上次沒刪完的
+    assert P.clean_song(song) > 0 and not vd.exists() and not list(song.glob("_old_*"))
+
+
+def test_variant_reported_ready_is_not_cleaned(song, client, bg, monkeypatch, P):
+    from leihu.web import common
+
+    monkeypatch.setattr(common, "_VARIANT_USED", bg._VARIANT_USED)
+    for s in P.STEMS:
+        _file(song / f"v2_k+1_s100/{s}{P.STEM_EXT}")
+    assert client.post(f"/api/songs/{SID}/variant", json={"key": 1, "speed": 1}).get_json() == {"ready": True}
+    bg._clean_library()
+    assert P.variant_ready(song, 1, 1.0)
 
 
 def test_clean_library_leaves_busy_songs_and_moving_library_alone(song, bg, monkeypatch, tmp_path, P):
@@ -173,8 +221,21 @@ def test_song_cache_round_trip_and_tag(song, monkeypatch, P):
     monkeypatch.setattr(P, "_song_cache_tag", lambda: "換了歌曲庫或更新過程式")
     P.load_song_cache()
     assert P._SONG_CACHE == {}
-    P.SONG_CACHE_FILE.write_text("{壞掉", "utf-8")
-    P.load_song_cache()   # 不能擋住啟動
+    for bad in ("{壞掉", json.dumps({"tag": P._song_cache_tag(), "songs": {SID: [[1, 2, 3], None]}})):
+        P.SONG_CACHE_FILE.write_text(bad, "utf-8")
+        P.load_song_cache()   # 不能擋住啟動，也不能讓整份清單打不開
+        assert P._SONG_CACHE == {}
+
+
+def test_restore_skips_songs_already_queued(app_module, monkeypatch, P):
+    from leihu.web import background
+
+    sent = []
+    monkeypatch.setattr(P, "pending_downloads", lambda: [{"id": i, "dl_state": "queued", "source_url": "u"} for i in ("aaaaaa", "bbbbbb")])
+    monkeypatch.setattr(background, "yt_submit", lambda sid, url: sent.append(sid))
+    monkeypatch.setattr(background.jobs, "song_queued_or_running", lambda sid, **k: sid == "aaaaaa")
+    background.resume_downloads()
+    assert sent == ["bbbbbb"]
 
 
 def test_restore_registers_as_library_writer(app_module, monkeypatch, P):

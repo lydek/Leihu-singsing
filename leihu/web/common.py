@@ -56,6 +56,7 @@ def prerender_key(sid: str) -> str | None:
     d = P.song_dir(sid)
     meta = P.read_meta(d)
     key = meta.get("key") or 0
+    use_variant(sid)
     if not key or not meta.get("steps", {}).get("separate") or P.variant_ready(d, key, 1.0):
         return None
     label = f"{key}:1.0"
@@ -239,6 +240,12 @@ def _key_speed():
 
 
 _VARIANT_USED: dict[str, float] = {}   # 歌曲編號 → 最近一次用到移調／變速版本的時間（清理時不刪正在用的）
+
+
+def use_variant(sid: str) -> None:
+    """fork：要用移調版本前先記下，再看版本在不在：清理不會在中間把它移走（P.clean_song）。"""
+    with P.VARIANT_LOCK:
+        _VARIANT_USED[sid] = time.time()
 
 
 def _no_store(resp):

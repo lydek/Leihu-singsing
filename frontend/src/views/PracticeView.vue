@@ -150,7 +150,7 @@ async function mixdown() {
     const r = await api(`/api/songs/${id}/mixdown`, { json: body });
     await waitJob(r.job);
     mxPath.value = r.file; mxMsg.value = `已存到：${r.file}`;
-  } catch (e: any) { mxMsg.value = e.message; }
+  } catch (e: any) { mxMsg.value = e.cancelled ? "匯出已取消。準備期間換了 KEY 或速度的話，請再按一次匯出" : e.message; }
   finally { mxBusy.value = false; }
 }
 const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.value } }).catch(e => toast(e.message));
