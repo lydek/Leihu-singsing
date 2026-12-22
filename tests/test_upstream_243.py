@@ -61,7 +61,8 @@ def test_lyrics_are_backed_up_before_being_rewritten(song):
         os.utime(song / "lyrics_history" / f"lyrics_00000000_0000{i:02d}_000.lrc", (0, 0))
     P.atomic_write_text(lrc, "四")
     P.atomic_write_text(lrc, "五")
-    assert len(_history(song)) <= 40
+    assert len(_history(song)) == 40
+    assert _history(song)[-2:] == ["再調", "四"]   # 刪的是最舊的
 
 
 def test_recognition_never_overwrites_manual_lyrics(song, monkeypatch):
@@ -78,9 +79,19 @@ def test_recognition_never_overwrites_manual_lyrics(song, monkeypatch):
     monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
     monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
     monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
     P.step_lyrics(song, {}, lambda *a: None)
     assert (song / "lyrics.lrc").read_text("utf-8") == "[00:01.00]手動調好的"
     assert P.read_meta(song)["lyrics_source"] == "manual"
+    assert (song / P.CHECK_FILE).exists()   # 歌詞沒換：清單照留
+    for ok in (True, False):   # 清空後重新辨識：歌詞換成辨識結果（或留白），上一份的「需檢查」清單不算數
+        (song / "lyrics.lrc").write_text("", "utf-8")
+        P.save_check(song, CHECK["lines"], CHECK["texts"])
+        P.update_meta(song, lyrics_source=None, align_check=2)
+        monkeypatch.setattr(P, "lyric_quality", lambda *a, ok=ok: {"ok": ok, "reasons": ["x"]})
+        P.step_lyrics(song, {}, lambda *a: None)
+        assert bool((song / "lyrics.lrc").read_text("utf-8")) is ok
+        assert not (song / P.CHECK_FILE).exists() and "align_check" not in P.read_meta(song)
 
 
 def test_back_ranges_move_lead_into_backing(song):
@@ -283,6 +294,104 @@ def test_mms_align_hears_backing_vocals_in_chorus_mode(song, monkeypatch, meta, 
                         seen.append(ranges) or [{"line": 0, "pos": 0, "start": 1.0, "conf": 1.0, "reasons": []}])
     P.mms_align_lines(song, ["一"])
     assert seen == [want]
+
+
+@pytest.mark.parametrize("how", ["use", "import", "undo"])
+def test_check_list_held_open_by_another_program_does_not_fail_the_request(song, client, monkeypatch, how):
+    """fork：Windows 上清單檔被別的程式開著時刪不掉：改寫成空清單，不能回 500（歌詞已經換了、來源卻沒換）。"""
+    from pathlib import Path
+
+    import pipeline as P
+
+    (song / "lyrics_online.lrc").write_text("[00:01.00]第一句\n", "utf-8")
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+    P.update_meta(song, align_check=2)
+    real = Path.unlink
+
+    def locked(self, *a, **k):
+        if self.name == P.CHECK_FILE:
+            raise PermissionError(13, "使用中")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "unlink", locked)
+    lrc = "[00:01.00]第一句\n"
+    r = {"use": lambda: client.post(f"/api/songs/{SID}/lyrics/use", json={"which": "online"}),
+         "import": lambda: client.post(f"/api/songs/{SID}/lyrics/import", json={"text": lrc, "name": "a.lrc"}),
+         "undo": lambda: client.put(f"/api/songs/{SID}/lyrics", json={"lrc": lrc, "clear_check": True})}[how]()
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert client.get(f"/api/songs/{SID}/align/check").json == {"lines": [], "texts": []}
+    meta = P.read_meta(song)
+    assert meta["lyrics_source"] == {"use": "online", "import": "import", "undo": "manual"}[how] and "align_check" not in meta
+
+
+def test_clearing_the_check_list_never_raises(song, monkeypatch):
+    """改寫也失敗時只記錄：Claude 對齊走到這裡，已經付費的結果還沒回傳。"""
+    from pathlib import Path
+
+    import pipeline as P
+
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+    logged = []
+
+    def fail(*a, **k):
+        raise PermissionError(13, "使用中")
+
+    monkeypatch.setattr(P, "log_error", lambda what, e: logged.append(what))
+    monkeypatch.setattr(P, "atomic_write_text", fail)
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", fail)
+        P.clear_check(song)
+    assert logged == ["clear_check"]
+
+
+def test_manual_save_keeps_the_check_list_unless_undoing_an_alignment(song, client):
+    import pipeline as P
+
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+    P.update_meta(song, align_check=2)
+    assert client.put(f"/api/songs/{SID}/lyrics", json={"lrc": "[00:01.00]第一句"}).status_code == 200
+    assert (song / P.CHECK_FILE).exists() and P.read_meta(song)["align_check"] == 2
+    assert client.put(f"/api/songs/{SID}/lyrics", json={"lrc": "[00:01.00]第一句", "clear_check": True}).status_code == 200
+    assert not (song / P.CHECK_FILE).exists() and "align_check" not in P.read_meta(song)
+
+
+@pytest.mark.parametrize("raw", ["x", 5, {"a": 1}, [[1, "a"], [None, 2], [1], 3, [1e300, 1e301], [1, 2]]])
+def test_malformed_back_ranges_in_an_adopted_library_are_skipped(song, raw):
+    import pipeline as P
+
+    P.update_meta(song, back_ranges=raw)
+    assert P._back_ranges(P.read_meta(song)) == ([(1.0, 2.0)] if isinstance(raw, list) else [])
+
+
+@pytest.mark.parametrize(("spans", "moved"), [
+    ([(0, 10), (18, 36)], False),      # 一句跨過段落：段落裡的安靜不能湊成「主唱連續不見 8 秒」
+    ([(0, 10), (20, 34.5)], False),    # 大半在段落裡的句子，句尾露在外面
+    ([(0, 10), (20, 32), (40, 44)], True),   # 段落外真的有一句被分到合音：照樣搬
+])
+def test_lead_fix_does_not_drag_harmony_next_to_back_ranges(song, monkeypatch, spans, moved):
+    """段落外緊接著的純和聲不能搬到主唱（卡拉OK 會聽不到）；背景掃描和實際搬移用同一個判斷。"""
+    import numpy as np
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    sr = P.SR
+    t = np.arange(sr * 50) / sr
+    tone = 0.3 * np.sin(2 * np.pi * 220 * t).astype(np.float32)
+    lead, back = np.zeros_like(tone), np.zeros_like(tone)
+    lead[:20 * sr] = tone[:20 * sr]
+    back[20 * sr:int(35.5 * sr)] = tone[20 * sr:int(35.5 * sr)]   # 20–32 使用者指定，後面 3.5 秒是和聲
+    if moved:
+        back[40 * sr:44 * sr] = tone[40 * sr:44 * sr]
+    for name, y in (("lead", lead), ("back", back)):
+        P.write_wav(song / f"{name}{P.STEM_EXT}", np.stack([y, y]), sr)
+    P.update_meta(song, back_ranges=[[20, 32]])
+    monkeypatch.setattr(P, "_lyric_spans", lambda d: spans)
+    assert bool(B._lead_gap(SID)) is moved
+    assert bool(P.fix_lead_gaps(song)) is moved
+    after = P.read_audio(P.stem_path(song, "lead"), fallback=False)[0]
+    rms = lambda a, b: float(np.sqrt(np.mean(after[int(a * sr):int(b * sr)] ** 2)))  # noqa: E731
+    assert rms(20, 35.5) < 1e-3 and (rms(41, 43) > 0.1) is moved
 
 
 def test_lead_fix_leaves_back_ranges_in_backing(song, monkeypatch):

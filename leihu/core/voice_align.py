@@ -613,7 +613,7 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
     meta = read_meta(d)
     cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
     # fork：合唱模式整首用主唱＋合音（同 analysis_vocal），不然另一位歌手的句子對到沒聲音的地方
-    ranges = [[0, 1e9]] if meta.get("vocal_mode") == "all" else meta.get("back_ranges") or None
+    ranges = [[0, 1e9]] if meta.get("vocal_mode") == "all" else [list(r) for r in _back_ranges(meta)] or None
     units = G.call("mms", str(d), list(lines), list(skip), ranges, cpu,
                    progress=report, cpu=cpu)
     by = {}
@@ -655,6 +655,18 @@ def save_check(d: Path, check: list[dict], lines: list[str]) -> None:
     atomic_write_text(d / CHECK_FILE, json.dumps({"lines": check, "texts": lines}, ensure_ascii=False))
 
 
+def clear_check(d: Path) -> None:
+    """fork：換整份歌詞，上一份的「需檢查」清單不算數。檔案被別的程式（防毒、雲端同步）開著刪不掉時改寫成空清單（會重試）；
+    還是不行就只記錄：歌詞已經換好，不能因此回報失敗、丟掉 Claude 對齊已經付費的結果。"""
+    try:
+        (d / CHECK_FILE).unlink(missing_ok=True)
+    except OSError:
+        try:
+            save_check(d, [], [])
+        except OSError as e:
+            log_error("clear_check", e)
+
+
 def local_align_job(song_id: str, lines: list[str]):
     """本機對齊（不用 Claude、不花錢）。2.5.0：先用強制對齊（MMS，最準）；不能用時（日文、模型下載失敗）改用舊方法：
     語音辨識的逐字時間比對，每句開頭對準主唱開口。"""
@@ -692,7 +704,7 @@ def local_align_job(song_id: str, lines: list[str]):
                 return False
             atomic_write_text(d / "lyrics.lrc", lrc)
             if check is None:
-                (d / CHECK_FILE).unlink(missing_ok=True)
+                clear_check(d)
             else:
                 save_check(d, check, lines)
             m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
@@ -735,7 +747,7 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
         lrc = to_taiwan(lrc)
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
         atomic_write_text(d / "lyrics.lrc", lrc)
-        (d / CHECK_FILE).unlink(missing_ok=True)   # fork：換整份歌詞，上一份的「需檢查」清單不算數
+        clear_check(d)
         meta = read_meta(d)
         meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True
@@ -779,7 +791,7 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
             return None
         atomic_write_text(d / "lyrics.lrc", lrc)
         atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
-        (d / CHECK_FILE).unlink(missing_ok=True)   # fork：換整份歌詞，上一份的「需檢查」清單不算數
+        clear_check(d)
         meta = read_meta(d)
         meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True

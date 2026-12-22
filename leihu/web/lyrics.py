@@ -108,7 +108,7 @@ def use_lyrics(sid):
     lrc = (d / src).read_text("utf-8")
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
         P.atomic_write_text(d / "lyrics.lrc", lrc)
-        (d / P.CHECK_FILE).unlink(missing_ok=True)   # fork：換整份歌詞，上一份的「需檢查」清單不算數
+        P.clear_check(d)
         meta = P.read_meta(d)
         meta.pop("align_check", None)
         meta["lyrics_source"] = "online" if which == "online" else "whisper"
@@ -121,11 +121,16 @@ def use_lyrics(sid):
 @bp.put("/api/songs/<sid>/lyrics")
 def put_lyrics(sid):
     d = P.song_dir(sid)
-    lrc = body_field(json_body(), "lrc", str, "")
+    body = json_body()
+    lrc = body_field(body, "lrc", str, "")
+    clear = body_field(body, "clear_check", bool, False)   # fork：復原到對齊前的歌詞
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
         P.atomic_write_text(d / "lyrics.lrc", lrc, throttle=True)   # fork：連續調整不必每次都備份
         P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
         meta = P.read_meta(d)
+        if clear:
+            P.clear_check(d)
+            meta.pop("align_check", None)
         meta["steps"]["lyrics"] = bool(lrc.strip())
         if meta.get("lyrics_source") == "online" and lrc.strip():
             P.atomic_write_text(d / "lyrics_online.lrc", lrc)   # 調整線上歌詞的時間：存回線上歌詞那一份
@@ -342,7 +347,7 @@ def _save_aligned(d, m: dict, lrc: str, ratio: float, method: str, check: list |
         return False
     P.atomic_write_text(d / "lyrics.lrc", lrc)
     if check is None:   # fork：這次沒做成強制對齊，上一次的需檢查清單不算數
-        (d / P.CHECK_FILE).unlink(missing_ok=True)
+        P.clear_check(d)
     else:
         P.save_check(d, check, lines)
     m["align_method"] = method

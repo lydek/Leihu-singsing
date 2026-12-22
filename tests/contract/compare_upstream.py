@@ -235,6 +235,8 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("installer/build.sh", r"\+LANG=C\.UTF-8 LC_ALL=C\.UTF-8 makensis -V2 -INPUTCHARSET UTF8 \$DEFS leihu\.nsi", 1),
     # 第 7 批 7b-1：伺服器讀音訊直接用 soxr，寫進依賴清單（batch7b-plan.md 3.2）
     ("requirements.txt", r"\+soxr", 1),
+    # 2.4.3 審查：強制對齊要用；requirements-win.txt 上游已經有
+    ("requirements.txt", r"\+pypinyin", 1),
     ("requirements-win.txt", r"\+soxr==1\.1\.0", 1),
     # setup/install.ps1：2.3.5.1 審查 L7（路徑含 [ ]：-LiteralPath、先下載到暫存再搬、.NET 解壓）、O14（Python 與
     # get-pip.py 釘版本並核對 SHA-256）、下一版第 4 批 38（停止程式用 StartsWith）；逐行原字比對、限次數

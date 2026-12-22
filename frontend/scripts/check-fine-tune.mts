@@ -135,10 +135,48 @@ assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
   for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
   assert.equal(FT.checkN, 1);
   ftNextCheck();
+  // 沒把握的是「色」（原文第 2 個位置，中間隔一個全形空白）：只有它底下畫紅線，選到時說是這個字，選別的字說是這句
+  const red: number[] = [], chips: [string, number][] = [];
+  const g: any = new Proxy({ fillStyle: "", measureText: () => ({ width: 20 }),
+    fillRect(x: number) { if (this.fillStyle === "#e05050") red.push(x); },
+    fillText(s: string, x: number) { chips.push([s, x]); } } as any, { get: (o, k) => o[k] ?? (() => {}) });
+  bindFineTune({ clientWidth: 800, clientHeight: 500, style: {}, getContext: () => g } as any);
+  const why = (i: number) => { FT.sel = { li: 1, i }; red.length = chips.length = 0; ftLoopFrame(); return FT.info.why; };
+  assert.equal(why(0), "這句需檢查：長音");
+  assert.equal(why(1), "這個字沒把握：長音");
+  assert.equal(red.length, 1);
+  assert.ok(Math.abs(chips.find(c => c[0] === "色")![1] - red[0] - 17) < 1e-6, "紅線要畫在「色」底下");   // 字置中：寬 34 的一半
   FT.sel = { li: 1, i: 0 };
   ftMoveAcross(-1);
   assert.equal(FT.checkN, 0);
   assert.deepEqual(sent.find(s => s[0].endsWith("/align/check/resolve"))?.[1], { text: "月　色", line: 1 });
+  closeFineTune();
+  await flushLyrics();
+}
+
+// ---- fork：副歌重複的句子照「第幾次出現」配對：前面插入、刪除別句都不會標到另一次副歌，原因也不會互換
+for (const [name, lines, texts, now, want] of [
+  ["前面插入", [[0, "甲"], [2, "乙"]], ["副歌", "間奏詞", "副歌"], ["新一", "新二", "新三", "副歌", "間奏詞", "副歌"], [[3, "甲"], [5, "乙"]]],
+  ["前面插入、只有第二次有問題", [[2, "乙"]], ["副歌", "間奏詞", "副歌"], ["新一", "新二", "新三", "副歌", "間奏詞", "副歌"], [[5, "乙"]]],
+  ["前面刪除", [[2, "甲"], [4, "乙"]], ["一", "二", "副歌", "三", "副歌"], ["副歌", "三", "副歌"], [[0, "甲"], [2, "乙"]]],
+  ["次數變了：找最近的", [[4, "乙"]], ["副歌", "一", "二", "三", "副歌"], ["一", "二", "三", "副歌"], [[3, "乙"]]],
+  ["改過字的不標", [[0, "甲"]], ["副歌", "一"], ["副哥", "一"], []],
+] as [string, [number, string][], string[], string[], [number, string][]][]) {
+  globalThis.fetch = (async (url: string) => {
+    const body = url.endsWith("/align/check") ? { lines: lines.map(([line, r]) => ({ line, reasons: [r], low: [0] })), texts } : {};
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }) as any;
+  S.song = { id: "r", title: "t" } as any; S.t = 0;
+  setLines(now.map((l, i) => `[00:${String(i + 1).padStart(2, "0")}.00]${l}`).join("\n"));
+  openFineTune();
+  for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
+  assert.equal(FT.checkN, want.length, name);
+  FT.k = -1;
+  for (const [k, reason] of want) {   // 按 N 依序跳到哪一句、那句的原因
+    ftNextCheck();
+    ftLoopFrame();
+    assert.deepEqual([FT.k, FT.info.why], [k, `這個字沒把握：${reason}`], name);
+  }
   closeFineTune();
   await flushLyrics();
 }

@@ -41,13 +41,14 @@ export function commitLines(save: boolean, undo = true) {
   if (save) saveLyricsSoon();
 }
 /* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 */
-let saveTimer: number | undefined, savePending: { id: string; gen: number; lrc: string } | null = null, saving: Promise<boolean> = Promise.resolve(true);
+let saveTimer: number | undefined, savePending: { id: string; gen: number; lrc: string; clearCheck: boolean } | null = null, saving: Promise<boolean> = Promise.resolve(true);
 export const LYR_SAVING = new Map<string, number>();   // fork（F7 審查）：每首歌還沒存完的歌詞次數；openSong 要開的這首還在存就等它
-export function saveLyricsSoon(ms = 700) {
+export function saveLyricsSoon(ms = 700, clearCheck = false) {   // clearCheck：伺服器的「需檢查」清單一起清掉
   const id = S.song!.id;
   if (savePending && savePending.id !== id) flushLyrics();   // 別首排著的先送出，不要被這次蓋掉
   clearTimeout(saveTimer);
-  savePending = { id, gen: libGen, lrc: S.lrc };   // gen：等待中改用別的歌曲庫時，不能存進新歌曲庫裡同 ID 的歌
+  clearCheck ||= !!savePending?.clearCheck && savePending.gen === libGen;   // 復原後馬上又改：還沒送出的清除不能漏掉
+  savePending = { id, gen: libGen, lrc: S.lrc, clearCheck };   // gen：等待中改用別的歌曲庫時，不能存進新歌曲庫裡同 ID 的歌
   saveTimer = window.setTimeout(flushLyrics, ms);
 }
 /** 排著的歌詞送出存檔；回傳這次排著的有沒有存到（沒有排著的：等送出中的存完，回傳 true） */
@@ -62,7 +63,7 @@ export function flushLyrics(): Promise<boolean> {
     try {
       if (p.gen !== libGen) { toast("已改用別的歌曲庫，上一個歌曲庫還沒存的歌詞沒有存到", 4000); return false; }
       // fork（F7 審查）：15 秒沒回應就放棄，後面排著的存檔與開歌才不會一直等
-      await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: { lrc }, signal: AbortSignal.timeout?.(15000) });
+      await api(`/api/songs/${p.id}/lyrics`, { method: "PUT", json: p.clearCheck ? { lrc, clear_check: true } : { lrc }, signal: AbortSignal.timeout?.(15000) });
       if (S.song?.id === p.id) reloadLyrState().catch(() => {});
       toast("歌詞已儲存", 1500);
       return true;
@@ -87,12 +88,14 @@ export function onLrcInput(v: string) { S.lrc = v; setLines(v); if (S.song) save
 /* 歌詞改動前的內容（時間調整、對齊、套用線上歌詞、匯入、跟拍打點），Ctrl+Z 或「復原」一步一步退回；換歌就清空
    shortcut: 只記在記憶體，重新整理或關掉視窗就沒了；要跨次開啟復原得在後端留歷史版本 */
 const UNDO_MAX = 30;
-let undoStack: { id: string; gen: number; lrc: string }[] = [];   // gen：改用別的歌曲庫後，同 ID 的歌不能拿來復原
+// gen：改用別的歌曲庫後，同 ID 的歌不能拿來復原；align：這一步是對齊，退回之後對齊留下的「需檢查」清單不算數
+let undoStack: { id: string; gen: number; lrc: string; align: boolean }[] = [];
 export const UNDO = reactive({ n: 0 });
-function pushUndo() {
-  const id = S.song?.id;
-  if (!id || (undoStack.length && undoStack[undoStack.length - 1].lrc === S.lrc)) return;
-  undoStack.push({ id, gen: libGen, lrc: S.lrc });
+function pushUndo(align = false) {
+  const id = S.song?.id, last = undoStack[undoStack.length - 1];
+  if (!id) return;
+  if (last?.lrc === S.lrc) { last.align ||= align; return; }
+  undoStack.push({ id, gen: libGen, lrc: S.lrc, align });
   if (undoStack.length > UNDO_MAX) undoStack.shift();
   UNDO.n = undoStack.length;
 }
@@ -103,7 +106,7 @@ export function undoLyrics() {
   if (!p || p.id !== S.song?.id || p.gen !== libGen) { clearUndo(); return toast("沒有可以復原的歌詞修改"); }
   stopTap();
   S.lrc = p.lrc; setLines(p.lrc); renderTiming(); S.dirty = true;
-  saveLyricsSoon();
+  saveLyricsSoon(undefined, p.align);
   toast(UNDO.n ? `已復原上一次的修改（還可以再復原 ${UNDO.n} 次）` : "已復原上一次的修改", 2000);
 }
 
@@ -514,7 +517,7 @@ function rollNotice(text: string, ms = 3000) {
   noticeT = [window.setTimeout(() => (LP.noticeFade = true), ms), window.setTimeout(clearNotice, ms + 400)];
 }
 function afterAlign(lrc: string, msg: string) {
-  pushUndo();
+  pushUndo(true);
   S.lrc = lrc; setLines(lrc);
   S.lines.forEach((l, i) => {   // 有逐字時間就用；沒有的句子才依旋律分配
     if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) autoChars(l, i);
@@ -540,7 +543,10 @@ export async function align() {
     if (S.song?.id !== sid) { LP.alignState = ""; return toast(`「${title}」對齊完成，已儲存`); }   // 伺服器已存進原來那首，不要套到新歌
     afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。${r.note ? r.note + " " : ""}可以打開「調整歌詞」微調`);
     LP.alignCost = usageLine(r.usage); pollJobs();
-  } catch (e: any) { LP.alignState = e.message; }
+  } catch (e: any) {
+    if (S.song?.id === sid && libGen === gen) LP.alignState = e.message;
+    else toast(`「${title}」對齊失敗：${e.message}`);   // 等待期間換了歌：不寫進別首的面板
+  }
   finally { clearInterval(tick); LP.alignBusy = false; }
 }
 export async function alignLocal() {

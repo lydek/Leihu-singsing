@@ -370,7 +370,7 @@ def _lead_gap(sid: str) -> float | None:
             d = P.song_dir(sid)
             lead = P.read_audio(P.stem_path(d, "lead"), sr=P.PITCH_SR, mono=True, fallback=False)
             back = P.read_audio(P.stem_path(d, "back"), sr=P.PITCH_SR, mono=True, fallback=False)
-            g, sec, stats = P._lead_gap_gain(lead, back, P.PITCH_SR, P._lyric_spans(d))
+            g, sec, stats = P.lead_gap(d, lead, back, P.PITCH_SR)
             if g is None:
                 switched = P._split_note(d, stats)
                 P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d))
