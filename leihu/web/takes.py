@@ -177,7 +177,8 @@ def take_mixprep(sid, tid):
                         old.unlink(missing_ok=True)
             mtime = int(vp.stat().st_mtime)
             if time.time() - mtime > 3600:   # fork：還在用的更新時間，一天沒用的才會被自動清掉
-                os.utime(vp)
+                with contextlib.suppress(OSError):   # 改不了屬性的檔案照樣能試聽
+                    os.utime(vp)
         balance = SH.suggest_balance(d, tid, opts) if request.args.get("balance") else None
     q = f"key={key}&speed={speed}"
     start = (float(info.get("start", 0)) + float(info.get("offset", 0))) / speed

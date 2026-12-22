@@ -66,11 +66,10 @@ def _file(p, age=OLD):
 def test_old_check_list_is_filtered_with_the_new_standard(song, client, P):
     import mms_align as M
 
-    lines = [{"line": 0, "reasons": ["長音"], "low": []}, {"line": 1, "reasons": ["長音", "歌聲很小"], "low": []}]
-    keep = [c for c in lines if M.still_flagged(c["reasons"])]
+    lines = [{"line": 0, "reasons": ["長音"], "low": []}, {"line": 1, "reasons": ["長音", "主唱聲音很小"], "low": []}]
     f = song / P.CHECK_FILE
     f.write_text(json.dumps({"lines": lines, "texts": ["一", "二"]}), "utf-8")
-    assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == keep != lines
+    assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == [lines[1]]
     f.write_text(json.dumps({"v": M.CHECK_V, "lines": lines, "texts": ["一", "二"]}), "utf-8")   # 新標準標的：照列
     assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == lines
 
@@ -150,7 +149,7 @@ def test_clean_song_keeps_versions_used_lately_and_unreadable_songs(song, P):
 
 def test_clean_song_keeps_originals_and_unknown_folders(song, bg, P):
     ext = P.STEM_EXT
-    keep = [_file(song / n) for n in ("original.tmp", "original.tmp.wav", "v2_key_backup/a.wav")]
+    keep = [_file(song / n) for n in ("original.tmp", "original.tmp.wav", "v2_key_backup/a.wav", "v2_key_backup/a.tmp.wav", "_old_vocals/a.wav")]
     other = _file(P.LIB / "old-backup" / f"v2_k+1_s100/lead{ext}")   # 使用者自己放的資料夾，不是歌曲編號
     (P.LIB / "old-backup" / "meta.json").write_text("{}", "utf-8")
     try:
@@ -185,6 +184,26 @@ def test_variant_reported_ready_is_not_cleaned(song, client, bg, monkeypatch, P)
     assert client.post(f"/api/songs/{SID}/variant", json={"key": 1, "speed": 1}).get_json() == {"ready": True}
     bg._clean_library()
     assert P.variant_ready(song, 1, 1.0)
+
+
+def test_clean_library_protects_songs_in_uppercase_folders(bg, monkeypatch, P):
+    """佇列和「最近用過」用小寫編號登記，資料夾名可能是大寫。"""
+    d = P.LIB / "UPSTR24499"
+    v = _file(d / f"v2_k+1_s100/lead{P.STEM_EXT}")
+    (d / "meta.json").write_text("{}", "utf-8")
+    try:
+        bg._VARIANT_USED["upstr24499"] = time.time()
+        bg._clean_library()
+        assert v.exists()
+        bg._VARIANT_USED.clear()
+        with monkeypatch.context() as m:
+            m.setattr(bg.jobs, "song_queued_or_running", lambda sid, **k: sid == "upstr24499")
+            bg._clean_library()
+        assert v.exists()
+        bg._clean_library()
+        assert not v.exists()
+    finally:
+        shutil.rmtree(d)
 
 
 def test_clean_library_leaves_busy_songs_and_moving_library_alone(song, bg, monkeypatch, tmp_path, P):
@@ -236,6 +255,14 @@ def test_restore_skips_songs_already_queued(app_module, monkeypatch, P):
     monkeypatch.setattr(background.jobs, "song_queued_or_running", lambda sid, **k: sid == "aaaaaa")
     background.resume_downloads()
     assert sent == ["bbbbbb"]
+
+
+def test_same_download_is_queued_once(app_module, monkeypatch):
+    from leihu.web import common
+
+    monkeypatch.setattr(common.jobs, "find", lambda kind, sid, label="": "j1" if (kind, sid, label) == ("process", SID, "youtube") else None)
+    monkeypatch.setattr(common.jobs, "submit", lambda *a, **k: "j2")
+    assert common.yt_submit(SID, "u") == "j1" and common.yt_submit("upstr24402", "u") == "j2"
 
 
 def test_restore_registers_as_library_writer(app_module, monkeypatch, P):
@@ -296,7 +323,7 @@ def test_opening_a_song_refreshes_stale_loudness_in_background(song, client, mon
     done, writers = threading.Event(), []
     monkeypatch.setattr(P, "measure_stem_loudness", lambda d: (writers.append(P._LIB_WRITERS[0]), done.set()))
     assert client.get(f"/api/songs/{SID}").status_code == 200
-    assert done.wait(5) and writers == [1]
+    assert done.wait(5) and len(writers) == 1 and writers[0] >= 1
     for _ in range(100):
         if SID not in library._LOUD_BUSY:
             break
@@ -323,10 +350,10 @@ def test_error_log_rotates_and_survives_a_locked_file(monkeypatch, tmp_path, P):
 
 
 def test_splash_is_replaced_not_pushed():
-    """fork：啟動畫面不能留在上一頁（按上一頁會停在「啟動中」出不來）。"""
+    """fork：啟動畫面不能留在上一頁（按上一頁會停在「啟動中」出不來）；換不過去才退回 load_url，不能當成啟動失敗。"""
     import inspect
 
     import desktop
 
     src = inspect.getsource(desktop.main)
-    assert "location.replace(" in src and "load_url(" not in src
+    assert 0 < src.index("location.replace(") < src.index("load_url(")

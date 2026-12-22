@@ -378,10 +378,11 @@ def _clean_library() -> int:
             # fork：不是歌曲編號的資料夾（使用者自己放的備份）不碰，和 list_songs 一樣
             if not d.is_dir() or not P._SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists():
                 continue
-            if any(q.song_queued_or_running(d.name) for q in (jobs, vjobs)):
+            sid = d.name.lower()   # fork：佇列和 _VARIANT_USED 用小寫編號登記
+            if any(q.song_queued_or_running(sid) for q in (jobs, vjobs)):
                 continue
             try:
-                got = P.clean_song(d, lambda sid=d.name: _VARIANT_USED.get(sid, 0.0), idle)
+                got = P.clean_song(d, lambda sid=sid: _VARIANT_USED.get(sid, 0.0), idle)
             except Exception as e:
                 P.log_error(f"clean {d.name}", e)
                 continue

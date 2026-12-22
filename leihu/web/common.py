@@ -127,7 +127,9 @@ def unfinished_steps(meta: dict) -> list[str]:
 
 
 def yt_submit(sid: str, url: str) -> str:
-    return jobs.submit("process", sid, P.youtube_job(sid, url, after=after_process), label="youtube")
+    # fork：已經排了就用那一份（剛開程式時，背景排回佇列可能先排到剛加入的歌）
+    return jobs.find("process", sid, "youtube") or jobs.submit(
+        "process", sid, P.youtube_job(sid, url, after=after_process), label="youtube")
 
 
 def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
