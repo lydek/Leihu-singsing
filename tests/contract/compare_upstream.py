@@ -174,9 +174,9 @@ FRONT_SKIP = ["static/help.html", "static/index.html", "static/app.js"]
 # 第三欄：這條最多放行幾行（目前對上游的實際行數）。寬的規則和逐行原字比對的通用行（例如 +}）沒有它的話，
 # 同一個檔案裡多出同類的行也會被放行。同步上游後行數變了：確認多出來的是自己的改動，再更新這裡的數字
 OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
-    # fork 版號 2.4.3.x（3.15）；只升 fork 序號時不用改這裡（T13）
-    ("VERSION", r"-2\.4\.3", 1),
-    ("VERSION", r"\+2\.4\.3\.\d+", 1),
+    # fork 版號 2.4.4.x（3.15）；只升 fork 序號時不用改這裡（T13）
+    ("VERSION", r"-2\.4\.4", 1),
+    ("VERSION", r"\+2\.4\.4\.\d+", 1),
     ("static/help.html", r"[-+].*2\.4\.2.*", 8),  # 標題、版號、安裝檔名
     # 第 8 批 8d：AMD 顯示卡加速轉正式（docs/batch8d-plan.md）；整行比對，改到同一行的其他內容也會報漏移
     ("static/help.html", r'\-\ \ \ \ <tr><td>硬碟空間</td><td>有\ NVIDIA\ 顯示卡約\ 7\ GB；沒有約\ 4\ GB。之後每首歌約\ 50–100\ MB</td></tr>', 1),
