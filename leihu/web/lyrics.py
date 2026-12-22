@@ -8,7 +8,7 @@ from flask import Blueprint, jsonify, request
 import claude_api as C
 import pipeline as P
 
-from .common import VERSION, _safe_name, body_field, jobs, json_body, num_arg
+from .common import VERSION, _safe_name, body_field, jobs, json_body, num_arg, prerender_key
 
 bp = Blueprint("lyrics", __name__)
 
@@ -336,7 +336,7 @@ def set_back_ranges(sid):
     rs = [r for r in rs if r[1] > r[0]]
     P.update_meta(d, back_ranges=rs)
     # fork：標籤不用上游的 "pitch"：這個工作會改分軌（stems_busy 要擋 KEY 轉換），重開後也要重新套用
-    jid = jobs.submit("process", sid, P.back_ranges_job(sid), label="back")
+    jid = jobs.submit("process", sid, P.back_ranges_job(sid, after=prerender_key), label="back")
     return jsonify(job=jid, ranges=rs)
 
 

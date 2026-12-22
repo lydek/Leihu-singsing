@@ -11,6 +11,7 @@ import time
 import pipeline as P
 
 from .common import (
+    _VARIANT_USED,
     after_process,
     jobs,
     prerender_key,
@@ -238,6 +239,9 @@ def lead_fix_sweep() -> None:
         time.sleep(300)
 
 
+_LEAD_TRIED: set = set()   # 這次開程式已經檢查過的（歌, 歌詞時間）：失敗的不要每 5 分鐘重讀一次音檔
+
+
 _PITCH_RETRIED: set[str] = set()   # 這次開程式已經排過補做旋律的歌（pitch_stale）
 
 
@@ -246,12 +250,12 @@ def _busy(sid: str) -> bool:
     return jobs.song_queued_or_running(sid, kind="process", skip_cancelling=True)   # fork（A7）
 
 
-def _submit_leadfix(sid: str, lib0) -> bool:
-    """fork（2.3.6 審查）：排主唱補回。登記成寫入者再排：搬移、切換歌曲庫中，或歌曲庫已經換了（手上是舊的清單）就不排。"""
+def _submit_leadfix(sid: str, lib0, job=None) -> bool:
+    """fork（2.3.6 審查）：排主唱補回（job：改排別的工作，例如重新套用合音段落）。登記成寫入者再排：搬移、切換歌曲庫中，或歌曲庫已經換了（手上是舊的清單）就不排。"""
     with P.library_write_slot() as w:
         if not w or P.LIB.resolve() != lib0:
             return False
-        jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+        jobs.submit("process", sid, (job or P.lead_fix_job)(sid, after=prerender_key), label="leadfix")
         return True
 
 
@@ -277,6 +281,16 @@ def _lead_fix_scan() -> None:
         lib0 = P.LIB.resolve()
         songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))
         for s in songs:
+            # 2.4.4：指定為合音的段落（例如男聲 RAP）以前可能被下面的檢查搬回主唱：重新套用一次
+            if (s.get("back_ranges") and s.get("back_ranges_v") != P.BACK_RANGES_V and (s.get("steps") or {}).get("separate")
+                    and ("ranges", s["id"]) not in _LEAD_TRIED):
+                while P.live_status()["hold"] or P.STORAGE.get("moving"):
+                    time.sleep(30)
+                if P.LIB.resolve() != lib0:
+                    return   # fork：等的期間搬移或換了歌曲庫，下一輪重新掃
+                if not _busy(s["id"]) and _submit_leadfix(s["id"], lib0, P.back_ranges_job):
+                    _LEAD_TRIED.add(("ranges", s["id"]))
+                continue
             # fork（69、70）：分軌改了、旋律還沒重新分析就停止的歌，排一次工作補做（同一次開程式只排一次，避免一直失敗一直重排）
             if s.get("pitch_stale") and s.get("id") in _PITCH_RETRIED:
                 continue   # 這次開程式已經補做過一次（失敗了）：不再走下面的一般檢查一直重排
@@ -304,17 +318,69 @@ def _lead_fix_scan() -> None:
                 if _submit_leadfix(sid, lib0):
                     _PITCH_RETRIED.add(sid)
                 continue
+            d = P.LIB / sid   # fork：不用 song_dir，掃描期間歌被刪了不中斷整輪
+            try:   # 歌詞還在調整中（10 分鐘內改過）：等改完再檢查一次就好，不要每改一次就重讀整首音檔
+                if s.get("lead_fix") == P.LEAD_FIX_V and time.time() - (d / "lyrics.lrc").stat().st_mtime < 600:
+                    continue
+            except OSError:
+                pass
+            mark = (sid, P._lrc_stamp(d))
+            if mark in _LEAD_TRIED:
+                continue
             if (s.get("lead_fix") or 0) < 3 and (s.get("lead_fix_sec") or 0) > 0:
                 # 2.3.6：以前搬過的歌，先檢查有沒有把沒歌詞的間奏、尾奏誤搬到主唱（背景、直播中暫停）
-                _submit_leadfix(sid, lib0)
+                if _submit_leadfix(sid, lib0):
+                    _LEAD_TRIED.add(mark)
                 time.sleep(0.5)
                 continue
             sec = _lead_gap(sid)
-            if sec is not None and _submit_leadfix(sid, lib0):
+            if sec is None:
+                _LEAD_TRIED.add(mark)
+            elif _submit_leadfix(sid, lib0):   # fork：真的排進去才算試過（搬移中沒排成的下一輪再來）
+                _LEAD_TRIED.add(mark)
                 print(f"[separate] {s.get('title') or sid}：主唱約 {sec:.0f} 秒被分到合音，排入背景修正", flush=True)
             time.sleep(0.5)
     except Exception as e:
         P.log_error("lead_fix_sweep", e)
+
+
+def storage_cleaner() -> None:
+    """2.4.4：自動清掉歌曲庫裡用不到的檔案（規則見 P.clean_song）。開程式 1 分鐘後清一次，之後每 10 分鐘看一次。
+    移調版本：平常閒置 30 分鐘就清；直播中放寬到 12 小時，同一場再唱到不用重算。正在處理的歌不碰。"""
+    time.sleep(60)
+    while True:
+        try:
+            _clean_library()
+        except Exception as e:
+            P.log_error("storage_cleaner", e)
+        time.sleep(600)
+
+
+def _clean_library() -> int:
+    idle = 12 * 3600 if P.live_status()["hold"] else 1800
+    freed = n = 0
+    if not P.LIB.is_dir():   # fork：歌曲庫在沒接上的外接硬碟
+        return 0
+    lib0 = P.LIB.resolve()
+    for d in list(P.LIB.iterdir()):
+        with P.library_write_slot() as w:   # fork（69）：會刪檔：登記成寫入者，搬移不會在刪到一半時開始
+            if not w or P.LIB.resolve() != lib0:
+                break
+            if not d.is_dir() or not (d / "meta.json").exists():
+                continue
+            if any(q.song_queued_or_running(d.name) for q in (jobs, vjobs)):
+                continue
+            try:
+                got = P.clean_song(d, _VARIANT_USED.get(d.name, 0.0), idle)
+            except Exception as e:
+                P.log_error(f"clean {d.name}", e)
+                continue
+        if got:
+            freed += got
+            n += 1
+    if freed:
+        print(f"[storage] 清掉 {n} 首歌用不到的移調版本與暫存，釋放 {freed / 1e6:.0f} MB", flush=True)
+    return freed
 
 
 def unfinished_sweep() -> None:
@@ -370,7 +436,7 @@ def _lead_gap(sid: str) -> float | None:
             d = P.song_dir(sid)
             lead = P.read_audio(P.stem_path(d, "lead"), sr=P.PITCH_SR, mono=True, fallback=False)
             back = P.read_audio(P.stem_path(d, "back"), sr=P.PITCH_SR, mono=True, fallback=False)
-            g, sec, stats = P.lead_gap(d, lead, back, P.PITCH_SR)
+            g, sec, stats = P.lead_gap_check(d, lead, back, P.PITCH_SR)
             if g is None:
                 switched = P._split_note(d, stats)
                 P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d))
@@ -527,7 +593,7 @@ def _resubmit(sid: str, label: str) -> None:
         return
     meta = P.read_meta(P.song_dir(sid))
     if label == "back":
-        jobs.submit("process", sid, P.back_ranges_job(sid), label=label)
+        jobs.submit("process", sid, P.back_ranges_job(sid, after=prerender_key), label=label)
         return
     if label == "fine":
         if not meta.get("fine_done"):

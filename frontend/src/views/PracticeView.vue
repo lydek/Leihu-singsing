@@ -314,7 +314,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
           </div>
           <span id="mx-msg" class="hint">{{ mxMsg || MX_HINT }}</span>
         </div>
-        <p class="hint">「導唱」會把主唱調小、打開旋律導引音。移調和變速在本機算好後會存起來，下次切換不用再等。</p>
+        <p class="hint">「導唱」會把主唱調小、打開旋律導引音。移調和變速在本機計算。硬碟只長期保留原 KEY 和預設 KEY，其他 KEY、速度閒置一陣子會自動清掉，要用時再重新計算。</p>
       </div>
       <SingPanel />
       <LyricsPanel />

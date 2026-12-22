@@ -24,6 +24,7 @@ from leihu.web.background import (
     remove_duet_leftovers,
     restore_queue,
     resume_downloads,
+    storage_cleaner,
     twp_fix_library,
     unfinished_sweep,
     watch_parent,
@@ -55,6 +56,7 @@ def main():
         restore_queue()   # 先排回上次的佇列，再開始存新的
         threading.Thread(target=queue_saver, daemon=True, name="queue-saver").start()
         threading.Thread(target=unfinished_sweep, daemon=True, name="unfinished").start()
+        threading.Thread(target=storage_cleaner, daemon=True, name="storage-cleaner").start()
         threading.Thread(target=remove_duet_leftovers, daemon=True, name="cleanup").start()
         threading.Thread(target=fix_hui_library, daemon=True, name="fix-hui").start()
         threading.Thread(target=twp_fix_library, daemon=True, name="fix-twp").start()

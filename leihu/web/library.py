@@ -20,7 +20,9 @@ from .common import (
     _downloading,
     _key_speed,
     _locked,
+    _no_store,
     _safe_name,
+    _VARIANT_USED,
     after_process,
     apply_sheet,
     body_field,
@@ -454,6 +456,7 @@ def pitch(sid):
 def variant(sid):
     d = P.song_dir(sid)
     key, speed = _key_speed()
+    _VARIANT_USED[sid] = time.time()
     if P.variant_ready(d, key, speed):
         return jsonify(ready=True)
     label = f"{key}:{speed}"
@@ -480,7 +483,8 @@ def audio(sid, stem):
     p = P.stem_path(base, stem)
     if not p.exists() or (base != d and P.variant_stale(base)):   # fork（70）：原調分軌改過、還沒重做的 KEY 版本
         abort(404)
-    return send_file(p, mimetype="audio/flac" if p.suffix == ".flac" else "audio/wav", conditional=True, max_age=0)
+    _VARIANT_USED[sid] = time.time()
+    return _no_store(send_file(p, mimetype="audio/flac" if p.suffix == ".flac" else "audio/wav", conditional=True, max_age=0))
 
 
 @bp.post("/api/songs/<sid>/redownload")
