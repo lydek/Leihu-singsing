@@ -611,7 +611,8 @@ def load_song_cache() -> None:
         c = json.loads(SONG_CACHE_FILE.read_text("utf-8"))
         if c.get("tag") == _song_cache_tag():
             for k, (stamp, m) in c["songs"].items():
-                _SONG_CACHE.setdefault(k, (tuple(stamp), m))
+                if isinstance(m, dict) and m.get("id") == k.lower():   # fork：內容不對的那筆不用，重讀就好
+                    _SONG_CACHE.setdefault(k, (tuple(stamp), m))
     except Exception:
         pass
 
@@ -1961,10 +1962,14 @@ def _tree_info(p: Path) -> tuple[int, float]:
     return size, last
 
 
-def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
+VARIANT_LOCK = threading.Lock()   # fork：「記下用過」和「確認沒人用、移走」互斥，不會剛回報準備好就被清掉
+_VARIANT_NAME_RE = re.compile(r"v2?_k[+-]?\d+_s\d+")
+
+
+def clean_song(d: Path, used=lambda: 0.0, variant_idle: float = 1800.0) -> int:
     """2.4.4：清掉一首歌用不到的檔案，回傳釋放的位元組。
     - 移調／變速版本只留「預設 KEY」（原 KEY 就是分軌本身，不在這裡）；其他的閒置 variant_idle 秒後刪掉，要用會自動重做。
-      used：這首最近一次用到移調版本的時間。
+      used()：這首最近一次用到移調版本的時間（fork：移走的那一刻才問）。
     - 中斷留下來的分離暫存、寫到一半的 .tmp。
     - 錄音試聽的暫存 WAV（*.vocal_*.wav、*.preview.wav）。錄音本身（takes/編號.wav）絕對不碰。"""
     now, freed = time.time(), 0
@@ -1976,14 +1981,24 @@ def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
     except (TypeError, ValueError):
         return 0
     keep = f"v2_k{key:+d}_s100" if key else None
+    for v in d.glob("_old_v*"):   # fork：上次移走了但沒刪完的
+        shutil.rmtree(v, ignore_errors=True)
     for v in [*d.glob("v_k*"), *d.glob("v2_k*")]:
-        if not v.is_dir() or v.name == keep:
+        if not v.is_dir() or v.name == keep or not _VARIANT_NAME_RE.fullmatch(v.name):
             continue
         size, last = _tree_info(v)
-        if now - max(last, used) < variant_idle:
-            continue
-        shutil.rmtree(v, ignore_errors=True)
-        freed += size if not v.exists() else 0
+        # fork：先整個改名移走再刪。有檔案正在讀時改不了名，就原樣留著；直接刪會只刪掉一部分，
+        # 剛好刪到 .stale 的話，剩下的舊音軌會被當成有效的
+        old = v.with_name(f"_old_{v.name}")
+        with VARIANT_LOCK:
+            if now - max(last, used()) < variant_idle:
+                continue
+            try:
+                v.rename(old)
+            except OSError:
+                continue
+        shutil.rmtree(old, ignore_errors=True)
+        freed += size if not old.exists() else 0
     sep = d / "_sep"
     if sep.is_dir():
         size, last = _tree_info(sep)
@@ -1995,6 +2010,8 @@ def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
     if td.is_dir():
         old += [(f, PREVIEW_KEEP_S) for f in (*td.glob("*.vocal_*.wav"), *td.glob("*.preview.wav"))]
     for f, age in old:
+        if f.name.startswith("original."):
+            continue   # fork：匯入的原始檔（使用者選的檔案可能就叫 .tmp）
         try:
             st = f.stat()
             if f.is_file() and now - st.st_mtime > age:

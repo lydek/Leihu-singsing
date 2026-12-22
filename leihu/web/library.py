@@ -22,7 +22,6 @@ from .common import (
     _locked,
     _no_store,
     _safe_name,
-    _VARIANT_USED,
     after_process,
     apply_sheet,
     body_field,
@@ -36,6 +35,7 @@ from .common import (
     unfinished_steps,
     vjobs,
     yt_submit,
+    use_variant,
 )
 from .live import _SETLIST_LOCK, _setlist_read
 
@@ -236,6 +236,7 @@ def mixdown(sid):
     d = P.song_dir(sid)
     body = json_body()
     key, speed = _key_speed()
+    use_variant(sid)
     if not P.variant_ready(d, key, speed):
         raise P.UserError("這個 KEY／速度的版本還沒準備好，請先播放一次再匯出")
     import numpy as np
@@ -288,13 +289,17 @@ def mixdown(sid):
 
 
 _LOUD_BUSY: set = set()
+_LOUD_LOCK = threading.Lock()
 
 
 def _refresh_loudness(sid: str) -> None:
     d = P.song_dir(sid)
-    if sid in _LOUD_BUSY or P.read_meta(d).get("combo_lufs_sig") == P._stems_sig(d):
+    if P.read_meta(d).get("combo_lufs_sig") == P._stems_sig(d):
         return
-    _LOUD_BUSY.add(sid)
+    with _LOUD_LOCK:   # fork：同時開兩次也只算一次
+        if sid in _LOUD_BUSY:
+            return
+        _LOUD_BUSY.add(sid)
 
     def run():
         try:
@@ -479,7 +484,7 @@ def pitch(sid):
 def variant(sid):
     d = P.song_dir(sid)
     key, speed = _key_speed()
-    _VARIANT_USED[sid] = time.time()
+    use_variant(sid)
     if P.variant_ready(d, key, speed):
         return jsonify(ready=True)
     label = f"{key}:{speed}"
@@ -502,11 +507,11 @@ def audio(sid, stem):
     if stem not in P.STEMS + ("mix",):
         abort(404)
     key, speed = _key_speed()
+    use_variant(sid)
     base = d if stem == "mix" else P.variant_dir(d, key, speed)
     p = P.stem_path(base, stem)
     if not p.exists() or (base != d and P.variant_stale(base)):   # fork（70）：原調分軌改過、還沒重做的 KEY 版本
         abort(404)
-    _VARIANT_USED[sid] = time.time()
     return _no_store(send_file(p, mimetype="audio/flac" if p.suffix == ".flac" else "audio/wav", conditional=True, max_age=0))
 
 

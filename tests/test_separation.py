@@ -566,6 +566,7 @@ def test_ai_separation_forgets_applied_back_ranges(song, fake_sep, monkeypatch):
     import pipeline as P
 
     _overlapping(monkeypatch, False)
-    P.update_meta(song, back_ranges_done=[[1.0, 2.0]])
+    P.update_meta(song, back_ranges_done=[[1.0, 2.0]], back_ranges_v=1)
     P.separate_uvr(song, dict(CFG), lambda *a: None)
     assert P.read_meta(song)["back_ranges_done"] == []
+    assert P.read_meta(song)["back_ranges_v"] is None   # 2.4.4：套用前中斷的話，背景掃描會補做

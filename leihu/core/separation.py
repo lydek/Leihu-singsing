@@ -1111,7 +1111,7 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     back_p = _pick(outs2, "instrumental")
 
     n = sf.info(str(stem_path(d, "mix"))).frames
-    update_meta(d, back_ranges_done=[])   # fork：新的分軌還沒套用過合音段落
+    update_meta(d, back_ranges_done=[], back_ranges_v=None)   # fork：新的分軌還沒套用過合音段落（中斷了由背景掃描補做）
     # 三軌一起換：寫到一半失敗（磁碟滿、檔案被鎖）不會留下新主唱配舊伴奏
     _replace_stems(d, {name: fit_length(read_audio(p), n)
                        for name, p in (("lead", lead_p), ("back", back_p), ("inst", inst_p))})
@@ -1168,7 +1168,7 @@ def separate_dsp(d: Path, report) -> None:
     br = librosa.istft(mb * R, hop_length=H, length=n)
     back = np.stack([bl, br])
     inst = mix - lead[None, :] - back
-    update_meta(d, back_ranges_done=[])   # fork：新的分軌還沒套用過合音段落
+    update_meta(d, back_ranges_done=[], back_ranges_v=None)   # fork：新的分軌還沒套用過合音段落（中斷了由背景掃描補做）
     save_stem(d, "lead", np.stack([lead, lead]))
     save_stem(d, "back", back)
     save_stem(d, "inst", inst)

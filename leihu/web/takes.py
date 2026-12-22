@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
 import threading
 import time
 import uuid
@@ -14,7 +15,7 @@ import claude_api as C
 import pipeline as P
 import share as SH
 
-from .common import _VARIANT_USED, _no_store, _safe_name, body_field, jobs, json_body, vjobs
+from .common import _no_store, _safe_name, body_field, jobs, json_body, use_variant, vjobs
 
 bp = Blueprint("takes", __name__)
 
@@ -133,7 +134,7 @@ def _need_variant(d, sid, tid):
     """匯出要用錄音當時的 KEY／速度版本；還沒有就先排隊產生。"""
     info = SH.load_take(d, tid)
     key, speed = SH.variant_needed(d, info)
-    _VARIANT_USED[sid] = time.time()
+    use_variant(sid)
     if P.variant_ready(d, key, speed):
         return None
     label = f"{key}:{speed}"
@@ -175,6 +176,8 @@ def take_mixprep(sid, tid):
                     if old != vp:
                         old.unlink(missing_ok=True)
             mtime = int(vp.stat().st_mtime)
+            if time.time() - mtime > 3600:   # fork：還在用的更新時間，一天沒用的才會被自動清掉
+                os.utime(vp)
         balance = SH.suggest_balance(d, tid, opts) if request.args.get("balance") else None
     q = f"key={key}&speed={speed}"
     start = (float(info.get("start", 0)) + float(info.get("offset", 0))) / speed
