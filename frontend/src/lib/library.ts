@@ -168,11 +168,15 @@ export const batchCategory = (ids: string[], cat: string) =>
 // 倒著排：每首都排到最前面，最後排的會最先處理，這樣處理順序和畫面上一樣
 export const batchPrioritize = (ids: string[]) =>
   batchSongs([...ids].reverse(), id => api(`/api/songs/${id}/prioritize`, { method: "POST", json: {} }), "排到最前面處理");
+// 刪除中的歌先記下來，openSong 不會把它開起來
+export async function deleteSong(id: string) {
+  DELETING.add(id);
+  try { await api(`/api/songs/${id}`, { method: "DELETE" }); } finally { DELETING.delete(id); }
+}
 // 練唱畫面開著的那首不批次刪（正在播放或錄音時刪會留下播放狀態），要刪請用那首歌的「⋯ › 刪除」
 export const batchDelete = (ids: string[]) => batchSongs(ids, async id => {
   if (app.song?.id === id) return SKIP;
-  DELETING.add(id);
-  try { await api(`/api/songs/${id}`, { method: "DELETE" }); } finally { DELETING.delete(id); }
+  await deleteSong(id);
   LIB.pick?.delete(id);
 }, "刪除");
 

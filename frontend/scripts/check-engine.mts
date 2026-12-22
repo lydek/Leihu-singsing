@@ -7,7 +7,7 @@ const { changeVariant, fonts, frame, openSong, pause, play, playbackStep, playba
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
 const { LIVE, queueAtEnd, queueNext } = await import("../src/practice/live.ts");
 const { LIB } = await import("../src/lib/library.ts");
-const { app } = await import("../src/lib/state.ts");
+const { app, DELETING } = await import("../src/lib/state.ts");
 const { toastState } = await import("../src/lib/api.ts");
 
 const SRC = readFileSync(new URL("../src/practice/engine.ts", import.meta.url), "utf-8").replace(/\r\n/g, "\n");
@@ -290,13 +290,12 @@ globalThis.fetch = realFetch;
   if (!hadAC) globalThis.AudioContext = class { currentTime = 0; resume() {} } as any;
   app.song = { id: "x", title: "x" } as any; await nextTick();
   S.song = app.song as any; S.bufs = { inst: {} as any }; S.wantPlay = true; S.loadingAudio = true; S.playing = false;
-  const req = S.audioReq, openReq = S.openReq;
+  const req = S.audioReq;
   app.song = null; await nextTick();
   assert.equal(S.song, null);
   assert.deepEqual(S.bufs, {});
   assert.equal(S.wantPlay, false);
   assert.ok(S.audioReq > req);   // 載入中的那次回來也不會套用
-  assert.ok(S.openReq > openReq);   // 開到一半的歌回來也不會再開起來
   if (!hadAC) delete (globalThis as any).AudioContext; else globalThis.AudioContext = realAC;
 }
 
@@ -313,6 +312,44 @@ globalThis.fetch = realFetch;
   await setLeadPrivate(true, true);   // 還沒選自己聽的裝置
   assert.equal(S.leadPrivate, true);
   await setLeadPrivate(false, true);
+}
+
+// ---- 開歌讀資料途中目前的歌被刪掉：刪的是正在重開的這首就不開；途中按的是別首，照常開（review-hub）
+{
+  const { nextTick } = await import("vue");
+  const { deleteSong } = await import("../src/lib/library.ts");
+  const json = (v: unknown) => new Response(JSON.stringify(v), { headers: { "content-type": "application/json" } });
+  globalThis.setTimeout = ((f: () => void, ms: number) => (ms === 2000 ? (f(), 0) : realSetTimeout(f, ms))) as any;
+  const hadAC = "AudioContext" in globalThis, realAC = globalThis.AudioContext;
+  if (!hadAC) globalThis.AudioContext = class { currentTime = 0; resume() {} } as any;
+  for (const [id, opened] of [["B", true], ["A", false]] as const) {
+    let release!: () => void;
+    const gate = new Promise<void>(r => (release = r));
+    globalThis.fetch = (async (url: string) => {
+      await gate;
+      return json(url.endsWith("/pitch") ? { hop: 0.01, midi: [], notes: [] }
+        : url.endsWith("/lyrics") ? { lrc: "", auto: false } : { id, title: id });
+    }) as any;
+    app.song = { id: "A", title: "A" } as any; S.song = app.song as any; S.playing = false; await nextTick();
+    openSong(id).catch(() => {});
+    for (let i = 0; i < 5; i++) await tick();
+    app.song = null; await nextTick();   // A 刪完了
+    release();
+    for (let i = 0; i < 10; i++) await tick();
+    assert.equal(S.song?.id === id, opened, id);
+    assert.equal(app.song?.id === id, opened, id);
+  }
+  // 還在刪的那首不能開；刪不掉時解除
+  let fail!: () => void;
+  globalThis.fetch = (() => new Promise((_, no) => (fail = () => no(new Error("刪不掉"))))) as any;
+  const del = deleteSong("A");
+  await assert.rejects(openSong("A"), /正在刪除/);
+  fail();
+  await assert.rejects(del);
+  assert.equal(DELETING.has("A"), false);
+  app.song = null; await nextTick();
+  if (!hadAC) delete (globalThis as any).AudioContext; else globalThis.AudioContext = realAC;
+  globalThis.fetch = realFetch; globalThis.setTimeout = realSetTimeout;
 }
 
 // ---- 開歌讀資料途中改用了別的歌曲庫：讀到的是舊歌曲庫的歌，不能開起來（範圍外舊問題）

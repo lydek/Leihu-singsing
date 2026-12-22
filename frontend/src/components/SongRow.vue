@@ -4,7 +4,7 @@ import { computed, onBeforeUnmount, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { DLG } from "../lib/dialogs";
-import { LIB, loadSongs, openSong, prioritize, repitch } from "../lib/library";
+import { deleteSong, LIB, loadSongs, openSong, prioritize, repitch } from "../lib/library";
 import { popToggle } from "../lib/pops";
 import { app, type Song } from "../lib/state";
 import { fmt, keyText } from "../lib/util";
@@ -45,7 +45,7 @@ async function del() {
   }
   clearTimeout(armT); armed.value = false;
   try {
-    await api(`/api/songs/${props.s.id}`, { method: "DELETE" });
+    await deleteSong(props.s.id);
     if (app.song?.id === props.s.id) app.song = null;
     toast(`已刪除「${props.s.title}」`, 2500);
     loadSongs();

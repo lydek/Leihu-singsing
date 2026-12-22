@@ -238,11 +238,12 @@ assert.equal(toasts.at(-1), "錄音沒有存到：錄音之後改用了別的歌
   // 位置接到新音軌開始的時候（0.06 秒後）；剛按播放、原本的音軌還沒開始時不能多算
   const clock = globalThis.AudioContext.prototype as any;
   clock.currentTime = 1;
-  for (const [startCtx, t] of [[0.5, 10.56], [1.04, 10.02]]) {
-    S.t = 10; S.startCtx = startCtx;
+  for (const [startCtx, speed, t] of [[0.5, 1, 10.56], [1.04, 1, 10.02], [0.5, 0.8, 10.448]]) {
+    S.t = 10; S.startCtx = startCtx; S.speed = speed;
     await setLeadPrivate(true, true);
-    assert.ok(Math.abs(S.t - t) < 1e-9, `${startCtx}: ${S.t}`);
+    assert.ok(Math.abs(S.t - t) < 1e-9, `${startCtx} ${speed}: ${S.t}`);
   }
+  S.speed = 1;
   delete clock.currentTime;
   await setLeadPrivate(false, true);
   S.playing = false; S.t = 0;
