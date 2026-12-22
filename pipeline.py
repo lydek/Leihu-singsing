@@ -1236,7 +1236,7 @@ def measure_stem_loudness(d: Path) -> dict:
     """1.6.5：量「主唱／合音／伴奏」每一種開關組合的響度（共 7 種）。
     只用整首歌的響度來調音量時，關掉原唱（卡拉OK）後的音量會差很多：
     人聲很突出的歌，拿掉人聲後伴奏會小聲很多。分軌之間有相關性，不能把各軌響度直接相加，
-    所以每種組合實際混起來量。分軌重新處理過（例如精細處理）會自動重算。"""
+    所以連同兩兩的內積一起算，和實際混起來量相同。分軌重新處理過（例如精細處理）會自動重算。"""
     meta = read_meta(d)
     sig = _stems_sig(d)
     if not sig or (meta.get("combo_lufs") and meta.get("combo_lufs_sig") == sig):

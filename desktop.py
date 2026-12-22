@@ -69,6 +69,15 @@ def start_server(port: int) -> subprocess.Popen:
         cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
 
 
+def leave_splash(window, url: str) -> None:
+    """fork（2.4.4）：用 replace 換到練唱台，不把「啟動中」留在上一頁（load_url 之後按上一頁會退回那個畫面，出不來）。"""
+    try:
+        window.evaluate_js(f"location.replace({url!r})")
+    except Exception:   # 視窗元件 20 秒內沒準備好：伺服器是好的，不能當成啟動失敗
+        traceback.print_exc()
+        window.load_url(url)
+
+
 def port_busy(port: int) -> bool:
     """這個連接埠有沒有程式在用。用「能不能綁定」判斷，馬上就知道；
     直接去連一個沒人用的埠，Windows 會重試、每個要等大約 2 秒。"""
@@ -443,12 +452,7 @@ def main():
             try:
                 if not isinstance(proc, _Existing):
                     wait_ready(base, proc)
-                # fork（2.4.4）：用 replace，不把「啟動中」留在上一頁（load_url 之後按上一頁會退回那個畫面，出不來）
-                try:
-                    window.evaluate_js(f"location.replace({base + '/'!r})")
-                except Exception:   # 視窗元件 20 秒內沒準備好：伺服器是好的，不能當成啟動失敗
-                    traceback.print_exc()
-                    window.load_url(base + "/")
+                leave_splash(window, base + "/")
                 print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} 伺服器就緒，啟動花了 {time.time() - t0:.1f} 秒", flush=True)
                 if sys.platform == "win32":
                     threading.Thread(target=global_hotkeys, args=(window,), daemon=True, name="hotkeys").start()

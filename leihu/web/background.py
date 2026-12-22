@@ -649,6 +649,15 @@ def _resubmit(sid: str, label: str) -> None:
         jobs.submit("process", sid, P.process_song(sid, parts), label=label)
 
 
+def _label_steps(label: str) -> set[str]:
+    """這種工作會做哪些步驟；精細處理、最高品質、合音段落等另外的做法不算（空的）。"""
+    if label == "all":
+        return {"import", "separate", "pitch", "lyrics"}
+    if label in ("upgrade", "resume", "unfinished"):
+        return {"separate", "pitch"}
+    return set(label.split(",")) & {"import", "separate", "pitch", "lyrics"}
+
+
 def restore_queue() -> None:
     """重開後把上次還在排的工作照順序排回去（只看 queue.json）。"""
     try:
@@ -657,9 +666,17 @@ def restore_queue() -> None:
         except Exception:
             saved = []
         n = 0
+        # fork：排回來時畫面已經能用。使用者先排的工作已經包含同樣的步驟，就不再排舊的（會重做一次分離）；沒包含的照排，不能漏
+        mine: dict[str, set[str]] = {}
+        for j in jobs.in_order():
+            if j.get("kind") == "process" and not j.get("cancel"):
+                mine.setdefault(j["song"], set()).update(_label_steps(j.get("label") or ""))
         with P.restoring():
             for it in saved:
                 try:
+                    need = _label_steps(str(it["label"]))
+                    if need and need <= mine.get(str(it["song"]), set()):
+                        continue
                     _resubmit(str(it["song"]), str(it["label"]))
                     n += 1
                 except Exception as e:
