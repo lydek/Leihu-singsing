@@ -594,6 +594,39 @@ def rewrite_text(path: Path, fn) -> bool:
 _SONG_CACHE: dict = {}   # 歌曲編號 → (檔案時間, 整理好的資料)
 
 
+SONG_CACHE_FILE = DATA / ".song_cache.json"   # fork（S28）：使用者資料放 DATA
+_SONG_CACHE_NEW = 0   # 上次存檔後重新整理過幾首
+
+
+def _song_cache_tag() -> str:
+    try:
+        return f"{LIB}|{Path(__file__).stat().st_mtime_ns}"   # 換歌曲庫位置、更新程式後不沿用
+    except OSError:
+        return str(LIB)
+
+
+def load_song_cache() -> None:
+    """2.4.4：開程式時先載入上次整理好的歌曲清單，只有檔案時間變過的歌才重新讀（不用每次把幾百首的資料、歌詞、錄音全讀一遍）。"""
+    try:
+        c = json.loads(SONG_CACHE_FILE.read_text("utf-8"))
+        if c.get("tag") == _song_cache_tag():
+            for k, (stamp, m) in c["songs"].items():
+                _SONG_CACHE.setdefault(k, (tuple(stamp), m))
+    except Exception:
+        pass
+
+
+def save_song_cache(min_new: int = 30) -> bool:
+    """變動累積到 min_new 首才存一次（檔案約 3 MB，不要為了改一首歌就重寫）；沒存到的歌下次開程式重讀就好。"""
+    global _SONG_CACHE_NEW
+    if _SONG_CACHE_NEW < min_new:
+        return False
+    _SONG_CACHE_NEW = 0
+    songs = {k: v for k, v in list(_SONG_CACHE.items()) if (LIB / k).is_dir()}
+    atomic_write_text(SONG_CACHE_FILE, json.dumps({"tag": _song_cache_tag(), "songs": songs}, ensure_ascii=False, separators=(",", ":")))
+    return True
+
+
 def _num(v) -> float:
     """fork（S3 審查）：排序用。接用的歌曲庫裡 created 可能是字串或 null，混著比較會丟例外，整個清單出不來。"""
     return v if isinstance(v, (int, float)) else 0
@@ -634,7 +667,9 @@ def _song_entry(d: Path) -> dict | None:
             m["lyrics_text"] = " ".join(l["text"] for l in parse_lrc(lp.read_text("utf-8")))[:3000]
         except Exception:
             pass
+    global _SONG_CACHE_NEW
     _SONG_CACHE[d.name] = (stamp, m)
+    _SONG_CACHE_NEW += 1
     return dict(m)
 
 
@@ -1112,12 +1147,27 @@ def _k_weight(sr: int):
     return sh, hp
 
 
-def _block_power(y: np.ndarray, sr: int) -> np.ndarray | None:
-    """K 加權後每個 400 ms 區塊（重疊 75%）的功率，左右聲道相加。"""
+def _k_filter(y: np.ndarray, sr: int) -> np.ndarray:
     from scipy.signal import lfilter
     x = np.atleast_2d(np.asarray(y, dtype=np.float64))
     (b1, a1), (b2, a2) = _k_weight(sr)
-    x = lfilter(b2, a2, lfilter(b1, a1, x, axis=1), axis=1)
+    return lfilter(b2, a2, lfilter(b1, a1, x, axis=1), axis=1)
+
+
+def _block_cross(x: np.ndarray, y: np.ndarray, sr: int) -> np.ndarray | None:
+    """兩軌（已 K 加權）每個 400 ms 區塊的內積平均，左右聲道相加；x 和 y 相同時就是功率。"""
+    step = int(0.1 * sr)
+    if x.shape[1] < 4 * step:
+        return None
+    n = x.shape[1] // step
+    q = np.einsum("ijk,ijk->j", x[:, :n * step].reshape(x.shape[0], n, step), y[:, :n * step].reshape(y.shape[0], n, step))
+    c = np.concatenate([[0.0], np.cumsum(q)])
+    return (c[4:] - c[:-4]) / (4 * step)
+
+
+def _block_power(y: np.ndarray, sr: int) -> np.ndarray | None:
+    """K 加權後每個 400 ms 區塊（重疊 75%）的功率，左右聲道相加。"""
+    x = _k_filter(y, sr)
     block, step = int(0.4 * sr), int(0.1 * sr)
     if x.shape[1] < block:
         return None
@@ -1130,7 +1180,10 @@ def _block_power(y: np.ndarray, sr: int) -> np.ndarray | None:
 
 def integrated_loudness(y: np.ndarray, sr: int) -> float | None:
     """整首歌的響度（LUFS）。y 為 (聲道, 取樣) 或單聲道。太安靜量不到時回傳 None。"""
-    zsum = _block_power(y, sr)
+    return _loudness_of(_block_power(y, sr))
+
+
+def _loudness_of(zsum: np.ndarray | None) -> float | None:
     if zsum is None:
         return None
     lk = -0.691 + 10 * np.log10(np.maximum(zsum, 1e-12))
@@ -1179,13 +1232,19 @@ def measure_stem_loudness(d: Path) -> dict:
     if not sig or (meta.get("combo_lufs") and meta.get("combo_lufs_sig") == sig):
         return meta
     try:
-        y = {k: read_audio(stem_path(d, k)) for k in STEMS}
-        n = min(v.shape[1] for v in y.values())
+        from concurrent.futures import ThreadPoolExecutor
+        # 濾波是線性的：每軌只要讀取、濾波一次；混起來的功率＝各軌功率＋兩兩內積的兩倍，不用真的混 7 次
+        with ThreadPoolExecutor(3) as ex:
+            f = list(ex.map(lambda k: _k_filter(read_audio(stem_path(d, k)), SR), STEMS))
+        n = min(v.shape[1] for v in f)
+        f = [v[:, :n] for v in f]
+        z = {(i, j): _block_cross(f[i], f[j], SR) for i in range(3) for j in range(i, 3)}
         out = {}
         for mask in range(1, 8):
             key = "".join("1" if mask >> (2 - i) & 1 else "0" for i in range(3))   # 順序：主唱、合音、伴奏
-            mix = sum(y[k][:, :n] for k, b in zip(STEMS, key) if b == "1")
-            v = integrated_loudness(mix, SR)
+            on = [i for i in range(3) if key[i] == "1"]
+            tot = None if z[(0, 0)] is None else sum(z[(i, j)] * (1 if i == j else 2) for i in on for j in on if i <= j)
+            v = _loudness_of(tot)
             out[key] = None if v is None else round(float(v), 2)
         return update_meta(d, combo_lufs=out, combo_lufs_sig=sig)
     except Exception:
@@ -1827,11 +1886,13 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
     except Exception:
         pass
     report(f"{label}：讀取音軌", 0.02)
-    data = {}
-    for stem in todo:
+
+    def load(stem):
         y, sr = sf.read(str(stem_path(d, stem)), dtype="float32", always_2d=True)
         y = np.ascontiguousarray(y.T)
-        data[stem] = (y, sr, shift_parts(y.shape[1], sr, cpus))
+        return y, sr, shift_parts(y.shape[1], sr, cpus)
+    with ThreadPoolExecutor(3) as ex:
+        data = dict(zip(todo, ex.map(load, todo)))
     total = sum(len(v[2]) for v in data.values())
     report(f"{label}：用 {min(cpus, total)} 個 CPU 核心同時處理", 0.05)
     results = {stem: [None] * len(v[2]) for stem, v in data.items()}

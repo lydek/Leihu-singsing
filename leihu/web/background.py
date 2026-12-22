@@ -351,6 +351,8 @@ def storage_cleaner() -> None:
     while True:
         try:
             _clean_library()
+            P.list_songs()
+            P.save_song_cache()
         except Exception as e:
             P.log_error("storage_cleaner", e)
         time.sleep(600)

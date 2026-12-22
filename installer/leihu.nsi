@@ -270,6 +270,7 @@ Section "Uninstall"
     Delete "$INSTDIR\.duet_cleaned"
     Delete "$INSTDIR\.hui_fixed"
     Delete "$INSTDIR\.twp_fixed.json"
+    Delete "$INSTDIR\.song_cache.json"
     Delete "$INSTDIR\spawn.log"
     RMDir "$INSTDIR"
   done:
