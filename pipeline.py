@@ -1856,7 +1856,12 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
                 n = y.shape[1]
                 del y   # 接回只需要長度：原音先放掉，不和接回的整首重疊
                 vd.mkdir(exist_ok=True)   # 同時跑的重新分離 invalidate_variants 可能把整個資料夾刪掉了
-                save_stem(vd, stem, join_pieces(results.pop(stem), parts, n, sr, speed), sr)
+                try:
+                    save_stem(vd, stem, join_pieces(results.pop(stem), parts, n, sr, speed), sr)
+                except (FileNotFoundError, sf.LibsndfileError) as e:
+                    if isinstance(e, sf.LibsndfileError) and vd.exists():
+                        raise   # 磁碟滿等真的寫不進去
+                    break   # 寫到一半資料夾才被 invalidate_variants 刪掉：做出來的本來就不要了
     finally:
         ex.shutdown(wait=True, cancel_futures=True)   # 取消時，還沒開始的段落直接丟掉
     if _stems_sig(d) == src:

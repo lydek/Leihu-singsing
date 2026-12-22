@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import threading
 
 import numpy as np
 import pytest
@@ -482,9 +483,15 @@ def test_variant_folder_deleted_by_reseparation_midway(song, monkeypatch):
     P.invalidate_variants(song)   # fixture 做好的 KEY 版本先清掉：要真的開始算
     vd = P.variant_dir(song, 2, 1.0)
     monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
-    changed = []
+    lock, changed = threading.Lock(), []
 
     def shift_piece(y, sr, k, s, a, b):
+        with lock:   # 其他段落等刪完才算完：不然主執行緒正在寫別軌，資料夾刪不掉（CI 偶爾失敗）
+            replace_once()
+        sa = max(0, a - sr)
+        return y[:, sa:b + sr], sa
+
+    def replace_once():
         if not changed:
             changed.append(1)
             P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
@@ -492,9 +499,51 @@ def test_variant_folder_deleted_by_reseparation_midway(song, monkeypatch):
             os.utime(lead, ns=(lead.stat().st_atime_ns, lead.stat().st_mtime_ns + 10**9))
             P.invalidate_variants(song)
             assert not vd.exists()
-        sa = max(0, a - sr)
-        return y[:, sa:b + sr], sa
 
     monkeypatch.setattr(P, "shift_piece", shift_piece)
     P.step_variant(song, 2, 1.0, lambda *a: None)
     assert not P.variant_ready(song, 2, 1.0)
+
+
+@pytest.mark.parametrize("when", ["before", "after"])   # 開檔之前、寫完還沒改名
+def test_variant_folder_deleted_while_saving(song, monkeypatch, when):
+    """移調正在寫檔時，重新分離把 KEY 版本資料夾刪掉：工作不能報錯，也不能當成做好了。"""
+    import pipeline as P
+
+    P.invalidate_variants(song)
+    vd = P.variant_dir(song, 2, 1.0)
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    monkeypatch.setattr(P, "shift_piece", lambda y, sr, k, s, a, b: (y[:, max(0, a - sr):b + sr], max(0, a - sr)))
+    write_wav, deleted = P.write_wav, []
+
+    def write(path, y, sr=P.SR):
+        first = path.parent == vd and not deleted
+        if first and when == "before":
+            P.invalidate_variants(song)
+        try:
+            write_wav(path, y, sr)
+        finally:
+            if first:
+                P.invalidate_variants(song)
+                deleted.append(not vd.exists())
+
+    monkeypatch.setattr(P, "write_wav", write)
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert deleted == [True]
+    assert not P.variant_ready(song, 2, 1.0)
+
+
+def test_variant_write_error_is_not_swallowed(song, monkeypatch):
+    """資料夾還在時寫檔失敗（例如磁碟滿）：照樣報錯。"""
+    import pipeline as P
+
+    P.invalidate_variants(song)
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    monkeypatch.setattr(P, "shift_piece", lambda y, sr, k, s, a, b: (y[:, max(0, a - sr):b + sr], max(0, a - sr)))
+
+    def write(*a, **k):
+        raise P.sf.LibsndfileError(2)
+
+    monkeypatch.setattr(P, "write_wav", write)
+    with pytest.raises(P.sf.LibsndfileError):
+        P.step_variant(song, 2, 1.0, lambda *a: None)
