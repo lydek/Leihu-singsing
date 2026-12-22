@@ -53,6 +53,8 @@ TORCH = {"torch": "2.11.0", "torchaudio": "2.11.0", "torchvision": "0.26.0"}
 ORT_VERSION = "1.22.0"
 SEP_MODELS = ["UVR-MDX-NET-Inst_HQ_3.onnx", "UVR_MDXNET_KARA_2.onnx"]
 WHISPER = "large-v3-turbo"
+HQ_MODELS_ARG = "--hq-models"   # 安裝頁勾了「先下載高品質分離模型」（install.ps1 -HqModels）
+HQ_MODELS_SIZE = 1.553e9   # 高品質人聲／伴奏＋主唱／合音模型（leihu/core/separation.py 的 MODEL_FILES）
 
 if sys.platform == "win32":
     import ctypes
@@ -727,14 +729,49 @@ def prefetch_models(tag: str = "cpu") -> None:
     else:
         say("  ✓ 人聲分離模型已存在")
     progress(0.2, "歌詞辨識模型")
+    hq = tag != "cpu" and HQ_MODELS_ARG in sys.argv   # 沒有顯示卡加速時用不到高品質模型：不下載
+    wend = 0.6 if hq else 1
     wdir = models_root() / "whisper"
     say(f"  下載歌詞辨識模型 {WHISPER}（約 1.6 GB，已下載的部分會接著下載）…")
-    stop = _watch(wdir, max(1e8, 1.62e9 - _dir_size(wdir)), "歌詞辨識模型", (0.2, 1))
+    stop = _watch(wdir, max(1e8, 1.62e9 - _dir_size(wdir)), "歌詞辨識模型", (0.2, wend))
     ok, out = probe("from faster_whisper.utils import download_model; "
                     "download_model(sys.argv[2], cache_dir=sys.argv[3]); print('ok')", WHISPER, wdir, timeout=3600)
     stop()
-    progress(1, "模型準備完成")
+    if hq:
+        progress(wend, "高品質分離模型")
+    else:
+        progress(1, "模型準備完成")
     say(f"  {'✓' if ok else '✗'} 歌詞辨識模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
+    if hq:
+        prefetch_hq_models((wend, 1))
+        progress(1, "模型準備完成")
+
+
+def prefetch_hq_models(part: tuple[float, float]) -> None:
+    """安裝時勾了「先下載高品質分離模型」：先下載好，開程式後不用再等背景下載（第一首也不會先用標準模型）。
+    用練唱台自己的下載程式（核對檢查碼、可續傳）；已經下載好的會跳過。失敗不算安裝失敗，開程式後照舊在背景下載。"""
+    # 程式只在顯示卡能跑 PyTorch、記憶體 HQ_MIN_VRAM（6 GB）以上時用高品質模型（separation._uses_hq）：用不到就不下載。
+    # 不用 pipeline.hq_vram_ok()：安裝時還沒有顯示卡資訊的快取，它會當成夠用
+    ok, out = probe("import torch, pipeline\n"
+                    "if not torch.cuda.is_available(): print('nogpu')\n"
+                    "elif torch.cuda.get_device_properties(0).total_memory < pipeline.HQ_MIN_VRAM: print('lowvram')\n"
+                    "else: print('ok')", timeout=300)
+    if out == "lowvram":
+        say("  顯示卡記憶體不到 6 GB，用不到高品質分離模型，不下載")
+        return
+    if not ok or out != "ok":
+        say(f"  顯示卡測試沒有通過，先不下載高品質分離模型（開程式後能用時會在背景下載）：{out}")
+        return
+    uvr = models_root() / "uvr"
+    uvr.mkdir(parents=True, exist_ok=True)
+    say("  下載高品質分離模型（約 1.5 GB，已下載的部分會接著下載）…")
+    stop = _watch(uvr, max(1e8, HQ_MODELS_SIZE - sum(f.stat().st_size for f in uvr.glob("*roformer*") if f.is_file())),
+                  "高品質分離模型", part)
+    # 用 hq_ready／hqv_ready 檢查的同一份清單（模型和各自的設定檔），少一個開程式後就不算下載好
+    ok, out = probe("import pipeline\nfor m in (*pipeline.HQV_FILES, *pipeline.HQ_FILES):\n"
+                    "    pipeline.ensure_model(m)\nprint('ok')", timeout=3600)
+    stop()
+    say(f"  {'✓' if ok else '✗'} 高品質分離模型{'' if ok else '下載失敗，開程式後會在背景再下載：' + out}")
 
 
 def launch() -> None:

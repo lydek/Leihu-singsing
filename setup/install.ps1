@@ -1,5 +1,5 @@
 ﻿# 雷虎練唱台 安裝：準備獨立的 Python，再交給 installer.py 安裝套件與模型。
-param([Parameter(Mandatory=$true)][string]$AppDir, [switch]$Repair, [string]$Gpu = "")
+param([Parameter(Mandatory=$true)][string]$AppDir, [switch]$Repair, [string]$Gpu = "", [switch]$HqModels)
 $ErrorActionPreference = "Continue"   # 外部程式寫到 stderr 不算錯誤；自己檢查結束代碼
 $ProgressPreference = "SilentlyContinue"   # 關掉進度列，Invoke-WebRequest 會快很多
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -117,6 +117,7 @@ try {
   $args2 = @((Join-Path $AppDir "installer.py"))
   if ($Repair) { $args2 += @("--repair", "--launch", "--pause") }
   if ($Gpu) { $args2 += @("--gpu=$Gpu") }
+  if ($HqModels) { $args2 += @("--hq-models") }   # 安裝頁勾了「先下載高品質分離模型」
   & $py @args2
   exit $LASTEXITCODE
 }

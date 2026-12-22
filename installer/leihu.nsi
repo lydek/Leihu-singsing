@@ -5,6 +5,7 @@ ManifestDPIAware true
 !include "x64.nsh"
 !include "LogicLib.nsh"
 !include "FileFunc.nsh"
+!include "nsDialogs.nsh"
 
 !define VERSION "2.4.3.1"
 !ifdef TEST_BUILD
@@ -37,7 +38,7 @@ VIAddVersionKey /LANG=1028 "LegalCopyright" "© 2026 雷虎肯茲 (Leihustore)"
 !define MUI_UNICON "payload\static\icon.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安裝 ${APPNAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "雷虎練唱台會把歌曲分成主唱、合音、伴奏，畫出主唱旋律並辨識歌詞，讓你調 KEY、放慢速度練唱。$\r$\n$\r$\n安裝時會自動下載 Python、AI 套件與模型，約 3–5 GB，依網路速度需要 15–40 分鐘。有 NVIDIA 或支援的 AMD 顯示卡時會自動安裝顯示卡加速版。$\r$\n$\r$\n安裝過程會開啟一個黑色視窗顯示進度，請不要關閉它。"
+!define MUI_WELCOMEPAGE_TEXT "雷虎練唱台會把歌曲分成主唱、合音、伴奏，畫出主唱旋律並辨識歌詞，讓你調 KEY、放慢速度練唱。$\r$\n$\r$\n安裝時會自動下載 Python、AI 套件與模型，約 3–5 GB；顯示卡記憶體 6 GB 以上時預設再多下載約 1.5 GB 的高品質分離模型（可以取消勾選），依網路速度需要 15–40 分鐘。有 NVIDIA 或支援的 AMD 顯示卡時會自動安裝顯示卡加速版。$\r$\n$\r$\n安裝過程會開啟一個黑色視窗顯示進度，請不要關閉它。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "開啟雷虎練唱台"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
@@ -49,6 +50,7 @@ VIAddVersionKey /LANG=1028 "LegalCopyright" "© 2026 雷虎肯茲 (Leihustore)"
 !define MUI_LICENSEPAGE_TEXT_BOTTOM "同意以上內容請按「我同意」繼續安裝。"
 !insertmacro MUI_PAGE_LICENSE "license.txt"
 !insertmacro MUI_PAGE_DIRECTORY
+Page custom HqModelsPage HqModelsLeave
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -56,11 +58,41 @@ VIAddVersionKey /LANG=1028 "LegalCopyright" "© 2026 雷虎肯茲 (Leihustore)"
 !insertmacro MUI_LANGUAGE "TradChinese"
 
 Var PS
+; HqModels 為 1：安裝時先下載高品質分離模型（靜默安裝、程式內更新不顯示選項頁，照預設）
+Var HqModels
+Var HqCheck
 
 Function .onInit
+  StrCpy $HqModels "1"
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "雷虎練唱台需要 64 位元的 Windows 10 或 11。"
     Abort
+  ${EndIf}
+FunctionEnd
+
+Function HqModelsPage
+  !insertmacro MUI_HEADER_TEXT "AI 模型" "選擇安裝時要先下載的模型"
+  nsDialogs::Create 1018
+  Pop $0
+  ${If} $0 == error
+    Abort
+  ${EndIf}
+  ${NSD_CreateCheckbox} 0 0 100% 24u "先下載高品質分離模型（約 1.5 GB；有 NVIDIA 或支援的 AMD 顯示卡、顯示卡記憶體 6 GB 以上時才下載）"
+  Pop $HqCheck
+  ${If} $HqModels == "1"
+    ${NSD_Check} $HqCheck
+  ${EndIf}
+  ; 按「上一步」也要記住（leave 只在按「下一步」時執行），回來時才不會又勾回去
+  ${NSD_OnBack} HqModelsLeave
+  nsDialogs::Show
+FunctionEnd
+
+Function HqModelsLeave
+  ${NSD_GetState} $HqCheck $0
+  ${If} $0 == ${BST_CHECKED}
+    StrCpy $HqModels "1"
+  ${Else}
+    StrCpy $HqModels "0"
   ${EndIf}
 FunctionEnd
 
@@ -165,7 +197,11 @@ Section "Install"
 
   DetailPrint "下載並安裝 Python、AI 套件與模型（會開啟一個進度視窗）…"
   Call FindPowerShell
-  ExecWait '"$PS" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\install.ps1" -AppDir "$INSTDIR"' $0
+  StrCpy $1 ""
+  ${If} $HqModels == "1"
+    StrCpy $1 " -HqModels"
+  ${EndIf}
+  ExecWait '"$PS" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\install.ps1" -AppDir "$INSTDIR"$1' $0
   ${If} $0 != 0
     MessageBox MB_ICONEXCLAMATION "安裝沒有完成。$\r$\n$\r$\n請確認網路連線後重新執行安裝程式，選「是」接著安裝，已下載的部分不會重來。$\r$\n詳細紀錄：$INSTDIR\logs\install.log"
     Abort "安裝沒有完成"
