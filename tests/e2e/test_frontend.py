@@ -375,7 +375,9 @@ def test_live_list_add_button_and_open_errors(page):
         status=500, content_type="application/json", body=json.dumps({"error": "測試：開不起來"})))
     page.goto("/")
     expect = _expect()
+    expect(page.locator("#lib-pick")).to_be_visible()
     page.click("#live-toggle")
+    expect(page.locator("#lib-pick")).to_have_count(0)   # 多選列在直播模式不顯示，按鈕也不放
     rows = page.locator("#songs .live-row")
     row = rows.filter(has_text=SONGS[SID1])
     expect(row.locator(":scope > button")).to_have_count(2)
@@ -488,6 +490,27 @@ def test_fine_tune_moves_focus_in_and_back(page):
     expect(page.locator("#ft")).to_be_hidden()
     expect(page.locator("#adj-more-btn")).to_be_focused()
     assert not page.evaluate("document.querySelector('#app > main').inert")
+
+
+def test_align_result_opens_fine_tune(page):
+    """對齊完成後，結果旁邊的按鈕直接打開逐字微調視窗；關掉後焦點回到按鈕，復原對齊後按鈕收掉。"""
+    page.route("**/align/local", lambda r: r.fulfill(json={"job": "e2ealign"}))
+    page.route("**/api/jobs/e2ealign", lambda r: r.fulfill(json={"id": "e2ealign", "status": "done", "step": "", "progress": 1}))
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    btn = page.locator("#align-ft")
+    expect(btn).to_have_count(0)
+    page.click("summary:has-text('貼上正確歌詞')")
+    page.click("#align-local")
+    _kb_focus(page, "#align-ft")
+    page.keyboard.press("Enter")
+    expect(page.locator("#ft")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(page.locator("#ft")).to_be_hidden()
+    expect(btn).to_be_focused()
+    page.get_by_role("button", name="復原", exact=True).click()
+    expect(btn).to_have_count(0)
 
 
 def test_fine_tune_opened_by_keyboard_space_plays(page):

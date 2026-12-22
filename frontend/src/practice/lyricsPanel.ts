@@ -26,7 +26,7 @@ export const LP = reactive({
   rows: [] as { t: string; text: string }[], timingCur: -1, timingOpen: false,
   tapOn: false, tapNext: "",
   // Claude 對齊、匯出
-  ref: "", alignBusy: false, alignState: "", alignCost: "", notice: "", noticeFade: false,
+  ref: "", alignBusy: false, alignState: "", alignDone: false, alignCost: "", notice: "", noticeFade: false,
   expFmt: "lrc", expMsg: "", expPath: "",
 });
 
@@ -107,8 +107,12 @@ export function undoLyrics() {
   stopTap();
   S.lrc = p.lrc; setLines(p.lrc); renderTiming(); S.dirty = true;
   saveLyricsSoon(undefined, p.align);
+  if (p.align) clearAlignResult();
   toast(UNDO.n ? `已復原上一次的修改（還可以再復原 ${UNDO.n} 次）` : "已復原上一次的修改", 2000);
 }
+
+/* 對齊結果（訊息和「逐字微調視窗」按鈕）說的是對齊出來的那份歌詞：復原對齊、換成別份歌詞後就收掉；正在對齊時是進度，不動 */
+function clearAlignResult() { if (!LP.alignBusy) { LP.alignState = ""; LP.alignDone = false; } }
 
 /* ------------------------------------------------------------ 歌詞來源 */
 /* 1.4.7：辨識結果和線上歌詞各自保存，可以切換；辨識不可靠時留白並建議找線上歌詞 */
@@ -150,7 +154,7 @@ export async function useLyrics(which: "auto" | "online") {
     await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const r = await api(`/api/songs/${sid}/lyrics/use`, { json: { which } });
     if (S.song?.id !== sid) return;
-    S.lrc = r.lrc; setLines(r.lrc);
+    S.lrc = r.lrc; setLines(r.lrc); clearAlignResult();
     await reloadLyrState();
     toast(which === "online" ? "已改用線上歌詞" : "已改用辨識結果", 2000);
   } catch (e: any) { toast(e.message); }
@@ -197,7 +201,7 @@ export async function importLrcFile(f: File) {
     const r = await api(`/api/songs/${sid}/lyrics/import`, { json: { text, name: f.name } });
     if (S.song?.id !== sid) return;
     pushUndo();
-    S.lrc = r.lrc; setLines(r.lrc); S.dirty = true;
+    S.lrc = r.lrc; setLines(r.lrc); S.dirty = true; clearAlignResult();
     LP.candOpen = false; reloadLyrState().catch(() => {});
     toast(`已匯入「${f.name}」：${r.how}`, 5000);
   } catch (err: any) { toast(err.message); }
@@ -219,7 +223,7 @@ export function resetPanel(id: string, lrc = "") {
   clearUndo();
   syncGroupBtn();
   LP.lsResults = []; LP.lsMsg = ""; LP.lsQ = "";
-  LP.expMsg = ""; LP.expPath = ""; LP.alignCost = ""; LP.alignState = "";
+  LP.expMsg = ""; LP.expPath = ""; LP.alignCost = ""; LP.alignState = ""; LP.alignDone = false;
   checkCandidates(id);
 }
 
@@ -431,7 +435,7 @@ export async function applyCandidate(it: Cand) {
     const r = await api(`/api/songs/${sid}/lyrics/apply`, { json: { candidate: it } });
     if (S.song?.id !== sid) return;
     pushUndo();
-    S.lrc = r.lrc; setLines(r.lrc);
+    S.lrc = r.lrc; setLines(r.lrc); clearAlignResult();
     LP.candOpen = false;
     reloadLyrState().catch(() => {});
     LP.ref = (it.plain || "").split(/\r?\n/).map((x: string) => x.trim()).filter(Boolean).join("\n");
@@ -526,6 +530,7 @@ function afterAlign(lrc: string, msg: string) {
     if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) autoChars(l, i);
   });
   setLineEnds(); commitLines(true, false);   // 復原點在最上面已經記過（對齊前的歌詞），這裡再記會多一步對齊後的內容
+  LP.alignDone = true;   // 面板在結果旁邊放「逐字微調視窗」按鈕
   LP.alignState = msg;   // 顯示方式維持使用者原本的設定（上游 384a4f5：不再自動改成「字在旋律上」）
   rollNotice("自動對齊完成");
 }
@@ -535,7 +540,7 @@ export async function align() {
   if (!text) return toast("先貼上正確的歌詞");
   const sid = S.song!.id, title = S.song!.title || sid, gen = libGen;
   const thinking = "Claude 逐字比對中（會仔細想，約 1～3 分鐘）…", t0 = Date.now();
-  LP.alignBusy = true; LP.alignState = thinking;
+  LP.alignBusy = true; LP.alignDone = false; LP.alignState = thinking;
   const tick = window.setInterval(() => {   // 換歌後不把秒數寫進別首的面板
     if (S.song?.id === sid && libGen === gen) LP.alignState = `${thinking} ${Math.round((Date.now() - t0) / 1000)} 秒`;
   }, 1000);
@@ -556,7 +561,7 @@ export async function alignLocal() {
   const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
   const sid = S.song!.id, gen = libGen, here = () => S.song?.id === sid && libGen === gen;   // 每次等待後都要還是同一首、同一個歌曲庫，才套用、自動存檔
-  LP.alignBusy = true; LP.alignState = "本機對齊中…";
+  LP.alignBusy = true; LP.alignDone = false; LP.alignState = "本機對齊中…";
   try {
     await flushLyrics();   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果
     const { job } = await api(`/api/songs/${sid}/align/local`, { json: { text } });
