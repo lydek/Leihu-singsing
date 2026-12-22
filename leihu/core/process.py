@@ -169,5 +169,5 @@ def search_lyrics_later(d: Path, cfg: dict, apply_first: bool = False) -> None:
                 traceback.print_exc()
                 err = e
             if err is not None and apply_first:
-                _lyrics_note(dd, f"線上歌詞搜尋失敗（{err}）。可以在練唱畫面按「搜尋線上歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
+                _lyrics_note(dd, f"線上歌詞搜尋失敗（{err}）。可以在練唱畫面用「換歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
     _LYRICS_POOL.submit(run)

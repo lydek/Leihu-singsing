@@ -45,7 +45,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
     <h2>我的演唱</h2>
     <div class="row">
       <button id="mic" :class="{ on: MIC.on }" @click="toggleMic">{{ MIC.on ? "關閉麥克風" : "開啟麥克風" }}</button>
-      <button id="rec" class="rec" :class="{ live: MIC.recording }" :disabled="!MIC.on" @click="toggleRec">{{ MIC.recording ? "■ 停止" : "● 錄一次" }}</button>
+      <button id="rec" class="rec" :class="{ live: MIC.recording }" @click="toggleRec">{{ MIC.recording ? "■ 停止" : "● 錄音" }}</button>
       <label class="hint" title="開麥克風唱的時候，每唱完一句就跳出 PERFECT／GREAT／GOOD／MISS（測試中）"><input id="judge-on" type="checkbox" :checked="MIC.judgeOn"
         @change="setJudge(($event.target as HTMLInputElement).checked, false)"> 每句評分（測試中）</label>
     </div>
@@ -83,7 +83,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
         @click="armOr('tk', tkDelete)">{{ armed.tk ? `確定刪除 ${MIC.picked.size} 筆？` : MIC.picked.size ? `刪除選取的 ${MIC.picked.size} 筆` : "刪除選取的錄音" }}</button><button id="tk-cancel" class="ghost" @click="tkSelect(false)">取消</button></span>
     </div>
     <div id="takes" class="takes">
-      <p v-if="!MIC.takes.length" class="hint">還沒有錄音。開啟麥克風後按「錄一次」，唱完按停止就會自動評分。</p>
+      <p v-if="!MIC.takes.length" class="hint">還沒有錄音。按「錄音」開始唱，唱完按「停止」就會自動評分。</p>
       <div v-for="t in MIC.takes" :key="t.id" class="take" :class="{ sel: S.take && S.take.id === t.id && !MIC.tkOn, picked: MIC.picked.has(t.id) }" role="button" tabindex="0"
         :aria-pressed="MIC.tkOn ? MIC.picked.has(t.id) : undefined"
         @click="takeClick(t)" @keydown.enter.self.prevent="!$event.repeat && takeClick(t)" @keydown.space.self="takeSpace($event, t)">

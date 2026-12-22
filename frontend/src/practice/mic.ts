@@ -3,6 +3,7 @@ import { reactive } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs, waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
+import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp } from "../lib/util";
 import { ac, changeVariant, cur, fold, pause, play, refAt, S, seek } from "./engine";
@@ -23,6 +24,7 @@ export const MIC = reactive({
   judge: null as null | { grade: string; label: string; sub: string; n: number },
   kh: null as null | { shift: number; share: number; suggest: number },
   takes: [] as any[],
+  last: "",   // 剛錄好的那筆：播放列多一個「看結果」
   tkOn: false, picked: new Set<string>(),
   coach: "", coachBusy: false,
 });
@@ -377,12 +379,19 @@ function beginRecorder() {
   mr.start();
   rec = r;
 }
-export const toggleRec = () => (rec ? stopRecording() : startRecording());
+export async function toggleRec() {
+  if (rec) return stopRecording();
+  if (micStarting || !S.song) return;   // 開啟中：S.mic 已經有了，但錄音用的節點還沒接好
+  const req = S.openReq;
+  if (!S.mic) { await startMic(); if (req !== S.openReq || !S.song || !practiceShown()) return; }   // 等權限時換了歌、離開練唱畫面：不要在背景錄
+  startRecording();
+}
 function startRecording() {
   if (!S.mic) return;
   if (S.loadingAudio || !S.bufs.inst) return toast("音訊還在載入，載入完再開始錄音");
   if (!S.playing) { if (S.loopA != null) S.t = S.loopA; S.live = []; play(); }
   judgeReset();
+  MIC.last = "";
   beginRecorder();
   MIC.recording = true;
 }
@@ -448,6 +457,7 @@ export async function uploadTake(r: Rec) {
     }
     settle();
     toast("錄音已上傳，正在評分…");
+    if (S.song?.id === r.song && !rec) MIC.last = res.id;
     await refreshTakes();   // 換歌了也照常：refreshTakes 讀的是現在這首，評分完再刷新一次
     await waitJob(res.job);
     await refreshTakes(S.song?.id === r.song ? res.id : undefined);   // 還是同一首才選取剛錄的
@@ -559,6 +569,6 @@ export async function deleteTake(id: string) {
 }
 // 開歌時重設（同原版 openSong）
 export function resetMic(takes: any[]) {
-  judgeReset(); keyHintReset();
+  judgeReset(); keyHintReset(); MIC.last = "";
   renderTakes(takes);
 }

@@ -140,9 +140,9 @@ async function updClick(e: MouseEvent) {
   <EditDialog v-model="DLG.edit" />
   <FineTuneDialog />
 
-  <!-- 直播模式的線上歌詞搜尋：歌詞面板的搜尋區暫時搬進來（LyricsPanel 的 Teleport） -->
+  <!-- 歌詞微調列的「換歌詞」：歌詞面板的「換歌詞」分頁暫時搬進來（LyricsPanel 的 Teleport） -->
   <ModalDialog id="ls-dlg" :open="LIVE.lsDlg" keep closedby="any" aria-labelledby="lsd-title" @close="LIVE.lsDlg = false">
-      <h1 id="lsd-title">搜尋線上歌詞</h1>
+      <h1 id="lsd-title">換歌詞</h1>
       <div id="lsd-body"></div>
       <div class="row" style="justify-content:flex-end"><button id="lsd-close" class="ghost" @click="LIVE.lsDlg = false">關閉</button></div>
   </ModalDialog>

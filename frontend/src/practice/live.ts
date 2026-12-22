@@ -37,10 +37,10 @@ export function setLive(on: boolean) {
   S.dirty = true;
 }
 
-/* 直播模式的線上歌詞搜尋：把「歌詞」面板裡的搜尋區暫時搬進對話框，關掉再搬回去（功能完全一樣） */
+/* 歌詞微調列的「換歌詞」：把歌詞面板的「換歌詞」分頁暫時搬進對話框，關掉再搬回去（功能完全一樣） */
 export function openLsDlg() {
   if (!S.song) return toast("還沒選歌");
-  LIVE.lsDlg = true; LP.lsOpen = true;
+  LIVE.lsDlg = true;
   if (!LP.lsResults.length) searchLyrics("");
 }
 

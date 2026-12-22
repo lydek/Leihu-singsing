@@ -237,6 +237,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("installer/build.sh", r"\+LANG=C\.UTF-8 LC_ALL=C\.UTF-8 makensis -V2 -INPUTCHARSET UTF8 \$DEFS leihu\.nsi", 1),
     # 第 7 批 7b-1：伺服器讀音訊直接用 soxr，寫進依賴清單（batch7b-plan.md 3.2）
     ("requirements.txt", r"\+soxr", 1),
+    ("requirements.txt", r"[-+]torch(>=2\.6)?", 2),   # 2.6 以前 weights_only=True 也擋不住惡意模型檔（CVE-2025-32434）
     # 2.4.3 審查：強制對齊要用；requirements-win.txt 上游已經有
     ("requirements.txt", r"\+pypinyin", 1),
     ("requirements-win.txt", r"\+soxr==1\.1\.0", 1),
@@ -490,7 +491,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/style.css', r'\+dialog\.sheet::backdrop\ \{\ background:\ rgba\(0,0,0,\.4\);\ overflow:\ hidden;\ overscroll\-behavior:\ contain;\ \}', 1),
     ('static/style.css', r'\+dialog:modal\ \{\ overscroll\-behavior:\ contain;\ \}\ \ \ /\*\ 在對話框裡捲到底不帶動後面的頁面\ \*/', 1),
     ('static/style.css', r'\+\.sr\-only\ \{\ position:\ absolute;\ width:\ 1px;\ height:\ 1px;\ overflow:\ hidden;\ clip\-path:\ inset\(50%\);\ white\-space:\ nowrap;\ \}', 1),
-    ('static/style.css', r'\+\.toast\[popover\]\ \{\ inset:\ auto\ auto\ 20px\ 50%;\ margin:\ 0;\ border:\ 0;\ overflow:\ visible;\ \}\ \ \ /\*\ fork：新前端的\ toast\ 是\ popover（頂層，蓋過對話框）\ \*/', 1),
+    ('static/style.css', r'\+\.toast\[popover\]\ \{\ inset:\ calc\(var\(\-\-bar\-h,\ 56px\)\ \+\ 8px\)\ auto\ auto\ 50%;\ margin:\ 0;\ border:\ 0;\ overflow:\ visible;\ pointer\-events:\ none;\ \}\ \ \ /\*\ fork：新前端的\ toast\ 是\ popover（頂層，蓋過對話框）；放在導覽列下面，下方常用的按鈕（微調列、直播列）不會被蓋住；上面沒有按鈕，點擊穿過去\ \*/', 1),
     # static/style.css：24a41c8 2.4.2.1: 練唱畫面下方寬螢幕改兩欄、歌詞搜尋的 ▲▼ 不拆行
     ('static/style.css', r'\+/\*\ C26（新前端）：寬螢幕兩欄，左欄混音＋演唱上下疊，右欄歌詞；1fr\ 那一列吃掉歌詞比較長多出來的高度，左欄不會被拉開\ \*/', 1),
     ('static/style.css', r'\+@media\ \(min\-width:\ 900px\)\ \{', 1),
@@ -518,6 +519,9 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/style.css', r'\+\.keys\-tbl\ td\ \{\ padding:\ 4px\ 12px\ 4px\ 0;\ vertical\-align:\ top;\ \}', 1),
     ('static/style.css', r'\+\.keys\-tbl\ td:first\-child\ \{\ white\-space:\ nowrap;\ \}', 1),
     ('static/style.css', r'\+\.keys\-tbl\ kbd\ \{\ font:\ inherit;\ border:\ 1px\ solid\ var\(\-\-line\);\ border\-radius:\ 4px;\ padding:\ 0\ 5px;\ \}', 1),
+    # static/timing.html：按鈕改名後的空白說明
+    ('static/timing.html', r'\-if\ \(!owner\)\ \$\("\#list"\)\.innerHTML\ =\ `<div\ class="empty">請從練唱畫面的「逐句調整開始時間」按「開新視窗逐句調整」開啟這個視窗。</div>`;', 1),
+    ('static/timing.html', r'\+if\ \(!owner\)\ \$\("\#list"\)\.innerHTML\ =\ `<div\ class="empty">請從練唱畫面歌詞面板的「對時間」按「逐句調整視窗」開啟這個視窗。</div>`;', 1),
     # static/timing.html：0001f35 前端：對話框改用原生 dialog（Esc 關閉、背景不能操作、快捷鍵不穿透）、輸入法選字時 Enter／Esc 不再誤送出、toast 蓋在對話框上
     ('static/timing.html', r'\-\ \ box\.innerHTML\ =\ "";', 1),
     ('static/timing.html', r'\+\ \ box\.replaceChildren\(\);', 1),
@@ -614,7 +618,24 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/style.css', r'\+\.lib\-right\ \{\ flex\-wrap:\ wrap;\ \}', 1),
     ('static/style.css', r'\+\.p\-head\ h1\ \{\ min\-width:\ 0;\ overflow:\ hidden;\ text\-overflow:\ ellipsis;\ white\-space:\ nowrap;\ \}\ \ \ /\*\ 長歌名不佔第二行，全名在\ title\ \*/', 1),
     ('static/style.css', r'\+@media\ \(min\-width:\ 641px\)\ \{\ \.p\-head\ \{\ flex\-wrap:\ nowrap;\ \}\ \#p\-chips\ \{\ flex:\ none;\ \}\ \}', 1),
-    ('static/style.css', r'\+body\.live\ \.toast\[popover\]\ \{\ top:\ calc\(var\(\-\-bar\-h,\ 56px\)\ \+\ 8px\);\ bottom:\ auto;\ \}\ \ \ /\*\ 直播模式的常用按鈕在最下面，通知改到上面\ \*/', 1),
+    ('static/style.css', r'\+/\*\ fork：各尺寸檢查\ \*/', 1),
+    ('static/style.css', r'\+body:not\(\.live\)\ \#lib\-q\ \{\ flex:\ 1\ 1\ 160px;\ \}\ \ \ /\*\ 搜尋框和旁邊的選單排同一行，不自己掉到第二行；窄視窗換行時佔滿一行\ \*/', 1),
+    ('static/style.css', r'\+body\.live\ \.cats\ \{\ flex:\ none;\ \}\ \ \ /\*\ 直的排列時\ flex\-basis\ 會變成高度，把分類按鈕拉高\ \*/', 1),
+    ('static/style.css', r'\+@media\ \(max\-width:\ 760px\)\ \{\ body\.live\ main\ \{\ grid\-template\-columns:\ minmax\(0,\ 1fr\);\ \}\ \}\ \ \ /\*\ 長歌名不把頁面撐寬\ \*/', 1),
+    ('static/style.css', r'\+/\*\ 內容比視窗高的對話框：最後一列（關閉）固定在下緣，不用捲到底才按得到\ \*/', 1),
+    ('static/style.css', r'\+dialog\.sheet:not\(\.set\-sheet\)\ \{\ scroll\-padding\-bottom:\ 64px;\ \}', 1),
+    ('static/style.css', r'\+dialog\.sheet:not\(\.set\-sheet\)\ >\ \.row:last\-child,\ dialog\.sheet\ >\ form\ >\ \.row:last\-child\ \{\ position:\ sticky;\ bottom:\ \-18px;\ z\-index:\ 1;\ margin\-bottom:\ \-18px;\ padding:\ 8px\ 0\ 18px;\ background:\ var\(\-\-panel\);\ \}', 1),
+    ('static/style.css', r'\+\#lsd\-body\ \.ls\-results\ \{\ max\-height:\ 36vh;\ overflow\-y:\ auto;\ \}\ \ \ /\*\ 搜尋結果多時自己捲，下面的「貼上正確歌詞」才看得到\ \*/', 1),
+    # static/style.css：2.4.4.1 歌詞工具重新分組：歌詞面板改成分頁
+    ('static/style.css', r'\+/\*\ fork：歌詞面板的分頁（換歌詞、對時間、文字／匯出）。選取的除了顏色還有底線\ \*/', 1),
+    ('static/style.css', r'\+\.lyr\-tabs\ \{\ display:\ flex;\ overflow\-x:\ auto;\ border\-bottom:\ 1px\ solid\ var\(\-\-line\);\ \}', 1),
+    ('static/style.css', r'\+\.lyr\-tabs\ button\ \{\ position:\ relative;\ flex:\ none;\ padding:\ 8px\ 14px;\ border:\ 0;\ border\-radius:\ 6px\ 6px\ 0\ 0;\ background:\ none;\ color:\ var\(\-\-muted\);\ \}', 1),
+    ('static/style.css', r'\+\.lyr\-tabs\ button:focus\-visible\ \{\ outline\-offset:\ \-2px;\ \}', 1),
+    ('static/style.css', r'\+\.lyr\-tabs\ \[aria\-selected="true"\]\ \{\ color:\ var\(\-\-accent\);\ \}', 1),
+    ('static/style.css', r'\+\.lyr\-tabs\ \[aria\-selected="true"\]::after\ \{\ content:\ "";\ position:\ absolute;\ inset:\ auto\ 0\ 0;\ border\-bottom:\ 3px\ solid\ var\(\-\-accent\);\ \}', 1),
+    ('static/style.css', r'\+\.lyr\-pane,\ \#lsd\-body\ \{\ display:\ grid;\ grid\-template\-columns:\ minmax\(0,\ 1fr\);\ gap:\ 16px;\ \}', 1),
+    ('static/style.css', r'\+\.lyr\-sec\ \{\ display:\ grid;\ grid\-template\-columns:\ minmax\(0,\ 1fr\);\ gap:\ 8px;\ margin:\ 0;\ \}', 1),
+    ('static/style.css', r'\+\.lyr\-sec\ h3\ \{\ margin:\ 0;\ font\-size:\ 14px;\ \}', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

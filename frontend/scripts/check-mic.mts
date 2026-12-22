@@ -140,6 +140,8 @@ globalThis.setTimeout = ((f: () => void, ms: number) => {
 const json = (x: unknown, status = 200) => new Response(JSON.stringify(x), { status, headers: { "content-type": "application/json" } });
 globalThis.fetch = (async (url: string) => {
   if (url === "/api/songs/other") { out.takes++; return json({ takes: [] }); }   // refreshTakes
+  if (url === "/api/songs/s") return json({ takes: [] });
+  if (url === "/api/songs/s/takes/t") return json({ error: "沒有" }, 404);
   if (url === "/api/jobs/j") return json({ status: "done" });
   assert.equal(url, "/api/songs/s/takes");
   out.tries++;
@@ -163,8 +165,9 @@ for (const [fail, tries, takes, waits, last] of [
   [["net", "net", "net", "net", "net"], 5, 0, [3000, 10000, 30000, 60000], "錄音沒有存到：連不上練唱台"],
   [[...Array(6).fill("moving"), "net"], 8, 2, [...Array(6).fill(30000), 3000], null],   // 搬移歌曲庫中：搬完再傳，不算次數
 ] as [(string | number)[], number, number, number[], string | null][]) {
-  MIC.uploading = 1;   // endRec 停止時就算進去（離開頁面會丟的錄音）
+  MIC.uploading = 1; MIC.last = "";   // endRec 停止時就算進去（離開頁面會丟的錄音）
   await upload(fail);
+  assert.equal(MIC.last, "");   // 已經換歌：別首的播放列不出現「看結果」
   assert.equal(MIC.uploading, 0, String(fail));   // 傳完或放棄都要減掉，不然「說明」和換歌曲庫一直被擋
   assert.deepEqual([out.tries, out.takes, out.waits], [tries, takes, waits], String(fail));
   assert.equal(out.pcmHeld, false);
@@ -172,6 +175,12 @@ for (const [fail, tries, takes, waits, last] of [
   assert.equal(toasts.some(t => t.startsWith("錄音已上傳")), takes > 0);   // 真的上傳成功才說已上傳
   if (last) assert.equal(toasts.at(-1), last);
 }
+S.song = { id: "s" } as any;
+await upload([400]);
+assert.equal(MIC.last, "");   // 沒存到
+await upload([]);
+assert.equal(MIC.last, "t");   // 存到了、還在同一首：播放列出現「看結果」
+S.song = { id: "other" } as any; MIC.last = "";
 adoptInWait = true;   // 第一次失敗、等著重傳時接用了別的歌曲庫：同編號的不一定是同一首，不傳過去
 await upload([503]);
 assert.deepEqual([out.tries, out.takes], [1, 0]);

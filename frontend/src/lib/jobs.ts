@@ -1,5 +1,5 @@
 // 移植自 static/app.js 的「背景工作」段：輪詢 /api/status、工作列、全部暫停、直播暫停、YouTube 限制、更新提示
-import { reactive } from "vue";
+import { reactive, watch } from "vue";
 import { api, toast } from "./api";
 import { DLG } from "./dialogs";
 import { LIB, loadSongs } from "./library";
@@ -148,8 +148,12 @@ export async function togglePauseAll(on?: boolean) {
   } catch (e: any) { toast(e.message); }
 }
 
+let leftLive = -Infinity;
+watch(() => app.live, on => { if (!on) leftLive = Date.now(); });
 function syncLiveHold(l: any) {
   const on = !!(l && l.hold);
+  // 這個視窗離開直播模式後，伺服器還會多算 20 秒（live_status）：先不跳「直播中」；過了還是，就是別的視窗開著，照常提示
+  if (on && !liveHoldWas && !app.live && l.reason === "直播模式開著" && Date.now() - leftLive < 21000) return;
   if (on && liveHoldWas === false) toast(l.gpu ? `${l.reason}：背景工作暫停，新的分離改用 CPU` : `直播中（${l.reason}）：背景工作暫停，匯入改用 CPU 輕量處理`, 4000);
   liveHoldWas = on;
   if (l && l.gpu_err && !gpuErrWas) toast("讀不到顯示卡用量，不會依顯示卡忙碌暫停背景工作", 6000);   // fork（複審 P3-5）

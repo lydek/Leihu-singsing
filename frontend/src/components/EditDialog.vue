@@ -4,7 +4,7 @@ import { nextTick, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { LIB, loadSongs } from "../lib/library";
-import type { Song } from "../lib/state";
+import { app, type Song } from "../lib/state";
 import { keyText } from "../lib/util";
 import ModalDialog from "./ModalDialog.vue";
 
@@ -35,6 +35,7 @@ async function save() {
   saving = true;
   try {
     if (Object.keys(body).length) await api(`/api/songs/${s.id}`, { method: "PATCH", json: body });
+    if (app.song?.id === s.id) Object.assign(app.song, body);   // 練唱中的這首是另外抓的物件，loadSongs 不會改到
     if (song.value === s) song.value = null;   // 等回應時已經改開別首：不要關掉那首的編輯
     if (body.key !== undefined && k) toast(`預設 KEY 改成 ${keyText(k)}，正在準備移調版本`, 2500);
     loadSongs(); pollJobs();

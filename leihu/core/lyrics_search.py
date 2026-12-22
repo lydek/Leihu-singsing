@@ -469,7 +469,7 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
         _lyrics_note(d, None)   # 等搜尋的時候使用者已經自己選好歌詞，不覆蓋
         return
     if not likely:
-        _lyrics_note(d, "沒有找到相符的線上歌詞。" + ("可以在練唱畫面的「搜尋線上歌詞」看看其他候選、" if cands else "可以在練唱畫面")
+        _lyrics_note(d, "沒有找到相符的線上歌詞。" + ("可以在練唱畫面的「換歌詞」看看其他候選、" if cands else "可以在練唱畫面")
                      + "貼上歌詞，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
         return
     c = likely[0]
@@ -482,4 +482,4 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
     if lang and not read_meta(d).get("language"):
         update_meta(d, language=lang)
     _lyrics_note(d, f"已自動套用線上歌詞（{c.get('track') or ''}／{c.get('artist') or ''}，{how}）。"
-                    "不對的話可以在練唱畫面的「搜尋線上歌詞」換其他版本。")
+                    "不對的話可以在練唱畫面的「換歌詞」換其他版本。")

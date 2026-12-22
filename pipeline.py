@@ -1776,7 +1776,7 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
                 atomic_write_text(d / "lyrics.lrc", "")
                 meta["lyrics_source"] = None
             meta["lyrics_unreliable"] = True
-            notes.append("自動辨識的歌詞不夠準確（" + "、".join(q["reasons"]) + "），已先留白。建議用練唱畫面的「搜尋線上歌詞」或匯入歌詞檔。")
+            notes.append("自動辨識的歌詞不夠準確（" + "、".join(q["reasons"]) + "），已先留白。建議用練唱畫面的「換歌詞」找線上歌詞或匯入歌詞檔。")
         meta["notes"] = notes
         meta["steps"]["lyrics"] = True
         meta["language"] = language
