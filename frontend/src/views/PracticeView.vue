@@ -140,10 +140,14 @@ const MX_HINT = "依目前的 KEY、速度和主唱／合音／伴奏音量（�
 async function mixdown() {
   if (!S.song) return;
   mxBusy.value = true; mxPath.value = ""; mxMsg.value = "匯出中…";
+  const id = S.song.id;
+  const body = { key: S.key, speed: S.speed, fmt: mxFmt.value, norm: S.normVol,
+    vol: { lead: S.vol.lead, back: S.vol.back, inst: S.vol.inst } };
   try {
-    const r = await api(`/api/songs/${S.song.id}/mixdown`, { json: {
-      key: S.key, speed: S.speed, fmt: mxFmt.value, norm: S.normVol,
-      vol: { lead: S.vol.lead, back: S.vol.back, inst: S.vol.inst } } });
+    // 2.4.4 起閒置的移調版本會被清掉（音訊還在瀏覽器裡，照樣能播）：匯出前先備妥
+    const v = await api(`/api/songs/${id}/variant`, { json: { key: body.key, speed: body.speed } });
+    if (!v.ready) await waitJob(v.job);
+    const r = await api(`/api/songs/${id}/mixdown`, { json: body });
     await waitJob(r.job);
     mxPath.value = r.file; mxMsg.value = `已存到：${r.file}`;
   } catch (e: any) { mxMsg.value = e.message; }

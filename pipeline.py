@@ -1154,14 +1154,23 @@ def _k_filter(y: np.ndarray, sr: int) -> np.ndarray:
     return lfilter(b2, a2, lfilter(b1, a1, x, axis=1), axis=1)
 
 
-def _block_cross(x: np.ndarray, y: np.ndarray, sr: int) -> np.ndarray | None:
-    """兩軌（已 K 加權）每個 400 ms 區塊的內積平均，左右聲道相加；x 和 y 相同時就是功率。"""
+def _block_cross(ys: list, sr: int) -> np.ndarray | None:
+    """各軌 K 加權後，每個 400 ms 區塊兩兩的內積平均（區塊, 軌, 軌），左右聲道相加；對角線就是功率。
+    fork（2.4.4）：分段濾波（每段 10 秒，濾波狀態接著用，數值和整首一次算相同）；整首三軌的 float64 一起放會多用約 1.5 GB。"""
+    from scipy.signal import lfilter
     step = int(0.1 * sr)
-    if x.shape[1] < 4 * step:
+    n = min(y.shape[1] for y in ys) // step
+    if n < 4:
         return None
-    n = x.shape[1] // step
-    q = np.einsum("ijk,ijk->j", x[:, :n * step].reshape(x.shape[0], n, step), y[:, :n * step].reshape(y.shape[0], n, step))
-    c = np.concatenate([[0.0], np.cumsum(q)])
+    zi = [np.zeros((len(ys), ys[0].shape[0], 2)) for _ in range(2)]
+    q = [np.zeros((1, len(ys), len(ys)))]
+    for i in range(0, n, 100):
+        x = np.stack([y[:, i * step:min(i + 100, n) * step] for y in ys]).astype(np.float64)
+        for k, (b, a) in enumerate(_k_weight(sr)):
+            x, zi[k] = lfilter(b, a, x, axis=2, zi=zi[k])
+        x = x.reshape(len(ys), -1, x.shape[2] // step, step).transpose(2, 0, 1, 3).reshape(-1, len(ys), x.shape[1] * step)
+        q.append(x @ x.transpose(0, 2, 1))
+    c = np.cumsum(np.concatenate(q), axis=0)
     return (c[4:] - c[:-4]) / (4 * step)
 
 
@@ -1235,15 +1244,12 @@ def measure_stem_loudness(d: Path) -> dict:
         from concurrent.futures import ThreadPoolExecutor
         # 濾波是線性的：每軌只要讀取、濾波一次；混起來的功率＝各軌功率＋兩兩內積的兩倍，不用真的混 7 次
         with ThreadPoolExecutor(3) as ex:
-            f = list(ex.map(lambda k: _k_filter(read_audio(stem_path(d, k)), SR), STEMS))
-        n = min(v.shape[1] for v in f)
-        f = [v[:, :n] for v in f]
-        z = {(i, j): _block_cross(f[i], f[j], SR) for i in range(3) for j in range(i, 3)}
+            z = _block_cross(list(ex.map(lambda k: read_audio(stem_path(d, k)), STEMS)), SR)
         out = {}
         for mask in range(1, 8):
             key = "".join("1" if mask >> (2 - i) & 1 else "0" for i in range(3))   # 順序：主唱、合音、伴奏
             on = [i for i in range(3) if key[i] == "1"]
-            tot = None if z[(0, 0)] is None else sum(z[(i, j)] * (1 if i == j else 2) for i in on for j in on if i <= j)
+            tot = None if z is None else z[:, on][:, :, on].sum(axis=(1, 2))
             v = _loudness_of(tot)
             out[key] = None if v is None else round(float(v), 2)
         return update_meta(d, combo_lufs=out, combo_lufs_sig=sig)

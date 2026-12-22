@@ -1,0 +1,271 @@
+"""上游 2.4.4 同步：新行為和 fork 的調整（docs/refactor-port-plan.md 3.21「v2.4.4 同步」）。"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import socket
+import threading
+import time
+
+import pytest
+
+SID = "upstr24401"
+OLD = 999_999   # 秒：比所有閒置門檻都久
+
+
+@pytest.fixture
+def P(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+
+    monkeypatch.setattr(P, "_SONG_CACHE", {})
+    monkeypatch.setattr(P, "_SONG_CACHE_NEW", 0)
+    monkeypatch.setattr(P, "SONG_CACHE_FILE", tmp_path / "cache.json")
+    return P
+
+
+@pytest.fixture
+def song(P):
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {"import": True, "separate": True}}), "utf-8")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def client(app_module):
+    return app_module.app.test_client()
+
+
+@pytest.fixture
+def bg(app_module, monkeypatch):
+    from leihu.web import background
+
+    monkeypatch.setattr(background, "_LEAD_TRIED", set())
+    monkeypatch.setattr(background, "_VARIANT_USED", {})
+    monkeypatch.setattr(background.time, "sleep", lambda s: None)
+    # 不看這台電腦有沒有開直播程式：hold 時掃描會一直等，上面的 sleep 又不等，會空轉停不下來
+    monkeypatch.setattr(background.P, "live_status", lambda *a: {"hold": False})
+    return background
+
+
+def _file(p, age=OLD):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x" * 10)
+    t = time.time() - age
+    os.utime(p, (t, t))
+    os.utime(p.parent, (t, t))
+    return p
+
+
+# ---------------------------------------------------------------- 需檢查清單
+
+
+def test_old_check_list_is_filtered_with_the_new_standard(song, client, P):
+    import mms_align as M
+
+    lines = [{"line": 0, "reasons": ["長音"], "low": []}, {"line": 1, "reasons": ["長音", "歌聲很小"], "low": []}]
+    keep = [c for c in lines if M.still_flagged(c["reasons"])]
+    f = song / P.CHECK_FILE
+    f.write_text(json.dumps({"lines": lines, "texts": ["一", "二"]}), "utf-8")
+    assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == keep != lines
+    f.write_text(json.dumps({"v": M.CHECK_V, "lines": lines, "texts": ["一", "二"]}), "utf-8")   # 新標準標的：照列
+    assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == lines
+
+
+# ---------------------------------------------------------------- 指定為合音的段落
+
+
+def test_back_ranges_are_reapplied_once_in_background(song, bg, monkeypatch, P):
+    P.update_meta(song, back_ranges=[[1.0, 2.0]])
+    sent = []
+    monkeypatch.setattr(bg, "_submit_leadfix", lambda sid, lib0, job=None: sent.append((sid, job)) or True)
+    bg._lead_fix_scan()
+    bg._lead_fix_scan()
+    assert sent == [(SID, P.back_ranges_job)]
+
+
+def test_already_moved_back_ranges_are_only_marked(song, P):
+    """fork：已經搬好的（back_ranges_done）補記版本就好，分軌不動，下次開程式不用再排。"""
+    P.update_meta(song, back_ranges=[[1.0, 2.0]], back_ranges_done=[[1.0, 2.0]])
+    assert P.apply_back_ranges(song) is False
+    assert P.read_meta(song)["back_ranges_v"] == P.BACK_RANGES_V
+
+
+def test_back_ranges_job_remakes_the_default_key(song, monkeypatch, P):
+    monkeypatch.setitem(P.back_ranges_job.__globals__, "apply_back_ranges", lambda d: True)
+    monkeypatch.setitem(P.back_ranges_job.__globals__, "step_pitch", lambda *a: None)
+    after = []
+    P.back_ranges_job(SID, after=after.append)(lambda *a: None)
+    assert after == [SID]
+
+
+def test_recently_edited_lyrics_wait_and_failures_are_not_reread(song, bg, monkeypatch, P):
+    P.update_meta(song, lead_fix=P.LEAD_FIX_V)
+    monkeypatch.setattr(P, "lead_fix_needed", lambda m: True)
+    reads = []
+    monkeypatch.setattr(bg, "_lead_gap", lambda sid: reads.append(sid))   # 讀不到：None
+    (song / "lyrics.lrc").write_text("[00:01.00]一", "utf-8")
+    bg._lead_fix_scan()
+    assert reads == []   # 剛改過：等 10 分鐘
+    os.utime(song / "lyrics.lrc", (time.time() - 700,) * 2)
+    bg._lead_fix_scan()
+    bg._lead_fix_scan()
+    assert reads == [SID]
+
+
+# ---------------------------------------------------------------- 自動清理
+
+
+def test_clean_song_only_removes_what_can_be_remade(song, P):
+    P.update_meta(song, key=2)
+    ext = P.STEM_EXT
+    keep = [_file(song / n) for n in (
+        f"lead{ext}", "original.mp3", "lead.flac.bak", "lyrics_history/a.lrc", f"v2_k+2_s100/lead{ext}", "takes/1.wav", "takes/1.json")]
+    gone = [_file(song / n) for n in (
+        f"v2_k+1_s100/lead{ext}", f"v2_k+2_s90/lead{ext}", f"v_k+2_s100/lead{ext}", "_sep/a.wav", "x.tmp", "lead.tmp.flac",
+        "takes/1.vocal_1.wav", "takes/1.preview.wav")]
+    fresh = [_file(song / n, age=60) for n in (f"v2_k+3_s100/lead{ext}", "y.tmp", "takes/2.preview.wav")]
+    assert P.clean_song(song) == 10 * len(gone)
+    assert [p for p in keep + fresh if not p.exists()] == [] and [p for p in gone if p.exists()] == []
+
+
+def test_clean_song_keeps_versions_used_lately_and_unreadable_songs(song, P):
+    v = _file(song / f"v2_k+1_s100/lead{P.STEM_EXT}")
+    assert P.clean_song(song, used=time.time() - 60) == 0 and v.exists()
+    (song / "meta.json").unlink()   # 讀不到資料：不知道預設 KEY，什麼都不動
+    assert P.clean_song(song) == 0 and v.exists()
+
+
+def test_clean_library_leaves_busy_songs_and_moving_library_alone(song, bg, monkeypatch, tmp_path, P):
+    v = _file(song / f"v2_k+1_s100/lead{P.STEM_EXT}")
+    with monkeypatch.context() as m:
+        m.setattr(bg.vjobs, "song_queued_or_running", lambda sid, **k: sid == SID)
+        bg._clean_library()
+    assert v.exists()   # 正在轉 KEY
+    with monkeypatch.context() as m:
+        m.setitem(P.STORAGE, "moving", True)
+        bg._clean_library()
+    assert v.exists()   # 搬移中
+    with monkeypatch.context() as m:
+        m.setattr(P, "LIB", tmp_path / "usb")
+        assert bg._clean_library() == 0   # 外接硬碟沒接上
+    seen = []
+    real = P.clean_song
+    monkeypatch.setattr(P, "clean_song", lambda *a: seen.append(P._LIB_WRITERS[0]) or real(*a))
+    bg._clean_library()
+    assert not v.exists() and min(seen) >= 1   # 刪檔時登記成寫入者
+
+
+# ---------------------------------------------------------------- 開啟加速
+
+
+def test_song_cache_round_trip_and_tag(song, monkeypatch, P):
+    first = {s["id"]: s for s in P.list_songs()}[SID]
+    assert P.save_song_cache(min_new=1) is True and P.save_song_cache(min_new=1) is False
+    P._SONG_CACHE.clear()
+    P.load_song_cache()
+    monkeypatch.setattr(P, "read_meta", lambda d: pytest.fail("沒變的歌不用重讀"))
+    assert {s["id"]: s for s in P.list_songs()}[SID] == first
+    P._SONG_CACHE.clear()
+    monkeypatch.setattr(P, "_song_cache_tag", lambda: "換了歌曲庫或更新過程式")
+    P.load_song_cache()
+    assert P._SONG_CACHE == {}
+    P.SONG_CACHE_FILE.write_text("{壞掉", "utf-8")
+    P.load_song_cache()   # 不能擋住啟動
+
+
+def test_restore_registers_as_library_writer(app_module, monkeypatch, P):
+    seen = []
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: seen.append(P._LIB_WRITERS[0]))
+    monkeypatch.setattr(app_module, "restore_queue", lambda: seen.append(P._LIB_WRITERS[0]))
+    app_module.restore()
+    assert len(seen) == 2 and min(seen) >= 1
+
+
+def test_find_instance_skips_free_ports_without_connecting(monkeypatch):
+    import desktop
+
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        s.listen()
+        port = s.getsockname()[1]
+        tried = []
+        monkeypatch.setattr(desktop, "running_instance", lambda p: tried.append(p) or p == port)
+        assert desktop.port_busy(port)
+        assert desktop.find_instance(port, 3) == port and tried == [port]
+    monkeypatch.setattr(desktop, "port_busy", lambda p: False)
+    monkeypatch.setattr(desktop, "_listening", lambda p: pytest.fail("空的埠不用連線"))
+    assert desktop.find_instance(port, 3) is None
+
+
+# ---------------------------------------------------------------- 響度
+
+
+def test_combo_loudness_matches_the_real_mix(song, P):
+    """fork：分段濾波、用內積推算的 7 種組合，和真的混起來量的一樣。長度不是整段的倍數、三軌長短不同也要對。"""
+    import numpy as np
+
+    r = np.random.default_rng(0)
+    n = int(P.SR * 23.37)
+    t = np.arange(n) / P.SR
+    base = np.sin(2 * np.pi * 220 * t) * 0.1 * (1 + np.sin(t))
+    ys = {k: np.stack([base * g + r.standard_normal(n) * 0.02, base * 0.3]).astype(np.float32) for k, g in zip(P.STEMS, (1, -0.5, 0.7), strict=True)}
+    ys["inst"] = ys["inst"][:, :-1234]
+    for k, y in ys.items():
+        P.save_stem(song, k, y)
+    P.save_stem(song, "mix", ys["lead"])
+    ys = {k: P.read_audio(P.stem_path(song, k)) for k in P.STEMS}
+    got = P.measure_stem_loudness(song)["combo_lufs"]
+    m = min(y.shape[1] for y in ys.values())
+    assert len(got) == 7
+    for key, v in got.items():
+        mix = sum(ys[k][:, :m].astype(np.float64) for k, on in zip(P.STEMS, key, strict=True) if on == "1")
+        assert v == pytest.approx(P.integrated_loudness(mix, P.SR), abs=0.011), key
+
+
+def test_opening_a_song_refreshes_stale_loudness_in_background(song, client, monkeypatch, P):
+    from leihu.web import library
+
+    P.update_meta(song, lufs=-14.0, acapella=False, combo_lufs={"111": -14.0}, combo_lufs_sig="舊的")
+    for k in ("mix", *P.STEMS):
+        _file(song / f"{k}{P.STEM_EXT}")
+    done, writers = threading.Event(), []
+    monkeypatch.setattr(P, "measure_stem_loudness", lambda d: (writers.append(P._LIB_WRITERS[0]), done.set()))
+    assert client.get(f"/api/songs/{SID}").status_code == 200
+    assert done.wait(5) and writers == [1]
+    for _ in range(100):
+        if SID not in library._LOUD_BUSY:
+            break
+        time.sleep(0.02)
+    assert SID not in library._LOUD_BUSY
+
+
+# ---------------------------------------------------------------- 其他
+
+
+def test_error_log_rotates_and_survives_a_locked_file(monkeypatch, tmp_path, P):
+    monkeypatch.setattr(P, "DATA", tmp_path)
+    log = tmp_path / "logs" / "lyrics.log"
+    log.parent.mkdir()
+    log.write_bytes(b"x" * (2 * 1024 * 1024 + 1))
+    with monkeypatch.context() as m:
+        def locked(*a):
+            raise PermissionError
+        m.setattr(P.os, "replace", locked)
+        P.log_error("a", ValueError("鎖住"))
+    assert "鎖住" in log.read_text("utf-8")
+    P.log_error("b", ValueError("換新"))
+    assert log.stat().st_size < 1000 and (log.parent / "lyrics.log.old").exists()
+
+
+def test_splash_is_replaced_not_pushed():
+    """fork：啟動畫面不能留在上一頁（按上一頁會停在「啟動中」出不來）。"""
+    import inspect
+
+    import desktop
+
+    src = inspect.getsource(desktop.main)
+    assert "location.replace(" in src and "load_url(" not in src

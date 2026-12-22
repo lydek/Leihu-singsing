@@ -443,7 +443,8 @@ def main():
             try:
                 if not isinstance(proc, _Existing):
                     wait_ready(base, proc)
-                window.load_url(base + "/")
+                # fork（2.4.4）：用 replace，不把「啟動中」留在上一頁（load_url 之後按上一頁會退回那個畫面，出不來）
+                window.evaluate_js(f"location.replace({base + '/'!r})")
                 print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} 伺服器就緒，啟動花了 {time.time() - t0:.1f} 秒", flush=True)
                 if sys.platform == "win32":
                     threading.Thread(target=global_hotkeys, args=(window,), daemon=True, name="hotkeys").start()
