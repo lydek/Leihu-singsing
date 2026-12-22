@@ -12,13 +12,16 @@ import pipeline as P
 
 from .common import (
     _VARIANT_USED,
-    after_process,
     jobs,
     prerender_key,
     queue_fine,
     queue_max,
     resume_steps,
+    submit_all,
+    submit_back,
+    submit_steps,
     submit_unfinished,
+    submit_upgrade,
     unfinished_steps,
     vjobs,
     yt_submit,
@@ -471,17 +474,7 @@ def _live_light_scan(tried: set) -> None:
                 continue
             if _busy(sid):   # fork（2.3.6 審查）：任何排隊中、處理中的處理工作都算（原本漏了 resume、unfinished、步驟標籤）
                 continue
-            proc = P.process_song(sid, ["separate", "pitch"])
-
-            def run(report, sid=sid, proc=proc):
-                if P.hq_disabled(P.load_config()):   # 排隊期間高品質停用了：做了也只是標準模型，標記留著
-                    return
-                proc(report)
-                try:
-                    prerender_key(sid)   # 重新分軌會清掉舊的移調版本
-                except Exception as e:
-                    P.log_error("live_light_upgrade prerender", e)
-            jobs.submit("process", sid, run, label="upgrade")
+            submit_upgrade(sid, auto=True)
             tried.add(sid)
 
 
@@ -550,19 +543,10 @@ def loudness_backfill() -> None:
 # 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質本來就會自己接續，不在這裡。
 QUEUE_FILE = P.DATA / "queue.json"   # fork（S28）：使用者資料放 DATA；沒設 LIANTAI_DATA 時和上游一樣是程式資料夾
 _QUEUE_READY = threading.Event()
-# fork（A4）：直播中暫停的背景工作裡，只有這兩種不存進 queue.json：整理歌曲庫不屬於哪首歌；主唱檢查重開後由掃描自己接續。
-# 其他的從 LIVE_BACKGROUND 算出來，不另外抄一份名單；新加的背景工作沒有 _resubmit 分支，測試會失敗
-_NOT_RESTORED = {"compact", "leadfix"}
-_RESTORED = {"all", "back"} | (P.LIVE_BACKGROUND - _NOT_RESTORED)   # back：指定段落當合音（2.4.3）
 
 
 def _restorable(label: str) -> bool:
-    # unfinished：fork（Codex r5-5）；resume：上游 2.3.6 加了 _resubmit 卻沒加這裡（fork，2.3.6 同步審查），
-    # 不加的話不會存進 queue.json，重開後要等 unfinished_sweep 重新發現、排隊順序也不見
-    if label in _RESTORED:
-        return True
-    parts = label.split(",") if label else []
-    return bool(parts) and all(x in ("import", "separate", "pitch", "lyrics") for x in parts)
+    return P.job_kind(label)["restore"]   # fork：哪些要排回登記在 P.JOB_KINDS；登記了卻沒有 _resubmit 分支，測試會失敗
 
 
 def _queue_snapshot() -> list[dict]:
@@ -604,7 +588,7 @@ def _resubmit(sid: str, label: str) -> None:
         return
     meta = P.read_meta(P.song_dir(sid))
     if label == "back":
-        jobs.submit("process", sid, P.back_ranges_job(sid, after=prerender_key), label=label)
+        submit_back(sid)
         return
     if label == "fine":
         if not meta.get("fine_done"):
@@ -617,12 +601,7 @@ def _resubmit(sid: str, label: str) -> None:
             pass   # 最高品質模型不在了：不排
         return
     if label == "upgrade":
-        proc = P.process_song(sid, ["separate", "pitch"])
-
-        def run(report, sid=sid, proc=proc):
-            proc(report)
-            prerender_key(sid)
-        jobs.submit("process", sid, run, label="upgrade")
+        submit_upgrade(sid)   # fork：queue.json 分不出是誰排的，當成使用者排的：能做就做，不能做要說原因
         return
     if label == "resume":
         submit_unfinished(sid, resume_steps(meta), label="resume")
@@ -631,44 +610,16 @@ def _resubmit(sid: str, label: str) -> None:
         submit_unfinished(sid, unfinished_steps(meta), label="unfinished")
         return
     if label == "all":
-        steps = ["import", "separate", "pitch", "lyrics"]
-        proc = P.process_song(sid, steps)
-
-        def run(report, sid=sid, proc=proc):
-            proc(report)
-            try:
-                after_process(sid)
-            except Exception as e:
-                P.log_error("after_process", e)
-        jobs.submit("process", sid, run, label="all")
+        submit_all(sid)
         return
     parts = label.split(",")
-    if "import" not in parts and "lyrics" not in parts:
+    st = meta.get("steps") or {}
+    # 聲像分離的（AI 分離失敗）也算沒處理完，和「重做全部歌曲」一樣
+    done = st.get("separate") and st.get("pitch") and meta.get("separation") == "uvr"
+    if "import" not in parts and "lyrics" not in parts and not done:
         submit_unfinished(sid, parts)   # 補做分離／旋律，做完沒歌詞的順便找線上歌詞
-    else:
-        jobs.submit("process", sid, P.process_song(sid, parts), label=label)
-
-
-def _label_steps(label: str) -> set[str]:
-    """這種工作要做哪些步驟。精細處理、最高品質、合音段落等另外的做法是空的：一般的處理不能取代它們。"""
-    if label == "all":
-        return {"import", "separate", "pitch", "lyrics"}
-    if label in ("upgrade", "resume", "unfinished"):
-        return {"separate", "pitch"}
-    return set(label.split(",")) & {"import", "separate", "pitch", "lyrics"}
-
-
-def _covers(label: str) -> set[str]:
-    """使用者排了這種工作，哪些步驟就一定會做（和 _label_steps 反方向）。
-    shortcut: resume、unfinished 做完還會搜尋線上歌詞，/process 的「separate,pitch」不會，從標籤分不出來：
-    沒有歌詞的歌可能少搜尋一次，使用者可以自己按搜尋。"""
-    if label == "max":
-        return {"separate", "pitch", "lyrics"}
-    if label == "fine":
-        return {"separate", "pitch"}
-    if label in ("resume", "unfinished"):
-        return {"pitch"}   # 已經分離好的歌只補旋律
-    return _label_steps(label)
+    else:   # fork：已經處理完的歌是使用者要求重做，和重開前一樣只做這些步驟
+        submit_steps(sid, parts)
 
 
 def _active_labels(sid: str) -> dict[str, str]:
@@ -693,8 +644,8 @@ def restore_queue() -> None:
             for it in saved:
                 try:
                     sid, label = str(it["song"]), str(it["label"])
-                    before, need = _active_labels(sid), _label_steps(label)
-                    if need and need <= set().union(*(_covers(x) for i, x in before.items() if i not in ours)):
+                    before, need = _active_labels(sid), P.job_kind(label)["needs"]
+                    if need and need <= set().union(*(P.job_kind(x)["covers"] for i, x in before.items() if i not in ours)):
                         continue
                     _resubmit(sid, label)
                     ours |= _active_labels(sid).keys() - before.keys()

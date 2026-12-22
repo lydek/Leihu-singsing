@@ -16,7 +16,7 @@ from flask import Blueprint, Response, abort, current_app, jsonify, request, sen
 import claude_api as C
 import pipeline as P
 
-from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, body_field, jobs, json_body, num_arg, resume_steps, submit_unfinished, unfinished_steps, vjobs, yt_submit
+from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, body_field, jobs, json_body, num_arg, resume_steps, submit_unfinished, submit_upgrade, unfinished_steps, vjobs, yt_submit
 from .update import UPDATE
 
 bp = Blueprint("system", __name__)
@@ -362,7 +362,7 @@ def _prioritize(sid):
         what = "process"
     elif meta.get("separation") == "uvr" and meta.get("vocal_model") != "bs_roformer" \
             and P.hqv_ready() and P.vocal_model(P.load_config()) == P.HQ_VOCAL:
-        jid = jobs.submit("process", sid, P.process_song(sid, ["separate", "pitch"]), label="upgrade")
+        jid = submit_upgrade(sid)
         what = "upgrade"
     else:
         raise P.UserError("這首已經處理完成，不需要再處理")

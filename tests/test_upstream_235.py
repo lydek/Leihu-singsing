@@ -178,6 +178,7 @@ def _upgrade_once(monkeypatch, disabled_at_schedule: bool, disabled_at_run: bool
     """跑一輪 live_light_upgrade：回傳排了幾個工作、排進去的工作執行時有沒有真的處理。"""
     import pipeline as P
     from leihu.web import background as B
+    from leihu.web import common as C
 
     sleeps = []
 
@@ -195,7 +196,7 @@ def _upgrade_once(monkeypatch, disabled_at_schedule: bool, disabled_at_run: bool
     monkeypatch.setattr(P, "hq_disabled", lambda cfg: state["disabled"])
     monkeypatch.setattr(P, "list_songs", lambda: [{"id": SID, "live_light": True}])
     monkeypatch.setattr(P, "process_song", lambda sid, steps: lambda report: ran.append(sid))
-    monkeypatch.setattr(B, "prerender_key", lambda sid: None)
+    monkeypatch.setattr(C, "prerender_key", lambda sid: None)
     monkeypatch.setattr(B.jobs, "find", lambda *a: None)
     monkeypatch.setattr(B.jobs, "submit", lambda kind, sid, fn, label: submitted.append(fn))
     monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # live_light_upgrade 吞例外：出錯不能白過（T9）

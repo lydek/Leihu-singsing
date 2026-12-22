@@ -230,9 +230,48 @@ def live_status(cfg: dict | None = None) -> dict:
     return _live_log({"hold": False, "reason": "", "apps": []})
 
 
+# fork：處理歌曲的工作種類（kind 是 "process" 的 label）都登記在 JOB_KINDS，佇列、移調等待、重開後排回都看這張表。
+# 上游在 LIVE_BACKGROUND、PIPELINE_LABELS 加了新的種類時，改成加在這裡
+def _job_kind(needs: str = "", covers: str | None = None, live_hold: bool = False, overlap: bool = False,
+              restore: bool = True, stems: bool = True) -> dict:
+    """needs：要做哪些步驟；使用者排的工作已經包含時，重開後不用再排這份。有自己做法的（精細處理、最高品質等）是空的，
+    一般的處理不能取代它們。covers：排了這種工作，哪些步驟就一定會做（沒寫就和 needs 一樣）。
+    live_hold：直播中先停住（使用者沒有在等結果的）。overlap：可以和下一首重疊處理。
+    restore：存進 queue.json，重開後排回（background._resubmit）。stems：會重寫分軌，這首的移調要等。"""
+    return {"needs": frozenset(needs.split()), "covers": frozenset((needs if covers is None else covers).split()),
+            "live_hold": live_hold, "overlap": overlap, "restore": restore, "stems": stems}
+
+
+JOB_STEPS = frozenset({"import", "separate", "pitch", "lyrics"})
+JOB_KINDS = {
+    "all": _job_kind("import separate pitch lyrics", overlap=True),
+    "youtube": _job_kind(overlap=True, restore=False),   # 由 resume_downloads 接續
+    "upgrade": _job_kind("separate pitch", covers="", live_hold=True, overlap=True),   # 高品質停用時不做（submit_upgrade）：不能取代別的
+    "fine": _job_kind(covers="separate pitch", live_hold=True, overlap=True),
+    "max": _job_kind(covers="separate pitch lyrics", live_hold=True, overlap=True),
+    # covers 只有旋律：已經分離好的歌只補旋律。
+    # shortcut: 這兩種做完還會搜尋線上歌詞，/process 的「separate,pitch」不會，從標籤分不出來：
+    # 重開後沒有歌詞的歌可能少搜尋一次，使用者可以自己按搜尋
+    "resume": _job_kind("separate pitch", covers="pitch", live_hold=True),
+    "unfinished": _job_kind("separate pitch", covers="pitch", live_hold=True),   # Codex r5-5：「重做全部歌曲」補做沒處理完的歌
+    "back": _job_kind(),   # 指定段落當合音（2.4.3）
+    "leadfix": _job_kind(live_hold=True, restore=False),   # 重開後由掃描自己接續
+    "compact": _job_kind(live_hold=True, restore=False),   # 整理歌曲庫，不屬於哪首歌
+    "align": _job_kind(restore=False, stems=False),   # 帶著使用者貼的歌詞，queue.json 沒有存
+}
+
+
+def job_kind(label: str) -> dict:
+    """label 是 JOB_KINDS 的種類，或步驟清單（"separate,pitch"）。有不認得的步驟：不存、當成會重寫分軌。"""
+    if label in JOB_KINDS:
+        return JOB_KINDS[label]
+    steps = set(label.split(","))
+    return _job_kind(" ".join(steps & JOB_STEPS), restore=steps <= JOB_STEPS,
+                     stems=not steps <= {"pitch", "lyrics", "align"})
+
+
 # 直播中要先停住的背景工作（使用者沒有在等結果的）
-LIVE_BACKGROUND = {"upgrade", "fine", "compact", "max", "leadfix", "resume",
-                   "unfinished"}   # fork（Codex r5-5）：2.3.5「重做全部歌曲」批次補做沒處理完的歌
+LIVE_BACKGROUND = {k for k, v in JOB_KINDS.items() if v["live_hold"]}
 OVERLAP_GRACE = 60.0   # fork（36）：別首做完後這麼久內記憶體不夠，仍當成重疊處理造成的（子程式清理模型、回報錯誤要時間）
 
 
@@ -262,7 +301,7 @@ def live_light_cfg(cfg: dict) -> dict | None:
 
 
 # 2.1.1：可以和下一首重疊處理的工作（分離完、還在分析旋律時，下一首就先開始分離）
-PIPELINE_LABELS = {"all", "youtube", "upgrade", "fine", "max"}
+PIPELINE_LABELS = {k for k, v in JOB_KINDS.items() if v["overlap"]}
 
 
 PARALLEL_MIN_VRAM = 10e9   # 2.3.1：顯示卡記憶體 10 GB 以上才同時分離兩首
@@ -515,7 +554,7 @@ class Jobs:
         with self.lock:
             return any(j["song"] == song_id and j["status"] == "running" and j["kind"] == "process"
                        and not j.get("stems_done")
-                       and not set(j["label"].split(",")) <= {"pitch", "lyrics", "align"} for j in self.state.values())
+                       and job_kind(j["label"])["stems"] for j in self.state.values())
 
     def song_running(self, song_id: str) -> bool:
         """fork（D2）：這首歌有沒有工作在執行。呼叫端要拿著 self.lock。"""
