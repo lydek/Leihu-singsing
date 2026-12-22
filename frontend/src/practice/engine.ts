@@ -507,24 +507,28 @@ export function lineLimit(i: number) {
   return next ? next.t : (l.end || l.t + 6) + 0.5;
 }
 // 2.4.3（上游 f3b609f）：句子時間比第一個字早 1.5 秒以上（手動打的時間太早）時，句子開頭跟著第一個字
-function followFirstChar(l: Line) {
+// fork：會排到下一句後面時不動，歌詞順序和 lineIndexAt 才不會亂掉
+function followFirstChar(l: Line, next = Infinity) {
   const f = l.chars!.find(u => !isPunct(u.c) && u.t != null);
-  if (f && f.t! - l.t > 1.5) l.t = f.t!;
+  if (f && f.t! - l.t > 1.5 && f.t! < next) l.t = f.t!;
 }
 export function autoChars(l: Line, i: number) {
   l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = true;
-  followFirstChar(l);
+  followFirstChar(l, S.lines[i + 1]?.t);
 }
 export function setLines(text: string) {
   closeFineTune();   // 整份歌詞換掉（對齊、套用候選完成）時，微調視窗的句子編號就不對了
   const timed = parseLrc(text).filter(l => l.t != null && l.text).sort((a, b) => a.t! - b.t!) as Line[];
-  for (let i = 0; i < timed.length; i++) {
+  for (let i = timed.length - 1; i >= 0; i--) {   // 從後面往前：下一句的開頭先定下來
+    const l = timed[i];
+    if (l.chars) { fillCharTimes(l); followFirstChar(l, timed[i + 1]?.t); }
+  }
+  for (let i = 0; i < timed.length; i++) {   // 結束時間用跟過第一個字的開頭算
     const next = i + 1 < timed.length ? timed[i + 1].t : timed[i].t + 6;
     let end = timed[i].t;
     for (const n of S.notes) if (n.s >= timed[i].t - 0.1 && n.s < next) end = Math.max(end, n.e);
     timed[i].end = end > timed[i].t + 0.3 ? end : Math.min(next, timed[i].t + 4);
   }
-  for (const l of timed) if (l.chars) { fillCharTimes(l); followFirstChar(l); }
   S.lines = timed;
   // 沒有逐字時間的句子先自動分配（只用於顯示，不寫回歌詞，除非使用者調整或按「自動分配」）
   S.lines.forEach((l, i) => { if (!l.chars) autoChars(l, i); });

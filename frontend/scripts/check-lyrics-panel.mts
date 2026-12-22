@@ -233,6 +233,7 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
 // ---- fork：退回對齊那一步時，連同伺服器的「需檢查」清單一起清掉；退回對齊之後的調整時不清
 for (const [meta, want] of [
   [{ align_method: "mms", align_check: 2 }, "對齊完成，已儲存。有 2 句沒把握：打開「逐字微調視窗」按 N 一句一句檢查"],
+  [{ align_method: "mms" }, "對齊完成，已儲存。有幾句沒把握，但需檢查清單沒有存到；再按一次本機對齊就會有"],
   [{ align_method: "mms", align_check: 0 }, "對齊完成，已儲存。每句都有把握"],
   [{ align_method: "words", align_ratio: 0.876 }, "對齊完成，已儲存，對到 88% 的字。可以打開「調整歌詞」微調"],
 ] as [any, string][]) {

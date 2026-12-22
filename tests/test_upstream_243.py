@@ -112,9 +112,12 @@ def test_back_ranges_move_lead_into_backing(song):
     assert P.read_meta(song)["pitch_stale"] is True and not (song / "v2_k+1_s100").exists()
 
 
-@pytest.mark.parametrize("ranges", ["x", [[1]], [1, 2], [["a", 2]], [[1, "nan"]]])
+@pytest.mark.parametrize("ranges", ["x", [[1]], [1, 2], [["a", 2]], [[1, "nan"]], [[False, True]], [[0, 1e10]]])
 def test_back_ranges_rejects_bad_input(song, client, ranges):
+    import pipeline as P
+
     assert client.post(f"/api/songs/{SID}/back-ranges", json={"ranges": ranges}).status_code == 400
+    assert "back_ranges" not in P.read_meta(song)
 
 
 def test_back_ranges_job_counts_as_writing_stems_and_is_restored(song, client, monkeypatch):
@@ -341,7 +344,127 @@ def test_clearing_the_check_list_never_raises(song, monkeypatch):
     with monkeypatch.context() as m:
         m.setattr(Path, "unlink", fail)
         P.clear_check(song)
-    assert logged == ["clear_check"]
+    assert logged == ["save_check"]
+
+
+@pytest.mark.parametrize("how", ["claude", "local", "local-sure"])
+def test_alignment_is_kept_when_the_check_list_cannot_be_written(song, client, monkeypatch, how):
+    """需檢查清單寫不進去：歌詞和來源照樣存好、不回 500（Claude 已經付費，回報失敗會讓人再付一次），也不回報找不到的句數。"""
+    import claude_api as C
+    import pipeline as P
+
+    P.save_check(song, [{"line": 0, "reasons": ["舊"], "low": [0]}], ["舊歌詞"])
+    P.update_meta(song, align_check=9, lyrics_source="online")
+    real = P.atomic_write_text
+
+    def locked(path, *a, **k):
+        if path.name == P.CHECK_FILE:
+            raise PermissionError(13, "使用中")
+        real(path, *a, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", locked)
+    check = [] if how == "local-sure" else CHECK["lines"]
+    monkeypatch.setattr(P, "mms_align_lines", lambda d, lines, **k: (_mms(lines), check))
+    steps = []
+    if how == "claude":
+        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
+        r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert r.json["lrc"] == (song / "lyrics.lrc").read_text("utf-8")
+    else:
+        P.local_align_job(SID, ["第一句", "第二句"])(lambda s, p: steps.append(s))
+    meta = P.read_meta(song)
+    assert meta["lyrics_source"] == ("claude" if how == "claude" else "aligned") and "mms" in meta["align_method"]
+    assert (song / "lyrics.lrc").read_text("utf-8").strip()
+    assert meta.get("align_check") == (0 if how == "local-sure" else None)
+    if steps:
+        assert steps[-1] == f"對齊完成（{'每句都有把握' if how == 'local-sure' else '有 2 句沒把握，但需檢查清單沒有存到'}）"
+    assert client.get(f"/api/songs/{SID}/align/check").json["lines"] == []   # 舊歌詞的清單不留著
+
+
+def _stems(song):
+    import pipeline as P
+
+    return [P.read_audio(P.stem_path(song, n), fallback=False) for n in ("lead", "back")]
+
+
+def _flat_stems(song):
+    import numpy as np
+
+    import pipeline as P
+
+    y = np.full((2, P.SR * 5), 0.25, np.float32)
+    P.write_wav(song / f"lead{P.STEM_EXT}", y, P.SR)
+    P.write_wav(song / f"back{P.STEM_EXT}", np.zeros_like(y), P.SR)
+
+
+def test_applying_the_same_back_ranges_again_leaves_stems_alone(song):
+    """重送同樣的設定、工作中斷後重跑：淡入淡出的地方不能再搬一次。"""
+    import numpy as np
+
+    import pipeline as P
+
+    _flat_stems(song)
+    P.update_meta(song, back_ranges=[[1.0, 2.0]])
+    assert P.apply_back_ranges(song) is True
+    once, at = _stems(song), int(P.SR * 1.04)
+    assert abs(once[0][0, at] - 0.125) < 1e-3
+    assert P.apply_back_ranges(song) is False
+    P.update_meta(song, back_ranges=[[1.0, 2.0], [3.0, 4.0]])   # 多一段：原本那段不動、新的照搬
+    assert P.apply_back_ranges(song) is True
+    twice = _stems(song)
+    for a, b in zip(once, twice, strict=True):
+        assert np.allclose(a[:, : P.SR * 5 // 2], b[:, : P.SR * 5 // 2], atol=1e-4)
+    assert abs(twice[0][0, P.SR * 7 // 2]) < 1e-3 and np.allclose(twice[0] + twice[1], 0.25, atol=1e-3)
+
+
+def test_extending_back_ranges_matches_applying_them_at_once(song):
+    import numpy as np
+
+    import pipeline as P
+
+    got = []
+    for steps in ([[[1.0, 3.0]]], [[[1.0, 2.0]], [[1.0, 3.0]]]):
+        _flat_stems(song)
+        P.update_meta(song, back_ranges_done=[])
+        for rs in steps:
+            P.update_meta(song, back_ranges=rs)
+            assert P.apply_back_ranges(song) is True
+        got.append(_stems(song)[0])
+    assert np.allclose(got[0], got[1], atol=1e-3)
+
+
+def test_real_separation_forgets_applied_back_ranges(song):
+    """換上新分軌之前要清掉紀錄，不然重新分離後合音段落不會再套用。"""
+    import numpy as np
+
+    import pipeline as P
+
+    t = np.arange(P.SR * 3) / P.SR
+    y = (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32)
+    P.write_wav(song / f"mix{P.STEM_EXT}", np.stack([y, y]), P.SR)
+    P.update_meta(song, back_ranges_done=[[1.0, 2.0]])
+    P.separate_dsp(song, lambda *a: None)
+    assert P.read_meta(song)["back_ranges_done"] == []
+
+
+def test_range_moved_back_to_lead_can_be_assigned_again(song, monkeypatch):
+    """取消合音段落之後主唱補回把那段搬回主唱：再指定同一段時要重新搬。"""
+    import numpy as np
+
+    import pipeline as P
+
+    _flat_stems(song)
+    P.update_meta(song, back_ranges=[[1.0, 3.0]])
+    P.apply_back_ranges(song)
+    P.update_meta(song, back_ranges=[])
+    n = P.SR * 5
+    monkeypatch.setattr(P, "_lead_gap_gain", lambda *a: (np.ones(n, np.float32), 5.0, {"lines": 1, "moved_lines": 1, "weak": 0}))
+    assert P.fix_lead_gaps(song) == 5.0
+    assert abs(_stems(song)[0][0, P.SR * 2] - 0.25) < 1e-3
+    P.update_meta(song, back_ranges=[[1.0, 3.0]])
+    assert P.apply_back_ranges(song) is True
+    assert abs(_stems(song)[0][0, P.SR * 2]) < 1e-3
 
 
 def test_manual_save_keeps_the_check_list_unless_undoing_an_alignment(song, client):
@@ -355,7 +478,7 @@ def test_manual_save_keeps_the_check_list_unless_undoing_an_alignment(song, clie
     assert not (song / P.CHECK_FILE).exists() and "align_check" not in P.read_meta(song)
 
 
-@pytest.mark.parametrize("raw", ["x", 5, {"a": 1}, [[1, "a"], [None, 2], [1], 3, [1e300, 1e301], [1, 2]]])
+@pytest.mark.parametrize("raw", ["x", 5, {"a": 1}, [[1, "a"], [None, 2], [1], 3, [1e300, 1e301], [False, True], [1, 2]]])
 def test_malformed_back_ranges_in_an_adopted_library_are_skipped(song, raw):
     import pipeline as P
 

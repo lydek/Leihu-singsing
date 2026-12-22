@@ -651,20 +651,26 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
     return out, check
 
 
-def save_check(d: Path, check: list[dict], lines: list[str]) -> None:
-    atomic_write_text(d / CHECK_FILE, json.dumps({"lines": check, "texts": lines}, ensure_ascii=False))
+def save_check(d: Path, check: list[dict], lines: list[str]) -> bool:
+    """回傳有沒有存到。fork：寫不進去（被防毒、雲端同步開著）只記錄、不丟例外：這時歌詞已經換好，
+    不能因此回報失敗、丟掉 Claude 對齊已經付費的結果。上一份清單是舊歌詞的，盡量刪掉。"""
+    try:
+        atomic_write_text(d / CHECK_FILE, json.dumps({"lines": check, "texts": lines}, ensure_ascii=False))
+        return True
+    except OSError as e:
+        log_error("save_check", e)
+        with contextlib.suppress(OSError):
+            (d / CHECK_FILE).unlink(missing_ok=True)
+        return False
 
 
 def clear_check(d: Path) -> None:
-    """fork：換整份歌詞，上一份的「需檢查」清單不算數。檔案被別的程式（防毒、雲端同步）開著刪不掉時改寫成空清單（會重試）；
-    還是不行就只記錄：歌詞已經換好，不能因此回報失敗、丟掉 Claude 對齊已經付費的結果。"""
+    """fork：換整份歌詞，上一份的「需檢查」清單不算數。檔案被別的程式（防毒、雲端同步）開著刪不掉時
+    改寫成空清單（會重試），還是不行就只記錄。"""
     try:
         (d / CHECK_FILE).unlink(missing_ok=True)
     except OSError:
-        try:
-            save_check(d, [], [])
-        except OSError as e:
-            log_error("clear_check", e)
+        save_check(d, [], [])
 
 
 def local_align_job(song_id: str, lines: list[str]):
@@ -699,21 +705,28 @@ def local_align_job(song_id: str, lines: list[str]):
         lrc = lines_to_lrc(out)
         report("寫入歌詞", 0.98)   # 對齊途中按了停止：這裡就停下，不寫入（之後才發現取消會變成「已取消」卻換了歌詞）
 
+        listed = True   # 有沒把握的句子時，清單有沒有存到
+
         def save(m):   # fork（A2）：歌詞和來源在同一把鎖裡一起換；meta 已經被刪掉（歌刪了）就都不寫
+            nonlocal listed
             if not m:
                 return False
             atomic_write_text(d / "lyrics.lrc", lrc)
             if check is None:
                 clear_check(d)
             else:
-                save_check(d, check, lines)
+                listed = save_check(d, check, lines) or not check
             m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
             for k in ("align_ratio", "align_check"):   # fork：不留上一次對齊的數字
                 m.pop(k, None)
             m.update(lyrics_source="aligned", **fields)
+            if not listed:   # 不回報清單裡找不到的句數
+                m.pop("align_check", None)
             return True
 
         mutate_meta(d, save)
+        if not listed:
+            done = f"有 {len(check)} 句沒把握，但需檢查清單沒有存到"
         print(f"[lyrics] {d.name}：本機逐字對齊完成，{done}", flush=True)
         report(f"對齊完成（{done}）", 1.0)
     return run
