@@ -69,7 +69,7 @@
   "files": {},
   "headers": {
    "Accept-Ranges": "bytes",
-   "Cache-Control": "no-cache, max-age=0"
+   "Cache-Control": "no-store"
   },
   "same_as_file": true,
   "status": 200
@@ -80,7 +80,7 @@
   "files": {},
   "headers": {
    "Accept-Ranges": "bytes",
-   "Cache-Control": "no-cache, max-age=0",
+   "Cache-Control": "no-store",
    "Content-Range": "bytes 0-99/<total>"
   },
   "same_as_file": true,
@@ -119,7 +119,7 @@
   "files": {},
   "headers": {
    "Accept-Ranges": "bytes",
-   "Cache-Control": "no-cache, max-age=0"
+   "Cache-Control": "no-store"
   },
   "same_as_file": true,
   "status": 200
@@ -1498,6 +1498,15 @@
    "Accept-Ranges": "bytes",
    "Cache-Control": "no-cache, max-age=0"
   },
+  "status": 200
+ },
+ "ping": {
+  "body": {
+   "ok": true
+  },
+  "content_type": "application/json",
+  "files": {},
+  "headers": {},
   "status": 200
  },
  "pitch": {
@@ -3764,7 +3773,7 @@
   "files": {},
   "headers": {
    "Accept-Ranges": "bytes",
-   "Cache-Control": "no-cache, max-age=0"
+   "Cache-Control": "no-store"
   },
   "status": 200
  },
