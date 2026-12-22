@@ -666,6 +666,29 @@ def _lead_gap_gain(lead_m: np.ndarray, back_m: np.ndarray, sr: int,
     return g, sec, stats
 
 
+def lead_gap(d: Path, lead_m: np.ndarray, back_m: np.ndarray, sr: int) -> tuple[np.ndarray | None, float, dict]:
+    """fork：_lead_gap_gain 加上使用者指定當合音的段落（back_ranges）。判斷前先把這些段落在兩軌都當成沒聲音
+    （直接改傳進來的兩個陣列）：主唱本來就是空的，不能算成「主唱被分到合音」，也不能帶著旁邊真正的和聲一起搬。"""
+    ranges = _back_ranges(read_meta(d))
+    cut = [slice(max(0, int(a * sr)), max(0, int(b * sr))) for a, b in ranges]
+    for s in cut:
+        lead_m[s] = 0
+        back_m[s] = 0
+    # 大半在指定段落裡的句子不逐句檢查：露在段落外的句尾也是合音，不能只憑那一點就判斷主唱整句不見
+    spans = [(st, en) for st, en in _lyric_spans(d) or []
+             if sum(max(0.0, min(en, b) - max(st, a)) for a, b in ranges) <= (en - st) / 2]
+    g, sec, stats = _lead_gap_gain(lead_m, back_m, sr, spans)
+    if g is not None and cut:
+        for s in cut:   # 接縫的淡入淡出、整句搬都會蓋到段落裡面，這裡再清一次
+            g[s] = 0
+        sec = float((g > 0).sum()) / sr
+        if sec < 1.0:   # 剩不到 1 秒：和 _lead_gap_gain 一樣不搬（不重寫兩軌、不作廢 KEY 版本）；先比較再四捨五入，0.96 秒不會進位成 1.0
+            g, sec = None, 0.0
+        else:
+            sec = round(sec, 1)
+    return g, sec, stats
+
+
 def _split_text(weak: int, auto: bool) -> str:
     if auto:
         return (f"{SPLIT_NOTE}：有 {weak} 句主唱聲音很小、合音很大（疊錄、對唱或多人合唱的歌常見），"
@@ -723,16 +746,7 @@ def fix_lead_gaps(d: Path) -> float:
     lead, back = read_audio(lp, fallback=False), read_audio(bp, fallback=False)
     n = min(lead.shape[-1], back.shape[-1])
     lead, back = lead[..., :n], back[..., :n]
-    g, sec, stats = _lead_gap_gain(lead.mean(axis=0), back.mean(axis=0), SR, _lyric_spans(d))
-    ranges = _back_ranges(read_meta(d))
-    if g is not None and ranges:   # fork：使用者指定當合音的段落（主唱本來就是空的）不搬回去
-        for start, end in ranges:
-            g[max(0, int(start * SR)):max(0, int(end * SR))] = 0
-        sec = float((g > 0).sum()) / SR
-        if sec < 1.0:   # 歸零之後剩的不到 1 秒：和 _lead_gap_gain 一樣不搬（不重寫兩軌、不作廢 KEY 版本）；先比較再四捨五入，0.96 秒不會進位成 1.0
-            g, sec = None, 0.0
-        else:
-            sec = round(sec, 1)
+    g, sec, stats = lead_gap(d, lead.mean(axis=0), back.mean(axis=0), SR)
     if g is not None:
         # fork（69、70）：改分軌之前先標記：舊的 KEY 版本是用修正前的分軌做的、旋律要重新分析（step_pitch 做完才清）。
         # 換分軌途中失敗或被關掉，最多多做一次 KEY 版本和旋律，不會把舊的當成有效
@@ -1230,7 +1244,11 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
 
 
 def _back_ranges(meta: dict) -> list[tuple[float, float]]:
-    return [(float(r[0]), float(r[1])) for r in (meta.get("back_ranges") or []) if isinstance(r, (list, tuple)) and len(r) == 2]
+    raw = meta.get("back_ranges")
+    # fork：接用的歌曲庫裡型別不一定對，不是兩個數字的段落略過，不要讓分離、對齊整個失敗
+    return [(float(r[0]), float(r[1])) for r in (raw if isinstance(raw, list) else [])
+            if isinstance(r, (list, tuple)) and len(r) == 2
+            and all(isinstance(x, (int, float)) and abs(x) <= 1e9 for x in r)]
 
 
 def apply_back_ranges(d: Path) -> bool:

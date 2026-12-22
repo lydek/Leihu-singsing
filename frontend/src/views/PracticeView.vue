@@ -49,7 +49,6 @@ function setShowMel(on: boolean) {
   if (on) window.dispatchEvent(new Event("resize"));   // 畫布重新量尺寸
 }
 function onLyrSize() {
-  S.lyrBefore = null;
   if (!S.showLyr) { S.showLyr = true; store.set("showLyr", true); }
 }
 function toggleShowLyr() {

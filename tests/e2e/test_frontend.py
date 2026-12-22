@@ -162,6 +162,30 @@ def test_judge_toggle_in_display_menu(page):
     expect(box).not_to_be_checked()
 
 
+def test_char_edit_restores_lyrics_on_melody_after_resizing(page):
+    """逐字調整時暫時把字顯示在旋律上，關掉後回到原本的設定；中途拉「旋律上的字級」也一樣（上游的行為）。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    show, edit, on = page.locator("#lyr-show"), page.locator("#lyr-edit"), re.compile(r"\bon\b")
+
+    def set_show(want: bool) -> None:
+        page.click("#disp-btn")
+        if bool(on.search(show.get_attribute("class") or "")) != want:
+            show.click()
+        page.keyboard.press("Escape")
+
+    for want in (False, True):
+        set_show(want)
+        if not edit.is_visible():
+            page.click("#adj-btn")
+        edit.click()
+        expect(show).to_have_class(on)
+        page.locator("#lyr-size").evaluate("e => { e.value = 30; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+        edit.click()
+        (expect(show).to_have_class if want else expect(show).not_to_have_class)(on)
+
+
 def test_queue_reorder_keeps_focus(page):
     """fork（F4 審查）：用鍵盤按排隊清單的 ▲▼，那一列被搬動後焦點還在那顆按鈕上，不會掉回 body、要從頭 Tab。
     哪一列被搬動看瀏覽器和框架的做法，所以兩個方向各按一次。"""

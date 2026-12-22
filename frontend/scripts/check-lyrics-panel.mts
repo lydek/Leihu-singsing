@@ -6,11 +6,11 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, commitLines, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync, undoLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlaySync } = await import("../src/practice/overlay.ts");
-const { S } = await import("../src/practice/engine.ts");
+const { S, setLines } = await import("../src/practice/engine.ts");
 const { bumpLibGen } = await import("../src/lib/library.ts");
 const { app } = await import("../src/lib/state.ts");
 
@@ -227,6 +227,56 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   assert.equal(LP.notice, "自動對齊完成");
   assert.match(LP.alignState, /第 2 句沒有唱。 可以打開/);
   await flushLyrics();
+}
+
+// ---- 2.4.3：本機對齊用強制對齊時，狀態說幾句沒把握；用舊方法時說對到幾 %
+// ---- fork：退回對齊那一步時，連同伺服器的「需檢查」清單一起清掉；退回對齊之後的調整時不清
+for (const [meta, want] of [
+  [{ align_method: "mms", align_check: 2 }, "對齊完成，已儲存。有 2 句沒把握：打開「逐字微調視窗」按 N 一句一句檢查"],
+  [{ align_method: "mms", align_check: 0 }, "對齊完成，已儲存。每句都有把握"],
+  [{ align_method: "words", align_ratio: 0.876 }, "對齊完成，已儲存，對到 88% 的字。可以打開「調整歌詞」微調"],
+] as [any, string][]) {
+  const puts: any[] = [];
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") { puts.push(JSON.parse(o.body as string)); return json({}); }
+    if (url.endsWith("/align/local")) return json({ job: "j1" });
+    if (url.startsWith("/api/jobs/j1")) return json({ id: "j1", status: "done" });
+    if (url.startsWith("/api/status")) return json({ jobs: [{ id: "j1", status: "done" }] });
+    if (url === "/api/songs/a/lyrics") return json({ lrc: "[00:02.00]第一句", source: "aligned" });
+    if (url === "/api/songs/a") return json({ id: "a", ...meta });
+    return json({});
+  }) as any;
+  S.song = { id: "a" } as any; S.lrc = "[00:01.00]第一句"; setLines(S.lrc); LP.ref = "第一句";
+  await alignLocal();
+  assert.equal(LP.alignState, want);
+  await flushLyrics();
+  S.lines[0].t = 5; commitLines(true);   // 對齊之後自己又調了一次
+  undoLyrics(); await flushLyrics();
+  undoLyrics();
+  saveLyricsSoon();   // 還沒送出又排了一次存檔：清除不能漏掉
+  await flushLyrics();
+  assert.deepEqual(puts.slice(-2).map(p => p.clear_check), [undefined, true]);
+  assert.match(puts.at(-1).lrc, /00:01\.00/);
+}
+
+// ---- fork：Claude 對齊途中換歌，失敗的訊息用提示說是哪一首，不寫進現在這首的面板
+{
+  let fail!: () => void;
+  globalThis.fetch = ((url: string) => url.endsWith("/claude/align")
+    ? new Promise<Response>(r => (fail = () => r(new Response(JSON.stringify({ error: "額度不足" }), { status: 400, headers: { "content-type": "application/json" } }))))
+    : Promise.resolve(json({}))) as any;
+  S.song = { id: "a", title: "甲歌" } as any; LP.ref = "第一句";
+  const p = align();
+  for (let i = 0; i < 5; i++) await tick();
+  S.song = { id: "b", title: "乙歌" } as any; LP.alignState = "乙歌的狀態";
+  fail(); await p;
+  assert.equal(LP.alignState, "乙歌的狀態");
+  assert.equal(toasts.at(-1), "「甲歌」對齊失敗：額度不足");
+  S.song = { id: "a", title: "甲歌" } as any;
+  const q = align();
+  for (let i = 0; i < 5; i++) await tick();
+  fail(); await q;
+  assert.equal(LP.alignState, "額度不足");   // 沒換歌：照舊寫在面板
 }
 
 console.log("歌詞面板檢查通過");

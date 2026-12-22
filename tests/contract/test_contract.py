@@ -327,7 +327,7 @@ class Normalizer:
         s = re.sub(r"\d{15,}", "<ns>", s)
         s = re.sub(r"(?<!\d)20[2-9]\d{5}-\d{6}-[0-9a-f]{4}(?![0-9a-z])", lambda m: self._id("take", m[0]), s)
         s = re.sub(r"(?<!\d)20[2-9]\d{5}-\d{4,6}", "<ts>", s)
-        s = re.sub(r"(?<=lyrics_)\d{8}_\d{6}_\d{3}(?=\.lrc)", "<ts>", s)  # lyrics_history 備份檔名帶時間
+        s = re.sub(r"(?<=lyrics_)\d{8}_\d{6}_\d{3}(?:_\d+)?(?=\.lrc)", "<ts>", s)  # lyrics_history 備份檔名帶時間
         s = re.sub(r"(?<![0-9a-z])[0-9a-f]{10}(?![0-9a-z])", lambda m: self._id("id", m[0]), s)
         return s.replace("app-window", "browser")  # 有沒有裝 Edge 會不同
 

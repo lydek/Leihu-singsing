@@ -1696,6 +1696,9 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
         notes = [x for x in meta.get("notes", []) if "歌詞" not in x and "辨識" not in x]
         if lang_note:
             notes.append(lang_note + "。")
+        if not keep_user:   # fork：歌詞換掉了，上一份的「需檢查」清單不算數
+            clear_check(d)
+            meta.pop("align_check", None)
         if q["ok"]:
             if not keep_user:   # 使用者已經換成線上／匯入的歌詞時，重新辨識不覆蓋
                 atomic_write_text(d / "lyrics.lrc", lrc)
