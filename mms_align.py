@@ -125,7 +125,8 @@ def _load_model(models: Path, device: str):
         os.environ["TORCH_HOME"] = str(model_dir(models))
         from torchaudio.pipelines import MMS_FA as bundle
         m = _MODEL.get("m")
-        model = (m if m is not None else bundle.get_model(with_star=True)).to(device).eval()
+        # fork：模型資料夾可以是接用別人的，不加 weights_only 時 torch.load 會執行檔案裡夾帶的程式
+        model = (m if m is not None else bundle.get_model(with_star=True, dl_kwargs={"weights_only": True})).to(device).eval()
         _MODEL.update(m=model, d=bundle.get_dict(star="*"), dev=device)
     return _MODEL["m"], _MODEL["d"]
 

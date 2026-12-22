@@ -396,7 +396,7 @@ def _file_key(st) -> tuple | None:
 
 def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
     """fork（S2）：大模型檔（.ckpt、.onnx）原本只看大小。接用別人的資料夾、手動複製來的檔案大小一樣但內容不同時，
-    會悄悄用垃圾權重分離；torch 2.6 以前的環境（requirements.txt 沒有釘版本）載入 .ckpt 還會執行裡面的 pickle。
+    會悄悄用垃圾權重分離；torch 2.6 以前的環境（以前就裝好的）載入 .ckpt 還會執行裡面的 pickle。
     每次執行第一次用之前核對一次（900 MB 約 2 秒）；檔案換過（換成別的檔案，或大小、修改時間變了）再核對。小檔照原本每次核對。"""
     if not (sha and size and size >= (1 << 20)):
         return _small_file_ok(p, size, sha)

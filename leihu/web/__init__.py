@@ -41,4 +41,12 @@ def create_app() -> Flask:
             resp.cache_control.immutable = True
         return resp
 
+    @app.after_request
+    def _no_framing(resp):
+        # fork：別的網站把練唱台藏在透明 iframe 裡，可以騙使用者點到刪除、下載；/overlay 只顯示歌詞、沒有按鈕，照舊可以嵌
+        if request.path != "/overlay":
+            resp.headers["X-Frame-Options"] = "DENY"
+            resp.headers["Content-Security-Policy"] = "frame-ancestors 'none'"
+        return resp
+
     return app
