@@ -292,8 +292,8 @@ def align_check(sid):
     f = P.song_dir(sid) / P.CHECK_FILE
     try:
         data = json.loads(f.read_text("utf-8")) if f.exists() else {"lines": [], "texts": []}
-        if data.get("v", 1) < 2 and data.get("lines"):
-            import mms_align as M   # 2.4.3 對的歌（標準比較嚴）：用 2.4.4 的標準重新篩一次
+        import mms_align as M
+        if data.get("v", 1) < M.CHECK_V and data.get("lines"):   # 舊標準標的（2.4.3 比較嚴）：用現在的標準重新篩一次
             data["lines"] = [c for c in data["lines"] if M.still_flagged(c.get("reasons"))]
         return jsonify(data)
     except Exception:

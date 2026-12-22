@@ -63,12 +63,15 @@ def _file(p, age=OLD):
 # ---------------------------------------------------------------- 需檢查清單
 
 
-def test_old_check_list_is_filtered_with_the_new_standard(song, client, P):
+def test_old_check_list_is_filtered_with_the_new_standard(song, client, monkeypatch, P):
     import mms_align as M
 
     lines = [{"line": 0, "reasons": ["長音"], "low": []}, {"line": 1, "reasons": ["長音", "主唱聲音很小"], "low": []}]
     f = song / P.CHECK_FILE
     f.write_text(json.dumps({"lines": lines, "texts": ["一", "二"]}), "utf-8")
+    assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == [lines[1]]
+    monkeypatch.setattr(M, "CHECK_V", M.CHECK_V + 1)   # 之後再調標準：上一版的清單也要重新篩
+    f.write_text(json.dumps({"v": M.CHECK_V - 1, "lines": lines, "texts": ["一", "二"]}), "utf-8")
     assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == [lines[1]]
     f.write_text(json.dumps({"v": M.CHECK_V, "lines": lines, "texts": ["一", "二"]}), "utf-8")   # 新標準標的：照列
     assert client.get(f"/api/songs/{SID}/align/check").get_json()["lines"] == lines
@@ -265,6 +268,46 @@ def test_same_download_is_queued_once(app_module, monkeypatch):
     assert common.yt_submit(SID, "u") == "j1" and common.yt_submit("upstr24402", "u") == "j2"
 
 
+def test_same_download_requested_twice_at_once_is_queued_once(app_module, monkeypatch):
+    from leihu.web import common
+
+    queued = []
+
+    def find(kind, sid, label=""):
+        hit = queued[0] if queued else None
+        time.sleep(0.05)   # 沒有鎖的話，兩邊都會在對方排進去之前查完
+        return hit
+
+    monkeypatch.setattr(common.jobs, "find", find)
+    monkeypatch.setattr(common.jobs, "submit", lambda *a, **k: queued.append(f"j{len(queued)}") or queued[-1])
+    ts = [threading.Thread(target=common.yt_submit, args=(SID, "u")) for _ in range(2)]
+    for x in ts:
+        x.start()
+    for x in ts:
+        x.join()
+    assert queued == ["j0"]
+
+
+@pytest.mark.parametrize(("mine", "saved", "again"), [
+    ("separate,pitch", "resume", False),
+    ("separate,pitch,lyrics", "upgrade", False),
+    ("separate,pitch", "all", True),        # 少了歌詞：照排
+    ("back", "separate,pitch", True),       # 使用者排的是別的事：不能漏掉上次的
+    ("separate,pitch", "fine", True),
+])
+def test_restore_queue_skips_work_the_user_already_queued(app_module, monkeypatch, tmp_path, mine, saved, again):
+    from leihu.web import background as B
+
+    monkeypatch.setattr(B, "QUEUE_FILE", tmp_path / "queue.json")
+    monkeypatch.setattr(B, "_QUEUE_READY", threading.Event())
+    B.QUEUE_FILE.write_text(json.dumps([{"song": SID, "label": saved}, {"song": "upstr24402", "label": saved}]), "utf-8")
+    monkeypatch.setattr(B.jobs, "in_order", lambda: [{"kind": "process", "song": SID, "label": mine, "status": "queued"}])
+    sent = []
+    monkeypatch.setattr(B, "_resubmit", lambda sid, label: sent.append(sid))
+    B.restore_queue()
+    assert sent == ([SID] if again else []) + ["upstr24402"] and B._QUEUE_READY.is_set()
+
+
 def test_restore_registers_as_library_writer(app_module, monkeypatch, P):
     seen = []
     monkeypatch.setattr(app_module, "resume_downloads", lambda: seen.append(P._LIB_WRITERS[0]))
@@ -349,11 +392,24 @@ def test_error_log_rotates_and_survives_a_locked_file(monkeypatch, tmp_path, P):
     assert log.stat().st_size < 1000 and (log.parent / "lyrics.log.old").exists()
 
 
-def test_splash_is_replaced_not_pushed():
-    """fork：啟動畫面不能留在上一頁（按上一頁會停在「啟動中」出不來）；換不過去才退回 load_url，不能當成啟動失敗。"""
-    import inspect
-
+def test_splash_is_replaced_and_falls_back_when_not_ready():
+    """fork：啟動畫面不能留在上一頁；換不過去才退回 load_url，不能當成啟動失敗。"""
     import desktop
 
-    src = inspect.getsource(desktop.main)
-    assert 0 < src.index("location.replace(") < src.index("load_url(")
+    class Window:
+        def __init__(self, ready):
+            self.ready, self.calls = ready, []
+
+        def evaluate_js(self, js):
+            if not self.ready:
+                raise RuntimeError("not ready")
+            self.calls.append(js)
+
+        def load_url(self, url):
+            self.calls.append(("load", url))
+
+    ok, slow = Window(True), Window(False)
+    desktop.leave_splash(ok, "http://127.0.0.1:1/")
+    desktop.leave_splash(slow, "http://127.0.0.1:1/")   # 不丟例外
+    assert ok.calls == ["location.replace('http://127.0.0.1:1/')"]
+    assert slow.calls == [("load", "http://127.0.0.1:1/")]
