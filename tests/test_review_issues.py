@@ -535,11 +535,12 @@ def test_l3_csv_formulas_are_escaped_and_survive_reimport(app_module):
     import pipeline as P
 
     rows = [{"artist": "+歌手", "title": '=HYPERLINK("x")', "key": "-3", "category": "", "url": ""},
-            {"artist": "@a", "title": "-b", "key": "+2", "category": "", "url": ""}]
+            {"artist": "@a", "title": "-b", "key": "+2", "category": "", "url": "=1+1"}]
     data = exporter.songlist_csv(rows)
     text = data.decode("utf-8-sig")
     assert "'+歌手" in text and "'=HYPERLINK" in text and "'@a" in text and "'-b" in text
     assert ",-3," in text and ",+2," in text   # KEY 欄照舊
+    assert ",'=1+1" in text and ",=1+1" not in text   # 網址欄也可能被竄改（匯入的備份）
     got = P.read_sheet(data, "a.csv")
     assert [(r["artist"], r["song"], r["key"]) for r in got] == [("+歌手", '=HYPERLINK("x")', -3), ("@a", "-b", 2)]
 
@@ -744,3 +745,24 @@ def test_b6_install_fails_only_when_the_program_cannot_load(tmp_path, monkeypatc
     monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
     assert installer.main() == code
     assert (tmp_path / "installed.json").exists() == core_ok
+
+
+# ---------------------------------------------------------------- 對齊模型：不執行檔案裡夾帶的程式
+
+
+def test_align_model_loads_weights_only(monkeypatch, tmp_path):
+    """模型資料夾可以接用別人的；torch.hub 預設 weights_only=False，惡意 model.pt 一載入就會執行程式。"""
+    import sys
+    import types
+
+    import mms_align as M
+
+    seen = {}
+    model = types.SimpleNamespace(to=lambda d: model, eval=lambda: model)
+    bundle = types.SimpleNamespace(get_model=lambda **kw: seen.update(kw) or model, get_dict=lambda star: {})
+    monkeypatch.setitem(sys.modules, "torchaudio", types.ModuleType("torchaudio"))
+    monkeypatch.setitem(sys.modules, "torchaudio.pipelines", types.SimpleNamespace(MMS_FA=bundle))
+    monkeypatch.setattr(M, "_MODEL", {})
+    monkeypatch.setenv("TORCH_HOME", "")
+    M._load_model(tmp_path, "cpu")
+    assert seen == {"with_star": True, "dl_kwargs": {"weights_only": True}}

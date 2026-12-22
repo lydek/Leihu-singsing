@@ -41,9 +41,13 @@ def _local_only():
     瀏覽器裡其他網站的網頁可以對 127.0.0.1 送出 POST（不需要預檢的簡單請求），
     不擋的話任何網站都能趁練唱台開著時改設定、加下載、清歌單；所以：
     1. Host 不是本機位址的一律拒絕（防 DNS rebinding）；
-    2. 會改資料的請求（非 GET）如果帶了 Origin，必須是練唱台自己。"""
+    2. 會改資料的請求（非 GET）如果帶了 Origin，必須是練唱台自己；
+    3. 別的網站用 <img>、<script> 打 /api/ 的 GET 也拒絕（瀏覽器會帶 Sec-Fetch-Site；本機的其他程式不帶，照常算）。
+       不擋的話可以一直打 /api/status?live=1，讓背景工作一直暫停。"""
     host = (request.host or "").rsplit(":", 1)[0].strip("[]").lower()
     if host not in ("127.0.0.1", "localhost", "::1"):
+        abort(403)
+    if request.path.startswith("/api/") and request.headers.get("Sec-Fetch-Site") == "cross-site":
         abort(403)
     if request.method not in ("GET", "HEAD", "OPTIONS"):
         origin = request.headers.get("Origin")

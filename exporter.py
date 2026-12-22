@@ -208,7 +208,7 @@ def songlist_xlsx(rows: list[dict], show_key: bool) -> bytes:
 
 
 def _no_formula(s: str) -> str:
-    """歌手、曲名可能是別人取的（YouTube 標題）：Excel 會把 = + - @ 開頭的當公式。KEY 欄的 +2、-3 不處理。"""
+    """歌手、曲名、網址可能是別人給的（YouTube 標題、匯入的備份）：Excel 會把 = + - @ 開頭的當公式。KEY 欄的 +2、-3 不處理。"""
     return "'" + s if s.startswith(("=", "+", "-", "@")) else s
 
 
@@ -220,7 +220,7 @@ def songlist_csv(rows: list[dict]) -> bytes:
     w.writerow(["歌手", "曲名", "KEY", "語言", "YouTube"])
     for r in rows:
         w.writerow([_no_formula(r["artist"]), _no_formula(r["title"]), r["key"],
-                    _CAT_LANG.get(r["category"], ""), r["url"]])
+                    _CAT_LANG.get(r["category"], ""), _no_formula(r["url"])])
     return ("﻿" + s.getvalue()).encode("utf-8")
 
 

@@ -202,8 +202,32 @@ def test_status_live_ignores_cross_site(client, monkeypatch, site, touched):
     calls = []
     monkeypatch.setattr(P, "live_touch", lambda: calls.append(1))
     headers = {"Sec-Fetch-Site": site} if site else {}
-    assert client.get("/api/status?live=1", headers=headers).status_code == 200
+    assert client.get("/api/status?live=1", headers=headers).status_code == (200 if touched else 403)
     assert bool(calls) is touched
+
+
+@pytest.mark.parametrize("path", ["/api/songs", "/api/config", "/api/overlay"])
+def test_api_get_rejects_cross_site(client, path):
+    _json_error(client.get(path, headers={"Sec-Fetch-Site": "cross-site"}), 403)
+    for site in ("same-origin", "none"):
+        assert client.get(path, headers={"Sec-Fetch-Site": site}).status_code == 200
+
+
+def test_pages_open_from_other_sites(client):
+    """從別的網站點連結開練唱台的頁面是正常操作，只擋 /api/。"""
+    assert client.get("/timing", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+
+
+@pytest.mark.parametrize("path", ["/", "/timing", "/static/help.html", "/api/config"])
+def test_pages_cannot_be_framed(client, path):
+    r = client.get(path)
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert r.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
+def test_overlay_can_still_be_embedded(client):
+    r = client.get("/overlay")
+    assert r.status_code == 200 and "X-Frame-Options" not in r.headers and "Content-Security-Policy" not in r.headers
 
 
 @pytest.mark.parametrize(("port", "origin", "ok"), [
