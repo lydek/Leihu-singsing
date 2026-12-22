@@ -92,6 +92,95 @@ def queue_fine(sid: str) -> str:
     return jobs.submit("process", sid, run, label="fine")
 
 
+# fork：每種處理工作只有一個送出的函式，按鈕、背景掃描、重開後排回（background._resubmit）都用它，
+# 做完的收尾才會一樣。種類的性質（直播中暫停、排不排回等）在 pipeline 的 JOB_KINDS。
+# 例外：主唱補回（leadfix）只有背景掃描會排，做法依掃描結果不同，留在 background；align、compact 只有一個按鈕，留在路由
+
+def _prerender_after(sid: str, where: str) -> None:
+    """重新分軌會清掉舊的移調版本：重做預設 KEY 的版本。失敗不影響這首歌已經處理好。"""
+    try:
+        prerender_key(sid)
+    except Exception as e:
+        P.log_error(f"{where} prerender", e)
+
+
+def submit_all(sid: str) -> str:
+    """整首處理（匯入音檔）。"""
+    proc = P.process_song(sid, ["import", "separate", "pitch", "lyrics"])
+
+    def run(report):
+        proc(report)
+        try:
+            after_process(sid)
+        except Exception as e:   # 移調預跑等後續工作失敗，不影響這首歌已經處理好
+            P.log_error("after_process", e)
+    return jobs.submit("process", sid, run, label="all")
+
+
+def submit_steps(sid: str, steps: list[str]) -> str:
+    """使用者要求重做的步驟，標籤就是步驟。沒處理完的歌要補做用 submit_unfinished（做完會順便找歌詞）。"""
+    proc = P.process_song(sid, steps)
+
+    def run(report):
+        proc(report)
+        if "separate" in steps:
+            _prerender_after(sid, "submit_steps")
+    return jobs.submit("process", sid, run, label=",".join(steps))
+
+
+def require_hq_vocal() -> None:
+    """現在會用高品質人聲模型才升級得了；不會用就丟 UserError 說明原因。按下按鈕和輪到這首時都檢查。"""
+    # fork（2.4.0.1 審查）：先看顯示卡再下載；沒有顯示卡或記憶體不夠時 vocal_model 永遠不會選高品質，
+    # 上游先下載約 640 MB 的模型才擋，是白下載（load_config 一律是 auto，_uses_hq 只看這兩項）
+    why = ("沒有偵測到顯示卡" if not P.cuda_ok() else
+           f"顯示卡記憶體不到 {P.HQ_MIN_VRAM / 1e9:.0f} GB" if not P.hq_vram_ok() else "")
+    if not why:
+        if not P.hqv_ready():
+            P.start_hqv_download()
+            raise P.UserError("高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次")
+        if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
+            # fork（2.4.0 審查）：模型已經下載好、顯示卡也夠，剩下的原因只有連續失敗先停用（vocal_model）
+            why = "高品質人聲模型這次開程式已經連續失敗，先停用；重開程式會再試"
+    if why:
+        raise P.UserError(f"目前不會用高品質模型（{why}），升級不會有差別")
+
+
+def _cancel_queued_upgrades() -> int:
+    n = 0
+    for j in jobs.in_order():
+        if j.get("kind") == "process" and j.get("label") == "upgrade" and j.get("status") == "queued":
+            n += jobs.cancel(j["id"], queued_only=True)
+    return n
+
+
+def submit_upgrade(sid: str, auto: bool = False) -> str:
+    """用高品質模型重新分離＋分析旋律（歌詞、錄音不動）。auto：直播中先用輕量模型的歌，下播後自動補做。"""
+    proc = P.process_song(sid, ["separate", "pitch"])
+
+    def run(report):
+        # 排隊期間高品質停用了，或模型檔壞掉正在重新下載：做了也只是標準模型
+        if auto:
+            cfg = P.load_config()
+            if P.hq_disabled(cfg) or not P.hq_models_ready(cfg):
+                return   # live_light 標記留著，下次開程式再補做
+        else:
+            try:
+                require_hq_vocal()   # 只看人聲：主唱／合音模型停用時照做，人聲還是會變好
+            except P.UserError as e:
+                # 後面排的也都做不了：一起取消，整批只留這一則說明，不要幾百首各顯示一次錯誤
+                n = _cancel_queued_upgrades()
+                raise P.UserError(f"{e}。這首沒有重做" + (f"，後面排隊的 {n} 首升級也取消了" if n else "")
+                                  + "；重開程式不會自動補排，可以用時到設定按「用高品質人聲模型重做全部歌曲」") from e
+        proc(report)
+        _prerender_after(sid, "submit_upgrade")
+    return jobs.submit("process", sid, run, label="upgrade")
+
+
+def submit_back(sid: str) -> str:
+    """把指定為合音的段落套用到目前的分軌，再重新分析旋律。"""
+    return jobs.submit("process", sid, P.back_ranges_job(sid, after=prerender_key), label="back")
+
+
 def submit_unfinished(sid: str, steps: list[str], label: str | None = None) -> str:
     """2.3.5：補做沒處理完的歌（分離、旋律），做完如果還沒有歌詞，就上網找歌詞並套用最相符的版本。
     以前重開練唱台時佇列不會保存，匯入到一半的歌會一直停在「旋律未完成」「無歌詞」。

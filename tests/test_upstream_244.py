@@ -310,6 +310,8 @@ def queue(bg, monkeypatch, tmp_path):
     ("back", "separate,pitch", True),       # 使用者排的是別的事：不能漏掉上次的
     ("unfinished", "separate,pitch", True),   # 可能只補旋律
     ("separate,pitch", "fine", True),
+    ("upgrade", "pitch", True),             # 高品質停用時 upgrade 不會做：不能因為它漏掉旋律
+    ("separate,pitch", "separate,", False),   # 存檔裡格式不對的標籤：認得的步驟已經包含就不重做
 ])
 def test_restore_queue_skips_work_the_user_already_queued(song, bg, queue, mine, saved, again):
     q, save = queue

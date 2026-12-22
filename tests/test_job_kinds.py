@@ -1,0 +1,221 @@
+"""處理工作的種類集中在 pipeline 的 JOB_KINDS，每種只有一個送出的函式：從哪裡排的，做的事都一樣。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import pytest
+
+SID = "jobkind001"
+
+
+@pytest.fixture
+def env(app_module, monkeypatch):
+    """一首處理完的歌、只排隊不執行的空佇列；回傳（P、佇列、執行記錄、改歌曲資料）。"""
+    import pipeline as P
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+
+    def meta(**kw):
+        base = {"id": SID, "created": 1, "separation": "uvr", "vocal_model": "mdx",
+                "steps": {"import": True, "separate": True, "pitch": True}}
+        (d / "meta.json").write_text(json.dumps({**base, **kw}), "utf-8")
+
+    meta()
+    ran = []
+    monkeypatch.setattr(P, "process_song", lambda sid, steps, **k: lambda report: ran.append(",".join(steps)))
+    monkeypatch.setattr(common, "prerender_key", lambda sid: ran.append("prerender"))
+    monkeypatch.setattr(P, "search_lyrics_later", lambda *a, **k: ran.append("search"))
+    monkeypatch.setattr(P, "hq_disabled", lambda cfg: False)
+    monkeypatch.setattr(P, "hqv_ready", lambda: True)
+    monkeypatch.setattr(P, "cuda_ok", lambda: True)
+    monkeypatch.setattr(P, "hq_vram_ok", lambda: True)
+    monkeypatch.setattr(P, "hq_models_ready", lambda cfg: True)
+    monkeypatch.setattr(P, "start_hqv_download", lambda: None)
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: P.HQ_VOCAL)
+    monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(d)])
+    yield P, common.jobs, ran, meta
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def _run_only_job(jobs, label):
+    [(jid, fn)] = jobs.pending
+    assert jobs.state[jid]["label"] == label
+    fn(lambda *a, **k: None)
+
+
+def _post(app_module, path, **body):
+    r = app_module.app.test_client().post(path, json=body)
+    assert r.status_code == 200, r.get_json()
+
+
+# ---------------------------------------------------------------- 種類表
+
+
+def test_label_sets_come_out_of_the_table(app_module):
+    """直播中暫停、可以重疊處理的種類和改成一張表之前相同。"""
+    import pipeline as P
+
+    assert {"upgrade", "fine", "compact", "max", "leadfix", "resume", "unfinished"} == P.LIVE_BACKGROUND
+    assert {"all", "youtube", "upgrade", "fine", "max"} == P.PIPELINE_LABELS
+
+
+@pytest.mark.parametrize(("label", "restore", "stems"), [
+    ("all", True, True), ("back", True, True), ("youtube", False, True), ("leadfix", False, True),
+    ("align", False, False), ("separate,pitch", True, True), ("import,lyrics", True, True),
+    ("pitch", True, False), ("pitch,lyrics", True, False),
+    ("", False, True), ("separate,", False, True), ("沒登記的", False, True),   # 不認得：不排回，移調照樣等
+    ("pitch,align", False, False),
+])
+def test_job_kind_of_every_label_form(app_module, label, restore, stems):
+    import pipeline as P
+
+    k = P.job_kind(label)
+    assert (k["restore"], k["stems"]) == (restore, stems)
+
+
+# ---------------------------------------------------------------- 高品質重做（upgrade）
+
+
+def _by_button(app_module, B):
+    _post(app_module, "/api/upgrade-separation")
+
+
+def _by_prioritize(app_module, B):
+    _post(app_module, f"/api/songs/{SID}/prioritize")
+
+
+def _by_live_light(app_module, B):
+    B._live_light_scan(set())
+
+
+def _by_restart(app_module, B):
+    B._resubmit(SID, "upgrade")
+
+
+@pytest.mark.parametrize("submit", [_by_button, _by_prioritize, _by_live_light, _by_restart])
+def test_upgrade_remakes_the_preset_key_wherever_it_was_queued(env, app_module, submit):
+    """重新分離會清掉移調版本。原本只有下播後補做、重開後排回的會重做預設 KEY，按鈕排的不會。"""
+    from leihu.web import background as B
+
+    _P, jobs, ran, meta = env
+    if submit is _by_live_light:
+        meta(live_light=True)
+    submit(app_module, B)
+    _run_only_job(jobs, "upgrade")
+    assert ran == ["separate,pitch", "prerender"]
+
+
+def _hq_disabled(monkeypatch, P):
+    """連續失敗 2 次，這次開程式先停用。"""
+    monkeypatch.setattr(P, "hq_disabled", lambda cfg: True)
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: "standard.onnx")
+    return "停用"
+
+
+def _hq_file_gone(monkeypatch, P):
+    """只失敗 1 次、還沒停用，但檔案核對不符被刪掉，正在重新下載。"""
+    monkeypatch.setattr(P, "hqv_ready", lambda: False)
+    monkeypatch.setattr(P, "hq_models_ready", lambda cfg: False)
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: "standard.onnx")
+    return "還在下載"
+
+
+@pytest.mark.parametrize("broken", [_hq_disabled, _hq_file_gone])
+@pytest.mark.parametrize(("submit", "status"), [
+    (_by_button, "error"), (_by_prioritize, "error"), (_by_live_light, "done"),
+    (_by_restart, "error"),   # 直播中處理過的歌也一樣：分不出是誰排的，要說原因
+])
+def test_upgrade_is_not_redone_with_the_standard_model(env, app_module, monkeypatch, submit, status, broken):
+    """排隊期間高品質不能用了：不用標準模型重做一次。自動補做的安靜跳過（標記留著），其他的要說原因。"""
+    from leihu.web import background as B
+
+    P, jobs, ran, meta = env
+    meta(live_light=submit in (_by_live_light, _by_restart))
+    submit(app_module, B)
+    why = broken(monkeypatch, P)
+    [(jid, fn)] = jobs.pending
+    jobs._work(jid, fn)   # 和真的佇列一樣執行，看最後的狀態
+    assert jobs.state[jid]["status"] == status and ran == []
+    assert (why in (jobs.state[jid]["error"] or "")) is (status == "error")
+
+
+def test_a_batch_that_cannot_upgrade_reports_once(env, monkeypatch):
+    """重做全部歌曲排了很多首：第一首說明原因，後面排隊的升級一起取消；別種工作照留。"""
+    from leihu.web import common
+
+    P, jobs, ran, _ = env
+    for i in range(3):
+        common.submit_upgrade(f"jobkind00{i + 2}")
+    other = jobs.submit("process", SID, lambda r: None, label="fine")
+    _hq_disabled(monkeypatch, P)
+    jid, fn = jobs.pending.pop(0)
+    jobs.running[jid] = "gpu"
+    jobs.update(jid, status="running")
+    jobs._work(jid, fn)
+    assert {j["id"]: j["status"] for j in jobs.active()} == {other: "queued", jid: "error"}
+    assert "後面排隊的 2 首" in jobs.state[jid]["error"] and ran == []
+    assert "不會自動補排" in jobs.state[jid]["error"]   # 取消了的不在 queue.json，不能讓人以為重開就好
+
+
+def test_manual_upgrade_runs_when_only_the_karaoke_model_is_disabled(env, app_module, monkeypatch):
+    P, jobs, ran, _ = env
+    _by_button(app_module, None)
+    monkeypatch.setattr(P, "hq_disabled", lambda cfg: True)   # vocal_model 還是高品質
+    _run_only_job(jobs, "upgrade")
+    assert ran == ["separate,pitch", "prerender"]
+
+
+def test_failed_prerender_does_not_fail_the_job(env, monkeypatch):
+    from leihu.web import common
+
+    P, jobs, ran, _ = env
+    logged = []
+    monkeypatch.setattr(P, "log_error", lambda where, e: logged.append(where))
+    monkeypatch.setattr(common, "prerender_key", lambda sid: (_ for _ in ()).throw(RuntimeError("壞了")))
+    common.submit_upgrade(SID)
+    _run_only_job(jobs, "upgrade")
+    assert ran == ["separate,pitch"] and logged == ["submit_upgrade prerender"]
+
+
+# ---------------------------------------------------------------- 步驟清單
+
+
+@pytest.mark.parametrize(("steps", "want"), [
+    (["separate", "pitch"], ["separate,pitch", "prerender"]),
+    (["pitch"], ["pitch"]),
+    (["separate", "pitch", "lyrics"], ["separate,pitch,lyrics", "prerender"]),
+])
+def test_redo_does_the_same_before_and_after_restart(env, app_module, steps, want):
+    """處理完的歌按「重新分離」「重新分析旋律」：重開後排回的，原本會多搜尋一次歌詞。"""
+    from leihu.web import background as B
+
+    _P, jobs, ran, _ = env
+    _post(app_module, f"/api/songs/{SID}/process", steps=steps)
+    _run_only_job(jobs, ",".join(steps))
+    assert ran == want
+    jobs.pending.clear()
+    jobs.state.clear()
+    ran.clear()
+    B._resubmit(SID, ",".join(steps))
+    _run_only_job(jobs, ",".join(steps))
+    assert ran == want
+
+
+@pytest.mark.parametrize("unfinished", [{"steps": {"import": True}}, {"separation": "dsp"}])
+def test_restored_unfinished_song_still_looks_for_lyrics(env, unfinished):
+    """沒處理完（或 AI 分離失敗、改用聲像分離）的歌按「優先處理」後重開：照舊補做完順便找歌詞。"""
+    from leihu.web import background as B
+
+    _P, jobs, ran, meta = env
+    meta(**unfinished)
+    B._resubmit(SID, "separate,pitch")
+    _run_only_job(jobs, "separate,pitch")
+    assert ran == ["separate,pitch", "search", "prerender"]

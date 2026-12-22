@@ -100,7 +100,9 @@ def test_live_background_jobs_survive_restart_with_their_label(app_module, monke
     monkeypatch.setattr(B, "queue_max", lambda sid: sent.append("max"))
     skipped = {"compact", "leadfix"}
     assert skipped < P.LIVE_BACKGROUND
-    for label in [*sorted(P.LIVE_BACKGROUND - skipped), "all"]:
+    restored = [k for k, v in P.JOB_KINDS.items() if v["restore"]]   # 登記要排回的每一種，不只直播中暫停的
+    assert {*(P.LIVE_BACKGROUND - skipped), "all", "back"} <= set(restored)
+    for label in restored:
         assert B._restorable(label), label
         sent.clear()
         B._resubmit("abc0000001", label)
