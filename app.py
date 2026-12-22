@@ -39,6 +39,13 @@ from leihu.web.update import _UPDATE_ASSET, UPDATE, _installed_copy, _ver, check
 app = create_app()
 
 
+def restore():
+    """2.4.4：排回上次的佇列要讀整個歌曲庫，放背景做，畫面不用等它。"""
+    with P.library_writer():   # fork（69）：搬移、換歌曲庫等排完才開始，不會把舊歌曲庫的工作排進新的
+        resume_downloads()
+        restore_queue()   # 先排回上次的佇列，queue_saver 才開始存新的
+
+
 def main():
     logstamp.install()   # fork：app.log 每一行加時間
     try:   # 歌曲庫在沒接上的外接硬碟時照常啟動，設定畫面會提示（library_missing）
@@ -47,13 +54,13 @@ def main():
         print(e, flush=True)
     watch_parent()
     if not P.NO_BACKGROUND:
-        resume_downloads()
+        P.load_song_cache()
         threading.Thread(target=prefetcher, daemon=True, name="prefetch").start()
         threading.Thread(target=loudness_backfill, daemon=True, name="loudness").start()
         threading.Thread(target=live_light_upgrade, daemon=True, name="live-light").start()
         threading.Thread(target=hq_prefetch, daemon=True, name="hq-prefetch").start()
         threading.Thread(target=lead_fix_sweep, daemon=True, name="lead-fix").start()
-        restore_queue()   # 先排回上次的佇列，再開始存新的
+        threading.Thread(target=restore, daemon=True, name="restore").start()
         threading.Thread(target=queue_saver, daemon=True, name="queue-saver").start()
         threading.Thread(target=unfinished_sweep, daemon=True, name="unfinished").start()
         threading.Thread(target=storage_cleaner, daemon=True, name="storage-cleaner").start()

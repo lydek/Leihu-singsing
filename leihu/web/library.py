@@ -287,6 +287,26 @@ def mixdown(sid):
     return jsonify(job=jid, file=str(out))
 
 
+_LOUD_BUSY: set = set()
+
+
+def _refresh_loudness(sid: str) -> None:
+    d = P.song_dir(sid)
+    if sid in _LOUD_BUSY or P.read_meta(d).get("combo_lufs_sig") == P._stems_sig(d):
+        return
+    _LOUD_BUSY.add(sid)
+
+    def run():
+        try:
+            with P.library_writer():   # fork（69）：會寫 meta.json；搬移中等搬完，用新的位置
+                P.measure_stem_loudness(P.song_dir(sid))
+        except P.UserError:
+            pass   # 等的期間歌被刪了
+        finally:
+            _LOUD_BUSY.discard(sid)
+    threading.Thread(target=run, daemon=True, name="loudness-refresh").start()
+
+
 @bp.get("/api/songs/<sid>")
 def song(sid):
     # fork（70）：搬移中只讀，下面這些補寫到舊位置，搬完就不見了（下次開啟再補）；沒在搬移時登記成寫入者
@@ -303,7 +323,10 @@ def song(sid):
         if w and meta.get("lufs") is None and meta.get("steps", {}).get("import"):
             meta = P.measure_loudness(d)   # 舊歌曲第一次開啟時補量響度（約 1 秒）
         if w and meta.get("steps", {}).get("separate"):
-            meta = P.measure_stem_loudness(d)   # 各音軌組合的響度（只算一次，分軌重新處理後重算）
+            if not meta.get("combo_lufs"):
+                meta = P.measure_stem_loudness(d)   # 各音軌組合的響度（只算一次）
+            else:
+                _refresh_loudness(sid)   # 分軌後來變過：先用原本的數字開歌，在背景重算，不讓使用者等
     meta["norm_gain_db"] = P.norm_gain_db(meta)
     meta["norm_target"] = P.TARGET_LUFS
     meta["norm_range"] = [P.NORM_MIN_DB, P.NORM_MAX_DB]

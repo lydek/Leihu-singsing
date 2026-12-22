@@ -45,6 +45,7 @@ _USER_DATA = (
     ".duet_cleaned",
     ".hui_fixed",
     ".twp_fixed.json",
+    ".song_cache.json",
     "spawn.log",
     "logs/lyrics.log",
     "logs/claude.log",

@@ -34,6 +34,12 @@ def index():
 
 # ---------------------------------------------------------------- 狀態與設定
 
+@bp.get("/api/ping")
+def ping():
+    """桌面視窗用來確認伺服器已經起來（不做任何事，馬上回）。"""
+    return jsonify(ok=True)
+
+
 @bp.get("/api/status")
 def status():
     cfg = P.load_config()

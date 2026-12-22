@@ -212,7 +212,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR"', 1),
     ("installer/leihu.nsi", r'\+\s*RMDir "\$INSTDIR"', 1),
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter|mms_align)\.py"', 11),
-    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|\.hui_fixed|\.twp_fixed\.json|spawn\.log)"', 11),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|\.hui_fixed|\.twp_fixed\.json|\.song_cache\.json|spawn\.log)"', 12),
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(config|usage|setlist|ui_prefs|queue|hotkeys_status)\.json\*"', 6),
     # 舊前端已移除（legacy-frontend-retirement-plan.md 第 4 階段）：「更新」不清 static，舊版留下的兩個檔要另外刪
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\static\\(index\.html|app\.js)"', 2),
