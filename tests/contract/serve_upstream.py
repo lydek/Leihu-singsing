@@ -117,6 +117,7 @@ _stub(
         "restore_queue",
         "queue_saver",
         "unfinished_sweep",   # 2.3.6
+        "storage_cleaner",   # 2.4.4：會刪歌曲庫裡用不到的檔案
         "remove_duet_leftovers",
         "fix_hui_library",   # 2.3.6
         "twp_fix_library",   # 2.3.6：會連網重新抓歌詞

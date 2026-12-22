@@ -666,7 +666,7 @@ def _lead_gap_gain(lead_m: np.ndarray, back_m: np.ndarray, sr: int,
     return g, sec, stats
 
 
-def lead_gap(d: Path, lead_m: np.ndarray, back_m: np.ndarray, sr: int) -> tuple[np.ndarray | None, float, dict]:
+def lead_gap_check(d: Path, lead_m: np.ndarray, back_m: np.ndarray, sr: int) -> tuple[np.ndarray | None, float, dict]:
     """fork：_lead_gap_gain 加上使用者指定當合音的段落（back_ranges）。判斷前先把這些段落在兩軌都當成沒聲音
     （直接改傳進來的兩個陣列）：主唱本來就是空的，不能算成「主唱被分到合音」，也不能帶著旁邊真正的和聲一起搬。"""
     ranges = _back_ranges(read_meta(d))
@@ -746,7 +746,7 @@ def fix_lead_gaps(d: Path) -> float:
     lead, back = read_audio(lp, fallback=False), read_audio(bp, fallback=False)
     n = min(lead.shape[-1], back.shape[-1])
     lead, back = lead[..., :n], back[..., :n]
-    g, sec, stats = lead_gap(d, lead.mean(axis=0), back.mean(axis=0), SR)
+    g, sec, stats = lead_gap_check(d, lead.mean(axis=0), back.mean(axis=0), SR)
     if g is not None:
         # fork（69、70）：改分軌之前先標記：舊的 KEY 版本是用修正前的分軌做的、旋律要重新分析（step_pitch 做完才清）。
         # 換分軌途中失敗或被關掉，最多多做一次 KEY 版本和旋律，不會把舊的當成有效
@@ -1248,6 +1248,9 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
     return light or method == "dsp"   # 聲像分離不算做到要求的品質：live_light 要留著
 
 
+BACK_RANGES_V = 1   # 沒有這個記號的歌：2.4.3 以前指定的段落可能被自動檢查搬回主唱過，要重新套用一次
+
+
 def range_num(x) -> bool:
     """合音段落的秒數：API 和讀 meta.json 用同一個規則。True、False 在 Python 也是 int，不算數字。"""
     return isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) <= 1e9
@@ -1287,6 +1290,8 @@ def apply_back_ranges(d: Path) -> bool:
     meta = read_meta(d)
     rs, done = _back_ranges(meta), _back_ranges(meta, "back_ranges_done")
     if all(r in done for r in rs):
+        if meta.get("back_ranges") and meta.get("back_ranges_v") != BACK_RANGES_V:
+            update_meta(d, back_ranges_v=BACK_RANGES_V)   # fork：早就搬好了，記下來，背景掃描不用每次開程式再排一次
         return False
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
     if not lp.exists():
@@ -1303,14 +1308,14 @@ def apply_back_ranges(d: Path) -> bool:
     invalidate_variants(d)
     update_meta(d, pitch_stale=True)
     _replace_stems(d, {"lead": lead - moved, "back": back + moved})
-    update_meta(d, back_ranges_done=done)
+    update_meta(d, back_ranges_done=done, back_ranges_v=BACK_RANGES_V)
     invalidate_variants(d)   # 換的期間做好的 KEY 版本也是舊的
     print(f"[separate] {d.name}：{len(rs)} 段指定為合音，主唱搬到合音軌", flush=True)
     return True
 
 
-def back_ranges_job(song_id: str):
-    """fork：上游寫在路由裡的工作搬到這裡，重開後排回佇列（_resubmit）也用得到。"""
+def back_ranges_job(song_id: str, after=None):
+    """把指定為合音的段落重新套用到目前的分軌，再重新分析旋律。"""
     def run(report):
         d = song_dir(song_id)
         report("把指定的段落搬到合音", 0.1)
@@ -1318,4 +1323,6 @@ def back_ranges_job(song_id: str):
         getattr(report, "stems_done", lambda: None)()   # 之後只分析旋律
         if applied or read_meta(d).get("pitch_stale"):
             step_pitch(d, load_config(), report)
+            if after:
+                after(song_id)
     return run

@@ -238,6 +238,15 @@ def _key_speed():
     return key, round(speed, 2)
 
 
+_VARIANT_USED: dict[str, float] = {}   # 歌曲編號 → 最近一次用到移調／變速版本的時間（清理時不刪正在用的）
+
+
+def _no_store(resp):
+    """音檔本來就在這台電腦上：不要讓內建瀏覽器再存一份到自己的快取（每開一首歌會多寫幾十 MB）。"""
+    resp.headers["Cache-Control"] = "no-store"
+    return resp
+
+
 _RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
 
 

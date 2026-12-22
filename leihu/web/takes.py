@@ -14,7 +14,7 @@ import claude_api as C
 import pipeline as P
 import share as SH
 
-from .common import _safe_name, body_field, jobs, json_body, vjobs
+from .common import _VARIANT_USED, _no_store, _safe_name, body_field, jobs, json_body, vjobs
 
 bp = Blueprint("takes", __name__)
 
@@ -133,6 +133,7 @@ def _need_variant(d, sid, tid):
     """匯出要用錄音當時的 KEY／速度版本；還沒有就先排隊產生。"""
     info = SH.load_take(d, tid)
     key, speed = SH.variant_needed(d, info)
+    _VARIANT_USED[sid] = time.time()
     if P.variant_ready(d, key, speed):
         return None
     label = f"{key}:{speed}"
@@ -195,7 +196,7 @@ def take_vocal(sid, tid, tag):
     p = d / "takes" / f"{tid}.vocal_{tag}.wav"
     if not all(c.isalnum() or c == "_" for c in tag) or not p.exists():
         abort(404)
-    return send_file(p, mimetype="audio/wav", max_age=0)
+    return _no_store(send_file(p, mimetype="audio/wav", max_age=0))
 
 
 @bp.post("/api/songs/<sid>/takes/delete")
@@ -229,7 +230,7 @@ def take_preview_file(sid, tid):
     p = d / "takes" / f"{tid}.preview.wav"
     if not p.exists():
         abort(404)
-    return send_file(p, mimetype="audio/wav", max_age=0)
+    return _no_store(send_file(p, mimetype="audio/wav", max_age=0))
 
 
 @bp.post("/api/songs/<sid>/takes/<tid>/export")

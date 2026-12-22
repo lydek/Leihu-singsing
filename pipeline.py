@@ -1876,6 +1876,68 @@ def variant_ready(d: Path, key: int, speed: float) -> bool:
     return all(stem_path(vd, s).exists() for s in STEMS) and (vd == d or not variant_stale(vd))
 
 
+TEMP_KEEP_S = 2 * 3600       # 分離、寫檔的暫存：超過 2 小時沒動＝中斷留下來的
+PREVIEW_KEEP_S = 24 * 3600   # 錄音試聽用的暫存 WAV：放一天，要再聽會自動重做
+
+
+def _tree_info(p: Path) -> tuple[int, float]:
+    """資料夾裡檔案的總大小、最後修改時間。"""
+    size, last = 0, p.stat().st_mtime
+    for f in p.rglob("*"):
+        try:
+            st = f.stat()
+        except OSError:
+            continue
+        last = max(last, st.st_mtime)
+        if f.is_file():
+            size += st.st_size
+    return size, last
+
+
+def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
+    """2.4.4：清掉一首歌用不到的檔案，回傳釋放的位元組。
+    - 移調／變速版本只留「預設 KEY」（原 KEY 就是分軌本身，不在這裡）；其他的閒置 variant_idle 秒後刪掉，要用會自動重做。
+      used：這首最近一次用到移調版本的時間。
+    - 中斷留下來的分離暫存、寫到一半的 .tmp。
+    - 錄音試聽的暫存 WAV（*.vocal_*.wav、*.preview.wav）。錄音本身（takes/編號.wav）絕對不碰。"""
+    now, freed = time.time(), 0
+    meta = read_meta(d)
+    if not meta.get("id"):
+        return 0   # 資料讀不到：什麼都不動
+    try:
+        key = int(meta.get("key") or 0)
+    except (TypeError, ValueError):
+        return 0
+    keep = f"v2_k{key:+d}_s100" if key else None
+    for v in [*d.glob("v_k*"), *d.glob("v2_k*")]:
+        if not v.is_dir() or v.name == keep:
+            continue
+        size, last = _tree_info(v)
+        if now - max(last, used) < variant_idle:
+            continue
+        shutil.rmtree(v, ignore_errors=True)
+        freed += size if not v.exists() else 0
+    sep = d / "_sep"
+    if sep.is_dir():
+        size, last = _tree_info(sep)
+        if now - last > TEMP_KEEP_S:
+            shutil.rmtree(sep, ignore_errors=True)
+            freed += size if not sep.exists() else 0
+    old = [(f, TEMP_KEEP_S) for f in (*d.glob("*.tmp"), *d.glob("*.tmp.*"), *d.glob("v2_k*/*.tmp.*"))]
+    td = d / "takes"
+    if td.is_dir():
+        old += [(f, PREVIEW_KEEP_S) for f in (*td.glob("*.vocal_*.wav"), *td.glob("*.preview.wav"))]
+    for f, age in old:
+        try:
+            st = f.stat()
+            if f.is_file() and now - st.st_mtime > age:
+                f.unlink()
+                freed += st.st_size
+        except OSError:
+            pass   # 正在用：下次再清
+    return freed
+
+
 # ---------------------------------------------------------------- 錄音評分
 
 def list_takes(d: Path, scoring=lambda tid: False) -> list[dict]:
@@ -2316,7 +2378,11 @@ def log_error(where: str, err: Exception) -> None:
     """把連線等錯誤寫進 logs/lyrics.log，方便之後查原因。"""
     try:
         (DATA / "logs").mkdir(exist_ok=True)
-        with open(DATA / "logs" / "lyrics.log", "a", encoding="utf-8") as f:
+        lp = DATA / "logs" / "lyrics.log"
+        if lp.exists() and lp.stat().st_size > 2 * 1024 * 1024:   # 超過 2 MB 換新的，只留一份舊的
+            with contextlib.suppress(OSError):   # fork：檔案被別的程式開著換不了名時照樣記，不能連這筆都丟掉
+                os.replace(lp, lp.with_name("lyrics.log.old"))
+        with open(lp, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {where}: {type(err).__name__}: {err}\n")
     except Exception:
         pass
