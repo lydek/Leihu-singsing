@@ -288,24 +288,61 @@ def test_same_download_requested_twice_at_once_is_queued_once(app_module, monkey
     assert queued == ["j0"]
 
 
+@pytest.fixture
+def queue(bg, monkeypatch, tmp_path):
+    """真的佇列（只排隊不執行）和空的 queue.json；回傳（佇列, 存檔）。"""
+    q = bg.jobs
+    monkeypatch.setattr(q, "state", {})
+    monkeypatch.setattr(q, "pending", [])
+    monkeypatch.setattr(q, "running", {})
+    monkeypatch.setattr(bg, "QUEUE_FILE", tmp_path / "queue.json")
+    monkeypatch.setattr(bg, "_QUEUE_READY", threading.Event())
+    return q, lambda *items: bg.QUEUE_FILE.write_text(json.dumps([{"song": s, "label": x} for s, x in items]), "utf-8")
+
+
 @pytest.mark.parametrize(("mine", "saved", "again"), [
     ("separate,pitch", "resume", False),
     ("separate,pitch,lyrics", "upgrade", False),
+    ("max", "upgrade", False),              # 再用一般設定分離一次會蓋掉高品質的結果
+    ("max", "separate,pitch,lyrics", False),
+    ("fine", "upgrade", False),
     ("separate,pitch", "all", True),        # 少了歌詞：照排
     ("back", "separate,pitch", True),       # 使用者排的是別的事：不能漏掉上次的
+    ("unfinished", "separate,pitch", True),   # 可能只補旋律
     ("separate,pitch", "fine", True),
 ])
-def test_restore_queue_skips_work_the_user_already_queued(app_module, monkeypatch, tmp_path, mine, saved, again):
-    from leihu.web import background as B
+def test_restore_queue_skips_work_the_user_already_queued(song, bg, queue, mine, saved, again):
+    q, save = queue
+    save((SID, saved))
+    q.submit("process", SID, lambda r: None, label=mine)
+    bg.restore_queue()
+    assert list(bg._active_labels(SID).values()) == [mine] + ([saved] if again else [])
+    assert bg._QUEUE_READY.is_set()
 
-    monkeypatch.setattr(B, "QUEUE_FILE", tmp_path / "queue.json")
-    monkeypatch.setattr(B, "_QUEUE_READY", threading.Event())
-    B.QUEUE_FILE.write_text(json.dumps([{"song": SID, "label": saved}, {"song": "upstr24402", "label": saved}]), "utf-8")
-    monkeypatch.setattr(B.jobs, "in_order", lambda: [{"kind": "process", "song": SID, "label": mine, "status": "queued"}])
-    sent = []
-    monkeypatch.setattr(B, "_resubmit", lambda sid, label: sent.append(sid))
-    B.restore_queue()
-    assert sent == ([SID] if again else []) + ["upstr24402"] and B._QUEUE_READY.is_set()
+
+def test_restore_queue_ignores_jobs_the_user_cancelled(song, bg, queue):
+    """取消了的工作還沒被移出佇列：不能當成使用者排過，不然上次的工作就永久不見了。"""
+    q, save = queue
+    save((SID, "upgrade"))
+    assert q.cancel(q.submit("process", SID, lambda r: None, label="separate,pitch"))
+    bg.restore_queue()
+    assert list(bg._active_labels(SID).values()) == ["upgrade"]
+
+
+def test_restore_queue_sees_jobs_queued_while_restoring(song, bg, queue, monkeypatch):
+    q, save = queue
+    save(("upstr24402", "upgrade"), (SID, "separate,pitch,lyrics"), (SID, "separate,pitch"), ("upstr24403", "upgrade"))
+    real = bg._resubmit
+
+    def resubmit(sid, label):
+        if sid == "upstr24402":   # 排回第一首時，使用者按了最後一首
+            q.submit("process", "upstr24403", lambda r: None, label="separate,pitch")
+        else:
+            real(sid, label)
+    monkeypatch.setattr(bg, "_resubmit", resubmit)
+    bg.restore_queue()
+    assert list(bg._active_labels("upstr24403").values()) == ["separate,pitch"]
+    assert list(bg._active_labels(SID).values()) == ["separate,pitch,lyrics", "separate,pitch"]   # 上次就有的兩種都排回
 
 
 def test_restore_registers_as_library_writer(app_module, monkeypatch, P):

@@ -650,12 +650,32 @@ def _resubmit(sid: str, label: str) -> None:
 
 
 def _label_steps(label: str) -> set[str]:
-    """這種工作會做哪些步驟；精細處理、最高品質、合音段落等另外的做法不算（空的）。"""
+    """這種工作要做哪些步驟。精細處理、最高品質、合音段落等另外的做法是空的：一般的處理不能取代它們。"""
     if label == "all":
         return {"import", "separate", "pitch", "lyrics"}
     if label in ("upgrade", "resume", "unfinished"):
         return {"separate", "pitch"}
     return set(label.split(",")) & {"import", "separate", "pitch", "lyrics"}
+
+
+def _covers(label: str) -> set[str]:
+    """使用者排了這種工作，哪些步驟就一定會做（和 _label_steps 反方向）。
+    shortcut: resume、unfinished 做完還會搜尋線上歌詞，/process 的「separate,pitch」不會，從標籤分不出來：
+    沒有歌詞的歌可能少搜尋一次，使用者可以自己按搜尋。"""
+    if label == "max":
+        return {"separate", "pitch", "lyrics"}
+    if label == "fine":
+        return {"separate", "pitch"}
+    if label in ("resume", "unfinished"):
+        return {"pitch"}   # 已經分離好的歌只補旋律
+    return _label_steps(label)
+
+
+def _active_labels(sid: str) -> dict[str, str]:
+    """這首歌排隊中、執行中的處理工作：工作編號 → 標籤。取消了的可能還在佇列裡，不算。"""
+    return {j["id"]: j.get("label") or "" for j in jobs.in_order()
+            if j.get("kind") == "process" and j.get("song") == sid
+            and j.get("status") in ("queued", "running") and not j.get("cancel")}
 
 
 def restore_queue() -> None:
@@ -666,18 +686,18 @@ def restore_queue() -> None:
         except Exception:
             saved = []
         n = 0
-        # fork：排回來時畫面已經能用。使用者先排的工作已經包含同樣的步驟，就不再排舊的（會重做一次分離）；沒包含的照排，不能漏
-        mine: dict[str, set[str]] = {}
-        for j in jobs.in_order():
-            if j.get("kind") == "process" and not j.get("cancel"):
-                mine.setdefault(j["song"], set()).update(_label_steps(j.get("label") or ""))
+        # fork：排回來時畫面已經能用。使用者先排的工作已經包含同樣的步驟，就不再排舊的（會重做一次分離，
+        # 或用一般設定蓋掉高品質的結果）；沒包含的照排，不能漏。ours：這裡自己排回去的，不算使用者排的
+        ours: set[str] = set()
         with P.restoring():
             for it in saved:
                 try:
-                    need = _label_steps(str(it["label"]))
-                    if need and need <= mine.get(str(it["song"]), set()):
+                    sid, label = str(it["song"]), str(it["label"])
+                    before, need = _active_labels(sid), _label_steps(label)
+                    if need and need <= set().union(*(_covers(x) for i, x in before.items() if i not in ours)):
                         continue
-                    _resubmit(str(it["song"]), str(it["label"]))
+                    _resubmit(sid, label)
+                    ours |= _active_labels(sid).keys() - before.keys()
                     n += 1
                 except Exception as e:
                     P.log_error("restore_queue", e)
