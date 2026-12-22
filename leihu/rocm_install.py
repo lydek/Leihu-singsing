@@ -292,7 +292,7 @@ def auto(I) -> tuple[str, str] | None:
     c = rocm.choice()   # 先看選擇檔：不自動裝的就不用載入驅動偵測（驅動卡住時要等到逾時）
     if c.get("rocm_failed"):
         return "cpu", (f"AMD 顯示卡（{c['rocm_failed']}）上次顯示卡運算測試沒有通過，安裝 CPU 版。"
-                       "更新顯示卡驅動程式後可以用 --gpu=rocm 執行修復再試一次")
+                       "更新顯示卡驅動程式後，從開始選單執行「修復（強制使用 AMD 顯示卡加速）」可以再試一次")
     if c.get("gpu") == "cpu":
         return "cpu", "依先前的選擇（--gpu=cpu）安裝 CPU 版"
     devs = hip_devices(I)
@@ -304,7 +304,7 @@ def auto(I) -> tuple[str, str] | None:
     igpu = [d for d in devs if d["arch"] in ARCHS]
     if igpu:
         return "cpu", (f"{_cards(igpu)} 是內顯，不自動安裝 AMD 顯示卡加速版，安裝 CPU 版。"
-                       "要用的話以 --gpu=rocm 執行修復")
+                       "要用的話，從開始選單執行「修復（強制使用 AMD 顯示卡加速）」")
     return "cpu", f"{_cards(devs)} 不支援顯示卡加速，安裝 CPU 版（處理會比較慢）"
 
 

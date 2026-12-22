@@ -90,10 +90,12 @@ async function applySink() {
 }
 
 /* ------------------------------------------------------------ 開啟歌曲 */
+let opening = "";   // 正在開（或最後開）的是哪一首
 export async function openSong(id: string) {
   if (DELETING.has(id)) throw new Error("這首歌正在刪除");
   pause();
   stopTap();
+  opening = id;
   const req = ++S.openReq, gen = libGen;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
   // 還沒送出的歌詞時間先存好，下面讀到的才是新的；fork（F7）：存歌詞卡住時最多等 2 秒，按了不會沒反應（沒存完的在背景繼續送）。
   // fork（F7 審查）：要開的就是還在存的那首時等存完（每次最多 15 秒）：不然讀到舊的，改完再存會蓋掉剛才的修改
@@ -1091,12 +1093,13 @@ export function rollDblClick(e: MouseEvent) {
 
 // 離開練唱畫面就暫停（同原版 show("lib")／show("about")）；歌曲被刪掉時清掉目前的歌
 watch(() => app.view, () => { if (!practiceShown()) pause(); S.dirty = true; });
-watch(() => app.song, s => {
+watch(() => app.song, (s, old) => {
   if (s) return;
   // 歌被刪掉、換了歌曲庫：放掉這首的分軌和視窗，載入中的也作廢（不然按播放會播舊分軌、用到 S.song 的功能會出錯）
   if (S.playing) pause();
   closeFineTune(); shClose();
-  S.openReq++; S.audioReq++; S.loadingAudio = false; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
+  if (old?.id === opening) S.openReq++;   // 刪的就是正在重開的這首才作廢；途中按了別首照常開（換歌曲庫另外由 libGen 擋）
+  S.audioReq++; S.loadingAudio = false; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
 });
 
 document.addEventListener("keydown", e => {

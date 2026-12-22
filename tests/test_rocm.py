@@ -811,7 +811,7 @@ def test_auto_skips_igpu_but_forced_installs(inst, ri, hip, monkeypatch, igpu):
     hip[:] = [_dev(0, "gfx1150", igpu, "AMD Radeon 890M Graphics")]
     _argv(monkeypatch)
     tag, desc = inst.detect_gpu()
-    assert tag == "cpu" and "890M" in desc and "--gpu=rocm" in desc
+    assert tag == "cpu" and "890M" in desc and "修復（強制使用 AMD 顯示卡加速）" in desc
     assert not rocm.CHOICE_FILE.exists()
     _argv(monkeypatch, "--gpu=rocm")
     assert inst.detect_gpu()[0] == "rocm" and rocm.choice()["arch"] == "gfx1150"
@@ -853,7 +853,7 @@ def test_failed_gpu_test_is_not_retried_automatically(inst, ri, hip, monkeypatch
     assert inst.check_gpu_kernels("rocm") == "cpu"
     assert rocm.choice() == {"gpu": "cpu", "rocm_failed": "gfx1201"} and not ri.chosen()
     tag, desc = inst.detect_gpu()
-    assert tag == "cpu" and "--gpu=rocm" in desc
+    assert tag == "cpu" and "修復（強制使用 AMD 顯示卡加速）" in desc
     _argv(monkeypatch, "--gpu=rocm")
     assert inst.detect_gpu()[0] == "rocm" and ri.chosen()
 
