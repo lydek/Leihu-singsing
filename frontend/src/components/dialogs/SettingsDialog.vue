@@ -346,6 +346,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
       </div>
       <div class="row">
         <button id="cfg-save" class="primary" @click="saveSettings()">儲存</button>
+        <span class="spacer"></span>
         <button id="cfg-close" class="ghost" @click="closeSettings">關閉</button>
       </div>
   </ModalDialog>

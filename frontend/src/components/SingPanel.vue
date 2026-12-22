@@ -51,7 +51,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
     </div>
     <div class="row">
       <label for="mic-dev" class="hint">麥克風</label>
-      <select id="mic-dev" :value="MIC.micId" style="flex:1;min-width:0" @change="setMicDev(($event.target as HTMLSelectElement).value)">
+      <select id="mic-dev" :value="MIC.micId" style="flex:1 1 200px;min-width:0" @change="setMicDev(($event.target as HTMLSelectElement).value)">
         <option value="">系統預設</option>
         <option v-for="d in MIC.devs" :key="d.id" :value="d.id">{{ d.label }}</option>
       </select>

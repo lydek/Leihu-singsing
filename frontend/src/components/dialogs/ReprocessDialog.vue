@@ -45,6 +45,7 @@ async function go() {
       </fieldset>
       <div class="row">
         <button id="rp-go" class="primary" @click="go">開始處理</button>
+        <span class="spacer"></span>
         <button id="rp-close" class="ghost" @click="DLG.rp = null">取消</button>
       </div>
   </ModalDialog>
