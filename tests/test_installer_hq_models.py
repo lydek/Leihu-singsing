@@ -32,7 +32,7 @@ def installer(tmp_path, monkeypatch):
             return mod.state["gpu"]
         if "ensure_model" in code and "HQ" in code:
             monkeypatch.setitem(sys.modules, "pipeline", fake)
-            exec(code, {"sys": sys})
+            exec(code, {"sys": sys})  # noqa: S102  installer.py 自己的程式碼，不是外部輸入
             return mod.state["ok"], "ok" if mod.state["ok"] else "連線失敗"
         return True, "ok"
     monkeypatch.setattr(mod, "probe", probe)
