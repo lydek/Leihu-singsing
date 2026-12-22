@@ -9,6 +9,7 @@ import {
   toggleGroup, useLyrics,
 } from "../practice/lyricsPanel";
 import { cur } from "../practice/engine";
+import { openFineTune } from "../practice/fineTune";
 import { LIVE } from "../practice/live";
 import { DLG } from "../lib/dialogs";
 import { store } from "../lib/store";
@@ -182,7 +183,8 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
         <div class="row">
           <button id="align-local" class="primary" :disabled="LP.alignBusy" title="建議先用這個：強制對齊直接找出每個字的發音在歌聲的哪裡，一首約 10～30 秒，不花 API 費用。第一次會下載對齊模型（約 1.2 GB）" @click="alignLocal">本機對齊（免費）</button>
           <button id="align" :disabled="LP.alignBusy" title="歌詞和這個版本不完全一樣時用：Claude 判斷哪些句子這版沒唱，其他句子用強制對齊找出每個字的時間。需連網，一首約 1～3 分鐘、台幣十元上下的 API 費用" @click="align">用 Claude 對齊</button>
-          <span id="align-state" class="hint">{{ LP.alignState }}</span></div>
+          <span id="align-state" class="hint">{{ LP.alignState }}</span>
+          <button v-if="LP.alignDone && S.lines.length" id="align-ft" @click="openFineTune">逐字微調視窗</button></div>
         <span id="align-cost" class="hint">{{ LP.alignCost }}</span>
       </div>
     </details>

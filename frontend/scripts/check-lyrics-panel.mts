@@ -6,7 +6,7 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, commitLines, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync, undoLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, commitLines, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlaySync } = await import("../src/practice/overlay.ts");
@@ -119,6 +119,7 @@ for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"])
   await alignLocal();
   await flushLyrics(); await tick();   // 存完會重讀這首的歌詞狀態：等它回來，不要拖到下一輪
   assert.equal(LP.alignBusy, false, during);
+  assert.equal(LP.alignDone, during === "none", during);   // 沒套用結果就不放「逐字微調視窗」按鈕
   if (during === "none") {
     assert.deepEqual([S.lrc.trim(), puts, S.autoLrc], ["[00:01.00]第一句", 1, "新的辨識結果"]);
     assert.match(LP.alignState, /^對齊完成，已儲存，對到 90% 的字/);
@@ -226,7 +227,19 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   assert.equal(S.showLyr, false);
   assert.equal(LP.notice, "自動對齊完成");
   assert.match(LP.alignState, /第 2 句沒有唱。 可以打開/);
+  assert.equal(LP.alignDone, true);
   await flushLyrics();
+  // fork：換成別份歌詞後，對齊的訊息和按鈕收掉；正在對齊時的進度不動
+  globalThis.fetch = (async (url: string) => json(url.endsWith("/lyrics") ? {} : { lrc: "[00:01.00]別份", how: "x" })) as any;
+  for (const swap of [() => useLyrics("auto"), () => importLrcFile(new File(["[00:01.00]別份"], "a.lrc")), () => applyCandidate({ track: "A", plain: "a" } as any)]) {
+    LP.alignDone = true; LP.alignState = "對齊完成"; S.lrc = "[00:01.00]第一句";
+    await swap();
+    assert.deepEqual([S.lrc, LP.alignDone, LP.alignState], ["[00:01.00]別份", false, ""]);
+  }
+  LP.alignBusy = true; LP.alignState = "本機對齊中…";
+  await useLyrics("auto");
+  assert.equal(LP.alignState, "本機對齊中…");
+  LP.alignBusy = false;
 }
 
 // ---- 2.4.3：本機對齊用強制對齊時，狀態說幾句沒把握；用舊方法時說對到幾 %
@@ -253,7 +266,9 @@ for (const [meta, want] of [
   await flushLyrics();
   S.lines[0].t = 5; commitLines(true);   // 對齊之後自己又調了一次
   undoLyrics(); await flushLyrics();
+  assert.equal(LP.alignDone, true);   // 只退回對齊之後的調整：結果還算數
   undoLyrics();
+  assert.deepEqual([LP.alignDone, LP.alignState], [false, ""]);
   saveLyricsSoon();   // 還沒送出又排了一次存檔：清除不能漏掉
   await flushLyrics();
   assert.deepEqual(puts.slice(-2).map(p => p.clear_check), [undefined, true]);
@@ -274,10 +289,12 @@ for (const [meta, want] of [
   assert.equal(LP.alignState, "乙歌的狀態");
   assert.equal(toasts.at(-1), "「甲歌」對齊失敗：額度不足");
   S.song = { id: "a", title: "甲歌" } as any;
+  LP.alignDone = true;   // 上一次對齊成功過
   const q = align();
   for (let i = 0; i < 5; i++) await tick();
   fail(); await q;
   assert.equal(LP.alignState, "額度不足");   // 沒換歌：照舊寫在面板
+  assert.equal(LP.alignDone, false);   // 上一次對齊成功留下的按鈕也要收掉
 }
 
 console.log("歌詞面板檢查通過");

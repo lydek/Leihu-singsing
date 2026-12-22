@@ -229,7 +229,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
         <button v-else class="cat add" @click="startAdd">＋ 新增分類</button>
       </nav>
       <span class="lib-right">
-        <button id="lib-pick" :aria-pressed="!!LIB.pick" title="勾選多首歌一起換分類、優先處理或刪除" @click="togglePicking">{{ LIB.pick ? "結束多選" : "多選" }}</button>
+        <button v-if="!app.live" id="lib-pick" :aria-pressed="!!LIB.pick" title="勾選多首歌一起換分類、優先處理或刪除" @click="togglePicking">{{ LIB.pick ? "結束多選" : "多選" }}</button>
         <button id="lib-draw" :disabled="DRAW.busy" title="從目前顯示的歌（分類、搜尋結果）裡隨機抽一首處理好的歌，直接進練唱" @click="drawSong">抽歌</button>
         <select id="lib-sort" v-model="LIB.sort" aria-label="排序"><option value="new">最新加入</option><option value="title">依曲名</option><option value="artist">依歌手</option><option value="recent">最近練過</option><option value="most">最常唱</option></select>
         <select id="lib-scope" v-model="LIB.scope" aria-label="搜尋範圍" title="搜尋範圍">
