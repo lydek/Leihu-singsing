@@ -115,7 +115,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
       </div>
     </details>
     <div class="row lrc-tools">
-      <span class="find"><input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞（Enter 找下一個）" aria-label="搜尋歌詞" @keydown="onFindKey" @input="!($event as InputEvent).isComposing && (findAt = -1, findLrc(1))">
+      <span class="find"><input ref="findEl" id="lrc-find" v-model="findQ" type="search" placeholder="搜尋歌詞" aria-label="搜尋歌詞" @keydown="onFindKey" @input="!($event as InputEvent).isComposing && (findAt = -1, findLrc(1))">
       <span id="lrc-find-n" class="hint num">{{ findN }}</span>
       <button id="lrc-find-prev" class="ghost" type="button" aria-label="上一個" title="上一個（Shift+Enter）" @click="findLrc(-1)">▲</button>
       <button id="lrc-find-next" class="ghost" type="button" aria-label="下一個" title="下一個（Enter）" @click="findLrc(1)">▼</button></span>

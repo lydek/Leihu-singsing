@@ -160,6 +160,8 @@ def test_judge_toggle_in_display_menu(page):
     btn.click()
     expect(btn).not_to_have_class(re.compile(r"\bon\b"))
     expect(box).not_to_be_checked()
+    expect(btn).to_have_text("已關閉")      # 按鈕寫目前的狀態，名稱（aria-label）不變
+    expect(btn).to_have_attribute("aria-label", "每句評分")
 
 
 def test_char_edit_restores_lyrics_on_melody_after_resizing(page):
@@ -569,3 +571,64 @@ def test_take_row_keyboard_space_selects_once(page):
     page.wait_for_timeout(300)
     assert len(reqs) == 1, reqs
     _played(page, False)
+
+
+def _box(page, selector: str) -> dict:
+    return page.locator(selector).evaluate("e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, width: r.width }; }")
+
+
+def test_pick_bar_stays_below_header_when_scrolled(page):
+    """介面檢視：多選時往下捲，「全選／刪除／完成」那一列跟著捲走，要捲回最上面才按得到。"""
+    page.set_viewport_size({"width": 1000, "height": 260})
+    page.goto("/")
+    _expect()(page.locator(".song").first).to_be_visible()
+    page.click("#lib-pick")
+    before = _box(page, "#pick-bar")["top"]
+    page.evaluate("window.scrollTo(0, document.documentElement.scrollHeight)")
+    page.wait_for_function("window.scrollY > 0")
+    assert page.evaluate("window.scrollY") > before - _box(page, "header.bar")["bottom"], "頁面不夠長，測不到"
+    bar = _box(page, "#pick-bar")
+    assert bar["top"] >= _box(page, "header.bar")["bottom"]
+    assert bar["bottom"] <= 260
+
+
+def test_live_toast_does_not_cover_live_bar(page):
+    """介面檢視：直播模式的常用按鈕在畫面最下面，通知也在最下面，剛好蓋住「卡拉OK」「原唱只給我聽」。"""
+    page.set_viewport_size({"width": 960, "height": 640})
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle")
+    page.evaluate("document.activeElement.blur()")
+    page.keyboard.press("Control+z")     # 沒有可以復原的修改：跳 toast
+    _expect()(page.locator("#toast")).to_be_visible()
+    toast = _box(page, "#toast")
+    assert toast["top"] >= _box(page, "header.bar")["bottom"]
+    assert toast["bottom"] < _box(page, "#live-bar")["top"]
+
+
+@pytest.mark.parametrize(("width", "height"), [(960, 640), (1280, 720)])
+def test_adjust_row_visible_in_short_window(page, width, height):
+    """介面檢視：視窗最小（960×640）或歌名很長時，「調整歌詞」打開的那一列掉到畫面外。"""
+    page.set_viewport_size({"width": width, "height": height})
+    page.goto("/")
+    _open_song(page, SID1)
+    page.locator("#p-title").evaluate("e => { e.textContent = '很長的歌名'.repeat(30); }")
+    page.click("#adj-btn")
+    _expect()(page.locator(".adj-row")).to_be_visible()
+    page.evaluate("window.scrollTo(0, 0)")
+    assert _box(page, ".adj-row")["bottom"] <= height
+    for _ in range(10):                  # 歌詞放到最大（2 倍）也看得到
+        page.click("#lyr-bigger")
+    page.evaluate("window.scrollTo(0, 0)")
+    assert _box(page, ".adj-row")["bottom"] <= height
+
+
+def test_narrow_library_and_mic_select(page):
+    """介面檢視：手機寬度時歌曲庫的搜尋列撐出畫面；視窗 960 寬時麥克風選單被旁邊的說明擠到看不到名稱。"""
+    page.set_viewport_size({"width": 390, "height": 800})
+    page.goto("/")
+    _expect()(page.locator(".song").first).to_be_visible()
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    page.set_viewport_size({"width": 960, "height": 640})
+    _open_song(page, SID1)
+    assert _box(page, "#mic-dev")["width"] >= 200

@@ -112,6 +112,7 @@ watch(() => S.editLyr, on => {
   if (!on && S.lyrBefore != null) { S.showLyr = S.lyrBefore; S.lyrBefore = null; S.dirty = true; }
   if (on) editHintT = window.setTimeout(() => (editHint.value = false), 6000);
 });
+const songName = computed(() => S.song ? S.song.title + (S.song.artist ? ` — ${S.song.artist}` : "") : "");
 const rollH = ref(0);
 const applyH = (h: number) => { rollH.value = h ? clamp(h, 160, window.innerHeight * 0.8) : 0; S.dirty = true; };
 applyH(store.get("rollH", 0));   // 上次在大視窗拖的高度，到矮視窗也要夾住（同原版）
@@ -160,7 +161,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
   <section ref="view" id="view-practice">
     <div class="p-head">
       <button id="back" class="ghost" @click="app.view = 'lib'">← 歌曲庫</button>
-      <h1 id="p-title">{{ S.song ? S.song.title + (S.song.artist ? ` — ${S.song.artist}` : "") : app.live ? "從左邊選一首歌" : "" }}</h1>
+      <h1 id="p-title" :title="songName">{{ songName || (app.live ? "從左邊選一首歌" : "") }}</h1>
       <span id="p-chips" class="row">
         <template v-if="S.song">
           <span class="chip" :class="S.song.separation === 'uvr' ? 'ok' : 'warn'">{{ S.song.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
@@ -173,7 +174,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
 
     <div class="stage" :class="{ nomel: !S.showMel }">
       <div id="judge" class="judge" aria-live="polite"><span v-if="MIC.judge" :key="MIC.judge.n" class="j" :class="MIC.judge.grade"><span class="g">{{ MIC.judge.label }}</span><span class="s">{{ MIC.judge.sub }}</span></span></div>
-      <div ref="wrap" class="roll-wrap" :style="rollH ? { height: rollH + 'px' } : undefined">
+      <div ref="wrap" class="roll-wrap" :style="{ '--ls': S.lyrScale, height: rollH ? rollH + 'px' : undefined }">
         <canvas ref="roll" id="roll" :class="{ editing: S.editLyr }" aria-label="旋律卷軸，點一下可跳到該時間"
           @pointerdown="rollDown" @pointermove="rollMove" @pointerup="rollUp" @pointercancel="rollUp" @dblclick="rollDblClick"></canvas>
         <div ref="hud" id="hud" class="hud"></div>
@@ -236,7 +237,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
             <div class="pop-row"><label for="lyr-size">旋律上的字級</label><input id="lyr-size" v-model.number="S.lyrSize" type="range" min="12" max="40" step="1" @input="onLyrSize"></div>
             <div class="pop-row"><label for="zoom">旋律視窗長度</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></div>
             <!-- 和「我的演唱」的勾選框是同一個設定（舊前端 #judge-btn，移植時漏掉） -->
-            <div class="pop-row"><span>每句評分</span><button id="judge-btn" :class="{ on: MIC.judgeOn }" :aria-pressed="MIC.judgeOn" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">每句評分</button></div>
+            <div class="pop-row"><span>每句評分</span><button id="judge-btn" aria-label="每句評分" :class="{ on: MIC.judgeOn }" :aria-pressed="MIC.judgeOn" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">{{ MIC.judgeOn ? "已開啟" : "已關閉" }}</button></div>
           </div>
         </span>
         <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、下一句對準、這個字對準、±0.1 秒、逐字調整" @click="toggleAdj">調整歌詞</button>

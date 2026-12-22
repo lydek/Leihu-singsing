@@ -27,8 +27,8 @@ watch(() => DLG.keys, on => { if (on) numLyr.value = store.get("numLyr", true); 
         <tr><td><kbd>?</kbd></td><td>這個一覽</td></tr>
       </table>
       <p class="hint">游標在文字框裡時不作用。練唱台不在最前面也能用的全域快捷鍵在「設定 › 直播」。</p>
-      <div class="row">
-        <button id="keys-close" class="primary" @click="DLG.keys = false">關閉</button>
+      <div class="row" style="justify-content:flex-end">
+        <button id="keys-close" class="ghost" @click="DLG.keys = false">關閉</button>
       </div>
   </ModalDialog>
 </template>

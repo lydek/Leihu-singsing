@@ -596,6 +596,25 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/style.css', r'\+@media\ \(max\-width:\ 640px\)\ \{\ \.hk\-list\ \{\ grid\-template\-columns:\ 1fr\ auto\ auto;\ \}\ \.hk\-row\ \.lb,\ \.hk\-row\ \.hk\-st\ \{\ grid\-column:\ 1\ /\ \-1;\ \}\ \}', 1),
     ('static/timing.html', r'\-\ \ \ \ if\ \(el\ \&\&\ \$\("\#follow"\)\.checked\ \&\&\ Date\.now\(\)\ \-\ ST\.userScroll\ >\ 4000\)\ el\.scrollIntoView\(\{\ block:\ "center",\ behavior:\ "smooth"\ \}\);', 1),
     ('static/timing.html', r'\+\ \ \ \ if\ \(el\ \&\&\ \$\("\#follow"\)\.checked\ \&\&\ Date\.now\(\)\ \-\ ST\.userScroll\ >\ 4000\)\ el\.scrollIntoView\(\{\ block:\ "center",\ behavior:\ matchMedia\("\(prefers\-reduced\-motion:\ reduce\)"\)\.matches\ \?\ "auto"\ :\ "smooth"\ \}\);', 1),
+    # static/style.css：2.4.4.1 介面檢視：多選列固定、直播通知移到上面、矮視窗縮旋律區、開啟狀態改主題色、長歌名省略
+    ('static/style.css', r'\-\.on\ \{\ background:\ var\(\-\-ink\);\ color:\ var\(\-\-bg\);\ border\-color:\ var\(\-\-ink\);\ \}', 1),
+    ('static/style.css', r'\+\.on,\ \.ghost\.on:hover\ \{\ background:\ var\(\-\-accent\);\ color:\ var\(\-\-accent\-ink\);\ border\-color:\ var\(\-\-accent\);\ \}', 1),
+    ('static/style.css', r'\-\.roll\-wrap\ \{\ position:\ relative;\ height:\ clamp\(260px,\ 44vh,\ 460px\);\ \}', 1),
+    ('static/style.css', r'\+\.roll\-wrap\ \{\ position:\ relative;\ \-\-lh:\ 90px;\ height:\ clamp\(140px,\ min\(44vh,\ 100vh\ \-\ 315px\ \-\ max\(90px,\ var\(\-\-lh\)\ \*\ var\(\-\-ls,\ 1\)\)\),\ 460px\);\ \}\ \ \ /\*\ fork：矮視窗先縮旋律區，「調整歌詞」那一列才看得到；\-\-lh\ 是三行歌詞的高度，跟著\ A−／A＋\ 放大\ \*/', 1),
+    ('static/style.css', r'\+\.stage:has\(\.lyr\.furi\)\ \.roll\-wrap\ \{\ \-\-lh:\ 125px;\ \}\ \ \ /\*\ 標音的行高比較大\ \*/', 1),
+    ('static/style.css', r'\-\.pop\.menu\ button\.on\ \{\ background:\ var\(\-\-shade\);\ color:\ var\(\-\-ink\);\ font\-weight:\ 600;\ \}', 1),
+    ('static/style.css', r'\+\.pop\.menu\ button\.on\ \{\ background:\ var\(\-\-accent\);\ color:\ var\(\-\-accent\-ink\);\ font\-weight:\ 600;\ \}', 1),
+    ('static/style.css', r'\-\.cat\.cur\ \.n\ \{\ color:\ inherit;\ opacity:\ \.7;\ \}', 1),
+    ('static/style.css', r'\+\.cat\.cur\ \.n\ \{\ color:\ inherit;\ \}', 1),
+    ('static/style.css', r'\+/\*\ fork：介面檢視。\-\-bar\-h\ 是頂部導覽列目前的高度（App\.vue\ 量，窄視窗會折成兩行）\ \*/', 1),
+    ('static/style.css', r'\-\.cat\.cur\ \{\ background:\ var\(\-\-ink\);\ color:\ var\(\-\-bg\);\ border\-color:\ var\(\-\-ink\);\ \}', 1),
+    ('static/style.css', r'\+\.cat\.cur\ \{\ background:\ var\(\-\-accent\);\ color:\ var\(\-\-accent\-ink\);\ border\-color:\ var\(\-\-accent\);\ \}', 1),
+    ('static/style.css', r'\+\.pick\-bar\ \{\ position:\ sticky;\ top:\ calc\(var\(\-\-bar\-h,\ 56px\)\ \+\ 6px\);\ z\-index:\ 4;\ box\-shadow:\ 0\ \-8px\ 0\ var\(\-\-bg\);\ \}\ \ \ /\*\ 多選：往下捲也按得到；陰影蓋住和導覽列之間的縫\ \*/', 1),
+    ('static/style.css', r'\+html:has\(\.pick\-bar\)\ \{\ scroll\-padding\-top:\ calc\(var\(\-\-bar\-h,\ 56px\)\ \+\ 140px\);\ \}\ \ \ /\*\ 鍵盤移到的歌不被多選列蓋住（窄視窗會折成三行）\ \*/', 1),
+    ('static/style.css', r'\+\.lib\-right\ \{\ flex\-wrap:\ wrap;\ \}', 1),
+    ('static/style.css', r'\+\.p\-head\ h1\ \{\ min\-width:\ 0;\ overflow:\ hidden;\ text\-overflow:\ ellipsis;\ white\-space:\ nowrap;\ \}\ \ \ /\*\ 長歌名不佔第二行，全名在\ title\ \*/', 1),
+    ('static/style.css', r'\+@media\ \(min\-width:\ 641px\)\ \{\ \.p\-head\ \{\ flex\-wrap:\ nowrap;\ \}\ \#p\-chips\ \{\ flex:\ none;\ \}\ \}', 1),
+    ('static/style.css', r'\+body\.live\ \.toast\[popover\]\ \{\ top:\ calc\(var\(\-\-bar\-h,\ 56px\)\ \+\ 8px\);\ bottom:\ auto;\ \}\ \ \ /\*\ 直播模式的常用按鈕在最下面，通知改到上面\ \*/', 1),
 ]
 
 # 伺服器 log 裡代表「這次執行條件和平常不同」的訊息：一律列進報告，不然結果會被誤解

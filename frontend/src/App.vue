@@ -34,6 +34,9 @@ const claudeChip = () => {
 function openSettings(usage: boolean) { DLG.setUsage = usage; DLG.settings = true; }
 const ytNotice = ref(false);
 onMounted(pollJobs);
+const bar = ref<HTMLElement>();
+// 導覽列的高度給 style.css 用（多選列、直播模式的通知排在它下面）
+onMounted(() => new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", `${bar.value!.offsetHeight}px`)).observe(bar.value!));
 
 /* 2.3.1：YouTube 下載與歌單批次匯入預設隱藏。3 秒內點左上標題五下開啟，開啟時跳一次提醒 */
 let clicks: number[] = [];
@@ -93,7 +96,7 @@ async function updClick(e: MouseEvent) {
 </script>
 
 <template>
-  <header class="bar">
+  <header ref="bar" class="bar">
     <span class="logo" id="logo" @click="logoClick"><img class="logo-mark" src="/static/icon.png" alt="" width="26" height="26">雷虎練唱台<small id="ver">{{ JOBS.version }}</small></span>
     <nav class="row">
       <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="navLib">歌曲庫</button>
