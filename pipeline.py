@@ -1982,7 +1982,8 @@ def clean_song(d: Path, used=lambda: 0.0, variant_idle: float = 1800.0) -> int:
         return 0
     keep = f"v2_k{key:+d}_s100" if key else None
     for v in d.glob("_old_v*"):   # fork：上次移走了但沒刪完的
-        shutil.rmtree(v, ignore_errors=True)
+        if _VARIANT_NAME_RE.fullmatch(v.name.removeprefix("_old_")):   # 使用者自己放的 _old_vocals 之類不碰
+            shutil.rmtree(v, ignore_errors=True)
     for v in [*d.glob("v_k*"), *d.glob("v2_k*")]:
         if not v.is_dir() or v.name == keep or not _VARIANT_NAME_RE.fullmatch(v.name):
             continue
@@ -2005,7 +2006,8 @@ def clean_song(d: Path, used=lambda: 0.0, variant_idle: float = 1800.0) -> int:
         if now - last > TEMP_KEEP_S:
             shutil.rmtree(sep, ignore_errors=True)
             freed += size if not sep.exists() else 0
-    old = [(f, TEMP_KEEP_S) for f in (*d.glob("*.tmp"), *d.glob("*.tmp.*"), *d.glob("v2_k*/*.tmp.*"))]
+    old = [(f, TEMP_KEEP_S) for f in (*d.glob("*.tmp"), *d.glob("*.tmp.*"),
+                                    *(f for f in d.glob("v2_k*/*.tmp.*") if _VARIANT_NAME_RE.fullmatch(f.parent.name)))]
     td = d / "takes"
     if td.is_dir():
         old += [(f, PREVIEW_KEEP_S) for f in (*td.glob("*.vocal_*.wav"), *td.glob("*.preview.wav"))]
