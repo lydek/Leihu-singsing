@@ -17,8 +17,8 @@ import LyricsPanel from "../components/LyricsPanel.vue";
 import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
 import { openFineTune } from "../practice/fineTune";
-import { charAdjust, LP, openTimingPopup } from "../practice/lyricsPanel";
-import { MIC, setJudge } from "../practice/mic";
+import { charAdjust, LP, openTimingPopup, UNDO, undoLyrics } from "../practice/lyricsPanel";
+import { MIC, setJudge, toggleRec } from "../practice/mic";
 import { DLG } from "../lib/dialogs";
 
 const view = ref<HTMLElement>(), roll = ref<HTMLCanvasElement>(), hud = ref<HTMLElement>(), wrap = ref<HTMLElement>();
@@ -32,6 +32,13 @@ onMounted(() => bindEls({
   time: time.value!, seek: seekEl.value!,
 }));
 
+// 剛錄好的錄音：清單在播放列下面，矮一點的視窗要捲很遠才看得到
+const lastTake = computed(() => MIC.takes.find(t => t.id === MIC.last));
+function showTake() {
+  const el = view.value!.querySelectorAll<HTMLElement>(".take")[MIC.takes.findIndex(t => t.id === MIC.last)];   // 不一定在最上面：可能是重傳的舊錄音，或別的視窗又錄了一筆
+  el?.focus({ preventScroll: true });
+  el?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
+}
 const playLabel = computed(() => (S.wantPlay ? "載入中…" : S.playing ? "暫停" : "播放"));
 const KEYS = Array.from({ length: 13 }, (_, i) => 6 - i);   // ±6 就涵蓋所有調；再多就等於換八度
 const keyLabel = (k: number) => (k === 0 ? "0（原調）" : (k > 0 ? "+" : "−") + Math.abs(k));
@@ -112,7 +119,7 @@ watch(() => S.editLyr, on => {
   if (!on && S.lyrBefore != null) { S.showLyr = S.lyrBefore; S.lyrBefore = null; S.dirty = true; }
   if (on) editHintT = window.setTimeout(() => (editHint.value = false), 6000);
 });
-const songName = computed(() => S.song ? S.song.title + (S.song.artist ? ` — ${S.song.artist}` : "") : "");
+const songName = computed(() => app.song ? app.song.title + (app.song.artist ? ` — ${app.song.artist}` : "") : "");   // S 是 shallowReactive，改 S.song 的內容畫面不會更新
 const rollH = ref(0);
 const applyH = (h: number) => { rollH.value = h ? clamp(h, 160, window.innerHeight * 0.8) : 0; S.dirty = true; };
 applyH(store.get("rollH", 0));   // 上次在大視窗拖的高度，到矮視窗也要夾住（同原版）
@@ -162,6 +169,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
     <div class="p-head">
       <button id="back" class="ghost" @click="app.view = 'lib'">← 歌曲庫</button>
       <h1 id="p-title" :title="songName">{{ songName || (app.live ? "從左邊選一首歌" : "") }}</h1>
+      <button v-if="S.song && !app.live" id="p-edit" class="ghost" title="改歌名、歌手、預設 KEY、分類" @click="DLG.edit = S.song">編輯</button>
       <span id="p-chips" class="row">
         <template v-if="S.song">
           <span class="chip" :class="S.song.separation === 'uvr' ? 'ok' : 'warn'">{{ S.song.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
@@ -198,6 +206,9 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
       </div>
       <div class="transport">
         <button id="play" class="primary" @click="togglePlay">{{ playLabel }}</button>
+        <button v-if="!app.live || MIC.recording" id="rec-quick" class="rec" :class="{ live: MIC.recording }" title="邊唱邊錄，停止後自動評分；麥克風沒開會先開啟。請戴耳機，避免伴奏被收進去"
+          @click="toggleRec">{{ MIC.recording ? "■ 停止" : "● 錄音" }}</button>
+        <button v-if="lastTake && !app.live && !MIC.recording" id="rec-result" @click="showTake">{{ lastTake.acc == null ? "看結果" : `看結果 ${Math.round(lastTake.acc * 100)}%` }}</button>
         <button id="skip-intro" class="ghost" title="跳到第一句歌詞前 5 秒" @click="skipIntro">跳過前奏</button>
         <label class="hint" title="從頭播放或錄音時，自動從第一句前 5 秒開始"><input id="auto-skip" v-model="S.autoSkip" type="checkbox"> 自動</label>
         <span ref="time" id="time" class="num">0:00.0 / 0:00</span>
@@ -238,9 +249,10 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
             <div class="pop-row"><label for="zoom">旋律視窗長度</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></div>
             <!-- 和「我的演唱」的勾選框是同一個設定（舊前端 #judge-btn，移植時漏掉） -->
             <div class="pop-row"><span>每句評分</span><button id="judge-btn" aria-label="每句評分" :class="{ on: MIC.judgeOn }" :aria-pressed="MIC.judgeOn" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">{{ MIC.judgeOn ? "已開啟" : "已關閉" }}</button></div>
+            <div class="pop-row"><span>播放中拖句子</span><button id="lyr-drag" aria-label="播放中拖句子" :class="{ on: S.dragLyr }" :aria-pressed="S.dragLyr" title="開著時（會記住），練唱中或暫停時都可以直接用滑鼠拖曳卷軸上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">{{ S.dragLyr ? "已開啟" : "已關閉" }}</button></div>
           </div>
         </span>
-        <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、下一句對準、這個字對準、±0.1 秒、逐字調整" @click="toggleAdj">調整歌詞</button>
+        <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、下一句對準、這個字對準、±0.1 秒、在旋律上拖字、逐字微調、換歌詞" @click="toggleAdj">調整歌詞</button>
         <button id="lyr-flag" type="button" :class="{ on: LIVE.flag }" title="歌詞不準先標起來：歌曲庫的「歌詞待修」分類會列出來，下播後一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
         <span class="pop-wrap">
           <button id="more-btn" type="button" popovertarget="more-pop" aria-expanded="false" aria-label="更多功能" title="更多功能">⋯</button>
@@ -257,31 +269,21 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         </span>
       </div>
       <div id="adj-row" class="adj-row" role="toolbar" aria-label="歌詞微調">
-        <b>歌詞調整</b>
         <button id="lv-now" title="播放到這句開口時按：目前這句對到現在的位置。勾「後面的句子一起移動」時後面跟著移；九宮格 2 只移這一句" @click="liveAction('now')">這句對準</button>
         <button id="lv-next" title="歌詞慢半拍時用：歌手開口唱、畫面還停在上一句時按，把下一句對到現在的位置。勾「後面的句子一起移動」時後面跟著移；九宮格 3 只移這一句" @click="liveAction('next-line')">下一句對準</button>
-        <button id="lv-char" title="單一個字對準：聽到某個字開口時按，把離現在最近的字移到現在的位置（九宮格 5）。只有已經排好逐字時間的句子才能用（對齊過、逐字調整過，或自動分配過）" @click="charAdjust(LIVE.from)">這個字對準</button>
+        <button id="lv-char" title="單一個字對準：聽到某個字開口時按，把離現在最近的字移到現在的位置（九宮格 5）。只有已經排好逐字時間的句子才能用（對齊過、在旋律上拖過字，或自動分配過）" @click="charAdjust(LIVE.from)">這個字對準</button>
         <button id="lv-minus" title="目前這句提早 0.1 秒" @click="liveAction('minus')">−0.1</button>
         <button id="lv-plus" title="目前這句延後 0.1 秒" @click="liveAction('plus')">＋0.1</button>
         <label class="hint"><input id="lv-from" v-model="LIVE.from" type="checkbox"> 後面的句子一起移動</label>
-        <button id="lyr-edit" :class="{ on: S.editLyr }" :aria-pressed="S.editLyr" title="暫停後拖曳每句、每個字的時間，雙擊字可以修改文字" @click="toggleEdit">逐字調整</button>
+        <button v-if="!app.live" id="lyr-edit" :class="{ on: S.editLyr }" :aria-pressed="S.editLyr" title="暫停後拖曳每句、每個字的時間，雙擊字可以修改文字" @click="toggleEdit">在旋律上拖字</button>
+        <button id="ft-open" title="開一個專用的大畫面，一次看三句、逐字拖曳調整時間" @click="openFineTune">逐字微調</button>
+        <button id="lv-search" title="歌詞不對、或整份換掉：搜尋線上歌詞、貼上歌詞自動對齊、匯入歌詞檔、重新辨識" @click="openLsDlg">換歌詞</button>
         <!-- 歌詞待修：一般版面在上面那排已經有，只在直播模式（上面那排藏起來）顯示 -->
         <button v-if="app.live" id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
-        <span class="spacer"></span>
-        <span class="hint">調整會自動儲存</span>
-        <!-- B11：少用的調整方式收進「⋯」，這一排只留常用的 -->
-        <span class="pop-wrap">
-          <button id="adj-more-btn" type="button" popovertarget="adj-pop" aria-expanded="false" aria-label="更多歌詞調整" title="更多歌詞調整">⋯</button>
-          <div id="adj-pop" popover="auto" class="pop menu" @toggle="popToggle" @click.capture="popPick">
-            <button id="lyr-drag" :class="{ on: S.dragLyr }" :aria-pressed="S.dragLyr" title="開著時（會記住），練唱中或暫停時都可以直接用滑鼠拖曳卷軸上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">播放中拖句子</button>
-            <button id="ft-open" title="開一個專用的大畫面，一次看三句、逐字拖曳調整時間" @click="openFineTune">逐字微調視窗</button>
-            <button id="lv-pop" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
-            <hr>
-            <button id="lv-search" title="歌詞不對、或整份換掉：搜尋線上歌詞（LRCLIB、網易雲、酷狗）" @click="openLsDlg">搜尋線上歌詞</button>
-            <!-- 直播歌單：一般版面在上面那排的「⋯」已經有，直播模式上面那排藏起來 -->
-            <button v-if="app.live" id="lv-setlist" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
-          </div>
-        </span>
+        <!-- 直播模式看不到上面那排和下面的歌詞面板：直播歌單、逐句調整視窗放這裡 -->
+        <button v-if="app.live" id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
+        <button v-if="app.live" id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
+        <button v-if="UNDO.n" id="lv-undo" title="復原上一次的歌詞修改（Ctrl+Z）" @click="undoLyrics">復原</button>
       </div>
     </div>
 

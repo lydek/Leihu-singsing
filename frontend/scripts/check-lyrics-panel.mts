@@ -6,7 +6,7 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, commitLines, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyricsSoon, tpSync, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyrics, saveLyricsSoon, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlaySync } = await import("../src/practice/overlay.ts");
@@ -119,7 +119,7 @@ for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"])
   await alignLocal();
   await flushLyrics(); await tick();   // 存完會重讀這首的歌詞狀態：等它回來，不要拖到下一輪
   assert.equal(LP.alignBusy, false, during);
-  assert.equal(LP.alignDone, during === "none", during);   // 沒套用結果就不放「逐字微調視窗」按鈕
+  assert.equal(LP.alignDone, during === "none", during);   // 沒套用結果就不放「逐字微調」按鈕
   if (during === "none") {
     assert.deepEqual([S.lrc.trim(), puts, S.autoLrc], ["[00:01.00]第一句", 1, "新的辨識結果"]);
     assert.match(LP.alignState, /^對齊完成，已儲存，對到 90% 的字/);
@@ -245,7 +245,7 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
 // ---- 2.4.3：本機對齊用強制對齊時，狀態說幾句沒把握；用舊方法時說對到幾 %
 // ---- fork：退回對齊那一步時，連同伺服器的「需檢查」清單一起清掉；退回對齊之後的調整時不清
 for (const [meta, want] of [
-  [{ align_method: "mms", align_check: 2 }, "對齊完成，已儲存。有 2 句沒把握：打開「逐字微調視窗」按 N 一句一句檢查"],
+  [{ align_method: "mms", align_check: 2 }, "對齊完成，已儲存。有 2 句沒把握：打開「逐字微調」按 N 一句一句檢查"],
   [{ align_method: "mms" }, "對齊完成，已儲存。有幾句沒把握，但需檢查清單沒有存到；再按一次本機對齊就會有"],
   [{ align_method: "mms", align_check: 0 }, "對齊完成，已儲存。每句都有把握"],
   [{ align_method: "words", align_ratio: 0.876 }, "對齊完成，已儲存，對到 88% 的字。可以打開「調整歌詞」微調"],
@@ -295,6 +295,62 @@ for (const [meta, want] of [
   fail(); await q;
   assert.equal(LP.alignState, "額度不足");   // 沒換歌：照舊寫在面板
   assert.equal(LP.alignDone, false);   // 上一次對齊成功留下的按鈕也要收掉
+}
+
+// ---- 打點打到一半套用別版歌詞：打點結束，再按不會用舊歌詞蓋回來；復原回到打點前，不是打一半的
+{
+  const old = "[00:01.00]舊一\n[00:02.00]舊二", next = "[00:03.00]新一\n[00:04.00]新二";
+  globalThis.fetch = (async (url: string) => json(url.endsWith("/lyrics/apply") ? { lrc: next, how: "" } : {})) as any;
+  S.song = { id: "tap" } as any; S.lrc = old; setLines(old);
+  tapStart(); tapHit();
+  assert.ok(tapping());
+  await applyCandidate({ track: "新" });
+  assert.equal(tapping(), false);
+  tapHit();
+  assert.equal(S.lrc, next);
+  undoLyrics();
+  assert.equal(S.lrc, old);
+  await flushLyrics();
+}
+
+// ---- 切換歌詞來源：復原點是另一份歌詞的，留著的話按「復原」會把辨識結果存進線上歌詞那一份（review-hub 審查）
+{
+  const puts: string[] = [];
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") puts.push(JSON.parse(o.body as string).lrc);
+    return json(url.endsWith("/lyrics/use") ? { lrc: "[00:03.00]線上版" } : {});
+  }) as any;
+  S.song = { id: "src" } as any; S.lrc = "[00:01.00]辨識版"; setLines(S.lrc); clearUndo();
+  S.lines[0].t = 2; commitLines(true);
+  assert.equal(UNDO.n, 1);
+  await useLyrics("online");
+  puts.length = 0;
+  undoLyrics(); await flushLyrics();
+  assert.deepEqual([UNDO.n, S.lrc, puts], [0, "[00:03.00]線上版", []]);
+}
+
+// ---- 打點打到一半存過檔再取消：伺服器也要還原；沒存過就不多存（review-hub 審查）
+{
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", puts: string[] = [];
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => { if (o.method === "PUT") puts.push(JSON.parse(o.body as string).lrc); return json({}); }) as any;
+  globalThis.confirm = () => false;
+  const mid: Record<string, () => unknown> = {
+    save: () => saveLyrics(),
+    nudge: async () => { S.lines[0].t += 0.1; commitLines(true); await flushLyrics(); },
+    none: () => {},
+  };
+  for (const [name, act] of Object.entries(mid)) {
+    S.song = { id: "tap2" } as any; S.lrc = old; setLines(old); clearUndo(); puts.length = 0;
+    tapStart(); tapHit();
+    await act();
+    endTap(); await flushLyrics();
+    assert.deepEqual([S.lrc, UNDO.n, puts.at(-1)], [old, 0, name === "none" ? undefined : old], name);
+  }
+  // 一下都還沒打就結束：打點中另外做的調整已經存了，畫面不能退回去
+  S.lrc = old; setLines(old);
+  tapStart(); await mid.nudge(); endTap(); await flushLyrics();
+  assert.equal(S.lrc, puts.at(-1));
+  assert.notEqual(S.lrc, old);
 }
 
 console.log("歌詞面板檢查通過");

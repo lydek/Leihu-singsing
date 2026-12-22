@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import urllib.request
+import wave
 from urllib.parse import urlparse
 
 import pytest
@@ -253,7 +255,7 @@ def test_timing_window_poll_stops_and_reopen_restarts_count(page):
 
     page.goto("/")
     _open_song(page, SID1)
-    page.click("#timing-box > summary")
+    page.click("#lyr-tab-time")
     page.click("#timing-pop")
     assert all(answer() for _ in range(3))
     page.click("#timing-pop")          # 還在輪詢時重開
@@ -296,14 +298,14 @@ def test_practice_keys_respect_keyboard_focus_and_dialogs(page):
     assert not page.locator("#loop-btn").evaluate("e => e === document.activeElement && e.matches(':focus-visible')")
     page.keyboard.press("Space")
     _played(page, True)
-    page.click("#adj-btn")               # 滑鼠在選單裡選了一項：選單在 click 時把焦點還給「⋯」（popPick）
-    page.click("#adj-more-btn")
-    page.click("#lyr-drag")
-    expect(page.locator("#adj-pop")).to_be_hidden()
-    assert page.evaluate("document.activeElement.id") == "adj-more-btn"
+    page.click("#more-btn")              # 滑鼠在選單裡選了一項：選單在 click 時把焦點還給「⋯」（popPick）
+    page.click("#more-keys")
+    expect(page.locator("#more-pop")).to_be_hidden()
+    page.click("#keys-close")
+    assert page.evaluate("document.activeElement.id") == "more-btn"
     page.keyboard.press("Space")         # 照舊播放，不是重開選單
     _played(page, True)
-    expect(page.locator("#adj-pop")).to_be_hidden()
+    expect(page.locator("#more-pop")).to_be_hidden()
     page.evaluate("document.activeElement.blur()")
     page.keyboard.press("Space")         # 沒有焦點：播放
     _played(page, True)
@@ -318,7 +320,6 @@ def test_fine_tune_keys_yield_to_focused_buttons_and_dialogs(page):
     _open_song(page, SID1)
     expect(page.locator("#time")).to_contain_text("/ 0:01")
     page.click("#adj-btn")
-    page.click("#adj-more-btn")
     page.click("#ft-open")
     ft, sel, loop = page.locator("#ft"), page.locator("#ft-sel-c"), page.locator("#ft-loop")
     expect(ft).to_be_visible()
@@ -468,7 +469,6 @@ def test_fine_tune_locks_page_scroll(page):
     overflow = "() => getComputedStyle(document.documentElement).overflowY"
     assert page.evaluate(overflow) != "hidden"
     page.click("#adj-btn")
-    page.click("#adj-more-btn")
     page.click("#ft-open")
     expect(page.locator("#ft")).to_be_visible()
     assert page.evaluate(overflow) == "hidden"
@@ -478,19 +478,18 @@ def test_fine_tune_locks_page_scroll(page):
 
 
 def test_fine_tune_moves_focus_in_and_back(page):
-    """逐字微調視窗不是原生 dialog：打開時焦點要進到「播放這三句」，底下設成 inert；關掉後焦點回到開選單的按鈕（審查：原本掉在 body）。"""
+    """逐字微調視窗不是原生 dialog：打開時焦點要進到「播放這三句」，底下設成 inert；關掉後焦點回到開它的按鈕（審查：原本掉在 body）。"""
     page.goto("/")
     expect = _expect()
     _open_song(page, SID1)
     page.click("#adj-btn")
-    page.click("#adj-more-btn")
     page.click("#ft-open")
     expect(page.locator("#ft")).to_be_visible()
     expect(page.locator("#ft-play")).to_be_focused()
     assert page.evaluate("document.querySelector('#app > main').inert")
     page.keyboard.press("Escape")
     expect(page.locator("#ft")).to_be_hidden()
-    expect(page.locator("#adj-more-btn")).to_be_focused()
+    expect(page.locator("#ft-open")).to_be_focused()
     assert not page.evaluate("document.querySelector('#app > main').inert")
 
 
@@ -503,7 +502,6 @@ def test_align_result_opens_fine_tune(page):
     _open_song(page, SID1)
     btn = page.locator("#align-ft")
     expect(btn).to_have_count(0)
-    page.click("summary:has-text('貼上正確歌詞')")
     page.click("#align-local")
     _kb_focus(page, "#align-ft")
     page.keyboard.press("Enter")
@@ -522,7 +520,6 @@ def test_fine_tune_opened_by_keyboard_space_plays(page):
     _open_song(page, SID1)
     expect(page.locator("#time")).to_contain_text("/ 0:01")
     page.click("#adj-btn")
-    page.click("#adj-more-btn")
     _kb_focus(page, "#ft-open")
     page.keyboard.press("Enter")
     expect(page.locator("#ft")).to_be_visible()
@@ -617,6 +614,8 @@ def test_adjust_row_visible_in_short_window(page, width, height):
     _expect()(page.locator(".adj-row")).to_be_visible()
     page.evaluate("window.scrollTo(0, 0)")
     assert _box(page, ".adj-row")["bottom"] <= height
+    if width == 960:                     # 最小視窗：按鈕排成一行，最後一個不會折到下一行
+        assert _box(page, "#lv-search")["top"] == _box(page, "#lv-now")["top"]
     for _ in range(10):                  # 歌詞放到最大（2 倍）也看得到
         page.click("#lyr-bigger")
     page.evaluate("window.scrollTo(0, 0)")
@@ -632,3 +631,235 @@ def test_narrow_library_and_mic_select(page):
     page.set_viewport_size({"width": 960, "height": 640})
     _open_song(page, SID1)
     assert _box(page, "#mic-dev")["width"] >= 200
+
+
+def test_lyrics_panel_tabs(page):
+    """歌詞面板的分頁：一次只顯示一頁，方向鍵切換、焦點跟著走；重新整理後停在上次那一頁。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    get, time, text = (page.locator(f"#lyr-tab-{k}") for k in ("get", "time", "text"))
+    expect(page.locator("#align-local")).to_be_visible()
+    get.click()
+    at = page.locator("#time").inner_text()
+    page.keyboard.press("ArrowRight")
+    expect(time).to_be_focused()
+    page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
+    assert page.locator("#time").inner_text() == at   # 方向鍵只切分頁，不會同時快轉
+    expect(time).to_have_attribute("aria-selected", "true")
+    expect(page.locator("#timing-box")).to_be_visible()
+    expect(page.locator("#align-local")).to_be_hidden()
+    page.keyboard.press("End")
+    expect(text).to_be_focused()
+    expect(page.locator("#lrc-view")).to_be_visible()
+    page.reload()
+    _open_song(page, SID1)
+    expect(text).to_have_attribute("aria-selected", "true")
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["practice", "live"])
+def test_change_lyrics_dialog(page, live):
+    """微調列的「換歌詞」：整個「換歌詞」分頁搬進對話框，關掉再搬回去；對齊完從對話框打開逐字微調時，對話框要先關掉，不能蓋在上面。"""
+    page.route("**/lyrics/search*", lambda r: r.fulfill(json={"query": "", "queries": ["測試"], "results": []}))
+    page.route("**/align/local", lambda r: r.fulfill(json={"job": "e2ealign"}))
+    page.route("**/api/jobs/e2ealign", lambda r: r.fulfill(json={"id": "e2ealign", "status": "done", "step": "", "progress": 1}))
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#live-toggle" if live else "#adj-btn")
+    page.click("#lv-search")
+    dlg = page.locator("#ls-dlg")
+    for x in ("#ls-q", "#align-local", "#lrc-import", "#lyr-redo"):
+        expect(dlg.locator(x)).to_be_visible()
+    page.click("#align-local")
+    page.click("#align-ft")
+    expect(dlg).to_be_hidden()
+    expect(page.locator("#ft")).to_be_visible()
+    expect(page.locator("#ft-play")).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(page.locator("#lv-search")).to_be_focused()
+    expect(page.locator(".lyr-panel #ls-q")).to_have_count(1)
+    if not live:                          # 視窗很矮、搜尋結果很多：「關閉」固定在下緣，套用後自己關掉
+        cand = {"track": "新", "artist": "", "source": "LRCLIB", "duration": 1, "plain": "新", "preview": "一\n二\n三"}
+        page.unroute("**/lyrics/search*")
+        page.route("**/lyrics/search*", lambda r: r.fulfill(json={"query": "", "queries": [], "results": [cand] * 8}))
+        page.route("**/lyrics/apply", lambda r: r.fulfill(json={"lrc": "[00:00.50]新", "how": "測試"}))
+        page.set_viewport_size({"width": 960, "height": 640})
+        page.click("#lv-search")
+        expect(dlg.locator(".ls-item")).to_have_count(8)
+        assert _box(page, "#lsd-close")["bottom"] <= _box(page, "#ls-dlg")["bottom"] <= 640
+        dlg.locator(".ls-item button").first.click()
+        expect(dlg).to_be_hidden()
+        expect(page.locator("#lrc")).to_have_value("[00:00.50]新")
+    if live:                              # 這兩個在直播模式只有這裡找得到；旋律區藏起來，沒有東西可以拖
+        expect(page.locator("#lyr-edit")).to_have_count(0)
+        expect(page.locator("#lv-pop")).to_be_visible()
+        expect(page.locator("#lv-setlist")).to_be_visible()
+
+
+def test_edit_song_from_practice(page):
+    """歌名旁的「編輯」：存檔後練唱畫面的歌名跟著改（練唱中的歌是另外抓的物件，重讀歌曲庫不會改到）。"""
+    sent = []
+
+    def patch(r) -> None:
+        if r.request.method != "PATCH":
+            return r.fallback()
+        sent.append(r.request.post_data_json)
+        r.fulfill(json={})
+
+    page.route(f"**/api/songs/{SID1}", patch)
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#p-edit")
+    page.fill("#ed-title", "改過的歌名")
+    page.click("#ed-save")
+    expect(page.locator("#p-title")).to_have_text("改過的歌名")
+    assert sent == [{"title": "改過的歌名"}]
+
+
+# 假的麥克風（一個振盪器），window.asked 記開了幾次；window.recLog 記錄音按鈕出現過的字
+FAKE_MIC = """() => { window.asked = 0; navigator.mediaDevices.getUserMedia = async () => {
+    window.asked++; const c = new AudioContext(), d = c.createMediaStreamDestination(); c.createOscillator().connect(d); return d.stream; }; }"""
+REC_LOG = """() => { window.recLog = []; const b = document.getElementById("rec-quick");
+    new MutationObserver(() => window.recLog.push(b.textContent.trim())).observe(b, { characterData: true, subtree: true, childList: true }); }"""
+
+
+def test_record_button_opens_mic(page):
+    """播放列的「錄音」：麥克風沒開時先打開再開始錄。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    expect(page.locator("#time")).to_contain_text("/ 0:01")
+    page.evaluate(FAKE_MIC)
+    page.route("**/takes**", lambda r: r.fulfill(json={}) if r.request.method == "POST" else r.fallback())
+    page.evaluate(REC_LOG)
+    page.click("#rec-quick")
+    page.wait_for_function("window.recLog.includes('■ 停止')")
+    assert page.evaluate("window.asked") == 1
+    expect(page.locator("#mic")).to_have_text("關閉麥克風")
+
+
+def test_result_button_goes_to_that_take(page):
+    """「看結果」跳到剛錄的那一筆：別的視窗又錄了一筆時，它不在清單最上面。"""
+    import pipeline
+
+    take = {"start": 0, "key": 0, "speed": 1, "duration": 3, "status": "done", "algo": pipeline.TAKE_ALGO}   # 舊版評分的錄音會自動重新評分
+    takes = [{**take, "id": "other", "created": 2, "acc": 0.1}, {**take, "id": "mine", "created": 1, "acc": 0.9}]
+
+    def song(r) -> None:
+        r.fulfill(json={**r.fetch().json(), "takes": takes, "duration": 5.0})
+
+    wav = io.BytesIO()                    # 唱到底會自動停止錄音、不到 2 秒的錄音不會存：換成 5 秒的伴奏
+    with wave.open(wav, "wb") as w:
+        w.setparams((1, 2, 8000, 0, "NONE", ""))
+        w.writeframes(bytes(2 * 8000 * 5))
+    page.route(re.compile(r"/audio(/|$)"), lambda r: r.fulfill(body=wav.getvalue(), content_type="audio/wav"))
+    page.route(f"**/api/songs/{SID1}", song)
+    page.route(f"**/api/songs/{SID1}/takes", lambda r: r.fulfill(json={"id": "mine", "job": "e2erec"}))
+    page.route("**/takes/mine", lambda r: r.fulfill(json=takes[1]))
+    page.route("**/api/jobs/e2erec", lambda r: r.fulfill(json={"id": "e2erec", "status": "done", "step": "", "progress": 1}))
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    expect(page.locator("#time")).to_contain_text("/ 0:05")
+    page.evaluate(FAKE_MIC)
+    page.click("#rec-quick")
+    expect(page.locator("#rec-quick")).to_contain_text("停止")
+    page.wait_for_timeout(2500)
+    page.click("#rec-quick")
+    page.click("#rec-result")
+    expect(page.locator("#rec-result")).to_have_text("看結果 90%")
+    expect(page.locator("#takes .take").nth(1)).to_be_focused()
+
+
+def test_lyrics_text_is_readonly_while_tapping(page):
+    """跟拍打點用的是開始時的歌詞：打點中改的字會被下一下蓋掉，所以先不給改。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#lyr-tab-time")
+    page.click("#tap-start")
+    page.click("#lyr-tab-text")
+    expect(page.locator("#lrc-view")).not_to_be_editable()
+    page.click("#tap-stop")
+    expect(page.locator("#lrc-view")).to_be_editable()
+
+
+def test_record_request_dropped_when_leaving(page):
+    """等麥克風權限時回到歌曲庫：權限下來後不能在背景開始錄音（那裡看不到停止鈕）。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    expect(page.locator("#time")).to_contain_text("/ 0:01")
+    page.evaluate("""() => { navigator.mediaDevices.getUserMedia = () => new Promise(ok => { window.grant = () => {
+        const c = new AudioContext(), d = c.createMediaStreamDestination(); c.createOscillator().connect(d); ok(d.stream); }; }); }""")
+    page.evaluate(REC_LOG)
+    page.click("#rec-quick")
+    page.wait_for_function("!!window.grant")
+    page.click("#back")
+    page.evaluate("window.grant()")
+    expect(page.locator("#mic")).to_have_text("關閉麥克風")
+    page.wait_for_timeout(300)
+    expect(page.locator("#rec-quick")).to_contain_text("錄音")
+    assert "■ 停止" not in page.evaluate("window.recLog")   # 錄一下又停也不行
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["practice", "live"])
+def test_adjust_toast_and_undo(page, live):
+    """視窗檢查：按「這句對準」後的提示蓋住旁邊的按鈕；「復原」只在下面的歌詞面板，直播模式完全找不到。"""
+    page.set_viewport_size({"width": 960, "height": 640})
+    page.route("**/lyrics", lambda r: r.fulfill(json={}) if r.request.method == "PUT" else r.fallback())
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#live-toggle" if live else "#adj-btn")
+    before = page.locator("#lrc").input_value()
+    page.click("#lv-plus")
+    expect(page.locator("#toast")).to_be_visible()
+    assert page.locator("#toast").evaluate("e => getComputedStyle(e).pointerEvents") == "none"   # 提示蓋到的按鈕照樣按得到
+    row = _box(page, ".adj-row")
+    assert _box(page, "#toast")["bottom"] < row["top"]
+    assert _box(page, "#lv-undo")["bottom"] <= row["bottom"] <= 640
+    page.click("#lv-undo")
+    expect(page.locator("#lrc")).to_have_value(before)
+    expect(page.locator("#lv-undo")).to_have_count(0)
+
+
+def test_library_and_live_layout(page):
+    """視窗檢查：搜尋框自己掉到第二行；直播模式的分類按鈕被拉高、手機寬度遇到長歌名整頁變寬。"""
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.goto("/")
+    _expect()(page.locator(".song").first).to_be_visible()
+    assert _box(page, "#lib-q")["top"] == _box(page, "#lib-pick")["top"]
+    page.set_viewport_size({"width": 390, "height": 844})
+    page.click("#live-toggle")
+    page.locator(".live-song .t").first.evaluate("e => { e.textContent = '很長的歌名'.repeat(20); }")
+    assert page.evaluate("document.documentElement.scrollWidth") <= 390
+    assert page.locator(".cat").first.evaluate("e => e.offsetHeight") < 40
+
+
+@pytest.mark.parametrize("mode", ["left", "live", "other-window"])
+def test_live_hold_toast(page, mode):
+    """離開直播模式後，伺服器還會多算幾秒「直播模式開著」：那時不能再跳「直播中」。別的視窗開著直播模式時照常提示。"""
+    hold = {"on": False}
+
+    def status(r) -> None:
+        j = r.fetch().json()
+        j["update"] = {"latest": "9.9", "url": "#", "state": "downloading", "progress": 0}   # 更新中每秒查一次，不用等 5 秒
+        j["live"] = {"hold": hold["on"], "reason": "直播模式開著" if hold["on"] else "", "apps": []}
+        r.fulfill(json=j)
+
+    page.route("**/api/status*", status)
+    page.goto("/")
+    expect = _expect()
+    expect(page.locator(".song").first).to_be_visible()
+    if mode != "other-window":
+        page.click("#live-toggle")
+    page.wait_for_event("response", lambda r: "/api/status" in r.url)
+    if mode == "left":
+        page.click("#live-toggle")
+    hold["on"] = True
+    page.wait_for_event("response", lambda r: "/api/status" in r.url)
+    page.wait_for_event("response", lambda r: "/api/status" in r.url)
+    expect(page.locator("#toast")).to_be_hidden() if mode == "left" else expect(page.locator("#toast")).to_contain_text("直播中")
