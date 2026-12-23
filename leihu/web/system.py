@@ -127,13 +127,22 @@ def _clean_queue(v) -> list:
 _UI_PREF_CLEAN = {"overlayStyle": _clean_overlay_style, "liveQueue": _clean_queue}
 
 
+def _ui_prefs_read() -> dict:
+    """fork：沒有檔案、內容壞掉是空的；讀不到要報錯，不能當成空的（前端讀出待唱清單、改完整份存回，會把清單清掉）。"""
+    try:
+        d = json.loads(UI_PREFS.read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    except OSError as e:
+        raise P.UserError(f"{UI_PREFS.name} 讀不到（{e}）") from e
+    return d if isinstance(d, dict) else {}   # 內容是 [] 或 null 時 cur[k] = v 會丟 TypeError，設定再也存不了
+
+
 @bp.get("/api/ui-prefs")
+@_locked   # fork：別的視窗正在存檔時讀，Windows 會回 PermissionError
 def ui_prefs_get():
     """2.3.4：介面的音量設定（主音量、麥克風增益、各音軌音量），開程式時沿用上次關閉時的值。"""
-    try:
-        return jsonify(json.loads(UI_PREFS.read_text("utf-8")))
-    except Exception:
-        return jsonify({})
+    return jsonify(_ui_prefs_read())
 
 
 @bp.post("/api/ui-prefs")
@@ -141,15 +150,11 @@ def ui_prefs_get():
 def ui_prefs_set():
     b = json_body()
     b = {k: _UI_PREF_CLEAN[k](v) if k in _UI_PREF_CLEAN else v for k, v in b.items()}   # 先全部檢查完，不會只存一半
-    try:
-        cur = json.loads(UI_PREFS.read_text("utf-8")) if UI_PREFS.exists() else {}
-    except Exception:
-        cur = {}
-    if not isinstance(cur, dict):   # fork：內容是 [] 或 null 時 cur[k] = v 丟 TypeError，設定再也存不了
-        cur = {}
+    cur = _ui_prefs_read()
     for k, v in b.items():
         if k in UI_PREF_KEYS:
             cur[k] = v
+    P.keep_corrupt(UI_PREFS, lambda d: isinstance(d, dict))   # 壞掉的讀起來是空的，直接存會蓋掉待唱清單和直播歌詞樣式
     P.atomic_write_text(UI_PREFS, json.dumps(cur, ensure_ascii=False))
     return jsonify(ok=True)
 

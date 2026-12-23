@@ -151,6 +151,151 @@ def test_corrupt_setlist_is_kept(app_module):
             f.unlink(missing_ok=True)
 
 
+@pytest.fixture
+def categories(app_module, monkeypatch, tmp_path):
+    """自己的歌曲庫：一首「日文」的歌。回傳 categories.json。"""
+    import pipeline as P
+
+    monkeypatch.setattr(P, "LIB", tmp_path / "library")
+    monkeypatch.setattr(P, "_SONG_CACHE", {})
+    d = P.LIB / "catsong01"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({"id": d.name, "title": "t", "steps": {}, "category": "日文"}), "utf-8")
+    return P._cats_path()
+
+
+def test_corrupt_categories_are_kept(app_module, categories):
+    """壞掉時讀起來是空清單：新增一個分類就把原本的全部蓋掉。"""
+    categories.write_text('["日文", "中文", 壞', "utf-8")
+    r = app_module.app.test_client().post("/api/categories", json={"action": "add", "name": "英文"})
+    assert r.get_json() == ["英文"]
+    assert [b.read_text("utf-8") for b in categories.parent.glob("categories.json.*.bad")] == ['["日文", "中文", 壞']
+    assert json.loads(categories.read_text("utf-8")) == ["英文"]
+
+
+def _make_unreadable(monkeypatch, path, times=99):
+    """檔案在，但被別的程式鎖住讀不到。times：前幾次讀不到。"""
+    left = [times]
+
+    def locked(self):
+        if self == path and left[0]:
+            left[0] -= 1
+            raise PermissionError("被鎖住")
+
+    for name in ("read_bytes", "read_text"):
+        real = getattr(Path, name)
+        monkeypatch.setattr(Path, name, lambda self, *a, _real=real, **k: locked(self) or _real(self, *a, **k))
+
+
+def _song_category(categories):
+    return json.loads((categories.parent / "catsong01" / "meta.json").read_text("utf-8"))["category"]
+
+
+EDITS = [{"action": "add", "name": "英文"}, {"action": "rename", "name": "日文", "new": "英文"}, {"action": "delete", "name": "日文"}]
+
+
+@pytest.mark.parametrize("times", [99, 1])   # 1：剛好第一次讀的時候被鎖住，存檔時又讀得到
+@pytest.mark.parametrize("edit", EDITS, ids=lambda e: e["action"])
+def test_unreadable_categories_change_nothing(app_module, categories, monkeypatch, edit, times):
+    categories.write_text('["日文", "中文"]', "utf-8")
+    with monkeypatch.context() as m:
+        _make_unreadable(m, categories, times)
+        r = app_module.app.test_client().post("/api/categories", json=edit)
+    assert r.status_code == 400 and "categories.json" in r.get_json()["error"]
+    assert categories.read_text("utf-8") == '["日文", "中文"]'
+    assert _song_category(categories) == "日文"
+
+
+@pytest.mark.parametrize("edit", EDITS[1:], ids=lambda e: e["action"])
+def test_songs_keep_their_category_when_the_list_cannot_be_saved(app_module, categories, monkeypatch, edit):
+    import pipeline as P
+
+    categories.write_text('["日文", "中文"]', "utf-8")
+    monkeypatch.setattr(P, "save_categories", lambda cats: _raise(P.UserError("存不了")))
+    assert app_module.app.test_client().post("/api/categories", json=edit).status_code == 400
+    assert _song_category(categories) == "日文"
+
+
+@pytest.fixture
+def batch(app_module, categories, config, monkeypatch):
+    """匯入一首有分類的歌：回傳（送出匯入，已排下載的歌曲編號）。"""
+    from leihu.web import library
+
+    config.save_config(dict(config.load_config(), yt_enabled=True))   # 沒開 YouTube 下載時一律 400，測不到東西
+    sent = []
+    monkeypatch.setattr(library, "yt_submit", lambda sid, url: sent.append(sid))
+    items = [{"url": "https://www.youtube.com/watch?v=abcdefghijk", "sheet": {"song": "a", "category": "英文"}}]
+    return lambda: app_module.app.test_client().post("/api/youtube/batch", json={"items": items}), sent
+
+
+def test_batch_import_stops_before_adding_when_categories_are_unreadable(categories, batch, monkeypatch):
+    post, sent = batch
+    categories.write_text('["日文"]', "utf-8")
+    with monkeypatch.context() as m:
+        _make_unreadable(m, categories)
+        r = post()
+    assert r.status_code == 400 and "categories.json" in r.get_json()["error"]
+    assert not sent and [d.name for d in categories.parent.iterdir() if d.is_dir()] == ["catsong01"]
+
+
+def test_batch_import_still_downloads_when_the_category_list_cannot_be_saved(categories, batch, monkeypatch):
+    """建好歌曲才報錯：歌曲停在「排隊下載」但沒有工作，重新匯入又會被當成已經在排而跳過。"""
+    import pipeline as P
+
+    post, sent = batch
+    monkeypatch.setattr(P, "save_categories", lambda cats: _raise(P.UserError("存不了")))
+    assert post().get_json()["added"] == 1
+    assert len(sent) == 1 and P.read_meta(P.song_dir(sent[0]))["category"] == "英文"
+
+
+@pytest.fixture
+def ui_prefs(app_module, monkeypatch, tmp_path):
+    from leihu.web import system
+
+    monkeypatch.setattr(system, "UI_PREFS", tmp_path / "ui_prefs.json")
+    return system.UI_PREFS
+
+
+def test_corrupt_ui_prefs_are_kept(app_module, ui_prefs):
+    """壞掉時讀起來是空的：拖一下音量就把待唱清單、直播歌詞樣式蓋掉。"""
+    raw = '{"liveQueue": ["e2esong01"], 壞'
+    ui_prefs.write_text(raw, "utf-8")
+    client = app_module.app.test_client()
+    assert client.get("/api/ui-prefs").get_json() == {}
+    for v in (0.5, 0.6):   # 第二次存的時候檔案已經是好的：只留一份壞檔
+        assert client.post("/api/ui-prefs", json={"masterVol": v}).status_code == 200
+    assert [b.read_text("utf-8") for b in ui_prefs.parent.glob("ui_prefs.json.*.bad")] == [raw]
+    assert json.loads(ui_prefs.read_text("utf-8")) == {"masterVol": 0.6}
+
+
+def test_unreadable_ui_prefs_are_an_error(app_module, ui_prefs, monkeypatch):
+    """讀不到不能當成空的：前端讀出待唱清單、改完整份存回，會把清單清掉。"""
+    ui_prefs.write_text('{"liveQueue": ["e2esong01"]}', "utf-8")
+    client = app_module.app.test_client()
+    with monkeypatch.context() as m:
+        _make_unreadable(m, ui_prefs)
+        for r in (client.get("/api/ui-prefs"), client.post("/api/ui-prefs", json={"masterVol": 0.5})):
+            assert r.status_code == 400 and "ui_prefs.json" in r.get_json()["error"]
+    assert ui_prefs.read_text("utf-8") == '{"liveQueue": ["e2esong01"]}'
+
+
+def test_reading_ui_prefs_waits_for_the_save(app_module, ui_prefs):
+    """別的視窗正在存檔時讀，Windows 會回 PermissionError：實測約 1% 讀到空的。"""
+    import threading
+
+    import pipeline as P
+
+    ui_prefs.write_text('{"masterVol": 0.5}', "utf-8")
+    got = []
+    t = threading.Thread(target=lambda: got.append(app_module.app.test_client().get("/api/ui-prefs").get_json()))
+    with P.CONFIG_LOCK:
+        t.start()
+        t.join(0.5)
+        assert not got
+    t.join(10)
+    assert got == [{"masterVol": 0.5}]
+
+
 # ---------------------------------------------------------------- M4：匯出檔名不能被截斷
 
 

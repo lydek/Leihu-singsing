@@ -2489,15 +2489,20 @@ def _cats_path() -> Path:
     return LIB / "categories.json"   # 歌曲庫可以搬家：每次用目前的位置
 
 
-def load_categories() -> list[str]:
+def load_categories(strict: bool = False) -> list[str]:
+    """strict：要改完存回去的用。檔案在但讀不到時報錯，不能當成空的。"""
     try:
         return [c for c in json.loads(_cats_path().read_text("utf-8")) if isinstance(c, str)]
-    except Exception:
+    except Exception as e:
+        if strict and isinstance(e, OSError) and not isinstance(e, FileNotFoundError):
+            raise UserError(f"{_cats_path().name} 讀不到（{e}）") from e
         return []
 
 
 def save_categories(cats: list[str]) -> None:
     ensure_lib()
+    # 壞掉的 categories.json 讀起來是空清單，直接存會蓋掉原本的分類：先改名保留
+    keep_corrupt(_cats_path(), lambda d: isinstance(d, list))
     atomic_write_text(_cats_path(), json.dumps(cats, ensure_ascii=False))
 
 

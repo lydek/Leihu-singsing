@@ -164,7 +164,7 @@ def youtube_batch():
 def _youtube_batch():
     body = json_body()
     cat = body.get("category") or None
-    if cat not in P.load_categories():
+    if cat not in P.load_categories(strict=True):   # 讀不到就在建立歌曲前停下
         cat = None
     songs = [m for m in P.list_songs() if m.get("source_url")]
     existing = {m["source_url"] for m in songs
@@ -536,7 +536,7 @@ def categories():
 def edit_categories():
     body = json_body()
     act, name, new = body.get("action"), body_field(body, "name", str, "").strip(), body_field(body, "new", str, "").strip()
-    cats = P.load_categories()
+    cats = P.load_categories(strict=True)
     if act == "add":
         name = name[:30]   # 先截斷再查重複：不然超過 30 字的兩個名稱截斷後會變成重複的分類
         if not name:
@@ -551,21 +551,19 @@ def edit_categories():
         if new in cats:
             raise P.UserError("已經有這個分類")
         cats[cats.index(name)] = new
-        for m in P.list_songs():
-            if m.get("category") == name:
-                P.update_meta(P.song_dir(m["id"]), category=new)
     elif act == "delete":
         if name in cats:
             cats.remove(name)
-        for m in P.list_songs():   # 歌曲不會刪掉，只是變成未分類
-            if m.get("category") == name:
-                P.update_meta(P.song_dir(m["id"]), category=None)
     elif act == "order":   # 重複的名稱只留一個，不然會寫出重複的分類
         order = [c for c in dict.fromkeys(x for x in body_field(body, "order", list, []) if isinstance(x, str)) if c in cats]
         cats = order + [c for c in cats if c not in order]
     else:
         raise P.UserError("不支援的操作")
     P.save_categories(cats)
+    if act in ("rename", "delete"):   # 清單存好才改歌曲，存不了時什麼都不變。刪除分類：歌曲不會刪掉，只是變成未分類
+        for m in P.list_songs():
+            if m.get("category") == name:
+                P.update_meta(P.song_dir(m["id"]), category=new if act == "rename" else None)
     return jsonify(cats)
 
 
