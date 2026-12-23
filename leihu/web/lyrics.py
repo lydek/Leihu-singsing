@@ -295,6 +295,7 @@ def align_check(sid):
         import mms_align as M
         if data.get("v", 1) < M.CHECK_V and data.get("lines"):   # 舊標準標的（2.4.3 比較嚴）：用現在的標準重新篩一次
             data["lines"] = [c for c in data["lines"] if M.still_flagged(c.get("reasons"))]
+        data.pop("done", None)   # fork：處理過的句子，只留給復原用
         return jsonify(data)
     except Exception:
         return jsonify({"lines": [], "texts": []})
@@ -302,22 +303,27 @@ def align_check(sid):
 
 @bp.post("/api/songs/<sid>/align/check/resolve")
 def align_check_resolve(sid):
-    """這句已經看過、調整過：從需檢查清單拿掉。"""
+    """這句已經看過、調整過：從需檢查清單拿掉。fork：拿掉的留在 done，undo 時放回去（逐字微調的「復原」）。"""
     f = P.song_dir(sid) / P.CHECK_FILE
     body = json_body()
     text = body_field(body, "text", str, "")
     line = body_field(body, "line", int, None)   # fork：副歌重複時只拿掉處理的那一句
+    src, dst = ("done", "lines") if body_field(body, "undo", bool, False) else ("lines", "done")
 
-    def drop(raw: str) -> str:
+    def move(raw: str) -> str:
         try:
             data = json.loads(raw)
             texts = data.get("texts") or []
-            data["lines"] = [c for c in data.get("lines", []) if not (c["line"] < len(texts) and texts[c["line"]] == text and line in (None, c["line"]))]
+            hit = [c for c in data.get(src, []) if c["line"] < len(texts) and texts[c["line"]] == text and line in (None, c["line"])]
+            if not hit:
+                return raw
+            data[src] = [c for c in data[src] if c not in hit]
+            data[dst] = sorted(data.get(dst, []) + hit, key=lambda c: c["line"])
         except (ValueError, KeyError, TypeError, AttributeError):
             return raw   # fork：清單壞掉就原樣留著，不回 500
         return json.dumps(data, ensure_ascii=False)
 
-    P.rewrite_text(f, drop)   # fork（A2）：鎖內讀改寫，同時的另一次 resolve 不會蓋掉
+    P.rewrite_text(f, move)   # fork（A2）：鎖內讀改寫，同時的另一次 resolve 不會蓋掉
     return jsonify(ok=True)
 
 

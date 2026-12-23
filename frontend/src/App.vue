@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 對照 static/index.html 的外框與 static/app.js 的「導覽」段
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import { api, toast, toastState } from "./lib/api";
 import { DLG } from "./lib/dialogs";
 import { JOBS, pollJobs } from "./lib/jobs";
@@ -37,6 +37,22 @@ onMounted(pollJobs);
 const bar = ref<HTMLElement>();
 // 導覽列的高度給 style.css 用（多選列、直播模式的通知排在它下面）
 onMounted(() => new ResizeObserver(() => document.documentElement.style.setProperty("--bar-h", `${bar.value!.offsetHeight}px`)).observe(bar.value!));
+
+// 往下捲超過一段才出現「最上面」
+const scrolled = ref(false);
+const focusTop = () => bar.value?.querySelector<HTMLElement>("nav .cur")?.focus({ preventScroll: true });
+const onScroll = () => {
+  const show = scrollY > 400;
+  if (!show && scrolled.value && document.activeElement?.classList.contains("to-top")) focusTop();
+  scrolled.value = show;
+};
+onMounted(() => addEventListener("scroll", onScroll, { passive: true }));
+onUnmounted(() => removeEventListener("scroll", onScroll));
+function toTop(e: MouseEvent) {
+  scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  // 按鈕等一下會消失：鍵盤按的，焦點先移到上面；滑鼠點的放掉焦點，不然之後空白鍵變成按分頁、不是播放
+  if (e.detail) (e.currentTarget as HTMLElement).blur(); else focusTop();
+}
 
 /* 2.3.1：YouTube 下載與歌單批次匯入預設隱藏。3 秒內點左上標題五下開啟，開啟時跳一次提醒 */
 let clicks: number[] = [];
@@ -119,6 +135,7 @@ async function updClick(e: MouseEvent) {
     <PracticeView v-show="practiceShown()" />
     <AboutView v-show="app.view === 'about'" />
   </main>
+  <button v-show="scrolled" type="button" class="to-top" aria-label="回到最上面" @click="toTop">↑ 最上面</button>
 
   <ModalDialog id="yt-notice" :open="ytNotice" role="alertdialog" aria-labelledby="ytn-title" @close="ytNotice = false">
       <h1 id="ytn-title">務必留意 YouTube 平台使用規範</h1>

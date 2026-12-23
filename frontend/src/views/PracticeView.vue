@@ -13,6 +13,7 @@ import {
   setLeadPrivate, setMasterVol, setNormVol, setVol, skipIntro, SPEEDS, togglePlay, TRACKS,
 } from "../practice/engine";
 import { KANA, kanaClick, setKanaMode } from "../practice/kana";
+import AbTune from "../components/AbTune.vue";
 import LyricsPanel from "../components/LyricsPanel.vue";
 import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
@@ -65,12 +66,6 @@ function toggleShowLyr() {
   if (!S.showLyr) S.editLyr = false;
   remember("showLyr", S.showLyr);
 }
-/* 2.3.2：播放中也能拖曳上方的句子標記 */
-function toggleDrag() {
-  S.dragLyr = !S.dragLyr; remember("dragLyr", S.dragLyr);
-  if (S.dragLyr && !S.showMel) setShowMel(true);
-  toast(S.dragLyr ? "播放中拖句子：練唱中或暫停時，拖曳卷軸上方的句子標記就能調整那一句開始的時間" : "已關閉播放中拖句子", 3500);
-}
 // 逐字調整時暫時把字顯示在旋律上（要看得到才能拖），關掉後回到使用者原本的顯示方式，不改設定
 function toggleEdit() {
   S.editLyr = !S.editLyr;
@@ -91,12 +86,14 @@ function toggleAdj() {
 }
 /* 2.4.0：A、B、取消循環合成一顆：按一下設 A，再按設 B，第三下取消 */
 const loopLabel = computed(() => S.loopA == null ? "循環 A–B"
-  : S.loopB == null ? `A ${fmt(S.loopA, 1)} → 按一下設 B` : `循環 ${fmt(S.loopA, 1)}–${fmt(S.loopB, 1)} ✕`);
+  : S.loopB == null ? "設 B" : "取消 A–B");
+const loopBtn = ref<HTMLElement>();
+function loopCancel() { S.loopA = null; S.dirty = true; loopBtn.value?.focus(); }   // ✕ 按了就消失：焦點移到旁邊
 function loopClick() {
   const t = cur();
-  if (S.loopA == null) S.loopA = t;
+  if (S.loopA == null) S.loopA = Math.max(0, Math.min(t, (S.dur || Infinity) - 0.5));   // 停在歌尾：往前留 0.5 秒，才設得了 B
   else if (S.loopB == null) {
-    if (t > S.loopA + 0.5) S.loopB = t;
+    if (t >= S.loopA + 0.5 - 1e-6) S.loopB = t;
     else return toast("B 要比 A 晚，往後播一點再按（A 保留著）");
   } else S.loopA = S.loopB = null;
   S.dirty = true;
@@ -128,7 +125,7 @@ const saveH = () => store.set("rollH", rollH.value ? Math.round(curH()) : 0);
 let drag: { y: number; h: number } | null = null;
 const splitting = ref(false);
 function splitDown(e: PointerEvent) { drag = { y: e.clientY, h: curH() }; (e.target as Element).setPointerCapture(e.pointerId); splitting.value = true; }
-function splitMove(e: PointerEvent) { if (drag) applyH(drag.h + e.clientY - drag.y); }
+function splitMove(e: PointerEvent) { if (e.buttons === 0) splitEnd(); if (drag) applyH(drag.h + e.clientY - drag.y); }
 function splitEnd() { if (!drag) return; drag = null; splitting.value = false; saveH(); }
 function splitReset() { applyH(0); store.set("rollH", 0); }
 function splitKey(e: KeyboardEvent) {
@@ -209,8 +206,15 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <button v-if="!app.live || MIC.recording" id="rec-quick" class="rec" :class="{ live: MIC.recording }" title="邊唱邊錄，停止後自動評分；麥克風沒開會先開啟。請戴耳機，避免伴奏被收進去"
           @click="toggleRec">{{ MIC.recording ? "■ 停止" : "● 錄音" }}</button>
         <button v-if="lastTake && !app.live && !MIC.recording" id="rec-result" @click="showTake">{{ lastTake.acc == null ? "看結果" : `看結果 ${Math.round(lastTake.acc * 100)}%` }}</button>
-        <button id="skip-intro" class="ghost" title="跳到第一句歌詞前 5 秒" @click="skipIntro">跳過前奏</button>
-        <label class="hint" title="從頭播放或錄音時，自動從第一句前 5 秒開始"><input id="auto-skip" v-model="S.autoSkip" type="checkbox"> 自動</label>
+        <span class="ab"><button id="loop-btn" ref="loopBtn" type="button" :class="{ on: S.loopA != null }" title="按一下設循環起點 A，再按一下設終點 B，第三下取消循環。L 鍵：循環目前這一句" @click="loopClick">{{ loopLabel }}</button><button v-if="S.loopA != null && S.loopB == null" id="loop-x" type="button" class="x" title="取消循環（L）" aria-label="取消循環" @click="loopCancel">✕</button></span>
+        <!-- A–B 的秒數和「跳過前奏」共用一個位置：循環時不會自動跳過前奏，用不到；時間軸和其他按鈕不會跟著移動 -->
+        <span class="ab-slot">
+          <AbTune v-if="S.loopA != null" :full="S.loopB != null" :step="0.1" :dec="1" :min="0.5" />
+          <template v-else>
+            <button id="skip-intro" class="ghost" title="跳到第一句歌詞前 5 秒" @click="skipIntro">跳過前奏</button>
+            <label class="hint" title="從頭播放或錄音時，自動從第一句前 5 秒開始"><input id="auto-skip" v-model="S.autoSkip" type="checkbox"> 自動跳過前奏</label>
+          </template>
+        </span>
         <span ref="time" id="time" class="num">0:00.0 / 0:00</span>
         <input ref="seekEl" id="seek" class="seek" type="range" min="0" :max="S.dur || 1" step="0.01" value="0" aria-label="播放位置" @input="onSeek">
       </div>
@@ -228,7 +232,6 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <span class="seg" role="group" aria-label="聲音模式">
           <button v-for="[k, label, tip] in SEG" :key="k" type="button" :data-preset-seg="k" :class="{ on: segOn(k) }" :aria-pressed="segOn(k)" :title="tip" @click="applyPreset(k)">{{ label }}</button>
         </span>
-        <button id="loop-btn" type="button" :class="{ on: S.loopA != null }" title="按一下設循環起點 A，再按一下設終點 B，第三下取消循環。L 鍵：循環目前這一句" @click="loopClick">{{ loopLabel }}</button>
         <span class="spacer"></span>
         <span class="pop-wrap">
           <button id="disp-btn" type="button" popovertarget="disp-pop" aria-expanded="false">顯示 ▾</button>
@@ -249,7 +252,6 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
             <div class="pop-row"><label for="zoom">旋律視窗長度</label><input id="zoom" v-model.number="S.zoom" type="range" min="3" max="30" step="1"></div>
             <!-- 和「我的演唱」的勾選框是同一個設定（舊前端 #judge-btn，移植時漏掉） -->
             <div class="pop-row"><span>每句評分</span><button id="judge-btn" aria-label="每句評分" :class="{ on: MIC.judgeOn }" :aria-pressed="MIC.judgeOn" title="開麥克風唱的時候，每唱完一句跳出 PERFECT／GREAT／GOOD／MISS（測試中）" @click="setJudge(!MIC.judgeOn, true)">{{ MIC.judgeOn ? "已開啟" : "已關閉" }}</button></div>
-            <div class="pop-row"><span>播放中拖句子</span><button id="lyr-drag" aria-label="播放中拖句子" :class="{ on: S.dragLyr }" :aria-pressed="S.dragLyr" title="開著時（會記住），練唱中或暫停時都可以直接用滑鼠拖曳卷軸上方的句子標記，調整每句開始的時間（不會暫停播放）" @click="toggleDrag">{{ S.dragLyr ? "已開啟" : "已關閉" }}</button></div>
           </div>
         </span>
         <button id="adj-btn" type="button" :class="{ on: adjRow }" :aria-pressed="adjRow" title="打開歌詞微調列：這句對準、下一句對準、這個字對準、±0.1 秒、在旋律上拖字、逐字微調、換歌詞" @click="toggleAdj">調整歌詞</button>

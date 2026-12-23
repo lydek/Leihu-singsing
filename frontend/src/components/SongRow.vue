@@ -100,17 +100,19 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
 </script>
 
 <template>
-  <div ref="rowEl" class="song" :class="{ picking: !!LIB.pick, similar }">
+  <!-- 一首歌一個 tbody：說明文字在自己的列，跟著這首歌 -->
+  <tbody ref="rowEl" class="song" :class="{ similar }"><tr>
     <!-- 相近的歌不在搜尋結果裡，不能勾（批次只處理搜尋結果）；留空位對齊 -->
-    <span v-if="LIB.pick && similar" aria-hidden="true"></span>
-    <input v-else-if="LIB.pick" type="checkbox" class="pick" :checked="LIB.pick.has(s.id)" :aria-label="`選取「${s.title}」`"
-      @change="LIB.pick.has(s.id) ? LIB.pick.delete(s.id) : LIB.pick.add(s.id)">
-    <div>
+    <td v-if="LIB.pick" class="c-pick"><input v-if="!similar" type="checkbox" class="pick" :checked="LIB.pick.has(s.id)" :aria-label="`選取「${s.title}」`"
+      @change="LIB.pick.has(s.id) ? LIB.pick.delete(s.id) : LIB.pick.add(s.id)"></td>
+    <td class="c-song">
       <div class="t" :title="s.yt_title && s.yt_title !== s.title ? `YouTube 標題：${s.yt_title}` : undefined">{{ s.title }}</div>
       <div class="sub" :hidden="!s.artist && !s.key">{{ s.artist }}<span v-if="s.key" class="k">KEY {{ keyText(s.key) }}</span></div>
       <div v-if="snip" class="lyr-snip">歌詞：「{{ snip }}」</div>
+    </td>
+    <td class="c-len num">{{ s.duration ? fmt(s.duration, 0) : "" }}</td>
+    <td>
       <div class="m">
-        <span v-if="s.duration" class="num">{{ fmt(s.duration, 0) }}</span>
         <span v-if="st.separate" class="chip" :class="s.separation === 'uvr' ? 'ok' : 'warn'">{{ s.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
         <span v-if="s.acapella" class="chip acap">清唱</span>
         <span v-if="s.fine_queued" class="chip" title="用最精細的方式重新分主唱與合音，排在佇列最後">精細處理排隊中</span>
@@ -134,8 +136,8 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
         <span v-if="s.takes">{{ s.takes }} 次錄音</span>
         <span v-if="s.best != null">最佳 <b class="num">{{ Math.round(s.best * 100) }}%</b></span>
       </div>
-    </div>
-    <div class="acts">
+    </td>
+    <td class="c-acts"><div class="acts">
       <button v-if="!st.pitch" title="把這首排到處理佇列最前面，下一首就處理它" @click="prioritize(s.id)">優先處理</button>
       <button class="primary" :disabled="!st.pitch" @click="openSong(s.id).catch(e => toast(e.message))">練唱</button>
       <select class="catsel" aria-label="分類" :hidden="!LIB.cats.length" :value="s.category || ''"
@@ -153,9 +155,9 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
           <button type="button" class="danger" @click="del">{{ armed ? (s.takes ? `確定刪除？含 ${s.takes} 筆錄音` : "確定刪除？") : "刪除" }}</button>
         </div>
       </span>
-    </div>
+    </div></td></tr>
     <!-- 2.4.1（上游 2b390f3）：說明可以按 ✕ 收掉；「已自動…」只是說明做了什麼，用灰字 -->
-    <div v-for="(n, i) in s.notes || []" :key="i" class="note" :class="{ info: /^已自動|已自動改用合唱模式/.test(n) }">
-      <span>{{ noteText(n) }}</span><button type="button" class="note-x" aria-label="關閉這則說明" title="關閉這則說明" @click="dismissNote(n)">✕</button></div>
-  </div>
+    <tr v-for="(n, i) in s.notes || []" :key="i"><td class="c-note" :colspan="LIB.pick ? 5 : 4"><div class="note" :class="{ info: /^已自動|已自動改用合唱模式/.test(n) }">
+      <span>{{ noteText(n) }}</span><button type="button" class="note-x" aria-label="關閉這則說明" title="關閉這則說明" @click="dismissNote(n)">✕</button></div></td></tr>
+  </tbody>
 </template>

@@ -157,6 +157,25 @@ def test_align_check_resolve_drops_only_that_line(song, client):
     assert client.post(url + "/resolve", json={"text": "第一句"}).status_code == 200
 
 
+def test_align_check_resolve_can_be_undone(song, client):
+    """fork：逐字微調按「復原」：拿掉的句子原樣放回去、照原本的順序；拿掉的不出現在清單裡；沒拿掉過的不會多出來。"""
+    import pipeline as P
+
+    url = f"/api/songs/{SID}/align/check"
+    P.save_check(song, CHECK["lines"], CHECK["texts"])
+    first = {"text": CHECK["texts"][0], "line": 0}
+    before = client.get(url).get_json()
+    client.post(url + "/resolve", json={**first, "undo": True})
+    assert client.get(url).get_json() == before
+    client.post(url + "/resolve", json=first)
+    after = client.get(url).get_json()
+    assert [c["line"] for c in after["lines"]] == [1] and "done" not in after
+    for _ in range(2):   # 重複送也只放回一次
+        client.post(url + "/resolve", json={**first, "undo": True})
+        assert client.get(url).get_json() == before
+    assert client.post(url + "/resolve", json={**first, "undo": "1"}).status_code == 400
+
+
 def test_mms_align_lines_places_unaligned_lines_between_neighbours(song, monkeypatch):
     import gpu_worker as G
     import mms_align as M

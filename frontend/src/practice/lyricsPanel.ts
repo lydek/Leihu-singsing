@@ -33,8 +33,8 @@ export const LP = reactive({
 
 /* ------------------------------------------------------------ 儲存 */
 /* 把畫面上的歌詞（含逐字時間）寫回文字框；沒有時間的句子保留在最後 */
-export function commitLines(save: boolean, undo = true) {
-  if (undo) pushUndo();   // 這時 S.lrc 還是改動前的內容（S.lines 已經改了）
+export function commitLines(save: boolean, undo = true, ft?: FtStep) {
+  if (undo) pushUndo(false, ft);   // 這時 S.lrc 還是改動前的內容（S.lines 已經改了）
   const untimed = parseLrc(S.lrc).filter(l => l.t == null);
   S.lines.sort((a, b) => a.t - b.t);
   S.lrc = toLrc([...S.lines, ...untimed]);
@@ -91,13 +91,17 @@ export function onLrcInput(v: string) { S.lrc = v; setLines(v); holdLyrHeight();
    shortcut: 只記在記憶體，重新整理或關掉視窗就沒了；要跨次開啟復原得在後端留歷史版本 */
 const UNDO_MAX = 30;
 // gen：改用別的歌曲庫後，同 ID 的歌不能拿來復原；align：這一步是對齊，退回之後對齊留下的「需檢查」清單不算數
-let undoStack: { id: string; gen: number; lrc: string; align: boolean }[] = [];
+// ft：逐字微調視窗的改動：復原時回到那一句、那個字，這一步從「需檢查」拿掉的句子也放回去
+export type Check = { line: number; reasons?: string[]; low?: number[]; text?: string };   // text：清單存的那句原文
+type FtStep = { k: number; sel: { li: number; i: number } | null; checks: Check[] };
+let undoStack: { id: string; gen: number; lrc: string; align: boolean; ft?: FtStep }[] = [];
 export const UNDO = reactive({ n: 0 });
-function pushUndo(align = false) {
+export function pushUndo(align = false, ft?: FtStep) {
   const id = S.song?.id, last = undoStack[undoStack.length - 1];
   if (!id) return;
-  if (last?.lrc === S.lrc) { last.align ||= align; return; }
-  undoStack.push({ id, gen: libGen, lrc: S.lrc, align });
+  // 「這句沒問題」不改歌詞，內容和前後一步相同，也要自己算一步
+  if (last?.lrc === S.lrc && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.ft = ft; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
+  undoStack.push({ id, gen: libGen, lrc: S.lrc, align, ft });
   if (undoStack.length > UNDO_MAX) undoStack.shift();
   UNDO.n = undoStack.length;
 }
@@ -105,13 +109,27 @@ export function clearUndo() { undoStack = []; UNDO.n = 0; }
 export function undoLyrics() {
   const p = undoStack.pop();
   UNDO.n = undoStack.length;
-  if (!p || p.id !== S.song?.id || p.gen !== libGen) { clearUndo(); return toast("沒有可以復原的歌詞修改"); }
+  if (!p || p.id !== S.song?.id || p.gen !== libGen) { clearUndo(); return void toast("沒有可以復原的歌詞修改"); }
   stopTap();
+  const save = p.lrc !== S.lrc || p.align;   // 「這句沒問題」不改歌詞，復原也不用存：存了來源會變成「手動編輯」
   S.lrc = p.lrc; setLines(p.lrc); renderTiming(); S.dirty = true;
-  saveLyricsSoon(undefined, p.align);
+  if (save) saveLyricsSoon(undefined, p.align);
+  for (const c of p.ft?.checks || []) sendCheck(p.id, c, true);
   if (p.align) clearAlignResult();
   toast(UNDO.n ? `已復原上一次的修改（還可以再復原 ${UNDO.n} 次）` : "已復原上一次的修改", 2000);
+  return p;
 }
+/* 「需檢查」清單：這句處理過就拿掉，undo 放回去。放回去要等前面的都送完，不然會先到、又被拿掉；還有放回去的沒送完時，拿掉的也要排隊 */
+export let checksSent: Promise<unknown> = Promise.resolve();
+let undosLeft = 0;
+export function sendCheck(id: string, c: Check, undo = false) {
+  // 15 秒沒回應就放棄：後面的（別首歌的也是）才不會一直等
+  const send = () => api(`/api/songs/${id}/align/check/resolve`, { json: { text: c.text, line: c.line, ...(undo && { undo }) }, signal: AbortSignal.timeout?.(15000) }).catch(() => {});
+  if (undo) undosLeft++;
+  checksSent = undosLeft ? checksSent.then(send).then(() => { if (undo) undosLeft--; }) : Promise.all([checksSent, send()]).then(() => {});
+}
+// 伺服器的清單跟上畫面了：送出去的都處理完，復原對齊排著的清除也先送
+export const checksReady = () => Promise.all([checksSent, savePending?.clearCheck ? flushLyrics() : saving]);
 
 /* 對齊結果（訊息和「逐字微調」按鈕）說的是對齊出來的那份歌詞：復原對齊、換成別份歌詞後就收掉；正在對齊時是進度，不動 */
 function clearAlignResult() { if (!LP.alignBusy) { LP.alignState = ""; LP.alignDone = false; } }
@@ -278,14 +296,14 @@ function keepOrder(i: number, d: number) {
   }
   return moved;
 }
-export function shiftLine(l: Line, nt: number) {
+export function shiftLine(l: Line, nt: number, ft?: FtStep) {
   const i = S.lines.indexOf(l);
   if (i < 0) return;
   const d = nt - l.t;
   moveLineTo(l, nt);
   const moved = keepOrder(i, d);
   if (moved) toast(`為了維持歌詞順序，${moved} 句相鄰的歌詞也一起移動了`, 2500);
-  setLineEnds(); commitLines(true);   // 逐句清單、九宮格、獨立視窗的調整都自動儲存（原本只有獨立視窗會存）
+  setLineEnds(); commitLines(true, true, ft);   // 逐句清單、九宮格、獨立視窗的調整都自動儲存（原本只有獨立視窗會存）
 }
 /* 第一句開始時間：整份歌詞一起平移（1.3.1） */
 export function shiftAllLyrics(firstT: number) {
@@ -313,7 +331,7 @@ export function shiftFrom(i: number, nt: number) {
 export const fromCur = () => { const t = cur(); shiftFrom(Math.max(0, lineIndexAt(t)), t - 0.08 * S.speed); };
 export const fromNext = () => { const t = cur(), k = lineIndexAt(t) + 1; if (k >= S.lines.length) return toast("後面沒有歌詞了"); shiftFrom(k, t - 0.08 * S.speed); };
 /* 對準目前這句／上一句／下一句（九宮格 1／2／3、直播列的按鈕）。from：後面的句子一起移動 */
-export function liveAdjust(which: "prev" | "cur" | "next", d: number | null, from: boolean) {
+export function liveAdjust(which: "prev" | "cur" | "next", d: number | null, from: boolean, ft?: FtStep) {
   if (!S.song || !S.lines.length) return toast("這首歌還沒有含時間的歌詞");
   const t = cur();
   let k = Math.max(0, lineIndexAt(t));
@@ -322,7 +340,7 @@ export function liveAdjust(which: "prev" | "cur" | "next", d: number | null, fro
   const l = S.lines[k];
   const nt = d == null ? t - 0.08 * S.speed : l.t + d;
   if (from) shiftFrom(k, nt);
-  else { shiftLine(l, nt); toast(`「${l.text.slice(0, 14)}」→ ${fmt(l.t)}`, 1800); }
+  else { shiftLine(l, nt, ft); toast(`「${l.text.slice(0, 14)}」→ ${fmt(l.t)}`, 1800); }
 }
 /* 2.4.2 這個字對準（九宮格 5、直播列的按鈕）：只用在有逐字時間（本機對齊或手動排過）的句子。
    找出離現在最近的字（這句或下一句），把它移到現在；from：這句後面的字一起平移 */
