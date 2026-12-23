@@ -165,6 +165,7 @@ function shTick() {
 // 拉桿顯示的位置（播放中跟著走；拖曳時只更新時間顯示，放開後才從新位置播放）
 export const posShown = reactive({ v: 0 });
 export function posDown() { SH.drag = true; }
+export function posUp() { SH.drag = false; }   // 只按一下、沒有拖動時不會有 change，不放開的話條子會停住
 export function posInput(v: number) { SH.drag = true; posShown.v = v; SHR.time = `${fmt(v, 0)} / ${fmt(SHR.max || 0, 0)}`; }
 export function posChange(v: number) { SH.drag = false; shSeek(v); }
 

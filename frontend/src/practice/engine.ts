@@ -8,7 +8,7 @@ import { waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
 import { app, DELETING, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
-import { clamp, fmt, imeBusy, keyText, noteName } from "../lib/util";
+import { clamp, fmt, imeBusy, keyText, noteName, onRelease } from "../lib/util";
 import { closeFineTune, FT } from "./fineTune";
 import { shClose } from "./share";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
@@ -52,7 +52,6 @@ export const S = shallowReactive({
   showLyr: store.get("showLyr", true),
   editLyr: false,
   lyrBefore: null as boolean | null,   // 逐字調整前的「字在旋律上」，關掉調整時還原
-  dragLyr: store.get("dragLyr", false),
   charColor: store.get("charColor", true),
   bus: null as GainNode | null, master: null as GainNode | null,
   mon: null as null | { dest: MediaStreamAudioDestinationNode; lead: GainNode; el: HTMLAudioElement & { setSinkId?: (id: string) => Promise<void> }; ok: boolean },
@@ -292,7 +291,8 @@ export function seek(t: number) {
   S.t = clamp(t, 0, S.dur || 0);
   overlaySeek();
   S.live = []; judgeSeek();
-  if (S.playing) play();
+  // 播放中跳到結尾：播完最後一點就停。play() 在結尾會當成從頭播，歌會繞回開頭（開著自動跳過前奏時跳到第一句）
+  if (S.playing) { S.t = Math.max(0, Math.min(S.t, S.dur - 0.1)); play(); }
   if (recording()) splitRecording();   // 錄音中跳轉：從新位置重新對齊
   S.dirty = true;
 }
@@ -555,6 +555,11 @@ export function lineIndexAt(t: number) {
   for (let i = 0; i < S.lines.length; i++) if (S.lines[i].t <= t + 0.05) k = i; else break;
   return k;
 }
+/* A 或 B 移動 d 秒；兩點至少隔 min 秒，不超出 from～to（預設整首歌）。已經在外面的留在原地，不會往反方向跳 */
+export function nudgeLoop(e: "loopA" | "loopB", d: number, min: number, [from, to] = [0, S.dur || Infinity]) {
+  const now = S[e]!, lo = e === "loopA" ? from : S.loopA! + min, hi = e === "loopA" ? Math.min(S.loopB ?? to, to) - min : to;
+  S[e] = clamp(Math.round((now + d) * 100) / 100, Math.min(lo, now), Math.max(hi, now)); S.dirty = true;
+}
 /* 循環這一句：A 在句子開頭前 0.5 秒，B 在唱完後 0.5 秒（用 setLineEnds 算的 end）。t：句子裡的任一個時間 */
 export function loopLine(t: number) {
   // 還沒載好不知道歌多長，起點終點沒辦法限在歌裡
@@ -593,8 +598,12 @@ type Els = {
   time: HTMLElement; seek: HTMLInputElement; view: HTMLElement;
 };
 let E: Els | null = null;
+let seeking = false;   // 按著進度條
 export function bindEls(els: Els) {
   E = els;
+  // 拖進度條時不要被播放位置拉回去；只看有沒有按著，不看焦點：點過之後焦點還在，條子會不動
+  els.seek.addEventListener("pointerdown", e => { if (!e.button) seeking = true; });   // 右鍵不算：拖出去放開時收不到 pointerup
+  onRelease(() => { if (seeking) { seeking = false; S.dirty = true; } });
   new ResizeObserver(() => (S.dirty = true)).observe(els.roll);
   new ResizeObserver(() => fitLyrNow()).observe(els.lyr);
   // 換字型、字型晚到時歌詞區大小可能不變，上面兩個不會觸發：字級、換行、鎖住的高度都要重量
@@ -618,8 +627,9 @@ type Geom = { W: number; H: number; t: number; left: number; lo: number; hi: num
 function geom(): Geom {
   const cv = E!.roll;
   const W = cv.clientWidth, H = cv.clientHeight;
-  const span = S.zoom, t = cur();
-  const left = t - span * 0.3;
+  // 拖曳播放線時畫面不捲動，線跟著滑鼠；放開後線才回到左側三成
+  const span = S.zoom, sk = drag?.kind === "seek" ? drag : null, t = sk?.t ?? cur();
+  const left = sk ? sk.left : t - span * 0.3;
   const [lo, hi] = S.range;   // 整首歌固定的音域，不隨播放上下移動
   const rowH = (H - TOP) / (hi - lo + 1);
   return {
@@ -740,7 +750,7 @@ function draw() {
     if (l.end! < G.left || l.t > t1) continue;
     const x = G.x(l.t);
     S.lineHits.push({ x, line: l });
-    const handle = S.editLyr || S.dragLyr;
+    const handle = S.editLyr;
     const held = drag && drag.kind === "line" && drag.line === l;
     g.fillStyle = handle ? C.melody : C.muted;
     g.fillRect(x - (handle ? 1 : 0), 2, handle ? 3 : 1, TOP - 4);
@@ -1071,7 +1081,7 @@ export function fonts() {   // export：給 scripts/check-engine.mts
 
 // 播放中唱到 t 秒時要做的事：過了 B 點跳回 A 點（loop）、唱完（end）。export：給 scripts/check-engine.mts
 export function playbackStep(t: number, loopA: number | null, loopB: number | null, dur: number) {
-  if (loopA != null && loopB != null && t >= loopB) return "loop";
+  if (loopA != null && loopB != null && (t >= loopB || (t >= dur && loopA < dur - 0.05))) return "loop";   // B 超過歌曲結尾：唱完就跳回 A
   return t >= dur ? "end" : null;
 }
 
@@ -1081,7 +1091,7 @@ export function playbackTick() {   // export：給 scripts/check-engine.mts
   if (S.playing) {
     const step = playbackStep(cur(), S.loopA, S.loopB, S.dur);
     if (step === "loop") { S.t = S.loopA!; S.live = []; judgeLoop(); play(); if (recording()) splitRecording(); }
-    else if (step === "end") { pause(); S.t = S.dur; queueAtEnd(); }
+    else if (step === "end" && !seeking) { pause(); S.t = S.dur; queueAtEnd(); }
     S.dirty = true;
   }
   setlistTick();
@@ -1096,27 +1106,28 @@ export function frame() {   // export：給 scripts/check-engine.mts
   dragFollow();
   if (S.dirty && practiceShown() && E) {
     S.dirty = false;
-    const t = cur();
+    const t = Math.min(cur(), S.dur || 0);   // 按著進度條停在結尾時，時間不超過歌長
     if (S.showMel) draw();
     lockLyrHeight(); updateLyrics(t); highlightTiming(t); updateCountdown(t);
     const tt = `${fmt(t)} / ${fmt(S.dur || 0, 0)}`;
     if (tt !== lastTimeText) { E.time.textContent = tt; lastTimeText = tt; }
-    if (document.activeElement !== E.seek) E.seek.value = String(t);
+    if (!seeking) E.seek.value = String(t);
   }
 }
 
 /* 卷軸操作：一般模式點一下跳到該時間；調整模式可拖曳句子標記與每個字 */
-type Drag = { kind: "seek" } | { kind: "line" | "char"; line: Line; i?: number; startX: number; t0: number; moved: boolean; G: Geom; grab: number; lastX: number };
+type Drag = { kind: "seek"; left: number; t: number | null } | { kind: "line" | "char"; line: Line; i?: number; startX: number; t0: number; moved: boolean; G: Geom; grab: number; lastX: number };
 let drag: Drag | null = null;
 type Hit = { kind: "line"; line: Line } | { kind: "char"; line: Line; i: number };
 function hitTest(x: number, y: number): Hit | null {
-  if (!S.editLyr && !S.dragLyr) return null;
-  if (y <= TOP + 2) {
+  if (!S.editLyr) return null;
+  if (y <= TOP + 2 && !onHead(x)) {   // 播放線疊在標記上時抓的是播放線，不然會不小心改到歌詞時間
+    const G = geom(), px = G.x(G.t);
     let best: { x: number; line: Line } | null = null;
-    for (const h of S.lineHits || []) if (Math.abs(h.x - x) < 8 && (!best || Math.abs(h.x - x) < Math.abs(best.x - x))) best = h;
+    // 標記被播放線壓住時，右邊的文字也算
+    for (const h of S.lineHits || []) if (x - h.x > -8 && x - h.x < (Math.abs(h.x - px) < 14 ? 24 : 8) && (!best || Math.abs(h.x - x) < Math.abs(best.x - x))) best = h;
     if (best) return { kind: "line", line: best.line };
   }
-  if (!S.editLyr) return null;   // 拖曳歌詞模式只拖句子標記；逐字調整要開「調整」
   for (const h of S.charHits || []) if (x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1) return { kind: "char", line: h.line, i: h.i };
   return null;
 }
@@ -1130,20 +1141,32 @@ export function rollDown(e: PointerEvent) {
     if (hit.kind === "char" && hit.line.autoChars) hit.line.autoChars = false;   // 移整句時，自動分配的逐字時間放開後重新依旋律分配
     return;
   }
-  // 2.4.2（上游 bed2936）：逐字調整時，只有點上方的句子列才會跳播放位置，免得拖字時一不小心動到歌曲時間
-  if (S.editLyr && e.offsetY > TOP + 2) { drag = null; return; }
-  drag = { kind: "seek" };
-  seek(geom().tx(e.offsetX));
+  // 2.4.2（上游 bed2936）：逐字調整時，只有點上方的句子列（或直接抓播放線）才會跳播放位置，免得拖字時一不小心動到歌曲時間
+  const head = onHead(e.offsetX);
+  if (S.editLyr && e.offsetY > TOP + 2 && !head) { drag = null; return; }
+  drag = { kind: "seek", left: geom().left, t: null };
+  if (!head) dragHead(e.offsetX);
+}
+const onHead = (x: number) => { const G = geom(); return Math.abs(G.x(G.t) - x) <= 6; };
+/* 播放中等放開才跳過去，不然拖曳時聲音會一直重來；停著時直接跟著走 */
+function dragHead(x: number) {
+  if (drag?.kind !== "seek") return;
+  const G = geom();
+  drag.t = clamp(G.tx(clamp(x, KEYW, G.W)), 0, S.dur || 0);
+  if (!S.playing) seek(drag.t);
+  S.dirty = true;
 }
 export function rollMove(e: PointerEvent) {
+  if (drag && e.buttons === 0) rollUp();   // 按著時切走視窗、在外面放開：收不到放開，回來時不能接著拖
   if (!drag) {
     const h = hitTest(e.offsetX, e.offsetY);
-    E!.roll.style.cursor = h ? (h.kind === "line" ? "grab" : "ew-resize") : (S.editLyr && e.offsetY <= TOP + 2 ? "pointer" : "");
+    E!.roll.style.cursor = h ? (h.kind === "line" ? "grab" : "ew-resize") : onHead(e.offsetX) ? "col-resize" : (S.editLyr && e.offsetY <= TOP + 2 ? "pointer" : "");
     return;
   }
-  if (drag.kind === "seek") { if (!S.playing) seek(geom().tx(e.offsetX)); return; }
+  if (drag.kind === "seek") { E!.roll.style.cursor = "col-resize"; return dragHead(e.offsetX); }
   const G = drag.G, dt = ((e.offsetX - drag.startX) / (G.W - KEYW)) * S.zoom;
-  if (Math.abs(e.offsetX - drag.startX) > 2) drag.moved = true;
+  if (Math.abs(e.offsetX - drag.startX) > 3) drag.moved = true;
+  if (!drag.moved) return;   // 手抖不算拖：不改時間
   drag.lastX = e.offsetX;
   const l = drag.line;
   if (drag.kind === "line") {
@@ -1176,6 +1199,8 @@ function dragFollow() {
 export function rollUp() {
   const d = drag;
   drag = null;
+  if (d?.kind === "seek" && d.t != null) seek(d.t);
+  if (d?.kind === "line" && !d.moved) seek(d.line.t);   // 只點一下標記：跳到那一句
   if (d && d.kind !== "seek" && d.moved) {
     setLineEnds();
     if (d.kind === "line" && d.line.autoChars) {
@@ -1183,7 +1208,6 @@ export function rollUp() {
       d.line.chars = distributeChars({ ...d.line, chars: null }, lineLimit(i));
     }
     commitLines(true);
-    if (d.kind === "line" && !S.editLyr) toast(`「${d.line.text.slice(0, 12)}${d.line.text.length > 12 ? "…" : ""}」改從 ${fmt(d.line.t, 2)} 開始`, 2000);
   }
   S.dirty = true;
 }
@@ -1223,10 +1247,15 @@ watch(() => app.song, (s, old) => {
 });
 
 document.addEventListener("keydown", e => {
-  if (!practiceShown() || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  const el = document.activeElement, slider = el instanceof HTMLInputElement && el.type === "range";   // 滑桿點過之後焦點還在上面，快捷鍵照樣要能用
+  if (!practiceShown() || (!slider && /INPUT|TEXTAREA|SELECT/.test(el?.tagName || ""))) return;
   if (document.querySelector("dialog:modal")) return;   // fork（F3）：對話框開著時不跳歌、不播放
   // 逐字微調視窗（不是原生 dialog）開著：它沒用到的鍵也不給主畫面（Ctrl+Z 會整份換掉歌詞、關掉視窗，九宮格 1／3 會改句子）
   if (FT.open) return;
+  if (slider && e.code.startsWith("Arrow")) {   // 方向鍵是調滑桿自己的；進度條的 ← → 和沒有焦點時一樣是 3 秒
+    if (el !== E?.seek || !/Left|Right/.test(e.code)) return;
+    e.preventDefault();
+  }
   if (e.code === "Space" && spaceForButton()) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放
   if (e.code === "Space") { e.preventDefault(); tapping() ? tapHit() : togglePlay(); }
   else if (e.code === "ArrowLeft") seek(cur() - 3);

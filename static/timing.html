@@ -37,7 +37,7 @@
   <div class="title" id="title">逐句調整</div>
   <span class="time" id="time">0:00.0</span>
   <button id="b-back" title="倒退 5 秒">−5 秒</button>
-  <button id="b-play" class="primary">播放／暫停</button>
+  <button id="b-play" class="primary">播放</button>
   <button id="b-fwd" title="前進 5 秒">＋5 秒</button>
   <label title="勾選時，「對準」和 ± 會連同後面每一句一起移動"><input id="from" type="checkbox"> 後面的句子一起移動</label>
   <label title="播放時自動捲到正在唱的那句"><input id="follow" type="checkbox" checked> 跟著捲動</label>
@@ -129,6 +129,7 @@ async function poll() {
       $("#off").style.display = "none";
       if (r.seq) ST.seq = r.seq;
       if (r.t != null) Object.assign(ST, { t: r.t, playing: !!r.playing, rate: r.rate || 1, at: r.at || Date.now() });
+      $("#b-play").textContent = ST.playing ? "暫停" : "播放";   // fork：看得出現在按下去會怎樣
       if (r.title != null) { $("#title").textContent = r.title ? `逐句調整：${r.title}` : "逐句調整"; document.title = r.title ? `逐句調整 · ${r.title}` : "逐句調整 · 雷虎練唱台"; }
       if (r.lines && JSON.stringify(r.lines) !== JSON.stringify(ST.lines)) {
         const same = r.lines.length === ST.lines.length && r.lines.every((l, i) => l[1] === ST.lines[i][1]);

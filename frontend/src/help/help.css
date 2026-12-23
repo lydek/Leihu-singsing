@@ -39,7 +39,7 @@ nav.side a { color: var(--ink); text-decoration: none; padding: 2px 0; }
 nav.side a.sub { padding-left: 14px; color: var(--muted); font-size: 13px; }
 nav.side a:hover { color: var(--accent); }
 .main > h2:first-child { margin-top: 0; padding-top: 0; border-top: 0; }
-@media (max-width: 860px) {
+@media (max-width: 680px) {
   .panel { grid-template-columns: minmax(0, 1fr); gap: 12px; }
   nav.side { position: static; max-height: none; flex-direction: row; flex-wrap: wrap; gap: 4px 14px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
   nav.side a.sub { display: none; }
@@ -73,3 +73,5 @@ th.tab { padding-top: 16px; color: var(--ink); }
 summary { cursor: pointer; color: var(--accent); }
 .num { font-family: var(--mono); font-variant-numeric: tabular-nums; }
 @media (max-width: 560px) { h1 { font-size: 28px; } .wrap { padding: 16px; } }
+#to-top { position: fixed; right: 16px; bottom: 16px; z-index: 3; padding: 7px 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--panel); color: var(--ink); font: inherit; font-size: 14px; cursor: pointer; box-shadow: 0 4px 16px rgb(0 0 0 / .25); }
+#to-top[hidden] { display: none; }

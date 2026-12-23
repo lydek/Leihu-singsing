@@ -28,6 +28,8 @@ assert.equal(playbackStep(6, 2, 5, 100), "loop");
 assert.equal(playbackStep(5, 2, 5, 100), "loop");   // 剛好到 B 點
 assert.equal(playbackStep(4, 2, 5, 100), null);
 assert.equal(playbackStep(100, null, null, 100), "end");
+assert.equal(playbackStep(100, 90, 104, 100), "loop");   // B 超過歌曲結尾：唱完就跳回 A
+assert.equal(playbackStep(100, 101, 104, 100), "end");   // 整段都在結尾之後：照常結束
 assert.equal(playbackStep(100, 2, 5, 100), "loop");   // 有 A-B 循環：先跳回 A 點
 {
   // 真的跑 playbackTick：播放時間＝S.t（假的 AudioContext 時間不動）；音訊還沒載入，play() 只會記下 wantPlay

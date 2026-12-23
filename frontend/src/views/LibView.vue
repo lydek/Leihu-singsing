@@ -2,6 +2,7 @@
 // 對照 static/index.html 的 #view-lib 與 app.js 的「歌曲庫」段
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from "vue";
 import JobsList from "../components/JobsList.vue";
+import LibPager from "../components/LibPager.vue";
 import SongRow from "../components/SongRow.vue";
 import { api, toast } from "../lib/api";
 import { JOBS, liveOverride, pollJobs, ytResume } from "../lib/jobs";
@@ -115,6 +116,29 @@ const rows = computed<Row[]>(() => {
   return out;
 });
 
+// 分頁：只切畫面，搜尋、抽歌、全選照樣看全部；切在同一位歌手中間時，下一頁開頭再放一次標題
+const PAGE_SIZES = [20, 50, 100];
+const pageSize = ref(PAGE_SIZES.includes(store.get("libPageSize", 20)) ? store.get("libPageSize", 20) : 20), pageAt = ref(0);
+const songTotal = computed(() => rows.value.filter(r => "song" in r).length);
+const pageMax = computed(() => Math.max(0, Math.ceil(songTotal.value / pageSize.value) - 1));
+const page = computed(() => Math.min(pageAt.value, pageMax.value));   // 刪歌後頁數變少時停在最後一頁
+const pageRows = computed(() => {
+  const from = page.value * pageSize.value, out: Row[] = [];
+  let n = 0, head: Row | null = null;
+  for (const r of rows.value) {
+    if ("head" in r) { head = r; continue; }
+    if (n >= from && n < from + pageSize.value) { if (head) out.push(head); head = null; out.push(r); }
+    n++;
+  }
+  return out;
+});
+watch(pageSize, v => store.set("libPageSize", v));
+watch([() => LIB.cur, () => LIB.q, () => LIB.scope, () => LIB.sort, pageSize], () => { pageAt.value = 0; });
+function goPage(d: number) {
+  pageAt.value = page.value + d;
+  nextTick(() => document.querySelector(".lib-pager")?.scrollIntoView({ block: "nearest" }));   // 按下面那組時回到清單開頭；按上面那組時畫面不動
+}
+
 // 直播模式的清單不插歌手標題（同原版 renderLiveSongs）
 const liveRows = computed<Row[]>(() => libItems(LIB.songs.filter(songMatches)).map(s => ("head" in s ? { head: s.head, cls: "sim-head" } : { song: s })));
 const liveOpen = (id: string) => openSong(id).catch(e => toast(e.message));   // fork（F15）：開不起來要說
@@ -219,10 +243,10 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
         <button id="lq-clear" class="ghost" :disabled="!LIVE.queue.length" @click="confirm2('lq') && queueClear()">{{ armed === "lq" ? "確定清空？" : "清空" }}</button></div>
       <div id="lq-list" class="lq-list">
         <div v-for="(q, i) in queueSongs()" :key="q.id" class="lq-item"><span class="n">{{ i + 1 }}</span><span class="t" :title="q.title + (q.artist ? ` － ${q.artist}` : '')">{{ q.title + (q.artist ? ` － ${q.artist}` : "") }}</span><span class="lq-acts">
-          <button v-if="i > 0" class="ghost" title="移到最前" :aria-label="`把「${q.title}」移到最前`" @click="queueMove(q.id, 0)">⤒</button>
-          <button v-if="i > 0" class="ghost" title="往前移" :aria-label="`把「${q.title}」往前移`" @click="queueStep(q.id, -1)">▲</button>
-          <button v-if="i < queueSongs().length - 1" class="ghost" title="往後移" :aria-label="`把「${q.title}」往後移`" @click="queueStep(q.id, 1)">▼</button>
-          <button class="ghost" title="從清單移除" :aria-label="`把「${q.title}」從清單移除`" @click="queueRemove(q.id)">×</button></span></div>
+          <button :disabled="!i" class="ghost" title="移到最前" :aria-label="`把「${q.title}」移到最前`" @click="queueMove(q.id, 0)">⤒</button>
+          <button :disabled="!i" class="ghost" title="往前移" :aria-label="`把「${q.title}」往前移`" @click="queueStep(q.id, -1)">▲</button>
+          <button :disabled="i === queueSongs().length - 1" class="ghost" title="往後移" :aria-label="`把「${q.title}」往後移`" @click="queueStep(q.id, 1)">▼</button>
+          <button class="ghost" title="從清單移除" :aria-label="`把「${q.title}」從清單移除`" @click="queueRemove(q.id)">✕</button></span></div>
       </div>
       <span v-show="!queueSongs().length" id="lq-hint" class="hint">在下面的歌點「＋」加進清單；一首唱完會自動載入下一首。</span>
     </div>
@@ -266,7 +290,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <button id="yt-resume" @click="ytResume">繼續下載</button>
     </div>
     <div v-if="LIB.pick && !app.live" id="pick-bar" class="row pick-bar">
-      <label class="row"><input type="checkbox" v-model="pickAll" :disabled="!pickable.length"> 全選</label>
+      <label class="row"><input type="checkbox" v-model="pickAll" :disabled="!pickable.length"> 全選 {{ pickable.length }} 首</label>
       <span class="num" aria-live="polite">已選 {{ picked.length }} 首</span>
       <select aria-label="移到分類" :disabled="LIB.busy || !picked.length" @change="pickCat">
         <option value="">移到分類…</option>
@@ -278,6 +302,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
       <span class="spacer"></span>
       <button class="ghost" @click="LIB.pick = null">完成</button>
     </div>
+    <LibPager v-if="!app.live && songTotal > PAGE_SIZES[0]" v-model:size="pageSize" :page="page" :total="songTotal" :sizes="PAGE_SIZES" label="歌曲庫分頁（清單上面）" live @go="goPage" />
     <div id="songs" class="songs">
       <div v-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>
       <div v-else-if="!rows.length" class="empty">{{ LIB.q ? "找不到符合的歌曲。" : app.live ? "這個分類還沒有歌。" : "這個分類還沒有歌。匯入歌曲，或在其他歌的「分類」選單把歌放進來。" }}</div>
@@ -294,10 +319,17 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
           <button v-if="r.song.steps?.pitch" class="add" title="加進待唱清單" :aria-label="`把「${r.song.title}」加進待唱清單`" @click="queueAdd(r.song.id)">＋</button>
         </div>
       </template>
-      <template v-for="(r, i) in rows" v-else :key="'song' in r ? r.song.id : 'h' + i">
-        <div v-if="'head' in r" :class="r.cls">{{ r.head }}</div>
-        <SongRow v-else :s="r.song" @edit="DLG.edit = $event" />
-      </template>
+      <table v-else class="song-table">
+        <thead><tr>
+          <th v-if="LIB.pick" scope="col"><span class="sr-only">選取</span></th>
+          <th scope="col">歌曲</th><th scope="col">長度</th><th scope="col">狀態</th><th scope="col"><span class="sr-only">操作</span></th>
+        </tr></thead>
+        <template v-for="(r, i) in pageRows" :key="'song' in r ? r.song.id : 'h' + i">
+          <tbody v-if="'head' in r" :class="r.cls"><tr><th :colspan="LIB.pick ? 5 : 4" scope="rowgroup">{{ r.head }}</th></tr></tbody>
+          <SongRow v-else :s="r.song" @edit="DLG.edit = $event" />
+        </template>
+      </table>
     </div>
+    <LibPager v-if="!app.live && songTotal > PAGE_SIZES[0]" v-model:size="pageSize" :page="page" :total="songTotal" :sizes="PAGE_SIZES" label="歌曲庫分頁（清單下面）" @go="goPage" />
   </section>
 </template>

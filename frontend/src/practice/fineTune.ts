@@ -5,7 +5,7 @@ import { spaceForButton } from "../lib/dialogs";
 import { clamp, fmt } from "../lib/util";
 import { changeVariant, colors, cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds } from "./engine";
 import { CJK, isPunct, unitsText, type Line } from "./lyrics";
-import { commitLines, liveAdjust } from "./lyricsPanel";
+import { checksReady, checksSent, commitLines, liveAdjust, pushUndo, sendCheck, undoLyrics, type Check } from "./lyricsPanel";
 
 type Sel = { li: number; i: number };
 type Hit = { x0: number; x1: number; y0: number; y1: number; li: number; i: number };
@@ -14,10 +14,13 @@ export const FT = reactive({
   open: false, k: 0, total: 0, loop: true, song: "",
   sel: null as Sel | null,
   checkN: 0,   // 還有幾句需檢查
+  ab: "" as "" | "a" | "ab",   // fork：A–B 循環：只設了 A／設好了；時間放在 S.loopA、S.loopB
   info: { c: "—", t: "", owner: "點一個字來選取", why: "", canPrev: false, canNext: false },
 });
 let cv: HTMLCanvasElement | null = null, raf = 0, saved: [number | null, number | null] | null = null;
-let drag: (Sel & { dx: number; moved: boolean }) | { seek: true } | null = null;
+// 拖曳中：字（u、t0：那個字和拖曳前的時間）／播放位置（t：放開後從哪裡播，還沒移動是 null）／圈出 A–B（Shift＋拖曳；from：從哪裡開始拖）／A 或 B 的邊
+let drag: (Sel & { dx: number; moved: boolean; u: { t: number | null }; t0: number | null }) | { t: number | null } | { from: number; to: number } | { edge: "loopA" | "loopB" } | null = null;
+let downX = 0, far = false;   // 按下的位置、拖了超過 3 px 沒有
 let hits: Hit[] = [];
 let env: Float32Array | null = null, envSpeed = 0, envBuf: AudioBuffer | null = null;
 
@@ -44,11 +47,12 @@ export function ftEnv() {   // 主唱的音量包絡（每 0.02 秒），畫「�
   env = e; envSpeed = S.speed; envBuf = b;
   return env;
 }
-const FT_RULER = 24, FT_LINES = 56;
+const FT_RULER = 24, FT_LINES = 56, FT_FOOT = 20;   // FT_FOOT：下方時間列
+const AB_MIN = 0.2;   // A–B 最短幾秒
 function ftGeom() {
   const W = cv!.clientWidth, H = cv!.clientHeight, [t0, t1] = ftRange();
   const L = 16, R = W - 16, px = (R - L) / (t1 - t0);
-  const chipY = H - 104, waveTop = H - 182, waveBot = H - 120, melTop = FT_LINES + 10, melBot = waveTop - 12;
+  const chipY = H - 114, waveTop = H - 190, waveBot = H - 130, melTop = FT_LINES + 10, melBot = waveTop - 12;
   const ks = ftLines();
   let lo = 127, hi = 0;
   for (const n of S.notes) if (n.e > t0 && n.s < t1) { lo = Math.min(lo, n.m); hi = Math.max(hi, n.m); }
@@ -69,7 +73,19 @@ function ftDraw() {
   g.font = "11px system-ui, sans-serif"; g.textBaseline = "top";
   for (let t = Math.ceil(G.t0); t <= G.t1; t++) {   // 每秒一條線
     g.fillStyle = C.line; g.fillRect(G.x(t), 0, 1, H);
-    g.fillStyle = C.muted; g.fillText(fmt(t, 0), G.x(t) + 3, 6);
+    g.fillStyle = C.muted; g.fillText(fmt(t, 0), G.x(t) + 3, 6); g.fillText(fmt(t, 0), G.x(t) + 3, H - 14);
+  }
+  g.fillStyle = C.line; g.fillRect(0, H - FT_FOOT, W, 1);
+  // A–B 循環的範圍（拖曳中先畫拖到哪裡）
+  const ab = drag && "from" in drag ? [drag.from, drag.to].sort((a, b) => a - b)
+    : FT.ab ? [S.loopA!, FT.ab === "ab" ? S.loopB! : null] : null;
+  if (ab) {
+    const xa = G.x(ab[0]!), xb = ab[1] == null ? null : G.x(ab[1]);
+    g.fillStyle = C.accent;
+    if (xb != null) { g.globalAlpha = 0.14; g.fillRect(xa, FT_LINES, xb - xa, H - FT_FOOT - FT_LINES); g.globalAlpha = 1; g.fillRect(xb - 2, FT_LINES, 2, H - FT_FOOT - FT_LINES); }
+    g.fillRect(xa, FT_LINES, 2, H - FT_FOOT - FT_LINES);
+    g.fillText("A", xa + 5, FT_LINES);
+    if (xb != null) g.fillText("B", xb - 12, FT_LINES);
   }
   // 句子開頭標記
   for (const i of G.ks) {
@@ -125,16 +141,44 @@ function ftDraw() {
   }
   g.textAlign = "left"; g.textBaseline = "alphabetic";
   // 播放位置
-  const px = G.x(cur());
-  if (px >= 0 && px <= W) { g.fillStyle = C.ink; g.fillRect(px - 1, FT_RULER, 2, H - FT_RULER); }
+  const px = G.x(ftHead());
+  if (px >= 0 && px <= W) {
+    g.fillStyle = C.ink; g.fillRect(px - 1, FT_RULER, 2, H - FT_RULER);
+    g.fillRect(px - 5, FT_RULER - 5, 10, 6); g.fillRect(px - 5, H - FT_FOOT, 10, 6);   // 上下的把手
+  }
   ftSyncSel();
 }
 export function ftLoopFrame() { if (FT.open) raf = requestAnimationFrame(ftLoopFrame); ftDraw(); }   // fork（F1）：先排下一幀，畫一次出錯不會整個停住；export：給 scripts/check-fine-tune.mts
-function ftSetLoop() {
-  if (!FT.loop) { S.loopA = S.loopB = null; S.dirty = true; return; }
-  const [t0, t1] = ftRange(); S.loopA = t0; S.loopB = t1; S.dirty = true;
+function ftSetLoop() {   // 循環這三句（或不循環）；設過的 A–B 取消
+  FT.ab = "";
+  if (drag && "edge" in drag) drag = null;   // 正在拖 A、B 的線：線沒了，不能接著拖到三句的範圍
+  [S.loopA, S.loopB] = FT.loop ? ftRange() : [null, null]; S.dirty = true;
 }
-export function ftGo(k: number) {
+export const ftBounds = (): [number, number] => { const [a, b] = ftRange(); return [a, Math.min(b, S.dur || Infinity)]; };   // A、B 可以放在哪裡：最後幾句的範圍會超過歌長
+const ftMaxA = () => Math.max(0, ftBounds()[1] - AB_MIN);   // A 後面要留得下 B
+function ftSetAB(a: number, b: number) {
+  S.loopA = Math.min(a, ftMaxA()); S.loopB = Math.max(b, S.loopA + AB_MIN); FT.ab = "ab";
+  seek(S.loopA);   // 播放中就從 A 開始聽，停著就等按播放
+}
+function ftFitLoop() {   // 歌詞時間變了：循環三句跟著新的範圍；自己設的 A、B 不動，除非三句已經整個移走
+  if (drag && "u" in drag) drag.t0 = drag.u.t;   // 拖到一半用按鍵改了別的字：拖到的位置已經一起存了，取消時留在這裡
+  const [a, b] = ftRange();
+  // 只設了 A：留 1 秒，A 設在最前面時微移第一個字不會取消
+  if (!FT.ab || (FT.ab === "a" ? S.loopA! < a - 1 || S.loopA! > ftMaxA() : S.loopB! <= a || S.loopA! >= b)) ftSetLoop();
+  else if (FT.ab === "a" && FT.loop) S.loopB = ftBounds()[1];
+}
+export function ftAB() {   // 按一下設 A，再按設 B，第三下取消（同練唱畫面的「循環 A–B」）
+  if (FT.ab === "ab") return ftSetLoop();
+  if (FT.ab) {
+    if (cur() < S.loopA! + AB_MIN - 1e-6) return toast("B 要比 A 晚，往後播一點再按（A 保留著）");
+    S.loopB = cur(); FT.ab = "ab"; return;
+  }
+  S.loopA = Math.min(cur(), ftMaxA()); S.loopB = FT.loop ? ftBounds()[1] : null;   // 還沒設 B：先播到第三句結束
+  FT.ab = "a"; S.dirty = true;
+}
+// fork：換句先停下，播放位置移到新的那句：原本播放中換句，聲音還留在舊的地方
+export function ftGo(k: number) { pause(); ftShow(k); }
+function ftShow(k: number) {
   FT.k = clamp(k, 0, S.lines.length - 1); FT.total = S.lines.length;
   ftLines().forEach(ftEnsureChars);
   const l = S.lines[FT.k], first = l.chars!.findIndex(u => !isPunct(u.c));
@@ -143,40 +187,54 @@ export function ftGo(k: number) {
   if (!S.playing) seek(ftRange()[0]);
 }
 // 2.4.3（上游 e27cbfa）：強制對齊沒把握的句子（lyrics_check.json）。用句子文字對回目前的歌詞，改過字的句子就不再標
-type Check = { line: number; reasons?: string[]; low?: number[]; text?: string };   // text：清單存的那句原文
 let flags = new Map<Line, Check>(), checkReq = 0;
-async function ftLoadCheck() {
-  flags = new Map(); FT.checkN = 0;
-  const req = ++checkReq, sid = S.song!.id;
-  try {
-    const r = await api(`/api/songs/${sid}/align/check`);
-    if (req !== checkReq || !FT.open || S.song?.id !== sid) return;   // 回應前已關掉、重開或換歌
-    const norm = (s: string) => s.replace(/\s+/g, " ").trim();   // 逐字歌詞會把全形、連續空白收成一個半形
-    const at = (texts: string[], text: string) => texts.flatMap((s, i) => (norm(s) === norm(text) ? [i] : []));   // 這句文字出現在哪幾行
-    const texts: string[] = r.texts || [], now = S.lines.map(l => l.text);
-    const taken = new Set<number>();
-    for (const c of (r.lines || []) as Check[]) {
-      const text = texts[c.line] ?? "", was = at(texts, text), is = at(now, text);
-      // fork：副歌重複的句子，前後插入或刪除別句時照順序，第幾次出現就配第幾次；次數變了才找最近、還沒配過的
-      const best = was.length === is.length ? is[was.indexOf(c.line)]
-        : is.filter(i => !taken.has(i)).sort((a, b) => Math.abs(a - c.line) - Math.abs(b - c.line))[0];
-      if (best != null) { taken.add(best); flags.set(S.lines[best], { ...c, text }); }
-    }
-    FT.checkN = flags.size;
-  } catch {}   // 沒有就算了
+let checks: Check[] = [], checkTexts: string[] = [];   // fork：還沒處理的清單、對齊時每一句的文字：復原換掉整份歌詞時，不用等伺服器就能重新配對
+function ftMatchChecks() {
+  const norm = (s: string) => s.replace(/\s+/g, " ").trim();   // 逐字歌詞會把全形、連續空白收成一個半形
+  const at = (texts: string[], text: string) => texts.flatMap((s, i) => (norm(s) === norm(text) ? [i] : []));   // 這句文字出現在哪幾行
+  const now = S.lines.map(l => l.text), taken = new Set<number>();
+  flags = new Map();
+  for (const c of checks) {
+    const was = at(checkTexts, c.text!), is = at(now, c.text!);
+    // fork：副歌重複的句子，前後插入或刪除別句時照順序，第幾次出現就配第幾次；次數變了才找最近、還沒配過的
+    const best = was.length === is.length ? is[was.indexOf(c.line)]
+      : is.filter(i => !taken.has(i)).sort((a, b) => Math.abs(a - c.line) - Math.abs(b - c.line))[0];
+    if (best != null) { taken.add(best); flags.set(S.lines[best], c); }
+  }
+  FT.checkN = flags.size;
 }
-export function ftNextCheck() {
+async function ftLoadCheck() {
+  const req = ++checkReq, sid = S.song!.id;
+  let r: any, sent: unknown;
+  try {
+    while (sent !== checksSent) {   // 等回應時又處理了別句：這份是舊的，再讀一次
+      sent = checksSent;
+      await checksReady();
+      r = await api(`/api/songs/${sid}/align/check`);
+      if (req !== checkReq || !FT.open || S.song?.id !== sid) return;   // 回應前已關掉、重開或換歌
+    }
+  } catch { return; }   // 沒有就算了；復原後重讀的，畫面上的標記已經是對的
+  checkTexts = r.texts || [];
+  checks = (r.lines || []).map((c: Check) => ({ ...c, text: checkTexts[c.line] ?? "" }));
+  ftMatchChecks();
+}
+export function ftNextCheck(dir = 1) {   // dir -1：上一句需檢查；到頭了就繞回另一端
   const idx = [...flags.keys()].map(l => S.lines.indexOf(l)).filter(i => i >= 0).sort((a, b) => a - b);
   if (!idx.length) return toast("沒有需要檢查的句子了", 1500);
-  ftGo(idx.find(i => i > FT.k) ?? idx[0]);
-  if (!S.playing) { seek(ftRange()[0]); play(); }
+  ftGo(dir < 0 ? idx.filter(i => i < FT.k).pop() ?? idx[idx.length - 1] : idx.find(i => i > FT.k) ?? idx[0]);
 }
-function ftResolve(l: Line) {   // 這句調整過：不再標需檢查
+function ftResolve(l: Line): Check[] {   // 這句調整過：不再標需檢查。回傳拿掉的，復原時放回去
   const c = flags.get(l);
-  if (!c) return;
-  flags.delete(l);
+  if (!c) return [];
+  flags.delete(l); checks = checks.filter(x => x !== c);
   FT.checkN = flags.size;
-  api(`/api/songs/${S.song!.id}/align/check/resolve`, { json: { text: c.text, line: c.line } }).catch(() => {});
+  sendCheck(S.song!.id, c);
+  return [c];
+}
+const ftAt = () => ({ k: FT.k, sel: FT.sel && { ...FT.sel } });   // 復原時回到哪裡
+export function ftOk() {   // fork：聽過沒問題、不用調整的句子
+  const done = FT.sel ? ftResolve(S.lines[FT.sel.li]) : [];
+  if (done.length) pushUndo(false, { ...ftAt(), checks: done });
 }
 function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應需檢查清單裡沒把握的字；用清單存的原文算）
   const text = flags.get(l)?.text ?? l.text;
@@ -188,23 +246,49 @@ export function openFineTune() {
   saved = [S.loopA, S.loopB];
   FT.song = `${S.song.title}${S.song.artist ? " · " + S.song.artist : ""}`;
   FT.open = true;
+  flags = new Map(); checks = []; checkTexts = []; FT.checkN = 0;
   ftLoadCheck();
-  ftGo(Math.max(0, lineIndexAt(cur())));
+  ftShow(Math.max(0, lineIndexAt(cur())));   // 打開時正在播就繼續播
   cancelAnimationFrame(raf); raf = requestAnimationFrame(ftLoopFrame);
 }
+function ftDropDrag() {   // 拖到一半不拖了：字回到原本的時間，不然會跟著下一次修改存進去
+  if (drag && "u" in drag) drag.u.t = drag.t0;
+  drag = null;
+}
+let undoing = false;
 export function closeFineTune() {
-  if (!FT.open) return;
+  if (!FT.open || undoing) return;
   FT.open = false; cancelAnimationFrame(raf);
-  drag = null;   // 拖到一半按 Esc：重開時不會一移滑鼠就接著拖
+  ftDropDrag();   // 拖到一半按 Esc：重開時不會一移滑鼠就接著拖
   [S.loopA, S.loopB] = saved || [null, null];
   S.dirty = true;
   env = envBuf = null;   // fork（2.4.2 同步）：放掉歌聲音量快取抓著的音訊，換歌清掉 S.bufs 後上一首才真的釋放
 }
+// fork：復原上一步。整份歌詞換回去（setLines）時視窗不關，回到那一步改的地方；播放和 A–B 循環照舊，除非那一步在別句
+export async function ftUndo() {
+  ftDropDrag();
+  undoing = true;
+  let p: ReturnType<typeof undoLyrics>;
+  try { p = undoLyrics(); } finally { undoing = false; }
+  if (!p) return;
+  const back = p.ft?.checks || [];
+  checks = p.align ? [] : [...checks.filter(c => !back.some(x => x.line === c.line)), ...back].sort((a, b) => a.line - b.line);
+  ftMatchChecks();
+  if (!S.lines.length) return closeFineTune();
+  FT.total = S.lines.length;
+  const k = clamp(p.ft?.k ?? FT.k, 0, S.lines.length - 1);
+  if (k !== FT.k) ftGo(k); else ftLines().forEach(ftEnsureChars);
+  const s = p.ft?.sel ?? FT.sel;
+  FT.sel = s && S.lines[s.li]?.chars?.[s.i] ? s : null;
+  ftFitLoop();
+  await ftLoadCheck();
+}
 function ftChanged(li: number) {
-  const l = S.lines[li]; l.autoChars = false; ftResolve(l);
+  const l = S.lines[li]; l.autoChars = false; const done = ftResolve(l);
   const first = l.chars!.find(u => !isPunct(u.c) && u.t != null);
   if (first) l.t = first.t!;
-  setLineEnds(); commitLines(true);
+  setLineEnds(); commitLines(true, true, { ...ftAt(), checks: done });
+  ftFitLoop();
 }
 function ftFlat() {   // 三句的字照時間順序排成一列（選字、拖曳的上下限用）
   const out: { li: number; i: number; u: { t: number | null } }[] = [];
@@ -249,7 +333,7 @@ export function ftMoveAcross(dir: number) {   // 句首的字移到上一句結�
   const li = FT.sel.li, l = S.lines[li], u = l.chars![FT.sel.i], o = S.lines[li + dir];
   if (!o) return;
   ftEnsureChars(li + dir);
-  ftResolve(l); ftResolve(o);   // 字搬過句子了：兩句的沒把握位置都不準了
+  const step = { ...ftAt(), checks: [...ftResolve(l), ...ftResolve(o)] };   // 字搬過句子了：兩句的沒把握位置都不準了
   l.chars!.splice(FT.sel.i, 1);
   const oc = o.chars!;
   if (dir < 0) { const lastU = oc[oc.length - 1]; if (lastU) lastU.sp = ftNeedSp(lastU, u); oc.push({ ...u, sp: false }); }   // fork：英文詞移過去不黏在一起
@@ -259,31 +343,79 @@ export function ftMoveAcross(dir: number) {   // 句首的字移到上一句結�
   const f1 = l.chars!.find(x => !isPunct(x.c)); if (f1) l.t = f1.t!;
   const f2 = oc.find(x => !isPunct(x.c)); if (f2) o.t = f2.t!;
   FT.sel = { li: li + dir, i: dir < 0 ? oc.length - 1 : 0 };
-  setLineEnds(); commitLines(true);
+  setLineEnds(); commitLines(true, true, step);
+  ftFitLoop();
   toast(`「${u.c}」改屬於${dir < 0 ? "上一句" : "下一句"}`, 1500);
 }
-export function ftPlay() { if (S.playing) pause(); else { if (cur() < ftRange()[0] || cur() > ftRange()[1]) seek(ftRange()[0]); play(); } }
-export function ftToggleLoop() { FT.loop = !FT.loop; ftSetLoop(); }
+export function ftPlay() {
+  if (S.playing || S.wantPlay) return pause();
+  const [a, b] = FT.ab === "ab" ? [S.loopA!, S.loopB!] : ftRange();
+  if (cur() < a || cur() >= Math.min(b, (S.dur || Infinity) - 0.05)) seek(a);   // 停在歌曲結尾也回到 A，不然 play() 會從整首歌的開頭播
+  play();
+}
+export const ftNoAB = () => ftSetLoop();   // 只設了 A 就不要了：回到原本的循環
+export function ftToggleLoop() { FT.loop = !!FT.ab || !FT.loop; ftSetLoop(); }   // 有 A–B 時：改成循環三句
 export function ftSpeed(v: number) { changeVariant(S.key, v).catch(e => toast(e.message)); }
 export function ftNow() { if (FT.sel) { ftMove(FT.sel.li, FT.sel.i, cur() - 0.08 * S.speed); ftChanged(FT.sel.li); } }
+export function ftLineNow() {   // 現在唱到的這句從現在開始；調整過就不再標需檢查
+  const done = ftResolve(S.lines[Math.max(0, lineIndexAt(cur()))]);
+  liveAdjust("cur", null, false, { ...ftAt(), checks: done }); ftLines().forEach(ftEnsureChars);
+  ftFitLoop();
+}
 export function ftRedist() { const l = S.lines[FT.k]; l.chars = distributeChars({ ...l, chars: null }, lineLimit(FT.k)); ftChanged(FT.k); }
 
-/* 畫布的拖曳：拖字調整時間；只有上方的時間／句子列能跳播放位置 */
+/* 畫布的拖曳：字＝調整時間；其他地方＝移動播放線；A、B 的邊＝調整循環範圍；Shift＋拖曳＝圈出 A–B */
 const hitAt = (x: number, y: number) => hits.find(h => x >= h.x0 && x <= h.x1 && y >= h.y0 && y <= h.y1);
+const ftHead = () => (drag && "t" in drag ? drag.t : null) ?? cur();   // 播放線畫在哪裡：拖曳中跟著滑鼠
+function ftTime(x: number) { const G = ftGeom(); return Math.max(G.t0, Math.min(G.tx(x), G.t1, S.dur || Infinity)); }   // 最後幾句的範圍會超過歌長
+function ftZone(x: number, y: number, shift: boolean) {
+  const G = ftGeom(), near = (t: number) => Math.abs(G.x(t) - x) <= 6, chars = y >= G.chipY - 14 && y < G.H - FT_FOOT;
+  if (shift && !chars) return "range";
+  if (!chars && y > FT_RULER + 30 && y < G.H - FT_FOOT && FT.ab === "ab") for (const edge of ["loopB", "loopA"] as const) if (near(S[edge]!)) return edge;
+  return near(cur()) ? "head" : chars ? null : "ruler";   // 字那一區只有播放線能抓：沒點中字時不要跳走
+}
+const CURSORS = { loopA: "col-resize", loopB: "col-resize", head: "col-resize", ruler: "pointer", range: "crosshair" };
+// 播放中等放開才跳過去，不然拖曳時聲音會一直重來；停著時直接跟著走
+function ftDragHead(t: number) { drag = { t }; if (!S.playing) seek(t); }
+function ftSeekEnd(t: number) {
+  if (FT.ab === "ab" && (t < S.loopA! || t > S.loopB!)) ftSetLoop();   // 換到 A–B 外面：取消 A–B，不然會馬上跳回 A
+  seek(t);
+}
 export function ftDown(e: PointerEvent) {
+  if (e.button) return;
   const x = e.offsetX, y = e.offsetY, h = hitAt(x, y);
+  downX = x; far = false;
   cv!.setPointerCapture(e.pointerId);
-  if (h) { FT.sel = { li: h.li, i: h.i }; drag = { li: h.li, i: h.i, dx: x - h.x0, moved: false }; return; }
+  if (h) { FT.sel = { li: h.li, i: h.i }; const u = S.lines[h.li].chars![h.i]; drag = { li: h.li, i: h.i, dx: x - h.x0, moved: false, u, t0: u.t }; return; }
+  const z = ftZone(x, y, e.shiftKey);
   drag = null;
-  if (y <= FT_RULER + 30) { drag = { seek: true }; seek(ftGeom().tx(x)); }
+  if (z === "loopA" || z === "loopB") drag = { edge: z };
+  else if (z === "range") drag = { from: ftTime(x), to: ftTime(x) };
+  else if (z === "ruler") ftDragHead(ftTime(x));
+  else if (z === "head") drag = { t: null };
 }
 export function ftMovePtr(e: PointerEvent) {
+  if (drag && e.buttons === 0) ftUp();   // 按著時切走視窗、在外面放開：收不到放開，回來時不能接著拖
   const x = e.offsetX, y = e.offsetY;
-  if (!drag) { cv!.style.cursor = hitAt(x, y) ? "ew-resize" : y <= FT_RULER + 30 ? "pointer" : ""; return; }
-  if ("seek" in drag) { if (!S.playing) seek(ftGeom().tx(x)); return; }
+  if (!drag) { const z = hitAt(x, y) ? null : ftZone(x, y, e.shiftKey); cv!.style.cursor = z ? CURSORS[z] : hitAt(x, y) ? "ew-resize" : ""; return; }
+  if (!far && Math.abs(x - downX) <= 3) return;   // 手抖不算拖：不改時間（同練唱畫面）
+  far = true;
+  if ("t" in drag) return ftDragHead(ftTime(x));
+  if ("from" in drag) { drag.to = ftTime(x); return; }
+  if ("edge" in drag) {
+    if (drag.edge === "loopA") S.loopA = Math.min(ftTime(x), S.loopB! - AB_MIN); else S.loopB = Math.max(ftTime(x), S.loopA! + AB_MIN);
+    return;
+  }
   drag.moved = true; ftMove(drag.li, drag.i, ftGeom().tx(x - drag.dx));
 }
-export function ftUp() { const d = drag; drag = null; if (d && !("seek" in d) && d.moved) ftChanged(d.li); }
+export function ftUp() {
+  const d = drag; drag = null;
+  if (!d) return;
+  if ("t" in d) { if (d.t != null) ftSeekEnd(d.t); }
+  else if ("from" in d) { if (Math.abs(d.to - d.from) >= 0.05) ftSetAB(Math.min(d.from, d.to), Math.max(d.from, d.to)); else ftSeekEnd(d.from); }
+  else if ("edge" in d) { if (!S.playing) seek(S.loopA!); }
+  else if (d.moved) ftChanged(d.li);
+}
 
 /* 視窗開著時，鍵盤只給這個視窗用 */
 function onKey(e: KeyboardEvent) {
@@ -296,8 +428,10 @@ function onKey(e: KeyboardEvent) {
   else if (k === "Space") ftPlay();
   else if (k === "ArrowLeft" || k === "ArrowRight") { const d = k === "ArrowLeft" ? -1 : 1; if (e.shiftKey) ftNudge(0.05 * d); else ftSelStep(d); }
   else if (k === "Numpad5" || k === "Digit5") ftNow();
-  else if (k === "Numpad2" || k === "Digit2") { liveAdjust("cur", null, false); ftLines().forEach(ftEnsureChars); }
-  else if (k === "KeyN") ftNextCheck();
+  else if (k === "Numpad2" || k === "Digit2") ftLineNow();
+  else if (k === "KeyN") ftNextCheck(e.shiftKey ? -1 : 1);
+  else if (k === "KeyL" && !e.ctrlKey && !e.metaKey && !e.altKey) { if (!e.repeat) ftAB(); }
+  else if (k === "KeyZ" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) ftUndo();
   else if (k === "PageUp") ftGo(FT.k - 1);
   else if (k === "PageDown") ftGo(FT.k + 1);
   else used = false;

@@ -212,6 +212,23 @@ def test_rejected_overlay_update_changes_nothing(app_module, monkeypatch):
         assert before == live.OVERLAY, bad   # 數字不對整個不收：歌詞、版本、歌都沒換
 
 
+def test_overlay_if_sid_only_clears_own_song(app_module, monkeypatch):
+    """視窗離開練唱畫面時帶 if_sid：直播歌詞已經換成別的視窗的歌就不清掉。2.4.3.1 以前的頁面還開著時會這樣送；
+    新的視窗帶 win，歌詞是它送的就不清，同一首歌也一樣"""
+    import copy
+
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "OVERLAY", copy.deepcopy(live.OVERLAY))
+    client = app_module.app.test_client()
+    for win in ({}, {"win": "B"}):
+        client.post("/api/overlay", json={"sid": "b", **win, "lines": [{"t": 1}]})
+        assert client.post("/api/overlay", json={"sid": None, "if_sid": "a"}).status_code == 200
+        assert live.OVERLAY["sid"] == "b" and live.OVERLAY["lines"] == [{"t": 1}]
+        client.post("/api/overlay", json={"sid": None, "if_sid": "b"})
+        assert (live.OVERLAY["sid"], live.OVERLAY["lines"]) == (("b", [{"t": 1}]) if win else (None, []))
+
+
 def test_overlay_only_clears_own_window(app_module, monkeypatch):
     """視窗離開練唱畫面時帶視窗編號 win：直播歌詞是別的視窗送的就不清掉，同一首歌也一樣"""
     import copy

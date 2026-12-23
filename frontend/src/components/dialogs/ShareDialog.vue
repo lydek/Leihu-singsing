@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // 對照 static/index.html 的 #share（1.4：匯出／分享這次演唱）
-import { ref } from "vue";
+import { onMounted, ref } from "vue";
 import { DLG } from "../../lib/dialogs";
+import { onRelease } from "../../lib/util";
 import {
-  posChange, posDown, posInput, posShown, reveal, setReverb, shAutoBalance, shClose, shCopy, shExport, shJump, shLabel,
+  posChange, posDown, posUp, posInput, posShown, reveal, setReverb, shAutoBalance, shClose, shCopy, shExport, shJump, shLabel,
   shPrepare, shPublish, shSetGain, SHR, shToggle, shToMe,
 } from "../../practice/share";
 import ModalDialog from "../ModalDialog.vue";
 
+onMounted(() => onRelease(posUp));
 const capEl = ref<HTMLTextAreaElement>();
 const mix = [["sh-vocal", "你的歌聲", "vocal", -24, 12], ["sh-back", "合音", "back", -40, 6], ["sh-inst", "伴奏", "inst", -40, 6]] as const;
 const fmts = [["mp3", "MP3 音訊"], ["wav", "WAV 無損音訊"], ["mp4", "直式影片 9:16（旋律線條＋歌詞）"], ["png", "成績卡圖片（分數＋旋律對照）"]];
@@ -34,7 +36,7 @@ const val = (e: Event) => +(e.target as HTMLInputElement).value;
         <button id="sh-play" :disabled="!SHR.ready" @click="shToggle">{{ SHR.playing ? "❚❚ 暫停" : "▶ 試聽" }}</button>
         <div class="sh-track">
           <input id="sh-pos" type="range" min="0" :max="SHR.max" step="0.05" :value="posShown.v" aria-label="試聽位置" :disabled="!SHR.ready"
-            @pointerdown="posDown" @input="posInput(val($event))" @change="posChange(val($event))">
+            @pointerdown.left="posDown" @input="posInput(val($event))" @change="posChange(val($event))">
           <div class="sh-region" aria-hidden="true"><i id="sh-region" :style="SHR.region"></i></div>
         </div>
         <span id="sh-time" class="num hint">{{ SHR.time }}</span>

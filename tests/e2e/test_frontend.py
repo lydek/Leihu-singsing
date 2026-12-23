@@ -335,8 +335,7 @@ def test_fine_tune_keys_yield_to_focused_buttons_and_dialogs(page):
     _played(page, False)
     loop.click()                         # 滑鼠點過的按鈕：Space 照舊播放這三句
     expect(loop).to_have_attribute("aria-pressed", on)
-    page.keyboard.press("Space")
-    _played(page, True)
+    _space_loops_then_pauses(page)
     expect(loop).to_have_attribute("aria-pressed", on)
     # 有對話框蓋在微調視窗上面：用一個一般的 <dialog>，Esc 由瀏覽器關（ModalDialog 的 Esc 要按它自己的關閉鈕）
     page.evaluate("""document.body.insertAdjacentHTML("beforeend", '<dialog id="e2e-dlg">上面的對話框</dialog>');
@@ -402,6 +401,20 @@ def test_live_list_add_button_and_open_errors(page):
     page.errors[:] = [e for e in page.errors if "status of 500" not in e]   # 上面故意回 500：瀏覽器會記一筆載入失敗
 
 
+def test_live_queue_buttons_line_up(page):
+    """待唱清單：第一首不能往前、最後一首不能往後，按鈕變灰但位置留著，每一列上下對齊、大小一樣。"""
+    page.route("**/api/ui-prefs", lambda r: r.fulfill(json={**r.fetch().json(), "liveQueue": [SID1, SID2]}) if r.request.method == "GET" else r.fulfill(json={}))
+    page.goto("/")
+    page.click("#live-toggle")
+    rows = page.locator("#lq-list .lq-item")
+    _expect()(rows).to_have_count(2)
+    boxes, off = page.evaluate("""() => { const rows = [...document.querySelectorAll("#lq-list .lq-acts")].map(a => [...a.children]);
+        return [rows.map(r => r.map(b => { const x = b.getBoundingClientRect(); return [x.left, x.width, x.height]; })), rows.map(r => r.map(b => b.disabled))]; }""")
+    assert boxes[0] == boxes[1]
+    assert len({(w, h) for _, w, h in boxes[0]}) == 1
+    assert off == [[True, True, False, False], [False, False, True, False]]
+
+
 def test_toast_shown_before_a_dialog_stays_on_top(page):
     """toast 顯示中才打開的對話框會蓋住它（頂層依顯示順序）：ModalDialog 打開時把 toast 重新顯示一次，排到最上面（sub agent 審查；
     舊前端 test_toast_already_shown_moves_above_a_dialog_opened_later）。對話框開著時外面的元素是 inert，點擊判定會略過 toast，
@@ -448,6 +461,148 @@ def test_timing_window_space_on_buttons(page):
     wait_sent(["seekrel", "seekrel", "toggle", "toggle"])
 
 
+def test_timing_window_play_button_shows_state(page, server):
+    """逐句調整視窗的播放鈕看得出現在是播放還是暫停（原本一直是「播放／暫停」）。"""
+    page.goto("/timing?owner=e2eplay")
+    for playing, text in ((True, "暫停"), (False, "播放")):   # 練唱畫面送來的狀態
+        req = urllib.request.Request(f"{server}/api/timing/state", headers={"Content-Type": "application/json"},  # noqa: S310  本機伺服器
+                                     data=json.dumps({"owner": "e2eplay", "t": 0, "playing": playing}).encode())
+        urllib.request.urlopen(req, timeout=5).close()  # noqa: S310  本機伺服器
+        _expect()(page.locator("#b-play")).to_have_text(text)
+
+
+def test_fine_tune_mark_line_ok_without_moving_buttons(page):
+    """逐字微調：沒把握的句子聽過沒問題，按「這句沒問題」就算檢查過；警告文字不把「這句照旋律重新分配」擠到下一行。"""
+    page.set_viewport_size({"width": 905, "height": 889})
+    resolved: list[dict] = []
+    page.route("**/api/songs/*/align/check", lambda r: r.fulfill(json={
+        "lines": [{"line": 0, "reasons": ["聲學比對分數很低", "轉音"], "low": [0]}], "texts": ["測試"]}))
+    page.route("**/api/songs/*/align/check/resolve", lambda r: resolved.append(json.loads(r.request.post_data)) or r.fulfill(json={"ok": True}))
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#adj-btn")
+    page.click("#ft-open")
+    why, ok = page.locator("#ft-sel-why"), page.locator("#ft-ok")
+    _expect()(why).to_have_text("這個字沒把握：聲學比對分數很低、轉音")
+    now, redist = page.locator("#ft-now").bounding_box(), page.locator("#ft-redist").bounding_box()
+    assert now["y"] == redist["y"]
+    assert _box(page, "#ft-check-prev")["top"] == _box(page, "#ft-check")["top"]
+    page.click("#ft-check-prev")   # 只有這一句：往回跳還是這一句
+    _expect()(why).to_have_text("這個字沒把握：聲學比對分數很低、轉音")
+    ok.click()
+    _expect()(why).to_have_text("")
+    _expect()(page.locator("#ft-check-prev")).to_be_hidden()
+    _expect()(ok).to_be_hidden()   # 沒有要檢查的句子了
+    assert resolved == [{"text": "測試", "line": 0}]
+
+
+def test_fine_tune_play_button_shows_state_next_to_edit_buttons(page):
+    """逐字微調：播放中按鈕變成「暫停」、其他按鈕不跟著移動；播放和微調的按鈕都在畫布下面，不用上下跑。"""
+    page.set_viewport_size({"width": 905, "height": 889})
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.click("#adj-btn")
+    page.click("#ft-open")
+    play = page.locator("#ft-play")
+    _expect()(play).to_have_text("▶ 播放這三句")
+    before = page.locator("#ft-loop").bounding_box()
+    play.click()
+    _expect()(play).to_have_text("❚❚ 暫停")
+    assert page.locator("#ft-loop").bounding_box() == before
+    play.click()
+    _expect()(play).to_have_text("▶ 播放這三句")
+    assert _box(page, "#ft-cv")["bottom"] <= _box(page, "#ft-play")["top"]
+    assert _box(page, "#ft-now")["top"] - _box(page, "#ft-play")["bottom"] < 100
+
+
+def _drag(page, sel, x0, x1, y):
+    box = page.locator(sel).bounding_box()
+    page.mouse.move(box["x"] + x0, box["y"] + y)
+    page.mouse.down()
+    page.mouse.move(box["x"] + x1, box["y"] + y, steps=4)
+    page.mouse.up()
+
+
+def test_fine_tune_ab_loop_drag_and_undo(page):
+    """逐字微調：拖曳字以外的地方移動播放線、設 A–B 只循環一段、改錯了按「復原」或 Ctrl+Z；按鈕變字不會移動別的按鈕、不換行。"""
+    page.set_viewport_size({"width": 905, "height": 889})
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.click("#adj-btn")
+    page.click("#ft-open")
+    ab, undo, t = page.locator("#ft-ab"), page.locator("#ft-undo"), page.locator("#ft-sel-t")
+    expect(undo).to_be_disabled()
+    assert _box(page, "#ft-undo")["top"] == _box(page, "#ft-redist")["top"] == _box(page, "#ft-now")["top"]
+    prev = page.locator("#ft-prev").bounding_box()
+    foot = page.locator("#ft-cv").bounding_box()["height"] - 8
+    ab.click()
+    expect(ab).to_have_text("設 B")
+    assert page.locator("#ft-prev").bounding_box() == prev
+    page.click("#ft-ab-x")   # 按錯了：不用設完 B 就能取消
+    expect(ab).to_have_text("循環 A–B")
+    assert page.locator("#ft-prev").bounding_box() == prev
+    ab.click()
+    _drag(page, "#ft-cv", 100, 260, foot)   # 下方時間列：播放位置往後移，再按 L 設 B
+    page.keyboard.press("l")
+    expect(ab).to_have_text("取消 A–B")
+    expect(page.locator("#ft-play")).to_have_text("▶ 播放 A–B")
+    assert page.locator("#ft-prev").bounding_box() == prev
+    tune = page.locator("#ft .ab-tune .num")
+    a = tune.first.text_content()
+    page.click("#ft [data-ab='A+']")
+    expect(tune.first).not_to_have_text(a)
+    page.click("#ft [data-ab='A-']")
+    expect(tune.first).to_have_text(a)
+    page.click("#ft-loop")
+    expect(ab).to_have_text("循環 A–B")
+    expect(tune).to_have_count(0)
+    expect(page.locator("#ft-loop")).to_have_attribute("aria-pressed", "true")
+    page.keyboard.down("Shift")
+    _drag(page, "#ft-cv", 60, 200, 150)
+    page.keyboard.up("Shift")
+    expect(ab).to_have_text("取消 A–B")
+    before = t.text_content()
+    page.keyboard.press("Shift+ArrowRight")
+    expect(t).not_to_have_text(before)
+    page.keyboard.press("Control+z")
+    expect(t).to_have_text(before)
+    expect(page.locator("#ft")).to_be_visible()
+    page.click("#ft-plus")
+    expect(t).not_to_have_text(before)
+    undo.click()
+    expect(t).to_have_text(before)
+    expect(undo).to_be_disabled()
+
+
+def test_roll_drag_moves_the_playhead_without_scrolling(page):
+    """旋律卷軸：拖曳時畫面不捲動，播放線跟著滑鼠；滑鼠停在同一點再動一下，播放位置不會自己越跑越遠；放在線上游標會變。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    roll, seek = page.locator("#roll"), page.locator("#seek")
+    box = roll.bounding_box()
+    head = 40 + (box["width"] - 40) * 0.3   # 播放線固定在左側三成
+    page.mouse.move(box["x"] + head, box["y"] + 60)
+    _expect()(roll).to_have_css("cursor", "col-resize")
+    page.mouse.down()
+    x = box["x"] + head + 30
+    page.mouse.move(x, box["y"] + 60, steps=3)
+    page.wait_for_timeout(100)
+    first = float(seek.input_value())
+    assert first > 0
+    for i in range(6):
+        page.mouse.move(x + (i % 2), box["y"] + 60)
+    page.mouse.move(x, box["y"] + 60)
+    page.wait_for_timeout(100)
+    assert float(seek.input_value()) == first
+    page.mouse.up()
+    page.wait_for_timeout(100)
+    assert float(seek.input_value()) == first
+
+
 def test_sing_panel_stays_inside_with_long_mic_name(page):
     """2.4.2.1 實測：麥克風名稱很長時，「我的演唱」的內容超出面板、蓋到右邊的歌詞面板。.panel 是 grid，唯一的那一欄
     跟著最寬的內容撐開，而 <select> 有多寬看最長的選項。兩欄版面（寬 900 以上）左欄最窄時，面板裡的東西都要在面板內。"""
@@ -460,6 +615,22 @@ def test_sing_panel_stays_inside_with_long_mic_name(page):
         return [...p.querySelectorAll("*")].filter(e => e.getClientRects().length && e.getBoundingClientRect().right > r.right + 0.5)
             .map(e => e.id || e.className || e.tagName); }""")
     assert out == []
+
+
+def test_fine_tune_ab_tune_stays_inside_the_three_lines(page):
+    """關掉循環、只設了 A：一直按「A 延後」不會把 A 推到畫面外，之後微移一個字也不會把 A 取消。"""
+    _fake_lyrics(page, SID1, "\n".join(f"[00:{t}.00]第{t}句" for t in (10, 14, 18, 22, 26)) + "\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#adj-btn")
+    page.click("#ft-open")
+    page.click("#ft-loop")
+    page.click("#ft-ab")
+    page.locator("#ft [data-ab='A+']").evaluate("b => { for (let i = 0; i < 1000; i++) b.click(); }")   # 一次 0.05 秒
+    m, s = page.locator("#ft .ab-tune .num").text_content().split(":")
+    assert int(m) * 60 + float(s) < 22
+    page.click("#ft-plus")
+    _expect()(page.locator("#ft-ab")).to_have_text("設 B")
 
 
 def test_fine_tune_locks_page_scroll(page):
@@ -489,6 +660,8 @@ def test_fine_tune_moves_focus_in_and_back(page):
     expect(page.locator("#ft")).to_be_visible()
     expect(page.locator("#ft-play")).to_be_focused()
     assert page.evaluate("document.querySelector('#app > main').inert")
+    page.evaluate("document.querySelector('.to-top').style.display = ''")   # 捲下去才打開：浮動的「最上面」也不能被 Tab 走到
+    assert page.evaluate("(e => { e.focus(); return document.activeElement !== e; })(document.querySelector('.to-top'))")
     page.keyboard.press("Escape")
     expect(page.locator("#ft")).to_be_hidden()
     expect(page.locator("#ft-open")).to_be_focused()
@@ -526,11 +699,260 @@ def test_fine_tune_opened_by_keyboard_space_plays(page):
     page.keyboard.press("Enter")
     expect(page.locator("#ft")).to_be_visible()
     expect(page.locator("#ft-play")).to_be_focused()
+    _space_loops_then_pauses(page)
+    expect(page.locator("#ft")).to_be_visible()
+
+
+
+def test_select_focus_ring_stays_inside(page):
+    """下拉選單打開時，系統選單緊貼框的下緣：焦點框要畫在框內，不會被蓋住下半。"""
+    page.goto("/")
+    page.click("#btn-settings")
+    page.locator("#settings select:visible").first.focus()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Tab")
+    offset, width = page.evaluate("""() => { const e = document.activeElement, c = getComputedStyle(e);
+        return e.tagName === "SELECT" ? [parseFloat(c.outlineOffset), parseFloat(c.outlineWidth)] : [e.tagName, 0]; }""")
+    assert (offset, width) == (-2, 2)
+
+
+def test_dragging_sentences_does_not_take_over_the_playhead(page):
+    """開著「在旋律上拖字」：播放線和句子標記疊在一起時，抓到的是播放線，歌詞時間不變；只點一下標記是跳到那一句，也不改歌詞；
+    標記被播放線壓住時，抓它右邊的文字照樣可以拖句子。"""
+    puts = []
+    page.route("**/api/songs/*/lyrics", lambda r: r.continue_() if r.request.method == "GET" else puts.append(json.loads(r.request.post_data)["lrc"]) or r.fulfill(json={}))
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.click("#disp-btn")
+    expect(page.locator("#disp-pop")).not_to_contain_text("拖句子")   # 播放中直接拖句子的選項拿掉了，拖句子只在這個模式
+    page.keyboard.press("Escape")
+    if not page.locator("#lyr-edit").is_visible():
+        page.click("#adj-btn")
+    page.click("#lyr-edit")
+    seek, box = page.locator("#seek"), page.locator("#roll").bounding_box()
+    head = 40 + (box["width"] - 40) * 0.3   # 播放線固定在左側三成；這首的句子從 0 秒開始，標記正好在它底下
+    page.mouse.move(box["x"] + head, box["y"] + 10)
+    expect(page.locator("#roll")).to_have_css("cursor", "col-resize")
+    _drag(page, "#roll", head, head + 40, 10)
+    expect(seek).not_to_have_value("0")
+    expect(page.locator("#time")).not_to_have_text("0:00.0 / 0:01")
+    page.wait_for_timeout(100)
+    _drag(page, "#roll", head - 40, head - 40, 10)   # 標記現在在播放線左邊 40 px：點一下
+    expect(seek).to_have_value("0")
+    page.wait_for_timeout(900)   # 自動儲存等 0.7 秒
+    assert puts == []
+    _drag(page, "#roll", head + 15, head + 55, 10)
+    expect(seek).to_have_value("0")
+    page.wait_for_timeout(900)
+    assert len(puts) == 1 and not puts[0].startswith("[00:00.00]")
+
+
+def test_seek_bar_keeps_moving_after_it_was_clicked(page):
+    """進度條點過之後焦點還在上面，播放時照樣要跟著走（原本有焦點就不更新，條子卡住、歌還在播）。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    box = page.locator("#seek").bounding_box()
+    page.mouse.click(box["x"] + box["width"] * 0.1, box["y"] + box["height"] / 2)
+    assert page.evaluate("document.activeElement.id") == "seek"
+    page.evaluate("document.getElementById('play').click()")   # 不移動焦點
+    page.wait_for_function("+document.getElementById('seek').value > 0.6", timeout=3000)
+
+
+def test_right_button_on_the_seek_bar_does_not_freeze_it(page):
+    """在進度條上按右鍵、拖出去才放開：條子照樣跟著走，歌播完會停（原本會一直當成還按著）。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    box = page.locator("#seek").bounding_box()
+    page.mouse.move(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.mouse.down(button="right")
+    page.mouse.move(box["x"] + 5, box["y"] - 200)
+    page.mouse.up(button="right")
+    page.keyboard.press("Escape")
+    page.evaluate("document.getElementById('play').click()")
+    page.wait_for_function("+document.getElementById('seek').value > 0.6", timeout=3000)
+    _expect()(page.locator("#play")).to_have_text("播放", timeout=3000)
+
+
+def test_sliders_recover_when_the_release_is_lost(page):
+    """按著進度條時切走視窗（Alt+Tab），在別的視窗放開：收不到放開，條子照樣跟著走、歌播完會停。分享視窗的試聽進度條也一樣。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+
+    def hold(sel):
+        box = page.locator(sel).bounding_box()
+        page.mouse.move(box["x"] + box["width"] * 0.1, box["y"] + box["height"] / 2)
+        page.mouse.down()
+        page.evaluate("dispatchEvent(new Event('blur'))")
+
+    hold("#seek")
+    page.evaluate("document.getElementById('play').click()")
+    page.wait_for_function("+document.getElementById('seek').value > 0.6", timeout=3000)
+    _expect()(page.locator("#play")).to_have_text("播放", timeout=3000)
+    page.mouse.up()
+    page.locator("#takes .take").first.click()
+    page.click("#share-take")
+    _expect()(page.locator("#sh-pos")).to_be_enabled(timeout=15_000)
+    hold("#sh-pos")
+    page.evaluate("document.getElementById('sh-play').click()")
+    page.wait_for_function("+document.getElementById('sh-pos').value > 0.4", timeout=3000)
+    page.mouse.up()
+
+
+def test_canvas_and_splitter_drags_end_when_the_release_is_lost(page):
+    """旋律卷軸、分隔線：按著時切走視窗、在外面放開，回來時滑鼠沒按著就不再跟著拖。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    hover = """([sel, x, y]) => document.querySelector(sel).dispatchEvent(new PointerEvent('pointermove', { bubbles: true, buttons: 0, pointerId: 1, clientX: x, clientY: y }))"""
+    for sel, at, dx, dy, state in (("#roll", 0.3, 60, 0, "document.getElementById('seek').value"),   # 播放線在左側三成；這首只有 1 秒，拖太遠會頂到底
+                                   ("#split", 0.5, 0, 60, "Math.round(document.getElementById('roll').getBoundingClientRect().height)")):
+        box = page.locator(sel).bounding_box()
+        x, y = box["x"] + 40 + (box["width"] - 40) * at, box["y"] + box["height"] / 2
+        page.mouse.move(x, y)
+        page.mouse.down()
+        page.mouse.move(x + dx / 3, y + dy / 3, steps=3)
+        page.wait_for_timeout(100)
+        before = page.evaluate(state)
+        assert sel != "#roll" or 0 < float(before) < 0.9, before
+        page.evaluate(hover, [sel, x + dx, y + dy])
+        page.wait_for_timeout(100)
+        assert page.evaluate(state) == before, sel
+        page.mouse.up()
+
+
+def test_keys_work_after_clicking_the_seek_bar(page):
+    """點過進度條後焦點在上面：空白鍵照樣播放，← → 照樣是 3 秒；別的滑桿（音量）的方向鍵還是調滑桿自己。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    _wait_audio(page)
+    seek = page.locator("#seek")
+    seek.click()
+    expect(seek).not_to_have_value("0")
+    page.keyboard.press("ArrowLeft")
+    expect(seek).to_have_value("0")
+    page.keyboard.press("ArrowRight")
+    expect(seek).to_have_value("1")
+    page.keyboard.press("ArrowLeft")
     _watch_play(page)
     page.keyboard.press("Space")
     _played(page, True)
-    expect(page.locator("#ft")).to_be_visible()
+    page.keyboard.press("ArrowLeft")
+    page.click("#disp-btn")
+    size = page.locator("#lyr-size")
+    size.focus()
+    before = int(size.input_value())
+    page.keyboard.press("ArrowRight")
+    expect(size).to_have_value(str(before + 1))
+    expect(seek).to_have_value("0")
 
+
+def test_seek_to_the_end_while_playing_stops_there(page):
+    """播放中把進度拖到最後：放開後停在結尾，不會繞回開頭再播（開著「自動跳過前奏」時會跳到第一句）；按著還沒放開可以再拖回來接著播。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    _wait_audio(page)
+    box, play = page.locator("#seek").bounding_box(), page.locator("#play")
+    y = box["y"] + box["height"] / 2
+    end = box["x"] + box["width"] - 4
+    play.click()
+    page.mouse.move(box["x"] + box["width"] * 0.5, y)
+    page.mouse.down()
+    page.mouse.move(end, y, steps=3)
+    page.wait_for_timeout(400)
+    expect(page.locator("#time")).to_have_text("0:01.0 / 0:01")
+    expect(play).to_have_text("暫停")
+    page.mouse.move(box["x"] + box["width"] * 0.1, y, steps=3)
+    expect(play).to_have_text("暫停")
+    page.mouse.move(end, y, steps=3)
+    page.mouse.up()
+    expect(play).to_have_text("播放", timeout=600)
+    expect(page.locator("#time")).to_have_text("0:01.0 / 0:01")
+    assert float(page.locator("#seek").input_value()) > 0.9
+
+
+def test_loop_can_be_cancelled_before_setting_b(page):
+    """練唱畫面的「循環 A–B」按錯了：只設了 A 時旁邊有 ✕ 直接取消，不用設完 B；設好 B 之後按同一顆取消，✕ 收起來。
+    設好後 A、B 的秒數用 −／＋ 微調，不用重設。按鈕換字、秒數出現都不會移動時間軸和別的按鈕。"""
+    page.set_viewport_size({"width": 1025, "height": 800})
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    _wait_audio(page)
+    loop, x = page.locator("#loop-btn"), page.locator("#loop-x")
+    expect(x).to_have_count(0)
+    others = ["#disp-btn", "#adj-btn", "#lyr-flag", "#play", "#seek"]
+    places = lambda: [{k: round(v) for k, v in _box(page, q).items()} for q in others]   # noqa: E731
+    before = places()
+    loop.click()
+    expect(loop).to_have_text("設 B")
+    assert places() == before
+    x.click()
+    expect(loop).to_have_text("循環 A–B")
+    expect(x).to_have_count(0)
+    loop.click()
+    page.locator("#seek").evaluate("e => { e.value = 0.8; e.dispatchEvent(new Event('input')); }")
+    loop.click()
+    expect(loop).to_have_text("取消 A–B")
+    expect(x).to_have_count(0)
+    tune = page.locator(".ab-tune .num")
+    expect(tune).to_have_text(["0:00.0", "0:00.8"])
+    page.click("[data-ab='B-']")
+    page.click("[data-ab='A+']")
+    expect(tune).to_have_text(["0:00.1", "0:00.7"])
+    expect(page.locator("#seek")).to_have_value("0.1")   # 停著時：從新的 A 開始播
+    page.click("[data-ab='B-']")
+    page.click("[data-ab='B-']")   # A、B 至少隔 0.5 秒
+    expect(tune).to_have_text(["0:00.1", "0:00.6"])
+    assert places() == before
+    loop.click()
+    expect(page.locator("#skip-intro")).to_be_visible()
+    expect(loop).to_have_text("循環 A–B")
+
+
+def test_ab_loop_can_be_set_at_the_end_of_the_song(page):
+    """播完停在歌尾才按「循環 A–B」：A 往前留 0.5 秒，再按一次設得了 B（原本 A 就在歌尾，B 永遠設不下去）。"""
+    expect = _expect()
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.locator("#seek").evaluate("e => { e.value = e.max; e.dispatchEvent(new Event('input')); }")
+    page.click("#loop-btn")
+    page.click("#loop-btn")
+    expect(page.locator("#loop-btn")).to_have_text("取消 A–B")
+    expect(page.locator(".ab-tune .num")).to_have_text(["0:00.5", "0:01.0"])
+
+
+def test_help_floating_button_keeps_focus_without_the_back_link(page):
+    """直接從檔案開啟說明頁時沒有「回到程式」：用鍵盤按「最上面」，焦點移到分頁，不掉到頁面上。"""
+    page.goto("/static/help.html")
+    page.evaluate("document.getElementById('back').hidden = true; scrollTo(0, 900)")
+    page.get_by_role("button", name="回到最上面").focus()
+    page.keyboard.press("Enter")
+    assert page.evaluate("document.activeElement.closest('nav.tabs') !== null")
+
+
+def test_repeated_clicks_do_not_select_text(page):
+    """連點勾選項、按鈕：文字不被反白；一般說明文字照樣可以選取複製。"""
+    page.goto("/")
+    page.click("#btn-settings")
+    page.get_by_role("tab", name="處理品質").click()
+
+    def picked(sel, n):
+        box = page.locator(sel).bounding_box()
+        page.evaluate("getSelection().removeAllRanges()")
+        page.mouse.click(box["x"] + 30, box["y"] + box["height"] - 8, click_count=n)
+        return page.evaluate("getSelection().toString()").strip()
+
+    for sel in ("label:has(#cfg-autofine)", "label:has(#cfg-lowmem)", "#settings [role=tab][aria-selected=true]"):
+        assert [picked(sel, 2), picked(sel, 3)] == ["", ""], sel
+    assert picked("#set-pane-process .field:has(#cfg-upgrade) > .hint", 2)
 
 
 def test_settings_tabs_arrow_keys(page):
@@ -1117,6 +1539,16 @@ def test_queue_scroll_follows_only_moved_row(page):
     assert page.evaluate(top) == 0
 
 
+def _space_loops_then_pauses(page) -> None:
+    """逐字微調視窗：Space 開始播放；「循環三句」開著，播到歌曲結尾（這首只有 1 秒）會跳回去接著播；再按一次 Space 才停。"""
+    page.keyboard.press("Space")
+    page.wait_for_function("document.getElementById('play').textContent === '暫停'")
+    page.wait_for_timeout(1500)
+    _expect()(page.locator("#ft-play")).to_have_text("❚❚ 暫停")
+    page.keyboard.press("Space")
+    _expect()(page.locator("#ft-play")).to_have_text("▶ 播放這三句")
+
+
 def _fake_lyrics(page, sid: str, lrc: str) -> None:
     """換掉一首歌的歌詞，長度改成 60 秒（測試歌只有 1 秒，跳不到後面的句子）。"""
     page.route(f"**/api/songs/{sid}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "lrc": lrc}))
@@ -1276,6 +1708,189 @@ def test_live_long_lines_do_not_overlap(page):
         .map(e => ({ top: e.offsetTop, height: e.offsetHeight, content: e.scrollHeight }))""")
     assert all(r["content"] <= r["height"] + 4 for r in rows), rows
     assert all(a["top"] + a["height"] <= b["top"] + 1 for a, b in pairwise(rows)), rows
+
+
+def _many_songs(page, n: int) -> None:
+    def songs(r) -> None:
+        base = r.fetch().json()[0]
+        r.fulfill(json=[{**base, "id": f"x{i}", "title": f"第{i:02d}首", "artist": "A" if i < 25 else "B", "notes": []} for i in range(n)])
+
+    page.route("**/api/songs", songs)
+
+
+def test_library_is_a_table_with_pages(page):
+    """歌多時一直往下捲找不到歌：改成表格，一頁 20 首，可以換頁、改每頁筆數（會記住）；全選照樣是全部的歌。"""
+    expect = _expect()
+    _many_songs(page, 45)
+    page.goto("/")
+    rows, pagers = page.locator(".song"), page.locator(".lib-pager")
+    expect(pagers).to_have_count(2)   # 清單上面、下面各一組
+    pager, foot = pagers.first, pagers.last
+    prev, nxt = (foot.get_by_role("button", name=n) for n in ("上一頁", "下一頁"))
+    expect(rows).to_have_count(20)
+    expect(pager).to_contain_text("1–20／45")
+    expect(prev).to_be_disabled()
+    assert page.locator(".song-table").evaluate("t => new Set([...t.querySelectorAll('.song')].map(e => e.querySelector('.c-len').getBoundingClientRect().left)).size") == 1   # 欄位對齊
+    nxt.click()
+    expect(pager).to_contain_text("21–40／45")
+    expect(foot).to_contain_text("21–40／45")
+    top = page.evaluate("document.querySelector('.lib-pager').getBoundingClientRect().top - document.querySelector('header.bar').getBoundingClientRect().bottom")
+    assert 0 <= top < 40, top   # 換頁後回到清單開頭，上面那組不被導覽列蓋住
+    y = page.evaluate("scrollY")
+    pager.get_by_role("button", name="上一頁").click()
+    expect(foot).to_contain_text("1–20／45")
+    pager.get_by_role("button", name="下一頁").click()
+    expect(foot).to_contain_text("21–40／45")
+    assert page.evaluate("scrollY") == y   # 按上面那組時畫面不動，可以連續按
+    nxt.press("Enter")
+    expect(rows).to_have_count(5)
+    expect(nxt).to_be_disabled()
+    expect(prev).to_be_focused()   # 到底了、按鈕停用：焦點移到另一顆，不掉到頁面上
+    prev.press("Enter")
+    prev.press("Enter")
+    expect(prev).to_be_disabled()
+    expect(nxt).to_be_focused()
+    assert page.evaluate("scrollY") <= y   # 移焦點時不會又捲到清單下面
+    nxt.click()
+    nxt.click()
+    expect(rows).to_have_count(5)
+    page.click("#lib-pick")
+    page.get_by_label("全選 45 首").check()
+    expect(page.locator("#pick-bar")).to_contain_text("已選 45 首")
+    page.select_option("#lib-sort", "artist")   # 換排序回第一頁
+    expect(pager).to_contain_text("1–20／45")
+    nxt.click()
+    expect(page.locator(".artist-head")).to_have_text(["A", "B"])   # A 切在兩頁中間，第二頁開頭再放一次
+    foot.get_by_label("每頁筆數").select_option("50")
+    expect(pager.get_by_label("每頁筆數")).to_have_value("50")
+    expect(rows).to_have_count(45)
+    page.reload()
+    expect(rows).to_have_count(45)
+
+
+@pytest.mark.parametrize("path", ["/", "/static/help.html"])
+def test_floating_button_returns_to_the_top(page, path):
+    """清單、說明頁很長，捲到中間或最下面要回到最上面得滾很久。"""
+    expect = _expect()
+    page.set_viewport_size({"width": 835, "height": 700})
+    _many_songs(page, 45)
+    page.goto(path)
+    page.locator(".song, h2").first.wait_for()
+    top = page.get_by_role("button", name="回到最上面")
+    expect(top).to_have_count(0)   # 還在上面時不出現
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(top).to_be_visible()
+    if path == "/":   # 捲到底時不蓋住分頁和最後一首歌的按鈕
+        a, others = top.bounding_box(), [page.locator(s).last.bounding_box() for s in (".lib-pager select", ".song .acts")]
+        assert all(o["y"] + o["height"] <= a["y"] or o["x"] + o["width"] <= a["x"] for o in others), (a, others)
+    top.click()
+    page.wait_for_function("scrollY === 0")
+    expect(top).to_have_count(0)
+    page.evaluate("scrollTo(0, 900)")
+    top.focus()
+    page.keyboard.press("Enter")   # 用鍵盤按：按鈕消失後焦點不能掉到頁面上
+    page.wait_for_function("scrollY === 0")
+    assert page.evaluate("document.activeElement.closest('header.bar, .top') !== null")
+    page.evaluate("scrollTo(0, 900)")
+    top.focus()
+    page.keyboard.press("Home")   # 焦點停在按鈕上、自己捲回去也一樣
+    page.wait_for_function("scrollY === 0")
+    expect(top).to_have_count(0)
+    assert page.evaluate("document.activeElement.closest('header.bar, .top') !== null")
+
+
+def test_space_plays_after_clicking_the_floating_button(page):
+    """練唱畫面用滑鼠點「最上面」：焦點不能搬到分頁按鈕上，不然空白鍵變成按那個分頁，歌不會播。"""
+    page.set_viewport_size({"width": 1100, "height": 700})
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    page.get_by_role("button", name="回到最上面").click()
+    page.wait_for_function("scrollY === 0")
+    _expect()(page.get_by_role("button", name="回到最上面")).to_have_count(0)
+    _watch_play(page)
+    page.keyboard.press("Space")
+    _played(page, True)
+
+
+def test_buttons_that_hide_themselves_pass_the_focus_on(page):
+    """用鍵盤按了就消失的按鈕（取消 A 的 ✕、最後一句「這句沒問題」）：焦點移到旁邊的按鈕，不掉到頁面上。滑鼠點的：空白鍵照舊播放。"""
+    page.route("**/api/songs/*/align/check", lambda r: r.fulfill(json={"lines": [{"line": 0, "reasons": ["轉音"], "low": [0]}], "texts": ["測試"]}))
+    page.route("**/api/songs/*/align/check/resolve", lambda r: r.fulfill(json={"ok": True}))
+    expect = _expect()
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.click("#loop-btn")
+    page.locator("#loop-x").press("Enter")
+    expect(page.locator("#loop-btn")).to_be_focused()
+    page.click("#loop-btn")
+    page.click("#loop-x")
+    _watch_play(page)
+    page.keyboard.press("Space")
+    _played(page, True)
+    expect(page.locator("#loop-btn")).to_have_text("循環 A–B")
+    page.click("#adj-btn")
+    page.click("#ft-open")
+    page.click("#ft-ab")
+    page.locator("#ft-ab-x").press("Enter")
+    expect(page.locator("#ft-ab")).to_be_focused()
+    page.locator("#ft-ok").press("Enter")
+    expect(page.locator("#ft-ok")).to_be_hidden()
+    expect(page.locator("#ft-play")).to_be_focused()
+
+
+def test_moving_a_word_to_the_other_line_passes_the_focus_on(page):
+    """逐字微調用鍵盤按「首字給上一句」：移過去之後這顆停用，焦點移到「尾字給下一句」（按了就搬回來），反過來也一樣。滑鼠點的：空白鍵照舊播放。"""
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "lrc": "[00:00.00]第一句\n[00:00.50]第二句\n"} if r.request.method == "GET" else {}))
+    expect = _expect()
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.click("#adj-btn")
+    page.click("#ft-open")
+    page.click("#ft-next")
+    to_prev, to_next = page.locator("#ft-to-prev"), page.locator("#ft-to-next")
+    expect(to_prev).to_be_enabled()
+    to_prev.press("Enter")
+    expect(to_prev).to_be_disabled()
+    expect(to_next).to_be_focused()
+    to_next.press("Enter")
+    expect(to_next).to_be_disabled()
+    expect(to_prev).to_be_focused()
+    to_prev.click()
+    expect(to_prev).to_be_disabled()
+    page.keyboard.press("Space")
+    expect(page.locator("#ft-play")).to_have_text("❚❚ 暫停")
+
+
+@pytest.mark.parametrize("width", [835, 1280])
+def test_floating_button_does_not_cover_the_last_song(page, width):
+    """20 首以下沒有分頁列墊著，捲到底時「最上面」不能蓋住最後一首的按鈕。"""
+    page.set_viewport_size({"width": width, "height": 700})
+    _many_songs(page, 20)
+    page.goto("/")
+    _expect()(page.locator(".song")).to_have_count(20)
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    top = page.get_by_role("button", name="回到最上面")
+    _expect()(top).to_be_visible()
+    a, last = top.bounding_box(), page.locator(".song .acts").last.bounding_box()
+    assert last["y"] + last["height"] <= a["y"], (a, last)
+
+
+def test_short_library_has_no_pager(page):
+    page.goto("/")
+    _expect()(page.locator(".song").first).to_be_visible()
+    _expect()(page.locator(".lib-pager")).to_have_count(0)
+
+
+def test_help_contents_stay_beside_the_text(page):
+    """視窗 835 px 寬時，說明頁旁邊的目錄跑到上面變成一排，看起來像舊版。"""
+    page.set_viewport_size({"width": 835, "height": 800})
+    page.goto("/static/help.html")
+    side, main = (page.locator(f"#t-start {s}").bounding_box() for s in ("nav.side", ".main"))
+    assert side["x"] + side["width"] <= main["x"]
 
 
 def test_batch_add_button_visible_with_many_results(page):

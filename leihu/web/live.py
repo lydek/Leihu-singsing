@@ -58,6 +58,10 @@ def overlay_set():
     nums = dict(key=num_arg(d.get("key") or 0, int, "KEY"), t=num_arg(d.get("t") or 0, float, "t"),
                 rate=num_arg(d.get("rate") or 1, float, "rate"))
     with _ov_lock:
+        # fork：if_sid＝只在直播歌詞目前是這首時才更新。2.4.3.1 以前的頁面離開練唱畫面時帶的，更新後還開著也不能清掉別的視窗：
+        # 那些頁面不帶 win，目前的歌詞有 win 就不是它送的
+        if "if_sid" in d and (OVERLAY["win"] or d["if_sid"] != OVERLAY["sid"]):
+            return jsonify(ok=True)
         if _ov_yields(d):
             return jsonify(ok=True)
         # fork：換了視窗或換了歌卻沒帶歌詞（那個視窗以為送過了）：請它補送整份，收到才換，直播畫面不會先空一下

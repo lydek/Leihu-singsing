@@ -35,6 +35,22 @@ ${CSS}</style>
 </head>
 <body>
 ${body}
+<button type="button" id="to-top" aria-label="回到最上面" hidden>↑ 最上面</button>
+<script>
+{
+  const b = document.getElementById("to-top");
+  const focusTop = () => document.querySelector("#back:not([hidden]), .tabs a")?.focus({ preventScroll: true });
+  addEventListener("scroll", () => {
+    const hide = scrollY <= 400;
+    if (hide && !b.hidden && document.activeElement === b) focusTop();
+    b.hidden = hide;
+  }, { passive: true });
+  b.onclick = e => {
+    scrollTo({ top: 0, behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    if (e.detail) b.blur(); else focusTop();   // 按鈕等一下會消失：鍵盤按的，焦點先移到上面
+  };
+}
+</script>
 <script>
   // 直接用瀏覽器開啟這份說明時，隱藏「回到程式」的連結
   if (location.protocol === "file:") document.getElementById("back").hidden = true;
