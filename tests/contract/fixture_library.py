@@ -118,10 +118,10 @@ def build(data: Path) -> None:
         _write(d / "takes" / f"{tid}.json", json.dumps(_take(tid, done), ensure_ascii=False))
 
     d = lib / OLD
-    (d / "v_k+2").mkdir(parents=True)
+    (d / "v_k+2_s100").mkdir(parents=True)
     for name, f in (("mix", 247), ("lead", 494), ("back", 370), ("inst", 123)):
         sf.write(d / f"{name}.wav", _tone(f), SR, subtype="PCM_16")
-    sf.write(d / "v_k+2" / "lead.wav", _tone(554), SR, subtype="PCM_16")
+    sf.write(d / "v_k+2_s100" / "lead.wav", _tone(554), SR, subtype="PCM_16")
     _write(
         d / "meta.json",
         json.dumps(

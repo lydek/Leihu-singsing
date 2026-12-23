@@ -309,8 +309,57 @@ def test_compact_keeps_the_only_good_source(P, song, cut):
         data = (song / f"{n}.flac").read_bytes()
         (song / f"{n}.flac").write_bytes(data[:len(data) // 2] if cut else b"bad")
     (song / "original.mp3").write_bytes(b"x")
+    P.update_meta(song, duration=round(N / P.SR, 3))
     P.compact_song(song)
     assert (song / "mix.wav").exists() and (song / "lead.wav").exists() and (song / "original.mp3").exists()
+
+
+@pytest.mark.parametrize("half", [None, "mix", "lead"])
+def test_compact_deletes_original_only_when_stems_are_complete(P, song, half):
+    """後半段不見的 WAV 照樣能從頭讀到尾：要和匯入時記下的長度比，不對就保留原始檔。沒有記下長度也保留。"""
+    for n in ("mix", *P.STEMS):
+        (song / f"{n}.flac").unlink()
+        P.write_wav(song / f"{n}.wav", _noise(0.2, P.SR))
+    if half:
+        f = song / f"{half}.wav"
+        f.write_bytes(f.read_bytes()[:f.stat().st_size // 2])
+        assert P._readable(f)
+    original = song / "original.mp3"
+    original.write_bytes(b"x" * 1000)
+    P.compact_song(song)
+    assert original.exists()   # 沒有 duration
+    P.update_meta(song, duration=1.0)
+    assert P.storage_report()["removable"] == (0 if half else 1000)
+    P.compact_song(song)
+    assert original.exists() is bool(half)
+
+
+def test_compact_keeps_wav_longer_than_flac(P, song):
+    P.write_wav(song / "lead.wav", _noise(0.2, 2 * N))
+    P.compact_song(song)
+    assert (song / "lead.wav").exists()
+
+
+def test_only_real_variant_folders_are_deleted(P, song):
+    """使用者自己放的 v_keep、v_k_backup、v2_backup：壓縮、重新分離、換 KEY 都不能刪，也不能留記號在裡面。"""
+    mine = [song / n for n in ("v_keep", "v_k_backup", "v_k+2_s100_old", "v2_backup")]
+
+    def old():
+        v = song / "v_k+2_s100"
+        v.mkdir(exist_ok=True)
+        (v / "lead.wav").write_bytes(b"x" * 1000)
+        return v
+    for v in mine:
+        v.mkdir()
+        (v / "lead.wav").write_bytes(b"x" * 1000)
+    old()
+    assert P.storage_report()["removable"] == 1000
+    for act in (lambda: P.compact_song(song), lambda: P.invalidate_variants(song),
+                lambda: P.step_variant(song, 1, 1.0, lambda *a: None)):
+        v = old()
+        act()
+        assert not v.exists()
+        assert all([f.name for f in m.iterdir()] == ["lead.wav"] for m in mine)
 
 
 def test_compact_leaves_user_backup_folders_alone(P, song):
