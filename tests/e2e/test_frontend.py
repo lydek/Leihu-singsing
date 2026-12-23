@@ -1309,6 +1309,29 @@ def test_long_queue_scrolls_by_itself(page):
     assert widths[0] == widths[1], widths
 
 
+def test_queue_updates_while_list_itself_has_focus(page):
+    """整合審查：清單會捲動，裡面沒有可按的按鈕時焦點可以停在清單上，每次更新都丟例外（console 錯誤由 page fixture 檢查）。"""
+    n = 0
+
+    def status(r) -> None:
+        nonlocal n
+        n += 1
+        j = r.fetch().json()
+        j["jobs"] = [{"id": f"e2ef{i}", "kind": "process", "status": "running", "song": SID1, "label": "", "step": "停止中",
+                      "progress": n % 100 / 100, "created": i, "order": i} for i in range(30)]
+        r.fulfill(json=j)
+
+    page.route("**/api/status*", status)
+    page.goto("/")
+    _expect()(page.locator("#jobs .job")).to_have_count(30)
+    page.locator("#jobs").focus()
+    assert page.evaluate("document.activeElement.id") == "jobs"
+    num = page.locator("#jobs .job .num").first
+    before = num.text_content()
+    _expect()(num).not_to_have_text(before, timeout=10_000)
+    assert page.evaluate("document.activeElement.id") == "jobs"
+
+
 TRANSPORT_TOP = "Math.round(document.querySelector('.transport').getBoundingClientRect().top + scrollY)"
 
 
@@ -1497,4 +1520,5 @@ def test_live_next_line_is_not_cut_mid_row(page):
     _seek_line(page, 12, "短")
     page.wait_for_function("""() => { const b = document.getElementById('lyr').getBoundingClientRect(), n = document.getElementById('lyr-next');
         const line = parseFloat(getComputedStyle(n).lineHeight), r = n.getBoundingClientRect();
-        return n.style.visibility === 'hidden' || (r.bottom <= b.bottom + 1 && Math.abs(r.height / line - Math.round(r.height / line)) < 0.1); }""", timeout=5000)
+        return n.style.maxHeight && n.style.visibility !== 'hidden' && r.height >= line - 1
+            && r.bottom <= b.bottom + 1 && Math.abs(r.height / line - Math.round(r.height / line)) < 0.1; }""", timeout=5000)

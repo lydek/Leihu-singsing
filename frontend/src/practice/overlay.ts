@@ -9,7 +9,7 @@ import { isPunct } from "./lyrics";
 
 // 這個視窗的編號：同時開好幾個練唱視窗時，伺服器靠它分辨直播歌詞是哪個視窗送的（live.py 的 _ov_yields）
 const WIN = Math.random().toString(36).slice(2);
-const OV = { last: 0, sent: null as null | Record<string, any>, lines: "", busy: false, act: false, need: false };
+const OV = { last: 0, sent: null as null | Record<string, any>, lines: "", busy: false, act: false, need: false, redo: false };
 // 使用者跳轉（engine.ts 的 seek）：算有動作。循環跳回、時鐘誤差也會讓播放位置跳，但不算，不然會搶走別的視窗的直播歌詞
 export function overlaySeek() { OV.act = true; }
 export function overlaySync() {
@@ -22,10 +22,11 @@ export function overlaySync() {
   const act = OV.act || !prev || prev.sid !== st.sid || prev.playing !== st.playing || prev.rate !== st.rate || prev.color !== st.color || prev.key !== st.key;
   const changed = act || OV.need || Math.abs(t - (prev!.t + (prev!.playing ? (now - prev!.at) / 1000 * prev!.rate : 0))) > 0.25;
   if (!changed && now - OV.last < (st.playing ? 2000 : 5000)) return;
-  OV.act = OV.need = false;
+  const user = act || OV.redo;   // redo：上一筆使用者動作沒送到。這一筆照樣算動作，但等到下次定時同步才送：這裡每一幀都會跑，馬上重試會一直送
+  OV.act = OV.need = OV.redo = false;
   // 不在練唱畫面的視窗不送心跳：另一個視窗（直播分享用視窗）正在播時，送 sid:null 會讓伺服器清掉直播歌詞
   if (!active && (!prev || prev.sid == null)) return;
-  const body: Record<string, any> = { ...st, t, win: WIN, beat: !act, title: active ? S.song!.title : "", artist: active ? S.song!.artist || "" : "" };
+  const body: Record<string, any> = { ...st, t, win: WIN, beat: !user, title: active ? S.song!.title : "", artist: active ? S.song!.artist || "" : "" };
   if (active) {
     const lines = JSON.stringify(S.lines.map((l, i) => {
       const u = (l.chars || []).filter(c => !isPunct(c.c));   // 標點不唱：不單獨上色，跟著前一個字
@@ -40,11 +41,11 @@ export function overlaySync() {
       if (!r.ok) throw new Error(String(r.status));
       need = !!(await r.json()).need_lines;   // 伺服器沒有這個視窗的歌詞，這一筆沒收
     })
-    .catch(() => { OV.lines = ""; if (!active) OV.sent = prev; })   // 清除沒送到：留著原本的 sid，下一輪再試
+    .catch(() => { OV.lines = ""; OV.redo = user; if (!active) OV.sent = prev; })   // 清除沒送到：留著原本的 sid，下一輪再試
     .finally(() => {
       OV.busy = false;
       // 馬上補送，不等計時器（視窗縮小時可能一分鐘才一次）。照原本那筆算不算使用者動作，不然定時同步會變成搶別的視窗；已經離開（overlayLeave）就不補
-      if (need && OV.sent) { OV.lines = ""; OV.act ||= act; OV.need = true; overlaySync(); }
+      if (need && OV.sent) { OV.lines = ""; OV.act ||= user; OV.need = true; overlaySync(); }
     });
 }
 
