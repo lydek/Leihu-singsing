@@ -374,12 +374,17 @@ def test_b4_switching_library_cancels_the_old_downloads_on_disk(song, queues, mo
 
 
 def test_l6_uninstaller_never_deletes_the_whole_install_folder():
-    nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
+    nsi = "\n".join((ROOT / "installer" / f).read_text("utf-8") for f in ("leihu.nsi", "fork.nsh"))
     assert 'RMDir /r "$INSTDIR"' not in nsi
     # T12：上面只擋一種寫法（不加引號、/REBOOTOK、結尾反斜線、變數、..都繞得過）。每一個遞迴刪除的目標
-    # 都要是安裝資料夾底下一層、寫死名字的子資料夾，或開始功能表裡自己的資料夾；安裝資料夾可能是手動選的、裡面有別的東西
+    # 都要是安裝資料夾底下一層、寫死名字的子資料夾；安裝資料夾可能是手動選的、裡面有別的東西
     assert _unsafe_rmdirs(nsi) == []
-    assert len(re.findall(r"(?im)^\s*RMDir\s", nsi)) >= 10   # 真的有解析到
+    # RMDir /r 會順著連結刪到別的資料夾：都用 RemoveDir，rd /s 只在它裡面
+    assert not re.findall(r"(?im)^\s*RMDir\b.*/r\b", nsi) and nsi.count("rd /s") == 1
+    names = re.findall(r"!insertmacro RemoveDir (.+)", nsi)
+    assert len(names) >= 10 and all(re.fullmatch(r'"\.?\w+"', n) for n in names), names   # 空的或 .. 會刪掉整個安裝資料夾
+    # RemoveIdentity 的名稱是空的話會刪掉開始功能表的捷徑：只能是寫死的這兩個
+    assert re.findall(r"!insertmacro RemoveIdentity (.+)", nsi) == ['"雷虎練唱台" "LeihuLiantai"', '"${APPNAME}" "${INSTNAME}"']
 
 
 def _unsafe_rmdirs(nsi: str) -> list[str]:
@@ -391,7 +396,7 @@ def _unsafe_rmdirs(nsi: str) -> list[str]:
             continue
         target = m.group(2).strip('"')
         sub = re.fullmatch(r"\$INSTDIR\\([\w.\-]+)", target)
-        if not (sub and sub.group(1).strip(".")) and target != "$SMPROGRAMS\\${APPNAME}":
+        if not (sub and sub.group(1).strip(".")):
             bad.append(line.strip())
     return bad
 

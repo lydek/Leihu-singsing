@@ -23,6 +23,7 @@ on:
       - "requirements-win.txt"
       - ".gitattributes"
       - ".github/workflows/installer.yml"
+      - "tests/test_installer_nsis.py"
   workflow_dispatch:
 
 permissions:
@@ -63,6 +64,14 @@ jobs:
         env:
           LEIHU_TEST: ${{ matrix.variant == 'test' && '1' || '' }}
         run: sh installer/build.sh
+      # test.yml 的機器不一定有 NSIS，那邊會跳過
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d   # v10.4.0
+        if: matrix.variant == 'release'
+      - name: 實際跑小安裝檔（正式版、測試版、原版不互相蓋掉）
+        if: matrix.variant == 'release'
+        env:
+          LEIHU_NEED_NSIS: "1"   # 找不到 NSIS 要失敗、不是跳過；也跑會開視窗的測試
+        run: uvx pytest@9 -q --noconftest -p no:cacheprovider -W error::pytest.PytestUnknownMarkWarning tests/test_installer_nsis.py
       - name: 改名並算 SHA-256
         shell: bash
         run: |

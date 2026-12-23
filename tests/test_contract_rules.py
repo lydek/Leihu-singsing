@@ -74,9 +74,10 @@ def _front(lines, path="setup/install.ps1"):
 def test_leak_front_l6_only_allows_listed_paths():
     """2.3.5.1 審查 L6 的登記：只放行現在清單裡的路徑；整個資料夾的遞迴刪除只能是「拿掉」（Codex 審查 P2）。"""
     nsi = "installer/leihu.nsi"
-    ok = ['+    RMDir /r "$INSTDIR\\library"', '-    RMDir /r "$INSTDIR"', '+    RMDir "$INSTDIR"', '+  Delete "$INSTDIR\\app.py"']
+    ok = ['+    !insertmacro RemoveDir "library"', '-    RMDir /r "$INSTDIR"', '+    RMDir "$INSTDIR"', '+  Delete "$INSTDIR\\app.py"']
     assert C.leak_front(_front(ok, nsi)) == []
-    for bad in ['+    RMDir /r "$INSTDIR"', '+    Delete "$INSTDIR\\personal.txt"', '+    RMDir /r "$INSTDIR\\Music"']:
+    # 新增的遞迴刪除只能用 RemoveDir：不順著連結刪，裡面有另一份練唱台就留著
+    for bad in ['+    !insertmacro RemoveDir ""', '+    !insertmacro RemoveDir "Music"', '+    RMDir /r "$INSTDIR"', '+    RMDir /r "$INSTDIR\\library"', '+    Delete "$INSTDIR\\personal.txt"', '+    RMDir /r "$INSTDIR\\Music"']:
         assert C.leak_front(_front([bad], nsi)), bad
 
 
@@ -90,9 +91,10 @@ def test_leak_front_caps_generic_lines():
 def test_leak_front_caps_nsi_lines_too():
     """Codex 擴大審查 P2：路徑對了但多一行也要抓到，例如全新重裝多刪一次歌曲庫。剛好等於上限照樣放行。"""
     nsi = "installer/leihu.nsi"
-    two = ['+    RMDir /r "$INSTDIR\\library"', '+    RMDir /r "$INSTDIR\\setlists"']
-    assert C.leak_front(_front(two, nsi)) == []
-    assert C.leak_front(_front([*two, '+    RMDir /r "$INSTDIR\\library"'], nsi))
+    text = (Path(C.__file__).parents[2] / "installer" / "leihu.nsi").read_text("utf-8")
+    ok = ["+" + ln for ln in text.splitlines() if "!insertmacro RemoveDir " in ln]
+    assert C.leak_front(_front(ok, nsi)) == []
+    assert C.leak_front(_front([*ok, '+    !insertmacro RemoveDir "library"'], nsi))
 
 
 # 8d 登記的說明頁新增行（新增側）。說明頁改由 frontend/src/help 產生後，static/help.html 不再有這幾行，測試直接用登記時的整行

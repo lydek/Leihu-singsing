@@ -14,8 +14,9 @@ ManifestDPIAware true
   !define INSTNAME "LeihuLiantaiTest"
   !define OUTNAME "雷虎練唱台測試版${VERSION}.exe"
 !else
-  !define APPNAME "雷虎練唱台"
-  !define INSTNAME "LeihuLiantai"
+  ; fork 的正式版也和原版（雷虎練唱台、LeihuLiantai）分開，不會蓋掉原版。檔名靠 4 段版號就分得出來
+  !define APPNAME "雷虎練唱台 Fork 版"
+  !define INSTNAME "LeihuLiantaiFork"
   !define OUTNAME "雷虎練唱台${VERSION}.exe"
 !endif
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\${INSTNAME}"
@@ -49,6 +50,7 @@ VIAddVersionKey /LANG=1028 "LegalCopyright" "© 2026 雷虎肯茲 (Leihustore)"
 !define MUI_LICENSEPAGE_TEXT_TOP "請閱讀以下聲明。安裝即表示您同意這些內容。"
 !define MUI_LICENSEPAGE_TEXT_BOTTOM "同意以上內容請按「我同意」繼續安裝。"
 !insertmacro MUI_PAGE_LICENSE "license.txt"
+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave
 !insertmacro MUI_PAGE_DIRECTORY
 Page custom HqModelsPage HqModelsLeave
 !insertmacro MUI_PAGE_INSTFILES
@@ -56,6 +58,7 @@ Page custom HqModelsPage HqModelsLeave
 !insertmacro MUI_UNPAGE_CONFIRM
 !insertmacro MUI_UNPAGE_INSTFILES
 !insertmacro MUI_LANGUAGE "TradChinese"
+!include "fork.nsh"
 
 Var PS
 ; HqModels 為 1：安裝時先下載高品質分離模型（靜默安裝、程式內更新不顯示選項頁，照預設）
@@ -68,6 +71,7 @@ Function .onInit
     MessageBox MB_ICONSTOP "雷虎練唱台需要 64 位元的 Windows 10 或 11。"
     Abort
   ${EndIf}
+  Call FindOldFork
 FunctionEnd
 
 Function HqModelsPage
@@ -119,15 +123,15 @@ FunctionEnd
 
 ; 只刪安裝程式自己放的檔案：資料夾可能是手動輸入的、裡面有別的東西。payload 多了檔案時這裡也要加
 !macro RemoveProgramFiles
-  RMDir /r "$INSTDIR\python"
-  RMDir /r "$INSTDIR\downloads"
-  RMDir /r "$INSTDIR\static"
-  RMDir /r "$INSTDIR\leihu"
-  RMDir /r "$INSTDIR\setup"
-  RMDir /r "$INSTDIR\bin"
-  RMDir /r "$INSTDIR\__pycache__"
-  RMDir /r "$INSTDIR\.webview"
-  RMDir /r "$INSTDIR\.appwin"
+  !insertmacro RemoveDir "python"
+  !insertmacro RemoveDir "downloads"
+  !insertmacro RemoveDir "static"
+  !insertmacro RemoveDir "leihu"
+  !insertmacro RemoveDir "setup"
+  !insertmacro RemoveDir "bin"
+  !insertmacro RemoveDir "__pycache__"
+  !insertmacro RemoveDir ".webview"
+  !insertmacro RemoveDir ".appwin"
   Delete "$INSTDIR\app.py"
   Delete "$INSTDIR\desktop.py"
   Delete "$INSTDIR\installer.py"
@@ -145,8 +149,8 @@ FunctionEnd
 
 ; 解除安裝時另外要拿掉的（全新重裝保留模型和紀錄）
 !macro RemoveRestOfProgram
-  RMDir /r "$INSTDIR\models"
-  RMDir /r "$INSTDIR\logs"
+  !insertmacro RemoveDir "models"
+  !insertmacro RemoveDir "logs"
   Delete "$INSTDIR\版權與使用聲明.txt"
   Delete "$INSTDIR\使用說明.html"
   Delete "$INSTDIR\VERSION"
@@ -160,16 +164,18 @@ FunctionEnd
 
 Section "Install"
   AddSize 7000000
+  Call CheckFolder
   ; 不能裝進已經放了別的東西的資料夾（例如手動輸入 D:\Music）：之後的更新、解除安裝可能刪到裡面的檔案。
   ; 用「瀏覽」選的資料夾會自動加上 ${INSTNAME}；裝過的（含解除安裝時保留歌曲庫的）照常
   ${GetFileName} "$INSTDIR" $1
   ${DirState} "$INSTDIR" $2
   ${If} $2 == 1
   ${AndIf} $1 != "${INSTNAME}"
+  ${AndIfNot} ${FileExists} "$INSTDIR\VERSION"
+  ${AndIfNot} ${FileExists} "$INSTDIR\.test-install"
   ${AndIfNot} ${FileExists} "$INSTDIR\setup\install.ps1"
   ${AndIfNot} ${FileExists} "$INSTDIR\installed.json"
-  ${AndIfNot} ${FileExists} "$INSTDIR\library\*.*"
-  ${AndIfNot} ${FileExists} "$INSTDIR\ui_prefs.json"
+  ${AndIfNot} ${FileExists} "$INSTDIR\.kept-data"
     MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：$INSTDIR$\r$\n$\r$\n請選空的資料夾，或按「瀏覽」讓安裝程式建立 ${INSTNAME} 資料夾。" /SD IDOK
     Abort "請選其他安裝位置"
   ${EndIf}
@@ -193,6 +199,7 @@ Section "Install"
   Delete "$INSTDIR\static\index.html"
   Delete "$INSTDIR\static\app.js"
   SetOutPath "$INSTDIR"
+  !insertmacro WriteKind
   File /r "payload\*"
 
   DetailPrint "下載並安裝 Python、AI 套件與模型（會開啟一個進度視窗）…"
@@ -230,12 +237,8 @@ Section "Install"
   WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
   WriteRegDWORD HKCU "${REGKEY}" "EstimatedSize" 7000000
-!ifdef TEST_BUILD
-  ; 測試版標記：程式看到它就不做程式內更新（更新會裝上正式版的安裝檔，寫正式版的登錄檔與捷徑）
-  FileOpen $0 "$INSTDIR\.test-install" w
-  FileWrite $0 "${APPNAME} ${VERSION}"
-  FileClose $0
-!endif
+  ; fork：2.4.3.1 以前和原版同名，更新後只留新名稱的
+  !insertmacro RemoveIdentity "雷虎練唱台" "LeihuLiantai"
 
   ; 安靜模式不會顯示完成頁，裝好直接重新開啟程式
   ${If} ${Silent}
@@ -245,9 +248,7 @@ SectionEnd
 
 Section "Uninstall"
   !insertmacro StopApp "$INSTDIR"
-  Delete "$DESKTOP\${APPNAME}.lnk"
-  RMDir /r "$SMPROGRAMS\${APPNAME}"
-  DeleteRegKey HKCU "${REGKEY}"
+  !insertmacro RemoveIdentity "${APPNAME}" "${INSTNAME}"
   MessageBox MB_YESNO|MB_ICONQUESTION "要一併刪除歌曲庫、錄音與設定（含 API 金鑰）嗎？$\r$\n$\r$\n選「否」會保留在：$INSTDIR\library" IDYES all
     ; 保留歌曲庫：只移除程式
     !insertmacro RemoveProgramFiles
@@ -257,8 +258,8 @@ Section "Uninstall"
     ; 只刪自己的程式和資料（資料夾名稱是預設的也一樣，裡面可能放了別的東西），全空了才移除資料夾
     !insertmacro RemoveProgramFiles
     !insertmacro RemoveRestOfProgram
-    RMDir /r "$INSTDIR\library"
-    RMDir /r "$INSTDIR\setlists"
+    !insertmacro RemoveDir "library"
+    !insertmacro RemoveDir "setlists"
     ; * 也包含改名保留的 *.bad 和寫到一半的 *.tmp（裡面可能有 API 金鑰）
     Delete "$INSTDIR\config.json*"
     Delete "$INSTDIR\usage.json*"
@@ -274,4 +275,5 @@ Section "Uninstall"
     Delete "$INSTDIR\spawn.log"
     RMDir "$INSTDIR"
   done:
+  !insertmacro KeepData
 SectionEnd

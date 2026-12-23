@@ -271,6 +271,7 @@ def old_storage(P, monkeypatch, tmp_path):
     monkeypatch.setattr(P, "MODELS", models)
     cfg = P.load_config()
     cfg["storage_old"] = [str(old)]
+    cfg["storage_print"] = {str(old): P._storage_print(old)}   # 自己的、搬走後沒變過：不然不能刪（test_storage_ops.py）
     P.save_config(cfg)
     return old
 
