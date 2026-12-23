@@ -214,18 +214,31 @@ def test_compact_reduces_stems_once(P, song):
     assert not list(song.glob("*.tmp.*"))
 
 
-@pytest.mark.parametrize("subtype", ["PCM_16", "FLOAT"])
-def test_compact_old_wav(P, song, subtype):
+def test_compact_old_wav(P, song):
     y = {n: _noise(0.2, seed=i) for i, n in enumerate(("mix", *P.STEMS))}
     for n, v in y.items():
         (song / f"{n}.flac").unlink()
-        sf.write(str(song / f"{n}.wav"), v.T if subtype == "FLOAT" else P.to_pcm16(v.T), P.SR, subtype=subtype)
+        sf.write(str(song / f"{n}.wav"), P.to_pcm16(v.T), P.SR, subtype="PCM_16")
     sig = P._stems_sig(song)
     assert P.compact_song(song) > 0
     assert not list(song.glob("*.wav")) and P._stems_sig(song) == sig
     assert P.stem_mark(song / "mix.flac") == "" and np.array_equal(_pcm(P, song, "mix"), P.to_pcm16(y["mix"].T))
     for n in P.STEMS:
         assert np.array_equal(_pcm(P, song, n), P.reduce_bits(P.to_pcm16(y[n].T)))
+
+
+@pytest.mark.parametrize("subtype", ["PCM_24", "PCM_32", "FLOAT"])
+@pytest.mark.parametrize("with_flac", [False, True])
+def test_compact_skips_wav_that_is_not_16_bit(P, song, subtype, with_flac):
+    """程式只寫過 16 位元的 WAV，其他的是使用者自己換的：轉成 16 位元會失真（很小聲的會整段變成靜音），不能動。"""
+    for n in ("mix", *P.STEMS):
+        if not with_flac:
+            (song / f"{n}.flac").unlink()
+        sf.write(str(song / f"{n}.wav"), _noise(1e-5).T, P.SR, subtype=subtype)
+    before = {f.name: f.read_bytes() for f in song.glob("*.*") if f.suffix in (".wav", ".flac")}
+    assert P.storage_report()["saving"] == 0
+    assert P.compact_song(song) == 0
+    assert {f.name: f.read_bytes() for f in song.glob("*.*") if f.suffix in (".wav", ".flac")} == before
 
 
 def test_compact_keeps_samples_when_not_worth_it(P, song):
@@ -310,6 +323,9 @@ def test_compact_keeps_the_only_good_source(P, song, cut):
         (song / f"{n}.flac").write_bytes(data[:len(data) // 2] if cut else b"bad")
     (song / "original.mp3").write_bytes(b"x")
     P.update_meta(song, duration=round(N / P.SR, 3))
+    for n in ("back", "inst"):
+        P.write_wav(song / f"{n}.flac", _noise(0.2), mark=P.STEM_REDUCED)
+    assert P.storage_report()["saving"] == 0
     P.compact_song(song)
     assert (song / "mix.wav").exists() and (song / "lead.wav").exists() and (song / "original.mp3").exists()
 
@@ -334,10 +350,38 @@ def test_compact_deletes_original_only_when_stems_are_complete(P, song, half):
     assert original.exists() is bool(half)
 
 
-def test_compact_keeps_wav_longer_than_flac(P, song):
-    P.write_wav(song / "lead.wav", _noise(0.2, 2 * N))
+@pytest.mark.parametrize("name", ["mix", "lead"])
+@pytest.mark.parametrize("n, rate, ch", [(2 * N, 44100, 2), (N - 100, 40000, 2), (N, 44100, 1)])   # 比較長、取樣率不同（取樣數較少但較長）、聲道不同
+def test_compact_keeps_wav_that_does_not_match_flac(P, song, name, n, rate, ch):
+    for s in P.STEMS:
+        P.write_wav(song / f"{s}.flac", _noise(0.2), mark="" if s == name else P.STEM_REDUCED)
+    P.write_wav(song / f"{name}.wav", _noise(0.2, n)[:ch], rate)
+    before = (song / f"{name}.wav").read_bytes(), (song / f"{name}.flac").read_bytes()
+    assert P.storage_report()["saving"] == 0   # 不然按鈕會一直在，按了也沒有用
+    assert P.compact_song(song) == 0
+    assert ((song / f"{name}.wav").read_bytes(), (song / f"{name}.flac").read_bytes()) == before
+
+
+def test_compact_deletes_wav_that_matches_flac(P, song):
+    P.write_wav(song / "mix.wav", _noise(0.2))
+    assert P.storage_report()["convertible"] > (song / "mix.wav").stat().st_size
     P.compact_song(song)
-    assert (song / "lead.wav").exists()
+    assert not (song / "mix.wav").exists() and (song / "mix.flac").exists()
+
+
+def test_original_is_not_removable_before_import_or_in_subfolders(P, song):
+    """估算要和實際會刪的一樣：還沒匯入完的、使用者放在子資料夾裡的都不算。"""
+    P.update_meta(song, duration=round(N / P.SR, 3))
+    inner = song / "v2_backup" / "original.mp3"
+    inner.parent.mkdir()
+    inner.write_bytes(b"x" * 1000)
+    assert P.storage_report()["removable"] == 0
+    (song / "original.mp3").write_bytes(b"x" * 1000)
+    assert P.storage_report()["removable"] == 1000
+    P.update_meta(song, steps={"import": False})
+    assert P.storage_report()["removable"] == 0
+    P.compact_song(song)
+    assert (song / "original.mp3").exists() and inner.exists()
 
 
 def test_only_real_variant_folders_are_deleted(P, song):

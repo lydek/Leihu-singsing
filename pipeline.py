@@ -1039,13 +1039,41 @@ def _compact_bases(d: Path) -> list[Path]:
     return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and not variant_stale(v))]
 
 
-def _stems_complete(d: Path) -> bool:
-    """mix 和三軌都在，長度也和匯入時記下的一樣。後半段不見的 WAV 照樣能從頭讀到尾，只有長度看得出來；沒有記下長度就不能確認。"""
+def _probe(path: Path) -> tuple[int, int, str, int] | None:
+    """（取樣率、聲道數、位元格式、取樣數）；讀不到是 None。只讀檔頭和最後一個取樣：複製到一半的檔案，檔頭是好的。
+    shortcut: 只有中間壞掉的檔案查不出來，刪檔案之前還要用 _readable 整個解碼；估算不做，開設定才不會等很久。"""
     try:
-        want = float(read_meta(d).get("duration") or 0)
-        return all(abs(sf.info(str(stem_path(d, s))).duration - want) < 0.01 for s in ("mix", *STEMS))
-    except (OSError, sf.SoundFileError, TypeError, ValueError):
+        with sf.SoundFile(str(path)) as f:
+            f.seek(f.frames - 1)
+            return (f.samplerate, f.channels, f.subtype, f.frames) if len(f.read(1)) else None
+    except (OSError, sf.SoundFileError):
+        return None
+
+
+def _wav_ok(base: Path, name: str) -> bool:
+    """舊 WAV 可以轉成 FLAC，或已經有同名的 FLAC、可以刪掉。估算和壓縮都用它，保留下來的檔案才不會一直列為可壓縮。
+    不是 16 位元的（程式沒有寫過，是使用者自己換的）轉了會失真；有 FLAC 時，格式要相同才能比長度。"""
+    wav, out = _probe(base / f"{name}.wav"), base / f"{name}.flac"
+    if not wav or wav[2] != "PCM_16":
         return False
+    if not out.exists():
+        return True
+    flac = _probe(out)
+    return flac is not None and flac[:3] == wav[:3] and flac[3] >= wav[3]
+
+
+def _stems_complete(d: Path) -> bool:
+    """匯入完成、mix 和三軌都在，長度也和匯入時記下的一樣，原始檔才是多餘的。後半段不見的 WAV 照樣能從頭讀到尾，
+    只有長度看得出來；沒有記下長度就不能確認。"""
+    try:
+        meta = read_meta(d)
+        want = float(meta.get("duration") or 0)
+    except (OSError, TypeError, ValueError):
+        return False
+    if not (meta.get("steps") or {}).get("import"):
+        return False
+    stems = [_probe(stem_path(d, s)) for s in ("mix", *STEMS)]
+    return all(p and abs(p[3] / p[0] - want) < 0.01 for p in stems)
 
 
 def storage_report() -> dict:
@@ -1067,13 +1095,14 @@ def storage_report() -> dict:
             if not bases:
                 continue
             stem = f.stem if f.parent in bases else ""
-            if f.suffix == ".wav" and stem in ("mix", *STEMS):   # FLAC 通常是 WAV 的 40～60%，用 50% 估
+            if f.suffix == ".wav" and stem in ("mix", *STEMS) and _wav_ok(f.parent, stem):   # FLAC 通常是 WAV 的 40～60%，用 50% 估
                 convertible += sz
                 saving += sz * (1 - 0.5 * (1 - _STEM_SAVING.get(stem, 0)))
-            elif f.suffix == ".flac" and stem in STEMS and stem_mark(f) == "":
+            elif f.suffix == ".flac" and stem in STEMS and stem_mark(f) == "" \
+                    and (not f.with_suffix(".wav").exists() or _wav_ok(f.parent, stem)):   # WAV 要保留時，FLAC 也不動
                 convertible += sz
                 saving += sz * _STEM_SAVING[stem]
-            elif f.name.startswith("original.") and _stems_complete(d):
+            elif f.parent == d and f.name.startswith("original.") and _stems_complete(d):
                 removable += sz
             elif f.parent in old:
                 removable += sz
@@ -1108,11 +1137,11 @@ def _compact_stem(base: Path, name: str) -> int:
     先寫暫存檔、確認內容才取代原檔；三軌縮不到一成的（多半是很小聲的合音）保留原本的取樣，不白白失真。"""
     wav, out = base / f"{name}.wav", base / f"{name}.flac"
     saved = 0
+    if wav.exists() and not (_wav_ok(base, name) and (not out.exists() or _readable(out))):
+        log_error(f"compact {base.name}", IOError(f"{wav.name} 不是 16 位元，或和 {out.name} 對不起來，保留不動"))
+        return 0
     if out.exists():
         if wav.exists():   # fork：已經有 FLAC（新的分軌，舊 WAV 當時刪不掉）：以 FLAC 為準，不能拿舊 WAV 蓋掉
-            if not _readable(out) or sf.info(str(out)).frames < sf.info(str(wav)).frames:
-                log_error(f"compact {base.name}", IOError(f"{out.name} 讀不到或比較短，保留 {wav.name}"))
-                return 0
             saved = wav.stat().st_size
             wav.unlink()
         if name == "mix" or stem_mark(out) != "":   # 轉換過，或讀不到
@@ -1121,8 +1150,7 @@ def _compact_stem(base: Path, name: str) -> int:
     if not src.exists():
         return 0
     st = src.stat()
-    y, sr = sf.read(str(src), dtype="int16" if sf.info(str(src)).subtype == "PCM_16" else "float32", always_2d=True)
-    pcm = y if y.dtype == np.int16 else to_pcm16(y)
+    pcm, sr = sf.read(str(src), dtype="int16", always_2d=True)   # 只會是 16 位元：stem_mark、_wav_ok 都檢查過
     tmp = base / f"{name}.tmp.flac"
     try:
         size = st.st_size if src == out else _write_pcm(tmp, pcm, sr, "" if name == "mix" else STEM_LOSSLESS)
@@ -1151,7 +1179,7 @@ def compact_song(d: Path, busy=lambda: False) -> int:
         saved += sum(f.stat().st_size for f in v.rglob("*") if f.is_file())
         shutil.rmtree(v, ignore_errors=True)
     originals = list(d.glob("original.*")) if (meta.get("steps") or {}).get("import") else []
-    if originals and not (_stems_complete(d) and _readable(stem_path(d, "mix"))):   # 原始檔是唯一能重新分離的來源
+    if originals and not (_stems_complete(d) and _readable(stem_path(d, "mix"))):   # 原始檔可能是唯一能重新分離的來源
         log_error(f"compact {d.name}", IOError("分軌不完整或 mix 讀不到，保留原始檔"))
     else:
         for f in originals:
