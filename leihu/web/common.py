@@ -245,10 +245,13 @@ def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
     sheet_cat = raw.strip()[:30] if isinstance(raw, str) and raw.strip() else None
     cat = batch_cat or (sheet_cat if not meta.get("category") else None)
     if cat:
-        with _SETTINGS_LOCK:
-            cats = P.load_categories()
-            if cat not in cats:
-                P.save_categories(cats + [cat])
+        try:
+            with _SETTINGS_LOCK:
+                cats = P.load_categories(strict=True)
+                if cat not in cats:
+                    P.save_categories(cats + [cat])
+        except (P.UserError, OSError) as e:   # fork：分類清單存不了，歌曲照樣匯入、記著分類；停在這裡會留下沒排到下載的歌
+            P.log_error("分類清單沒有存到", e)
         ch["category"] = cat
     if ch:
         P.update_meta(d, **ch)

@@ -103,6 +103,7 @@ applyStyle(new URLSearchParams(SAVED ? "" : location.search));
 async function pollStyle() {
   try {
     const r = await fetch("/api/ui-prefs", { cache: "no-store", signal: AbortSignal.timeout ? AbortSignal.timeout(5000) : undefined });
+    if (!r.ok) throw r.status;   // 這次讀不到：維持目前的樣式
     const s = (await r.json()).overlayStyle || {}, k = JSON.stringify(s);
     if (k !== styleKey) { styleKey = k; applyStyle(new URLSearchParams(s)); }
   } catch {}   // 練唱台關掉了：維持目前的樣式，下一輪再讀

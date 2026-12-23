@@ -460,6 +460,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/overlay.html', r'\+async\ function\ pollStyle\(\)\ \{', 1),
     ('static/overlay.html', r'\+\ \ try\ \{', 1),
     ('static/overlay.html', r'\+\ \ \ \ const\ r\ =\ await\ fetch\("/api/ui\-prefs",\ \{\ cache:\ "no\-store",\ signal:\ AbortSignal\.timeout\ \?\ AbortSignal\.timeout\(5000\)\ :\ undefined\ \}\);', 1),
+    ('static/overlay.html', r'\+\ \ \ \ if\ \(!r\.ok\)\ throw\ r\.status;\ \ \ //\ 這次讀不到：維持目前的樣式', 1),
     ('static/overlay.html', r'\+\ \ \ \ const\ s\ =\ \(await\ r\.json\(\)\)\.overlayStyle\ \|\|\ \{\},\ k\ =\ JSON\.stringify\(s\);', 1),
     ('static/overlay.html', r'\+\ \ \ \ if\ \(k\ !==\ styleKey\)\ \{\ styleKey\ =\ k;\ applyStyle\(new\ URLSearchParams\(s\)\);\ \}', 1),
     ('static/overlay.html', r'\+\ \ \}\ catch\ \{\}\ \ \ //\ 練唱台關掉了：維持目前的樣式，下一輪再讀', 1),
