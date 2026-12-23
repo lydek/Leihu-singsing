@@ -94,10 +94,10 @@ def test_lead_fix_replaces_both_stems_or_neither(song, monkeypatch):
     _fake_gap(monkeypatch, P)
     real = P.write_wav
 
-    def write_wav(path, y, sr=P.SR):
+    def write_wav(path, *a):
         if path.name.startswith("back"):
             raise OSError("磁碟滿了")
-        real(path, y, sr)
+        real(path, *a)
 
     monkeypatch.setattr(P, "write_wav", write_wav)
     with pytest.raises(OSError):
@@ -516,12 +516,12 @@ def test_variant_folder_deleted_while_saving(song, monkeypatch, when):
     monkeypatch.setattr(P, "shift_piece", lambda y, sr, k, s, a, b: (y[:, max(0, a - sr):b + sr], max(0, a - sr)))
     write_wav, deleted = P.write_wav, []
 
-    def write(path, y, sr=P.SR):
+    def write(path, *a):
         first = path.parent == vd and not deleted
         if first and when == "before":
             P.invalidate_variants(song)
         try:
-            write_wav(path, y, sr)
+            write_wav(path, *a)
         finally:
             if first:
                 P.invalidate_variants(song)

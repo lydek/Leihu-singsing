@@ -176,7 +176,7 @@ CASES = [
     ("storage_move_no_target", "POST", "/api/storage/move", {"json": {"library": True}}),
     ("storage_adopt_missing", "POST", "/api/storage/adopt", {"json": {"path": ""}}),
     ("storage_delete_old_denied", "POST", "/api/storage/delete-old", {"json": {"path": "C:/Windows"}}),
-    ("storage_compact", "POST", "/api/storage/compact", {}),
+    ("storage_compact", "POST", "/api/storage/compact", {"json": {"reduce_stems": True}}),
     ("take_get", "GET", T, {"raw": True}),
     ("take_missing", "GET", S + "/takes/20000101-000000-none", {}),
     ("take_bad_id", "GET", S + "/takes/a.b", {}),

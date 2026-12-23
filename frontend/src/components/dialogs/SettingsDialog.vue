@@ -35,7 +35,7 @@ function tabKey(e: KeyboardEvent) {
 
 const cfg = reactive({
   key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, hotkeys: true, font: "huninn",
-  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, pitch: "", balance: "",
+  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: true, pitch: "", balance: "",
 });
 const st = ref<Record<string, any>>({});
 const shown = ref(false);
@@ -85,6 +85,7 @@ async function openSettings(focusUsage: boolean) {
   cfg.kov = String(c.karaoke_overlap === 4 ? 4 : 2);
   cfg.autofine = c.auto_fine !== false;
   cfg.lowmem = !!c.low_memory;   // fork：省記憶體模式
+  cfg.compress = c.compress_stems !== false;   // fork：新歌的分軌降位元
   cfg.pitch = c.pitch_model;
   shown.value = true;
   snap = JSON.stringify(cfg);
@@ -105,16 +106,16 @@ watch(() => DLG.settings, on => {
 /* 儲存空間 */
 const storageInfo = ref(""), compactShown = ref(false);
 async function renderStorage() {
-  const g = (v: number) => (v / 1e9).toFixed(1) + " GB";
   try {
     const r = await api("/api/storage");
-    storageInfo.value = `歌曲庫 ${r.songs} 首，佔用 ${g(r.bytes)}。` + (r.saving > 2e8
-      ? `舊格式的檔案轉成 FLAC（無損，音質不變）並刪掉不需要的原始檔，大約可以省下 ${g(r.saving)}。` : "檔案都已經是節省空間的格式。");
-    compactShown.value = r.saving > 2e8;
+    storageInfo.value = `歌曲庫 ${r.songs} 首，佔用 ${gb(r.bytes)}。` + (r.saving > 0
+      ? `有還沒壓縮的分軌或不需要的原始檔，壓縮後大約可以省下 ${gb(r.saving)}。音質有極小的損失，無法復原。` : "檔案都已經是節省空間的格式。");
+    compactShown.value = r.saving > 0;
   } catch { storageInfo.value = ""; }
 }
 async function compact() {
-  try { await api("/api/storage/compact", { method: "POST", json: {} }); toast("已開始轉換，進度顯示在歌曲庫上方；轉換時可以照常練唱", 4000); compactShown.value = false; pollJobs(); }
+  if (!confirm2("compact")) return;
+  try { await api("/api/storage/compact", { method: "POST", json: { reduce_stems: true } }); toast("已開始壓縮，進度顯示在歌曲庫上方；壓縮時可以照常練唱", 4000); compactShown.value = false; pollJobs(); }
   catch (e: any) { toast(e.message); }
 }
 const locLines = () => {
@@ -212,6 +213,7 @@ async function saveSettings(extra: Record<string, any> = {}) {
       convert_to_taiwan: cfg.tw, auto_recognize_lyrics: cfg.autorec, global_hotkeys: cfg.hotkeys, font: cfg.font, audio_out: cfg.out, monitor_out: cfg.mon, separation_model: cfg.sep.trim(),
       karaoke_model: cfg.kara.trim(), karaoke_quality: cfg.kq, vocal_quality: cfg.vq, pause_while_streaming: cfg.pauseLive, parallel_separation: cfg.parallel, karaoke_overlap: +cfg.kov, auto_fine: cfg.autofine, pitch_model: cfg.pitch,
       low_memory: cfg.lowmem,   // fork：省記憶體模式
+      compress_stems: cfg.compress,   // fork：新歌的分軌降位元
       balance_usd: cfg.balance.trim().replace(/^US\$|^\$/, ""), ...extra,
     } });
     applyFont(cfg.font);
@@ -317,7 +319,8 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
       <div :hidden="tab !== 'storage'" class="set-pane" data-pane="storage" id="set-pane-storage" role="tabpanel" aria-label="儲存空間">
         <div class="field"><span>儲存空間</span>
           <div id="storage-info" class="hint">{{ storageInfo }}</div>
-          <div><button v-show="compactShown" id="storage-compact" @click="compact">轉成 FLAC 節省空間</button></div></div>
+          <div><button v-show="compactShown" id="storage-compact" @click="compact">{{ armed === "compact" ? "確定壓縮？無法復原" : "壓縮分軌節省空間" }}</button></div></div>
+        <label class="row"><input id="cfg-compress" v-model="cfg.compress" type="checkbox"> 壓縮新歌的分軌（檔案約小四成，音質有極小的損失）</label>
         <div class="field"><span>儲存位置（歌曲庫、模型）</span>
           <div id="loc-info" class="storage-info hint">
             <template v-if="STORE.loc && !STORE.err"><div v-for="l in locLines()" :key="l">{{ l }}</div>

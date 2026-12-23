@@ -1109,6 +1109,32 @@ def test_repeated_clicks_do_not_select_text(page):
     assert picked("#set-pane-process .field:has(#cfg-upgrade) > .hint", 2)
 
 
+def test_compact_button_shows_for_small_saving_and_asks_twice(page):
+    """以前要超過 200 MB 才有按鈕；壓縮不能復原，第一下只變成確認。"""
+    expect = _expect()
+    page.goto("/")
+    page.click("#btn-settings")
+    page.click("#set-tab-storage")
+    button = page.locator("#storage-compact")
+    expect(button).to_have_text("壓縮分軌節省空間")
+    expect(page.locator("#cfg-compress")).to_be_checked()
+    posts = []
+    page.route("**/api/storage/compact", lambda r: (posts.append(r.request.post_data_json), r.fulfill(json={"job": "x"})))   # 不真的排進佇列
+    button.click()
+    expect(button).to_have_text("確定壓縮？無法復原")
+    expect(button).to_have_text("壓縮分軌節省空間")   # 3 秒後取消
+    button.click()
+    page.click("#cfg-close")
+    page.click("#btn-settings")
+    expect(button).to_have_text("壓縮分軌節省空間")   # 關掉設定也取消
+    button.click()
+    expect(button).to_have_text("確定壓縮？無法復原")
+    assert not posts
+    button.click()
+    expect(button).to_be_hidden()
+    assert posts == [{"reduce_stems": True}]
+
+
 def test_settings_tabs_arrow_keys(page):
     """設定的分頁列：方向鍵左右切換分頁、焦點跟著走；Alt+← 留給瀏覽器，不攔截也不換分頁。"""
     page.goto("/")
