@@ -192,12 +192,19 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   S.t = 2; assert.deepEqual(await next(), [true]);   // 循環跳回 A 點：位置跳了，但不是使用者動作
   S.playing = false; assert.deepEqual(await next(), [false]);
   reply = { need_lines: true };
-  assert.deepEqual(await next(), [true, false]);   // 要求補送：同一輪馬上再送
+  assert.deepEqual(await next(), [true, true]);   // 要求補送：同一輪馬上再送；定時同步的補送還是定時同步，不搶別的視窗
   assert.equal(posts[1].lines.length, 1);
+  reply = { need_lines: true };
+  seek(60); assert.deepEqual(await next(), [false, false]);   // 使用者動作的補送照樣算動作
+  reply = { need_lines: true }; posts.length = 0;
+  overlaySync(); seek(70); await sleep(10);
+  assert.deepEqual(posts.map(p => p.beat), [true, false]);   // 等回應時跳轉：補送算動作
   assert.deepEqual(await next(), [true]);
   const beacons: any[] = [];
   Object.defineProperty(globalThis.navigator, "sendBeacon", { configurable: true, value: (_u: string, b: Blob) => beacons.push(b) });
-  overlayLeave(); overlayLeave();
+  reply = { need_lines: true }; posts.length = 0;
+  overlaySync(); overlayLeave(); overlayLeave(); await sleep(10);
+  assert.equal(posts.length, 1);   // 離開後才收到補送要求：不補，不然剛清掉的歌又回來
   assert.deepEqual(beacons.length, 1);   // 已經清過就不再送
   assert.deepEqual(JSON.parse(await beacons[0].text()), { sid: null, win: posts[0].win });
 }

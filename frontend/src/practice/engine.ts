@@ -976,7 +976,7 @@ function lockLyrHeight() {
   let max = 0;
   if (!fixed()) {
     lyrKey.delete(E!.lyrNow);   // 正停在某一句時它的字沒換，不重跑 fitLyrNow 會量到舊字級、舊換行
-    S.lines.forEach((l, i) => { updateLyrics(l.t, i); max = Math.max(max, box.offsetHeight); });   // 直接指定第幾句：兩句太近時照時間找會跳過前一句
+    S.lines.forEach((l, i) => { updateLyrics(-1, i); max = Math.max(max, box.offsetHeight); });   // 直接指定第幾句：兩句太近時照時間找會跳過前一句。時間給 -1：只量高度，不逐字量上色位置
   }
   if (max) box.style.minHeight = max + "px";
   if (scrollY !== top) scrollTo(scrollX, top);   // 量的途中頁面變短，捲在底部附近時會被往上拉
