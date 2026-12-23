@@ -135,6 +135,17 @@ RULES: list[tuple[str, str, object]] = [
         lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/low_memory=false", d) is not None,
     ),
     (
+        "分軌壓縮",
+        "fork：新歌的分軌降位元（compress_stems，預設開，docs/stem-compression-plan.md）：設定多這一個鍵",
+        lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/compress_stems=true", d) is not None,
+    ),
+    (
+        "分軌壓縮-空間",
+        "fork：可以省的空間改成「壓縮分軌」後的估計：沒標記的三軌 FLAC 也算；1.3 以前的移調版本（v_k）整個刪掉，"
+        "裡面的 WAV 從 convertible 改算 removable",
+        lambda c, d: c == "storage" and re.match(r"~ /body/(convertible|removable|saving): ", d) is not None,
+    ),
+    (
         "F2",
         "fork（2.4.0.1 審查）：「全部歌曲升級高品質分離」先看顯示卡再下載模型；沙盒固定沒有顯示卡，"
         "所以不再開始下載約 640 MB 的模型、回「還在下載」，改回不會用高品質的原因（狀態碼同樣是 400）",

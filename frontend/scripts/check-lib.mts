@@ -44,5 +44,9 @@ s1.r(json({ jobs: [], version: "舊" })); await p1;
 assert.equal(JOBS.st!.version, "新");
 assert.equal(timers.size, 1);
 
+/* 檔案大小：空的歌曲庫是 0，不是 0.1 */
+const { gb } = await import("../src/lib/storage.ts");
+assert.deepEqual([0, 5e4, 5.2e7, 2.34e9].map(gb), ["0 MB", "0.1 MB", "52.0 MB", "2.3 GB"]);
+
 console.log("lib 檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

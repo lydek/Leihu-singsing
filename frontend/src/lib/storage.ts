@@ -2,7 +2,7 @@
 import { reactive } from "vue";
 import { api, toast } from "./api";
 
-export const gb = (n: number | null | undefined) => n == null ? "?" : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(0.1, n / 1e6).toFixed(n >= 1e8 ? 0 : 1)} MB`;
+export const gb = (n: number | null | undefined) => n == null ? "?" : n === 0 ? "0 MB" : n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : `${Math.max(0.1, n / 1e6).toFixed(n >= 1e8 ? 0 : 1)} MB`;
 export const STORE = reactive({ loc: null as null | Record<string, any>, err: "" });
 
 export async function loadStorage() {

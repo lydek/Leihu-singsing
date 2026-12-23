@@ -24,7 +24,10 @@ def storage():
 
 @bp.post("/api/storage/compact")
 def storage_compact():
-    """把舊歌曲的 WAV 分軌轉成 FLAC（無損）、刪掉不需要的原始檔。排進處理佇列，和處理歌曲不會同時進行。"""
+    """壓縮還沒壓縮過的分軌（三軌降位元，有損）、刪掉不需要的原始檔。排進處理佇列，和處理歌曲不會同時進行。
+    以前同一個請求是無損轉換：要明確帶 reduce_stems，更新前就開著的舊頁面才不會沒有警告就變成有損。"""
+    if json_body().get("reduce_stems") is not True:
+        return jsonify(error="壓縮分軌無法復原，請重新整理頁面後再按一次"), 400
     j = jobs.find("process", "", "compact")
     if j:
         return jsonify(job=j)

@@ -239,7 +239,7 @@ def test_compact_skips_songs_with_key_changes(web_q, app_module, monkeypatch):
     common, add = web_q
     seen = {}
     monkeypatch.setattr(P, "compact_library", lambda report, busy: seen.update(busy=busy))
-    assert app_module.app.test_client().post("/api/storage/compact").status_code == 200
+    assert app_module.app.test_client().post("/api/storage/compact", json={"reduce_stems": True}).status_code == 200
     (_, fn), = common.jobs.pending
     fn(lambda *a: None)
     add(common.vjobs, "v", "s1", "queued", kind="variant")
