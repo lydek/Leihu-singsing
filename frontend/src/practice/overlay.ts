@@ -5,32 +5,53 @@ import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { cur, S } from "./engine";
 import { kanaSegs } from "./kana";
+import { isPunct } from "./lyrics";
 
-const OV = { last: 0, sent: null as null | Record<string, any>, lines: "", busy: false };
+// 這個視窗的編號：同時開好幾個練唱視窗時，伺服器靠它分辨直播歌詞是哪個視窗送的（live.py 的 _ov_yields）
+const WIN = Math.random().toString(36).slice(2);
+const OV = { last: 0, sent: null as null | Record<string, any>, lines: "", busy: false, act: false };
+// 使用者跳轉（engine.ts 的 seek）：算有動作。循環跳回、時鐘誤差也會讓播放位置跳，但不算，不然會搶走別的視窗的直播歌詞
+export function overlaySeek() { OV.act = true; }
 export function overlaySync() {
   const now = performance.now();
   const active = practiceShown() && S.song;
   const t = active ? cur() : 0;
   const st = { sid: active ? S.song!.id : null, playing: !!(active && S.playing), rate: S.speed || 1, color: !!S.charColor, key: active ? S.key : 0 };
   const prev = OV.sent;
-  const changed = !prev || prev.sid !== st.sid || prev.playing !== st.playing || prev.rate !== st.rate || prev.color !== st.color || prev.key !== st.key
-    || Math.abs(t - (prev.t + (prev.playing ? (now - prev.at) / 1000 * prev.rate : 0))) > 0.25;
-  if (OV.busy || (!changed && now - OV.last < (st.playing ? 2000 : 5000))) return;
+  if (OV.busy) return;
+  const act = OV.act || !prev || prev.sid !== st.sid || prev.playing !== st.playing || prev.rate !== st.rate || prev.color !== st.color || prev.key !== st.key;
+  const changed = act || Math.abs(t - (prev!.t + (prev!.playing ? (now - prev!.at) / 1000 * prev!.rate : 0))) > 0.25;
+  if (!changed && now - OV.last < (st.playing ? 2000 : 5000)) return;
+  OV.act = false;
   // 不在練唱畫面的視窗不送心跳：另一個視窗（直播分享用視窗）正在播時，送 sid:null 會讓伺服器清掉直播歌詞
   if (!active && (!prev || prev.sid == null)) return;
-  const body: Record<string, any> = { ...st, t, title: active ? S.song!.title : "", artist: active ? S.song!.artist || "" : "" };
+  const body: Record<string, any> = { ...st, t, win: WIN, beat: !act, title: active ? S.song!.title : "", artist: active ? S.song!.artist || "" : "" };
   if (active) {
-    const lines = JSON.stringify(S.lines.map((l, i) => ({ t: l.t, end: l.end, text: l.text, c: (l.chars || []).map(c => c.t), r: kanaSegs(l.text, i) })));
+    const lines = JSON.stringify(S.lines.map((l, i) => {
+      const u = (l.chars || []).filter(c => !isPunct(c.c));   // 標點不唱：不單獨上色，跟著前一個字
+      return { t: l.t, end: l.end, text: l.text, c: u.map(c => c.t), u: u.map(c => c.c), r: kanaSegs(l.text, i) };
+    }));
     if (lines !== OV.lines) { body.lines = JSON.parse(lines); OV.lines = lines; }
   } else OV.lines = "";
   OV.busy = true; OV.last = now; OV.sent = { ...st, t, at: now };
-  // 離開練唱畫面時帶 if_sid：伺服器上的歌還是這個視窗送的才清掉，另一個視窗已經在播別首就不動
-  // shortcut: 兩個視窗播同一首時仍會被清掉（要等換歌），要完全避免得讓伺服器分辨是哪個視窗送的
-  if (!active) body.if_sid = prev!.sid;
+  let need = false;
   fetch("/api/overlay", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout?.(5000) })   // fork（F14）
-    .then(r => { if (!r.ok) throw new Error(String(r.status)); })
+    .then(async r => {
+      if (!r.ok) throw new Error(String(r.status));
+      need = !!(await r.json()).need_lines;   // 伺服器沒有這個視窗的歌詞，這一筆沒收
+    })
     .catch(() => { OV.lines = ""; if (!active) OV.sent = prev; })   // 清除沒送到：留著原本的 sid，下一輪再試
-    .finally(() => { OV.busy = false; });
+    .finally(() => {
+      OV.busy = false;
+      if (need) { OV.lines = ""; OV.act = true; overlaySync(); }   // 馬上補送，不等計時器（視窗縮小時可能一分鐘才一次）
+    });
+}
+
+// 練唱頁重新整理或關掉：清掉直播歌詞，不然伺服器會照最後的時間一直往後推。別的視窗送的歌伺服器不會清
+export function overlayLeave() {   // pagehide（engine.ts 的 bindEls 掛上）
+  if (OV.sent?.sid == null) return;
+  navigator.sendBeacon("/api/overlay", new Blob([JSON.stringify({ sid: null, win: WIN })], { type: "application/json" }));
+  OV.sent = null; OV.lines = "";   // 從上一頁快取回來時整份重送
 }
 
 /* 直播歌詞設定視窗 */

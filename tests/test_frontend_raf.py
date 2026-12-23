@@ -43,7 +43,7 @@ const rows = [{ off: 0, el: node(), text: null }, { off: 1, el: node(), text: nu
 const ST = { sid: "s", color: true, lines: [{ t: 0, end: 5, text: "歌", r: [["歌", "うた"]] }, { t: 5, end: 9, text: "詞" }] };
 let T = 1;
 const nowT = () => T;
-const fit = () => {};
+const fit = () => {}, unitEdges = () => null;
 """
 
 
@@ -77,7 +77,7 @@ def test_overlay_row_redraws_after_a_failed_render():
 
 
 def test_overlay_render_redraws_a_sentence_only_when_it_changes():
-    code = (_RENDER_STUBS.replace("const fit = () => {};", "let fits = 0; const fit = () => { fits++; };")
+    code = (_RENDER_STUBS.replace("const fit = () => {}, ", "let fits = 0; const fit = () => { fits++; }, ")
             + "const rubyHTML = r => r.map(x => x[0]).join('');\n" + _fn(OVERLAY, "render")
             + "render(); const first = fits; render(); render();\n"
               "console.log(JSON.stringify({ first, later: fits - first }));\n")

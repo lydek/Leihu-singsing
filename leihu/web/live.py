@@ -22,15 +22,33 @@ bp = Blueprint("live", __name__)
 
 # 1.4.3：直播歌詞（去背）。練唱畫面把目前狀態送來，/overlay 頁面再來讀
 OVERLAY = {"sid": None, "title": "", "t": 0.0, "playing": False, "rate": 1.0, "color": True,
-           "lines": [], "ver": 0, "at": 0.0}
+           "lines": [], "ver": 0, "at": 0.0, "win": None}
 
 
 _ov_lock = threading.Lock()
 
 
+# fork：播放中這麼久沒收到同步（練唱頁當掉），就停住不再往後推。正常 2 秒一次；
+# 視窗縮小又靜音時瀏覽器會把計時器降到每分鐘一次，所以要超過 60 秒
+OVERLAY_LOST = 70
+
+
 @bp.get("/overlay")
 def overlay_page():
     return send_from_directory(current_app.static_folder, "overlay.html", max_age=0)
+
+
+def _ov_yields(d: dict) -> bool:
+    """fork：直播歌詞正由另一個練唱視窗送，這一筆不收（在 _ov_lock 裡呼叫）。win＝視窗編號，沒帶的一律照收。
+    播放中的優先；都在播或都停著時，有動作（開歌、播放、跳轉）的才接手，定時同步和循環跳回（beat）不搶，不然兩首會來回跳。"""
+    if not d.get("win") or OVERLAY["sid"] is None or d["win"] == OVERLAY["win"]:
+        return False
+    if d.get("sid") is None:
+        return True   # 別的視窗離開或關掉：不清掉這個視窗的歌
+    if time.time() - OVERLAY["at"] >= OVERLAY_LOST:
+        return False
+    playing = bool(d.get("playing"))
+    return bool(d.get("beat")) if playing == OVERLAY["playing"] else not playing
 
 
 @bp.post("/api/overlay")
@@ -40,9 +58,12 @@ def overlay_set():
     nums = dict(key=num_arg(d.get("key") or 0, int, "KEY"), t=num_arg(d.get("t") or 0, float, "t"),
                 rate=num_arg(d.get("rate") or 1, float, "rate"))
     with _ov_lock:
-        # fork：if_sid＝只在直播歌詞目前是這首時才更新。視窗離開練唱畫面時帶著，另一個視窗已經換成別首就不清掉它
-        if "if_sid" in d and d["if_sid"] != OVERLAY["sid"]:
+        if _ov_yields(d):
             return jsonify(ok=True)
+        # fork：換了視窗或換了歌卻沒帶歌詞（那個視窗以為送過了）：請它補送整份，收到才換，直播畫面不會先空一下
+        if d.get("win") and d.get("sid") is not None and "lines" not in d and (
+                d["win"] != OVERLAY["win"] or d["sid"] != OVERLAY["sid"]):
+            return jsonify(ok=True, need_lines=True)
         if d.get("sid") != OVERLAY["sid"] and "lines" not in d:
             OVERLAY["lines"] = []
         if "lines" in d:
@@ -50,7 +71,7 @@ def overlay_set():
         if "lines" in d or d.get("sid") != OVERLAY["sid"]:
             OVERLAY["ver"] += 1
         OVERLAY.update(sid=d.get("sid"), title=str(d.get("title") or ""), artist=str(d.get("artist") or ""),
-                       playing=bool(d.get("playing")), color=bool(d.get("color", True)), at=time.time(), **nums)
+                       playing=bool(d.get("playing")), color=bool(d.get("color", True)), at=time.time(), win=d.get("win"), **nums)
     return jsonify(ok=True)
 
 
@@ -58,9 +79,10 @@ def overlay_set():
 def overlay_get():
     with _ov_lock:
         o = dict(OVERLAY)
-    t = o["t"] + ((time.time() - o["at"]) * o["rate"] if o["playing"] else 0)
+    gone = time.time() - o["at"]
+    t = o["t"] + (min(gone, OVERLAY_LOST) * o["rate"] if o["playing"] else 0)
     out = {"sid": o["sid"], "title": o["title"], "artist": o.get("artist", ""), "key": o.get("key", 0),
-           "t": t, "playing": o["playing"], "rate": o["rate"],
+           "t": t, "playing": o["playing"] and gone < OVERLAY_LOST, "rate": o["rate"],
            "color": o["color"], "ver": o["ver"]}
     if request.args.get("ver") != str(o["ver"]):
         out["lines"] = o["lines"]

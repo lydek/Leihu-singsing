@@ -212,19 +212,68 @@ def test_rejected_overlay_update_changes_nothing(app_module, monkeypatch):
         assert before == live.OVERLAY, bad   # 數字不對整個不收：歌詞、版本、歌都沒換
 
 
-def test_overlay_if_sid_only_clears_own_song(app_module, monkeypatch):
-    """視窗離開練唱畫面時帶 if_sid：直播歌詞已經換成別的視窗的歌就不清掉"""
+def test_overlay_only_clears_own_window(app_module, monkeypatch):
+    """視窗離開練唱畫面時帶視窗編號 win：直播歌詞是別的視窗送的就不清掉，同一首歌也一樣"""
     import copy
 
     from leihu.web import live
 
     monkeypatch.setattr(live, "OVERLAY", copy.deepcopy(live.OVERLAY))
     client = app_module.app.test_client()
-    client.post("/api/overlay", json={"sid": "b", "lines": [{"t": 1}]})
-    assert client.post("/api/overlay", json={"sid": None, "if_sid": "a"}).status_code == 200
+    client.post("/api/overlay", json={"sid": "b", "win": "B", "lines": [{"t": 1}]})
+    assert client.post("/api/overlay", json={"sid": None, "win": "A"}).status_code == 200
     assert live.OVERLAY["sid"] == "b" and live.OVERLAY["lines"] == [{"t": 1}]
-    client.post("/api/overlay", json={"sid": None, "if_sid": "b"})
+    client.post("/api/overlay", json={"sid": None, "win": "B"})
     assert live.OVERLAY["sid"] is None and live.OVERLAY["lines"] == []
+
+
+def test_overlay_windows_do_not_steal_from_each_other(app_module, monkeypatch):
+    """兩個練唱視窗：播放中的優先；狀態一樣時有動作的才接手，定時同步不搶；接手時沒帶歌詞就要求補送，收到才換"""
+    import copy
+
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "OVERLAY", copy.deepcopy(live.OVERLAY))
+    client = app_module.app.test_client()
+
+    def post(win: str, playing: bool, beat: bool, **kw) -> tuple[str, bool]:
+        body = {"sid": win.lower(), "win": win, "playing": playing, "beat": beat, **kw}
+        need = client.post("/api/overlay", json=body).get_json().get("need_lines", False)
+        return live.OVERLAY["win"], need
+
+    assert post("A", False, False, lines=[{"t": 1}]) == ("A", False)
+    assert post("B", False, True) == ("A", False)       # 都停著：定時同步不搶
+    assert live.OVERLAY["lines"] == [{"t": 1}]
+    assert post("B", False, False) == ("A", True)       # 有動作但沒帶歌詞：要求補送，補到之前照舊
+    assert live.OVERLAY["lines"] == [{"t": 1}]
+    assert post("B", False, False, lines=[{"t": 2}]) == ("B", False)
+    assert post("A", True, True, lines=[{"t": 1}]) == ("A", False)   # 播放中的優先
+    assert post("B", False, False) == ("A", False)      # 播放中不被停著的視窗搶走
+    assert post("B", True, True) == ("A", False)
+    assert post("B", True, False, sid="a") == ("A", True)   # 同一首歌，換了視窗也要補送（歌詞可能改過）
+    assert post("B", True, False, sid="a", lines=[{"t": 3}]) == ("B", False)
+    live.OVERLAY["at"] -= live.OVERLAY_LOST
+    assert post("A", False, True, lines=[{"t": 1}]) == ("A", False)   # 原本的視窗當掉了：接手
+
+
+def test_overlay_stops_when_practice_page_is_lost(app_module, monkeypatch):
+    """練唱頁當掉、不再同步：停在失聯上限，不會一直往後推；再收到同步就接著跑"""
+    import copy
+
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "OVERLAY", copy.deepcopy(live.OVERLAY))
+    client = app_module.app.test_client()
+
+    def after(sec: float) -> tuple[float, bool]:
+        client.post("/api/overlay", json={"sid": "a", "t": 10, "rate": 0.5, "playing": True})
+        live.OVERLAY["at"] -= sec
+        o = client.get("/api/overlay").get_json()
+        return round(o["t"], 1), o["playing"]
+
+    assert after(60) == (40.0, True)   # 視窗縮小又靜音時每分鐘才同步一次：照樣往後推
+    assert after(live.OVERLAY_LOST + 1) == after(9999) == (10 + live.OVERLAY_LOST * 0.5, False)
+    assert after(0) == (10.0, True)
 
 
 def test_ui_prefs_overlay_style_and_queue_validated(app_module, monkeypatch, tmp_path):
