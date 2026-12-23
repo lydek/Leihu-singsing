@@ -201,13 +201,22 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   assert.deepEqual(posts.map(p => p.beat), [true, false]);   // 等回應時跳轉：補送算動作
   assert.deepEqual(await next(), [true]);
   // 使用者動作那一筆沒送到：下一次定時同步補上，照樣算動作（不然別的視窗正在播時永遠換不過去），也不會每一幀重試
-  const ok = globalThis.fetch;
-  globalThis.fetch = (async () => new Response("", { status: 503 })) as any;
+  const ok = globalThis.fetch, down = (async () => new Response("", { status: 503 })) as any;
+  globalThis.fetch = down;
   seek(80); await next();
   globalThis.fetch = ok;
   NOW -= 10000; assert.deepEqual(await next(), []);
   assert.deepEqual(await next(), [false]);
   assert.equal(posts[0].lines.length, 1);
+  assert.deepEqual(await next(), [true]);
+  globalThis.fetch = down;
+  seek(90); await next(); await next();   // 連續兩次沒送到：恢復後還是算動作
+  globalThis.fetch = ok;
+  assert.deepEqual(await next(), [false]);
+  assert.deepEqual(await next(), [true]);
+  globalThis.fetch = down;
+  await next();   // 定時同步沒送到：恢復後還是定時同步，沒人操作的視窗不搶
+  globalThis.fetch = ok;
   assert.deepEqual(await next(), [true]);
   const beacons: any[] = [];
   Object.defineProperty(globalThis.navigator, "sendBeacon", { configurable: true, value: (_u: string, b: Blob) => beacons.push(b) });
