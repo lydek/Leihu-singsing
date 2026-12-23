@@ -9,8 +9,8 @@ globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? 
 const { align, alignLocal, applyCandidate, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyrics, saveLyricsSoon, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
-const { overlaySync } = await import("../src/practice/overlay.ts");
-const { S, setLines } = await import("../src/practice/engine.ts");
+const { overlayLeave, overlaySync } = await import("../src/practice/overlay.ts");
+const { S, seek, setLines } = await import("../src/practice/engine.ts");
 const { bumpLibGen } = await import("../src/lib/library.ts");
 const { app } = await import("../src/lib/state.ts");
 
@@ -169,6 +169,37 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   tpSync(); overlaySync();
   AbortSignal.timeout = realTimeout;
   assert.deepEqual(sent, [["/api/timing/state", true], ["/api/overlay", true], ["/api/timing/state", true], ["/api/overlay", true]]);
+}
+
+// ---- 直播歌詞：哪些算使用者有動作（beat:false，會接手別的視窗的直播歌詞），哪些只是定時同步（beat:true）；要求補送時馬上帶歌詞
+{
+  const posts: Record<string, any>[] = [];
+  let reply: Record<string, unknown> = {};
+  globalThis.fetch = (async (_u: string, o: RequestInit) => { posts.push(JSON.parse(String(o.body))); const r = reply; reply = {}; return json(r); }) as any;
+  const next = async () => { posts.length = 0; overlaySync(); await sleep(10); return posts.map(p => p.beat); };   // 這裡的時鐘每次跳 10 秒：每一次都到了該同步的時間
+  globalThis.AudioContext = class { currentTime = 0; } as any;   // 播放時間不動，performance 照跳：等於播放位置每次都往回跳
+  await sleep(10);   // 上面最後一次同步的 busy 清掉
+  S.dur = 100; S.t = 1;
+  S.lines = [{ t: 1, end: 4, text: "你，我", chars: [{ c: "你", t: 1.5 }, { c: "，", t: 1 }, { c: "我", t: 3 }] }] as any;
+  S.song = { id: "s2", title: "t", artist: "" } as any;
+  assert.deepEqual(await next(), [false]);   // 開歌
+  assert.deepEqual([posts[0].lines[0].c, posts[0].lines[0].u], [[1.5, 3], ["你", "我"]]);   // 標點不送：跟著前一個字上色
+  assert.deepEqual(await next(), [true]);
+  assert.equal("lines" in posts[0], false);
+  seek(50); assert.deepEqual(await next(), [false]);
+  assert.deepEqual(await next(), [true]);
+  S.playing = true; assert.deepEqual(await next(), [false]);
+  S.t = 2; assert.deepEqual(await next(), [true]);   // 循環跳回 A 點：位置跳了，但不是使用者動作
+  S.playing = false; assert.deepEqual(await next(), [false]);
+  reply = { need_lines: true };
+  assert.deepEqual(await next(), [true, false]);   // 要求補送：同一輪馬上再送
+  assert.equal(posts[1].lines.length, 1);
+  assert.deepEqual(await next(), [true]);
+  const beacons: any[] = [];
+  Object.defineProperty(globalThis.navigator, "sendBeacon", { configurable: true, value: (_u: string, b: Blob) => beacons.push(b) });
+  overlayLeave(); overlayLeave();
+  assert.deepEqual(beacons.length, 1);   // 已經清過就不再送
+  assert.deepEqual(JSON.parse(await beacons[0].text()), { sid: null, win: posts[0].win });
 }
 
 // ---- 存檔結果：存到 true、失敗 false，「說明」和換歌曲庫靠它決定要不要留在這頁（sub agent 審查）

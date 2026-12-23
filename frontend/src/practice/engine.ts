@@ -17,7 +17,7 @@ import {
   applyLyrState, charAdjust, commitLines, undoLyrics, flushLyrics, LYR_SAVING, highlightTiming, liveAdjust, renderTiming, resetPanel, stopTap, tapHit, tapping, tpSync,
 } from "./lyricsPanel";
 import { LIVE, queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
-import { overlaySync } from "./overlay";
+import { overlayLeave, overlaySeek, overlaySync } from "./overlay";
 import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, resetMic, splitRecording, stopRecording } from "./mic";
 
 type Note = { s: number; e: number; m: number };
@@ -290,6 +290,7 @@ export function pause() {
 }
 export function seek(t: number) {
   S.t = clamp(t, 0, S.dur || 0);
+  overlaySeek();
   S.live = []; judgeSeek();
   if (S.playing) play();
   if (recording()) splitRecording();   // 錄音中跳轉：從新位置重新對齊
@@ -596,8 +597,10 @@ export function bindEls(els: Els) {
   E = els;
   new ResizeObserver(() => (S.dirty = true)).observe(els.roll);
   new ResizeObserver(() => fitLyrNow()).observe(els.lyr);
+  document.fonts.addEventListener("loadingdone", resetLyrNodes);   // fork：字型晚到時，字級和每個字的位置重算
   requestAnimationFrame(frame);
   setInterval(playbackTick, 250);   // fork（F2）
+  addEventListener("pagehide", overlayLeave);
 }
 
 export let colors: Record<string, string> = {};
@@ -858,6 +861,31 @@ export function fitLyrNow() {
   const w = el.scrollWidth;
   if (avail > 40 && w > avail) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * avail / w).toFixed(2) + "px";
 }
+// fork：每個字的左緣佔整行寬度的比例（最後補 1），上色照字的實際寬度走：中英混排、注音的字不一樣寬。
+// 找不到字時回 null，改用平均寬度。和 static/overlay.html 的 unitEdges 同一套，要一起改
+function unitEdges(base: HTMLElement, units: string[]): number[] | null {
+  const W = base.getBoundingClientRect();
+  if (!units.length || !W.width) return null;
+  const nodes: [Text, number][] = [], walk = document.createTreeWalker(base, NodeFilter.SHOW_TEXT);
+  let text = "", at = 0;
+  while (walk.nextNode()) {
+    const n = walk.currentNode as Text;
+    if (n.parentElement!.tagName !== "RT") { nodes.push([n, text.length]); text += n.data; }
+  }
+  const range = document.createRange(), out: number[] = [];
+  for (const u of units) {
+    const s = text.indexOf(u, at);
+    if (s < 0) return null;
+    at = s + u.length;
+    const [n, o] = nodes.find(([n, o]) => s < o + n.data.length)!;
+    const ruby = s === o ? n.parentElement!.closest("ruby") : null;   // 注音比字寬：從注音的左緣開始
+    range.setStart(n, s - o); range.setEnd(n, Math.min(n.data.length, at - o));
+    out.push(((ruby || range).getBoundingClientRect().left - W.left) / W.width);
+  }
+  out[0] = 0; out.push(1);
+  return out;
+}
+let nowEdges: number[] | null = null;
 const lyrKey = new WeakMap<HTMLElement, string>();
 function setLyrNode(node: HTMLElement, text: string, li: number | null) {
   const h = furiHTML(text, li), key = (h ? kanaSig() + "|" + li : "T") + text;
@@ -878,19 +906,25 @@ function updateLyrics(t: number) {
   const next = S.lines[i + 1] || null;
   const el = E!.lyrNow;
   const text = now ? now.text : "";
-  const h = furiHTML(text, i), key = (h ? kanaSig() + "|" + i : "T") + text;
+  const sung = now?.chars?.filter(u => !isPunct(u.c)) || [];   // fork：標點不唱：不單獨上色，跟著前一個字
+  const units = sung.map(u => u.c);
+  // 字型、逐字的切法變了，每個字的位置也要重量
+  const h = furiHTML(text, i), key = JSON.stringify([document.documentElement.dataset.font, units]) + (h ? kanaSig() + "|" + i : "T") + text;
   if (lyrKey.get(el) !== key) {
     lyrKey.set(el, key);
     for (const c of [el.querySelector<HTMLElement>(".base")!, el.querySelector<HTMLElement>(".fill")!]) h ? (c.innerHTML = h) : (c.textContent = text);
     fitLyrNow();
+    nowEdges = unitEdges(el.querySelector<HTMLElement>(".base")!, units);
   }
   let p = now ? clamp((t - now.t) / Math.max(0.3, now.end! - now.t), 0, 1) : 0;
-  if (now && now.chars && now.chars.length) {   // 有逐字時間時，跟著每個字變色
-    const u = now.chars, n = u.length;
+  if (now && sung.length) {   // 有逐字時間時，跟著每個字變色
+    const u = sung, n = u.length;
     let k = 0; while (k < n && u[k].t! <= t) k++;
     const nextT = k < n ? u[k].t! : Math.max(now.end!, (u[n - 1].t || now.t) + 0.3);
     const prevT = k > 0 ? u[k - 1].t! : now.t;
-    p = k === 0 ? 0 : clamp((k - 1 + clamp((t - prevT) / Math.max(0.05, nextT - prevT), 0, 1)) / n, 0, 1);
+    const f = clamp((t - prevT) / Math.max(0.05, nextT - prevT), 0, 1);
+    const at = (x: number) => (nowEdges ? nowEdges[x] : x / n);
+    p = k === 0 ? 0 : at(k - 1) + f * (at(k) - at(k - 1));
   }
   el.style.setProperty("--p", (S.charColor ? p * 100 : 0).toFixed(1) + "%");
   const five = !S.showMel || app.live;   // 只看歌詞時、直播模式：一次顯示五行

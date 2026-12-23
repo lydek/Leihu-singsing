@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import json
 import re
+import time
 import urllib.request
 import wave
 from urllib.parse import urlparse
@@ -863,3 +864,181 @@ def test_live_hold_toast(page, mode):
     page.wait_for_event("response", lambda r: "/api/status" in r.url)
     page.wait_for_event("response", lambda r: "/api/status" in r.url)
     expect(page.locator("#toast")).to_be_hidden() if mode == "left" else expect(page.locator("#toast")).to_contain_text("直播中")
+
+
+# 上色邊界和字的左緣差多少（px）。行是英文、中文混排：每個字不一樣寬
+_FILL_GAP = """([sel, word]) => {
+  const el = document.querySelector(sel), base = el.querySelector(".base"), n = base.firstChild, r = document.createRange(), s = n.data.indexOf(word);
+  r.setStart(n, s); r.setEnd(n, s + 1);
+  const W = base.getBoundingClientRect();
+  return W.left + W.width * parseFloat(el.style.getPropertyValue("--p")) / 100 - r.getBoundingClientRect().left;
+}"""
+_MIXED = ["I", "love", "you", "我", "想", "你", "everyday"]
+_MIXED_TEXT = "I love you 我想你 everyday"
+
+
+def _post_overlay(server: str, **body) -> None:
+    req = urllib.request.Request(f"{server}/api/overlay", data=json.dumps(body).encode(),  # noqa: S310  本機伺服器
+                                 headers={"Content-Type": "application/json"}, method="POST")
+    urllib.request.urlopen(req, timeout=5).close()  # noqa: S310  本機伺服器
+
+
+def _wait_overlay(page, server: str, want: tuple, timeout: float = 8) -> None:
+    """等伺服器上的直播歌詞變成 want（歌、句數）。不用 wait_for_function：條件是 async 時它不等結果，一律當成立。"""
+    end, got = time.monotonic() + timeout, None
+    while time.monotonic() < end:
+        with urllib.request.urlopen(f"{server}/api/overlay", timeout=5) as r:  # noqa: S310  本機伺服器
+            d = json.load(r)
+        got = (d["sid"], len(d["lines"]))
+        if got == want:
+            return
+        page.wait_for_timeout(100)
+    pytest.fail(f"直播歌詞是 {got}，應該是 {want}")
+
+
+def _wait_audio(page) -> None:
+    """歌詞比音訊先畫出來；音訊載好之前總長是 0，拖進度會被拉回 0。"""
+    _expect()(page.locator("#time")).to_contain_text("/ 0:01")
+
+
+def test_overlay_fill_follows_character_widths_and_refits_on_resize(page, server):
+    """直播歌詞：上色照每個字的實際寬度走（原本用字數平均，中英混排會塗到後面還沒唱的字）；改來源尺寸時長句重算字級。"""
+    line = {"t": 1, "end": 8, "text": _MIXED_TEXT, "c": list(range(1, 8)), "u": _MIXED, "r": None}
+    page.set_viewport_size({"width": 1920, "height": 1080})
+    page.goto("/overlay?font=sans&size=100")
+    for t, word in ((4.0, "我"), (6.0, "你"), (7.0, "everyday")):   # 剛好開始唱這個字
+        _post_overlay(server, sid="x", t=t, playing=False, lines=[line])
+        page.wait_for_function("t => ST.base.t === t && rows[0].text", arg=t)
+        page.wait_for_timeout(100)
+        assert abs(page.evaluate(_FILL_GAP, [".now", word])) < 3, word
+    # 日文注音：注音比字寬，字的左緣不是平均分的
+    ja = {"t": 1, "end": 4, "text": "の志を", "c": [1, 2, 3], "u": ["の", "志", "を"], "r": [["の", ""], ["志", "こころざし"], ["を", ""]]}
+    _post_overlay(server, sid="x", t=3.0, playing=False, lines=[ja])
+    page.wait_for_function("document.querySelector('.now .base').textContent.endsWith('を')")
+    page.wait_for_timeout(100)
+    assert abs(page.evaluate("""() => { const el = document.querySelector(".now"), b = el.querySelector(".base"), W = b.getBoundingClientRect();
+        const r = document.createRange(); r.selectNode(b.lastChild);
+        return W.left + W.width * parseFloat(el.style.getPropertyValue("--p")) / 100 - r.getBoundingClientRect().left; }""")) < 3
+    _post_overlay(server, sid="x", t=1.0, playing=False, lines=[line])
+    page.wait_for_function("document.querySelector('.now .base').textContent.startsWith('I')")
+    page.set_viewport_size({"width": 800, "height": 600})
+    page.wait_for_function("document.querySelector('.now').getBoundingClientRect().width <= innerWidth * 0.92 + 1", timeout=3000)
+    _post_overlay(server, sid=None)
+
+
+def test_practice_fill_follows_character_widths_and_reload_clears_overlay(page, server):
+    """練唱畫面的上色同一套；重新整理練唱頁時清掉直播歌詞（原本伺服器會一直往後推）。"""
+    _post_overlay(server, sid=None)   # 前一個測試的視窗可能播放中就被關掉（不送離開通知），伺服器還留著它的歌
+    lrc = "[00:00.00]" + "".join(f"<00:00.{i * 10:02d}>{c}{' ' if c in ('I', 'love', 'you', '你') else ''}" for i, c in enumerate(_MIXED))
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "lrc": lrc}) if r.request.method == "GET" else r.continue_())
+    page.goto("/")
+    _open_song(page, SID1)
+    _expect()(page.locator("#lyr-now .base")).to_have_text(_MIXED_TEXT)
+    _wait_audio(page)
+    page.locator("#seek").evaluate("e => { e.value = 0.6; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+    page.wait_for_function("parseFloat(document.querySelector('#lyr-now').style.getPropertyValue('--p')) > 50")
+    t = float(page.locator("#seek").input_value())
+    assert abs(t - 0.6) < 0.02
+    assert abs(page.evaluate(_FILL_GAP, ["#lyr-now", "everyday"])) < 6
+    _wait_overlay(page, server, (SID1, 1))
+    page.reload()
+    _wait_overlay(page, server, (None, 0), 3)
+
+
+def test_practice_fill_counts_punctuation_with_previous_word(page):
+    """練唱畫面：標點不單獨上色。標點的時間緊跟在字後面（單字對準之後就是這樣）時，「你，」照樣從 0 秒慢慢塗到 0.6 秒。"""
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "lrc": "[00:00.00]<00:00.00>你<00:00.05>，<00:00.60>我"}) if r.request.method == "GET" else r.continue_())
+    page.goto("/")
+    _open_song(page, SID1)
+    _expect()(page.locator("#lyr-now .base")).to_have_text("你，我")
+    _wait_audio(page)
+    page.locator("#seek").evaluate("e => { e.value = 0.3; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+    page.wait_for_function("parseFloat(document.querySelector('#lyr-now').style.getPropertyValue('--p')) > 5")
+    ratio = page.evaluate("""() => { const el = document.querySelector("#lyr-now"), b = el.querySelector(".base"), r = document.createRange();
+        r.setStart(b.firstChild, 0); r.setEnd(b.firstChild, 2);
+        return b.getBoundingClientRect().width * parseFloat(el.style.getPropertyValue("--p")) / 100 / r.getBoundingClientRect().width; }""")
+    assert abs(ratio - 0.5) < 0.04
+
+
+def test_overlay_punctuation_and_repeated_sentence(page, server):
+    """標點不單獨上色，算進前一個字：那個字照常慢慢上色，不會一開口就塗滿；下一句文字相同、切法不同時，每個字的位置重量。"""
+    lines = [{"t": 1, "end": 4, "text": "你，我", "c": [1, 3], "u": ["你", "我"], "r": None},
+             {"t": 5, "end": 9, "text": "love you", "c": [5, 6], "u": ["love", "you"], "r": None},
+             {"t": 10, "end": 14, "text": "love you", "c": [10, 11], "u": ["lo", "ve you"], "r": None}]
+    fill = "parseFloat(document.querySelector('.now').style.getPropertyValue('--p'))"
+    page.goto("/overlay?font=sans")
+    _post_overlay(server, sid="x", t=1.5, playing=False, lines=lines)
+    page.wait_for_function(f"ST.base.t === 1.5 && {fill} > 0")
+    assert 10 < page.evaluate(fill) < 25        # 「你，」佔三分之二，唱了四分之一
+    for t in (6.0, 11.0):
+        _post_overlay(server, sid="x", t=t, playing=False)
+        page.wait_for_function("t => ST.base.t === t", arg=t)
+        page.wait_for_timeout(100)
+        assert abs(page.evaluate(_FILL_GAP, [".now", "you" if t == 6 else "ve"])) < 3, t
+    _post_overlay(server, sid=None)
+
+
+def test_lyrics_relayout_when_font_arrives_late(page, server):
+    """字型比歌詞晚到：直播歌詞重算字級（填滿可用寬度），練唱畫面也重畫。"""
+    held = []
+    page.route("**/*.ttf", lambda r: held.append(r))
+    page.set_viewport_size({"width": 1280, "height": 720})
+    _post_overlay(server, sid="x", t=1, playing=False, lines=[
+        {"t": 0, "end": 9, "text": "Every single night and every day I keep on dreaming about you and me", "c": [], "u": [], "r": None}])
+    page.goto("/overlay?font=huninn&size=80", wait_until="commit")
+    size = "document.querySelector('.now').style.fontSize"
+    page.wait_for_function(f"document.querySelector('.now .base') && document.querySelector('.now .base').textContent && {size}")
+    before = page.evaluate(size)
+    assert held
+    for r in held:
+        r.continue_()
+    page.wait_for_function(f"b => {size} !== b", arg=before, timeout=5000)
+    assert abs(page.evaluate("document.querySelector('.now').getBoundingClientRect().width / innerWidth") - 0.92) < 0.01
+    _post_overlay(server, sid=None)
+    page.unroute("**/*.ttf")
+    page.goto("/")
+    _open_song(page, SID1)
+    base = page.locator("#lyr-now .base")
+    _expect()(base).to_have_text("測試")
+    _wait_audio(page)
+    base.evaluate("e => { e.textContent = '舊的'; }")
+    page.evaluate("document.fonts.dispatchEvent(new Event('loadingdone'))")
+    _expect()(base).to_have_text("測試")
+
+
+def test_two_practice_windows_keep_overlay_lyrics(page, server):
+    """兩個視窗開同一首歌，其中一個重新整理：直播歌詞還在，另一個視窗接手並補送歌詞。"""
+    _post_overlay(server, sid=None)   # 前一個測試的視窗可能播放中就被關掉（不送離開通知），伺服器還留著它的歌
+    other = page.context.new_page()
+    for pg in (page, other):   # 後開的 other 是正在送直播歌詞的視窗
+        pg.goto("/")
+        _open_song(pg, SID1)
+        _wait_audio(pg)
+    _wait_overlay(page, server, (SID1, 1))
+    other.reload()
+    _wait_overlay(page, server, (None, 0), 3)
+    _wait_overlay(page, server, (SID1, 1))   # 停著的視窗每 5 秒同步一次
+    page.reload()   # 沒有視窗在練唱：清掉
+    _wait_overlay(page, server, (None, 0), 3)
+    other.close()
+
+
+def test_looping_window_does_not_steal_overlay(page, server):
+    """兩個視窗都在播、其中一個開著 A-B 循環：每次跳回 A 點不搶走另一個視窗的直播歌詞。"""
+    other = page.context.new_page()
+    for pg, sid in ((other, SID2), (page, SID1)):
+        pg.goto("/")
+        _open_song(pg, sid)
+        _wait_audio(pg)
+        pg.click("#loop-btn")   # 這兩首都只有一秒：都設 0～0.9 秒循環，才會一直在播
+        pg.locator("#seek").evaluate("e => { e.value = 0.9; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+        pg.click("#loop-btn")
+        pg.click("#play")
+        _expect()(pg.locator("#play")).to_have_text("暫停")
+    _wait_overlay(page, server, (SID1, 1))
+    end = time.monotonic() + 4
+    while time.monotonic() < end:
+        with urllib.request.urlopen(f"{server}/api/overlay", timeout=5) as r:  # noqa: S310  本機伺服器
+            assert json.load(r)["sid"] == SID1
+        page.wait_for_timeout(100)
+    other.close()
