@@ -1036,7 +1036,16 @@ def _compact_bases(d: Path) -> list[Path]:
     不是歌曲編號的資料夾、名稱不符的子資料夾（使用者自己放的備份）不碰，和 list_songs、clean_song 一樣：壓縮不能復原。"""
     if not _SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists():
         return []
-    return [d, *(v for v in d.glob("v2_*") if v.is_dir() and _VARIANT_NAME_RE.fullmatch(v.name) and not variant_stale(v))]
+    return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and not variant_stale(v))]
+
+
+def _stems_complete(d: Path) -> bool:
+    """mix 和三軌都在，長度也和匯入時記下的一樣。後半段不見的 WAV 照樣能從頭讀到尾，只有長度看得出來；沒有記下長度就不能確認。"""
+    try:
+        want = float(read_meta(d).get("duration") or 0)
+        return all(abs(sf.info(str(stem_path(d, s))).duration - want) < 0.01 for s in ("mix", *STEMS))
+    except (OSError, sf.SoundFileError, TypeError, ValueError):
+        return False
 
 
 def storage_report() -> dict:
@@ -1049,6 +1058,7 @@ def storage_report() -> dict:
             continue
         songs += 1
         bases = _compact_bases(d)
+        old = [v for v in _variant_dirs(d) if v.name.startswith("v_k")]
         for f in d.rglob("*"):
             if not f.is_file():
                 continue
@@ -1063,9 +1073,9 @@ def storage_report() -> dict:
             elif f.suffix == ".flac" and stem in STEMS and stem_mark(f) == "":
                 convertible += sz
                 saving += sz * _STEM_SAVING[stem]
-            elif f.name.startswith("original.") and (stem_path(d, "mix").exists()):
+            elif f.name.startswith("original.") and _stems_complete(d):
                 removable += sz
-            elif f.parent.name.startswith("v_k"):
+            elif f.parent in old:
                 removable += sz
     return {"songs": songs, "bytes": total, "convertible": convertible, "removable": removable,
             "saving": int(saving) + removable}
@@ -1100,8 +1110,8 @@ def _compact_stem(base: Path, name: str) -> int:
     saved = 0
     if out.exists():
         if wav.exists():   # fork：已經有 FLAC（新的分軌，舊 WAV 當時刪不掉）：以 FLAC 為準，不能拿舊 WAV 蓋掉
-            if not _readable(out):
-                log_error(f"compact {base.name}", IOError(f"{out.name} 讀不到，保留 {wav.name}"))
+            if not _readable(out) or sf.info(str(out)).frames < sf.info(str(wav)).frames:
+                log_error(f"compact {base.name}", IOError(f"{out.name} 讀不到或比較短，保留 {wav.name}"))
                 return 0
             saved = wav.stat().st_size
             wav.unlink()
@@ -1137,11 +1147,13 @@ def compact_song(d: Path, busy=lambda: False) -> int:
             continue
         for name in ("mix", *STEMS):
             saved += _compact_stem(base, name)
-    for v in [v for v in d.iterdir() if v.is_dir() and v.name.startswith("v_k")]:   # 1.3 以前的移調版本，已經用不到
+    for v in [v for v in _variant_dirs(d) if v.name.startswith("v_k")]:   # 1.3 以前的移調版本，已經用不到
         saved += sum(f.stat().st_size for f in v.rglob("*") if f.is_file())
         shutil.rmtree(v, ignore_errors=True)
     originals = list(d.glob("original.*")) if (meta.get("steps") or {}).get("import") else []
-    if originals and _readable(stem_path(d, "mix")):   # mix 壞掉時，原始檔是唯一能重新分離的來源
+    if originals and not (_stems_complete(d) and _readable(stem_path(d, "mix"))):   # 原始檔是唯一能重新分離的來源
+        log_error(f"compact {d.name}", IOError("分軌不完整或 mix 讀不到，保留原始檔"))
+    else:
         for f in originals:
             saved += f.stat().st_size
             f.unlink(missing_ok=True)
@@ -1916,11 +1928,16 @@ def variant_stale(vd: Path) -> bool:
     return (vd / VARIANT_STALE).exists()
 
 
+def _variant_dirs(d: Path) -> list[Path]:
+    """這首歌的移調版本（v2_k+2_s100，和 1.3 以前的 v_k+2_s100）。使用者自己放的 v_keep、v2_backup 不算，不能刪也不能改。"""
+    return [v for v in d.iterdir() if v.is_dir() and _VARIANT_NAME_RE.fullmatch(v.name)]
+
+
 def invalidate_variants(d: Path) -> None:
     """fork（70）：原調分軌要改了，KEY 版本都要重做。Windows 上檔案正在被讀（例如畫面正在播放）時資料夾刪不掉，
     就在裡面留記號：variant_ready、音訊路由不再把它當成有效版本，step_variant 會整份重做。
     刪不掉、記號也寫不進去時丟出 OSError：呼叫端要在改分軌之前呼叫，這時就停下、不改分軌。"""
-    for old in [*d.glob("v_*"), *d.glob("v2_*")]:
+    for old in _variant_dirs(d):
         shutil.rmtree(old, ignore_errors=True)
         if old.exists():
             (old / VARIANT_STALE).write_text("1", "utf-8")
@@ -1994,8 +2011,9 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
     if vd == d:
         return
     vd.mkdir(exist_ok=True)
-    for old in d.glob("v_k*"):   # 1.3 以前產生的版本（時間會漂移），用不到了
-        shutil.rmtree(old, ignore_errors=True)
+    for old in _variant_dirs(d):
+        if old.name.startswith("v_k"):   # 1.3 以前產生的版本（時間會漂移），用不到了
+            shutil.rmtree(old, ignore_errors=True)
     stale = variant_stale(vd)   # fork（70）：原調分軌改過，已經在的檔案也是舊的，整份重做
     todo = [s for s in STEMS if stale or not stem_path(vd, s).exists()]
     if not todo:
