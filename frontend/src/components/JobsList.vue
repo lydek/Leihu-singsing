@@ -24,7 +24,7 @@ const inBox = (el: Element) => el.getBoundingClientRect().top - box.value!.getBo
 const rowOf = (el: HTMLElement) => el.closest<HTMLElement>(".job")!;
 onBeforeUpdate(() => {
   const a = document.activeElement;
-  focused = a instanceof HTMLElement && box.value?.contains(a) ? a : null;
+  focused = a instanceof HTMLElement && a !== box.value && box.value?.contains(a) ? a : null;   // 清單自己會捲動，焦點可能就在清單上：不屬於任何一列
   if (!focused) return;
   const at = inBox(focused);
   rowAt = inBox(rowOf(focused));
