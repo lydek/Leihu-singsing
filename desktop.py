@@ -314,7 +314,8 @@ class _Existing:
     def kill(self): pass
 
 
-APP_ID = "LeihuTW.LeihuLiantai"
+# fork：和原版、測試版分開，同時開著時工作列不會併成一個
+APP_ID = "LeihuTW.LeihuLiantai." + ("Test" if (ROOT / ".test-install").exists() else "Fork")
 
 
 def set_app_id() -> None:

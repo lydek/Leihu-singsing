@@ -191,26 +191,23 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("static/help.html", r'\+\ \ <p>可以。安裝或「修復與更新」偵測到\ Radeon\ RX\ 7000、9000\ 系列等支援的\ AMD\ 獨立顯示卡時，會自動安裝\ AMD\ 顯示卡加速版（多下載約\ 1\.8\ GB，安裝資料夾多約\ 4\.2\ GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在\ RX\ 9070\ XT\ 上實測過；安裝時顯示卡測試沒有通過會自動改裝\ CPU\ 版，之後不再自動嘗試。內顯不會自動安裝；架構是\ gfx1152、gfx1153\ 的內顯就算以\ <code>\-\-gpu=rocm</code>\ 安裝，歌詞辨識也只能用\ CPU。要換回\ CPU\ 版，在\ PowerShell\ 執行\ <code>\&amp;\ "\$env:LOCALAPPDATA\\LeihuLiantai\\python\\python\.exe"\ "\$env:LOCALAPPDATA\\LeihuLiantai\\installer\.py"\ \-\-repair\ \-\-gpu=cpu</code>；要改用（或再試一次）AMD\ 顯示卡加速版，把最後的\ <code>\-\-gpu=cpu</code>\ 換成\ <code>\-\-gpu=rocm</code>。</p>', 1),
     # 安裝檔：版號與測試版開關（3.14、3.15）
     ("installer/leihu.nsi", r"[-+]\s*!define (APPNAME|VERSION|REGKEY|INSTNAME|OUTNAME) .*", 11),
-    ("installer/leihu.nsi", r"\+!(ifdef TEST_BUILD|else|endif)", 5),
-    ("installer/leihu.nsi", r"\+\s*;.*", 14),
+    ("installer/leihu.nsi", r"\+!(ifdef TEST_BUILD|else|endif)", 3),
+    ("installer/leihu.nsi", r"\+\s*;.*", 15),
     ("installer/leihu.nsi", r"[-+](OutFile|InstallDir|VIProductVersion) .*", 6),
-    ("installer/leihu.nsi", r"\+\s*File(Open|Write|Close) \$0.*", 3),
     ("installer/leihu.nsi", r"\+\s*Delete \"\$INSTDIR\\\.test-install\"", 1),
-    # E 組步驟 1：程式拆到 leihu/，修復與解除安裝時清掉舊的（3.19）
-    ("installer/leihu.nsi", r"\+\s*RMDir /r \"\$INSTDIR\\leihu\"", 1),
     # 下一版第 4 批 38：停止程式時路徑用環境變數傳給 PowerShell、用 StartsWith 比對（next-version-plan.md）
     ("installer/leihu.nsi", r"-\s*nsExec::Exec .*ExecutablePath -like '\$\{DIR\}\\python\\\*'.*", 1),
     ("installer/leihu.nsi", r"\+\s*System::Call 'kernel32::SetEnvironmentVariable\(t \"LEIHU_STOP_DIR\".*", 1),
     ("installer/leihu.nsi", r"\+\s*nsExec::Exec .*StartsWith\(\$\$env:LEIHU_STOP_DIR.*", 1),
     # 2.3.5.1 審查 L6：解除安裝、全新重裝只刪自己裝的項目（RemoveProgramFiles、RemoveRestOfProgram），
     # 不裝進放了別的東西的資料夾（docs/review-issues-2.3.5.1.md）。只放行現在清單裡的路徑；
-    # 整個資料夾的遞迴刪除（RMDir /r "$INSTDIR"）只放行「拿掉」，新增的只能是不遞迴的 RMDir
+    # 上游的遞迴刪除（RMDir /r）只放行「拿掉」；新增的一律用 fork.nsh 的 RemoveDir（不順著連結刪、裡面有另一份練唱台就留著）
     ("installer/leihu.nsi", r'\+!include "FileFunc\.nsh"', 1),
     ("installer/leihu.nsi", r"\+!macro (RemoveProgramFiles|RemoveRestOfProgram)", 2),
     ("installer/leihu.nsi", r"\+!macroend", 2),
     ("installer/leihu.nsi", r"\+\s*", 4),
-    ("installer/leihu.nsi", r'[-+]\s*RMDir /r "\$INSTDIR\\(python|downloads|static|leihu|setup|bin|__pycache__|\.webview|\.appwin|models|logs)"', 28),
-    ("installer/leihu.nsi", r'\+\s*RMDir /r "\$INSTDIR\\(library|setlists)"', 2),
+    ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR\\(python|downloads|static|leihu|setup|bin|__pycache__|\.webview|\.appwin|models|logs)"', 18),
+    ("installer/leihu.nsi", r'\+\s*!insertmacro RemoveDir "(python|downloads|static|leihu|setup|bin|__pycache__|\.webview|\.appwin|models|logs|library|setlists)"', 13),
     ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR"', 1),
     ("installer/leihu.nsi", r'\+\s*RMDir "\$INSTDIR"', 1),
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter|mms_align)\.py"', 11),
@@ -218,12 +215,20 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(config|usage|setlist|ui_prefs|queue|hotkeys_status)\.json\*"', 6),
     # 舊前端已移除（legacy-frontend-retirement-plan.md 第 4 階段）：「更新」不清 static，舊版留下的兩個檔要另外刪
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\static\\(index\.html|app\.js)"', 2),
+    # 正式版也和原版分開安裝：判斷都在 installer/fork.nsh，這裡只有呼叫；捷徑和登錄檔確認是自己的才刪
+    ("installer/leihu.nsi", r"\+!define MUI_PAGE_CUSTOMFUNCTION_LEAVE DirectoryLeave", 1),
+    ("installer/leihu.nsi", r'\+!include "fork\.nsh"', 1),
+    ("installer/leihu.nsi", r"\+\s*Call (FindOldFork|CheckFolder)", 2),
+    ("installer/leihu.nsi", r"\+\s*!insertmacro WriteKind", 1),
+    ("installer/leihu.nsi", r"\+\s*!insertmacro KeepData", 1),
+    ("installer/leihu.nsi", r'\+\s*!insertmacro RemoveIdentity ("雷虎練唱台" "LeihuLiantai"|"\$\{APPNAME\}" "\$\{INSTNAME\}")', 2),
+    ("installer/leihu.nsi", r'-\s*(Delete "\$DESKTOP\\\$\{APPNAME\}\.lnk"|RMDir /r "\$SMPROGRAMS\\\$\{APPNAME\}"|DeleteRegKey HKCU "\$\{REGKEY\}")', 3),
     ("installer/leihu.nsi", r'-\s*Delete "\$INSTDIR\\(\*\.py|requirements\*\.txt|\*\.txt|\*\.html|installed\.json|VERSION|\.test-install|uninstall\.exe)"', 9),
     ("installer/leihu.nsi", r"\+\s*!insertmacro (RemoveProgramFiles|RemoveRestOfProgram)", 5),
     ("installer/leihu.nsi", r'\+\s*\$\{(GetFileName|DirState)\} "\$INSTDIR" \$[12]', 2),
     ("installer/leihu.nsi", r"\+\s*\$\{If\} \$2 == 1", 1),
     ("installer/leihu.nsi", r'\+\s*\$\{AndIf\} \$1 != "\$\{INSTNAME\}"', 1),
-    ("installer/leihu.nsi", r'\+\s*\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\(setup\\install\.ps1|installed\.json|library\\\*\.\*|ui_prefs\.json)"', 4),
+    ("installer/leihu.nsi", r'\+\s*\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\(VERSION|\.test-install|setup\\install\.ps1|installed\.json|\.kept-data)"', 5),
     ("installer/leihu.nsi", r'\+\s*MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：.*', 1),
     ("installer/leihu.nsi", r'\+\s*Abort "請選其他安裝位置"', 1),
     ("installer/leihu.nsi", r"\+\s*\$\{EndIf\}", 5),

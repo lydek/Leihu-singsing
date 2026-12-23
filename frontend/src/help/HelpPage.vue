@@ -56,7 +56,7 @@ const VERSION = VERSION_RAW.trim();
       </ul>
       兩種方式都會保留歌曲庫、錄音、設定和已下載好的模型。</li>
     <li>會跳出一個黑色視窗，自動下載 Python、AI 套件和模型。視窗裡有<b>總進度條</b>，下載時會顯示已下載的大小和速度，視窗標題也會顯示百分比。有 NVIDIA 或支援的 AMD 顯示卡時會自動裝顯示卡加速版。依網路速度大約 15–40 分鐘，期間不要關掉這個視窗。</li>
-    <li>完成後桌面和開始選單會出現「雷虎練唱台」。</li>
+    <li>完成後桌面和開始選單會出現「雷虎練唱台 Fork 版」。</li>
   </ol>
   <div class="note">安裝中途斷網、當機或被關掉時，重新執行安裝程式並選「是」即可：已下載的部分會從斷點接著下載（PyTorch 下載完會核對檢查碼），不完整的 Python、套件和模型會被偵測出來並自動重裝。安裝紀錄在安裝資料夾的 <code>logs\install.log</code>。</div>
 
@@ -118,7 +118,7 @@ const VERSION = VERSION_RAW.trim();
   </ul>
 
   <h2 id="uninstall">解除安裝</h2>
-  <p>Windows 設定 → 應用程式 → 找到「雷虎練唱台」→ 解除安裝。過程中會問你要不要保留歌曲庫；選「否」就只移除程式，歌曲和錄音會留下來。</p>
+  <p>Windows 設定 → 應用程式 → 找到「雷虎練唱台 Fork 版」→ 解除安裝。過程中會問你要不要保留歌曲庫；選「否」就只移除程式，歌曲和錄音會留下來。</p>
 
   </div>
   </section>
@@ -509,9 +509,16 @@ const VERSION = VERSION_RAW.trim();
   <p>設定裡的「<b>儲存位置</b>」可以把歌曲庫（和可選的 AI 模型）搬到別的磁碟：</p>
   <ul>
     <li>選好新位置後，練唱台會先<b>複製</b>過去、逐一核對檔案大小，全部正確才改用新位置；中途失敗或按停止，會繼續用原本的位置。</li>
-    <li>舊的那份會留著。確認新位置一切正常後，再到設定裡按「刪除舊位置」釋放空間。</li>
+    <li>舊的那份會留著。確認新位置一切正常後，再到設定裡按「刪除舊位置」釋放空間。用「改用這裡現有的歌曲庫」選來的資料夾不會有這個按鈕，搬走後內容有變動的也不會刪：別的練唱台可能還在用。確定不要的話，請自己刪除。</li>
     <li>搬移期間處理佇列會暫停，暫時不能操作歌曲，搬完自動恢復。</li>
     <li><b>換電腦或用外接硬碟</b>：把搬移後的資料夾（裡面有 library、models）整個複製到新電腦或接上外接硬碟，在練唱台的搬移視窗選那個資料夾，按「<b>改用這裡現有的歌曲庫</b>」就能直接使用，不用重新處理。<span class="yt-only">也可以用「匯出歌單 → 練唱台歌單」，到新電腦批次加入重新下載。</span></li>
+  </ul>
+  </details>
+  <details class="qa" id="original"><summary><h4>可以和原版一起裝嗎？</h4></summary>
+  <p>可以。Fork 版有自己的資料夾、捷徑和解除安裝項目，不會動到原版。</p>
+  <ul>
+    <li><b>想用原版的歌</b>：先關掉兩邊，把原版的 <code>library</code>（在 <code>%LOCALAPPDATA%\LeihuLiantai</code>；搬過位置的話，看原版設定的「儲存位置」）整個<b>複製</b>到 Fork 版的安裝資料夾（<code>%LOCALAPPDATA%\LeihuLiantaiFork</code>）。兩份各自獨立，在這裡改歌詞、刪歌不會影響原版。不要在「儲存位置」直接選原版的資料夾，那會變成兩邊改同一批檔案。</li>
+    <li><b>早期的 Fork 版</b>（2.4.3 系列和更早）和原版用同一個資料夾。更新會留在原處，之後安裝原版還是會蓋掉它。要分開，就到下載頁下載安裝檔來執行，問到資料夾時選「是」；裝好後關掉練唱台，把舊資料夾的 <code>library</code> 複製過來（搬過位置的話，改在「儲存位置」選它）。介面設定和歌單是同一層的 <code>ui_prefs.json</code>、<code>setlist.json</code>、<code>setlists</code>；<b>不要複製 <code>config.json</code></b>，裡面記著舊的歌曲庫位置，API 金鑰這些設定請重新填。確認歌都在，再執行舊資料夾裡的 <code>uninstall.exe</code>；不要從 Windows 設定解除安裝，那裡列的可能是新的這份。</li>
   </ul>
   </details>
   <h3 class="grp" id="faq-sep">分離與旋律</h3>
@@ -557,25 +564,25 @@ const VERSION = VERSION_RAW.trim();
   </details>
   <h3 class="grp" id="faq-install">安裝、顯示卡與錯誤</h3>
   <details class="qa"><summary><h4>出現錯誤視窗、程式卡住或功能不正常</h4></summary>
-  <p>從開始選單執行「雷虎練唱台 修復與更新」。它會關閉程式、檢查並修好套件，再自動重新開啟。問題還在的話，把安裝資料夾裡 <code>logs</code> 資料夾的檔案提供給開發者。</p>
+  <p>從開始選單執行「雷虎練唱台 Fork 版 修復與更新」。它會關閉程式、檢查並修好套件，再自動重新開啟。問題還在的話，把安裝資料夾裡 <code>logs</code> 資料夾的檔案提供給開發者。</p>
   </details>
   <details class="qa yt-only"><summary><h4>YouTube 下載失敗</h4></summary>
-  <p>YouTube 常改版，程式失敗時會自動更新下載工具再試一次。仍失敗的話，從開始選單執行「雷虎練唱台 修復與更新」。私人影片、會員限定或需要登入的影片無法下載。</p>
+  <p>YouTube 常改版，程式失敗時會自動更新下載工具再試一次。仍失敗的話，從開始選單執行「雷虎練唱台 Fork 版 修復與更新」。私人影片、會員限定或需要登入的影片無法下載。</p>
   </details>
   <details class="qa"><summary><h4>有 NVIDIA 顯示卡，安裝時卻說沒偵測到</h4></summary>
-  <p>先更新 NVIDIA 顯示卡驅動程式（建議 570 版以上），再從開始選單執行「雷虎練唱台 修復與更新」。還是不行的話，執行「雷虎練唱台 修復（強制使用 NVIDIA 顯示卡加速）」，會直接安裝 NVIDIA 顯示卡版。偵測過程記錄在 <code>logs\install.log</code>。</p>
+  <p>先更新 NVIDIA 顯示卡驅動程式（建議 570 版以上），再從開始選單執行「雷虎練唱台 Fork 版 修復與更新」。還是不行的話，執行「雷虎練唱台 Fork 版 修復（強制使用 NVIDIA 顯示卡加速）」，會直接安裝 NVIDIA 顯示卡版。偵測過程記錄在 <code>logs\install.log</code>。</p>
   </details>
   <details class="qa"><summary><h4>出現「no kernel image is available」或「顯示卡和 PyTorch 版本不相容」</h4></summary>
-  <p>顯示卡比較舊（GTX 10 系列以前），和安裝的顯示卡加速版本不相容。程式會自動改用 CPU 繼續處理（比較慢）。執行開始選單的「雷虎練唱台 修復與更新」，會改裝支援這張顯示卡的版本，之後就能用顯示卡加速。</p>
+  <p>顯示卡比較舊（GTX 10 系列以前），和安裝的顯示卡加速版本不相容。程式會自動改用 CPU 繼續處理（比較慢）。執行開始選單的「雷虎練唱台 Fork 版 修復與更新」，會改裝支援這張顯示卡的版本，之後就能用顯示卡加速。</p>
   </details>
   <details class="qa"><summary><h4>沒有 NVIDIA 顯示卡可以用嗎</h4></summary>
   <p>可以，所有功能都一樣。支援的 AMD 顯示卡會用顯示卡加速（見下一題）；沒有顯示卡加速時分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>
   </details>
   <details class="qa"><summary><h4>有 AMD 顯示卡可以用嗎</h4></summary>
-  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantai\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantai\installer.py" --repair --gpu=cpu</code>；要改用（或再試一次）AMD 顯示卡加速版，從開始選單執行「雷虎練唱台 修復（強制使用 AMD 顯示卡加速）」；電腦裡沒有支援的 AMD 顯示卡時會改裝 CPU 版（NVIDIA 顯示卡也會變成不加速），這時執行「雷虎練唱台 修復與更新」就會裝回來。</p>
+  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantaiFork\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantaiFork\installer.py" --repair --gpu=cpu</code>（練唱台裝在別的資料夾時，兩處都換成那個資料夾）；要改用（或再試一次）AMD 顯示卡加速版，從開始選單執行「雷虎練唱台 Fork 版 修復（強制使用 AMD 顯示卡加速）」；電腦裡沒有支援的 AMD 顯示卡時會改裝 CPU 版（NVIDIA 顯示卡也會變成不加速），這時執行「雷虎練唱台 Fork 版 修復與更新」就會裝回來。</p>
   </details>
   <details class="qa"><summary><h4>歌曲存在哪裡？怎麼備份</h4></summary>
-  <p>在安裝資料夾的 <code>library</code> 資料夾（預設是 <code>%LOCALAPPDATA%\LeihuLiantai\library</code>，可以貼到檔案總管的網址列開啟）。備份這個資料夾即可。</p>
+  <p>設定的「<b>儲存位置</b>」會顯示目前的資料夾，可以貼到檔案總管的網址列開啟。預設是 <code>%LOCALAPPDATA%\LeihuLiantaiFork\library</code>；早期的 Fork 版（2.4.3 系列和更早）更新來的，是 <code>%LOCALAPPDATA%\LeihuLiantai\library</code>。備份這個資料夾即可。</p>
   </details>
   </div>
   </section>

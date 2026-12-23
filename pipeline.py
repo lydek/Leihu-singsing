@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
 import math
 import os
@@ -335,7 +336,7 @@ def cuda_ok() -> bool:
         except Exception:
             name = "顯示卡"
         CUDA_NOTE = (f"{name} 和目前安裝的 PyTorch 版本不相容，已改用 CPU 處理（比較慢）。"
-                     "執行開始選單的「雷虎練唱台 修復與更新」可改裝相容的版本。")
+                     "執行開始選單的「雷虎練唱台 Fork 版 修復與更新」可改裝相容的版本。")
         print(f"[cuda] 顯示卡無法使用，改用 CPU：{type(e).__name__}: {str(e)[:300]}", flush=True)
     return _CUDA_OK
 
@@ -2606,12 +2607,46 @@ def drives() -> list[dict]:
     return out
 
 
+def _other_install(p: Path) -> bool:
+    """fork：這個歌曲庫（或模型）放在另一份練唱台的程式資料夾裡（原版、還沒解除安裝的舊版 fork）：那一份還在用它。"""
+    return (p.parent / "desktop.py").exists() and not _inside(p, ROOT)
+
+
+def _dir_id(p: Path) -> str:
+    """fork：哪一份練唱台的哪一個資料夾。刪掉或搬走後在原處重新建的，檔案編號不一樣。"""
+    return f"{ROOT}|{p.stat().st_ino}"
+
+
+def _own_storage(p: Path, cfg: dict) -> bool:
+    """fork：這個歌曲庫（或模型）是這份練唱台自己建的：預設位置，或自己搬過去的（storage_own）。
+    接用來的、從別份複製來的設定裡寫的、沒有紀錄的都不算：別的練唱台可能還在用。"""
+    return p in (DEFAULT_LIB, DEFAULT_MODELS) or cfg.get("storage_own", {}).get(str(p)) == _dir_id(p)
+
+
+def _storage_print(p: Path) -> str:
+    """fork：舊位置現在的樣子（哪一個資料夾、每個檔案的大小和修改時間）。和搬走當時一樣才能刪；讀不到就是空的。"""
+    def fail(e: OSError):
+        raise e
+
+    try:
+        h = hashlib.sha256(_dir_id(p).encode("utf-8", "surrogatepass"))
+        for root, dirs, files in os.walk(p, onerror=fail):
+            dirs.sort()
+            for f in sorted(files):
+                full = os.path.join(root, f)
+                st = os.stat(full)
+                h.update(f"{os.path.relpath(full, p)}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8", "surrogatepass"))
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
 def storage_info() -> dict:
     cfg = load_config()
     info = {"library": str(LIB), "models": str(MODELS),
             "library_default": LIB == DEFAULT_LIB, "models_default": MODELS == DEFAULT_MODELS,
             "library_missing": not LIB.exists(), "drives": drives(),
-            "old": [p for p in cfg.get("storage_old", []) if Path(p).exists()],
+            "old": [p for p in cfg.get("storage_old", []) if cfg.get("storage_print", {}).get(p) and Path(p).exists() and not _other_install(Path(p))],
             "moving": STORAGE["moving"]}
     for k, p in (("library", LIB), ("models", MODELS)):
         info[k + "_size"] = dir_size(p)[0] if p.exists() else 0
@@ -2654,6 +2689,7 @@ def move_storage(target: str, what: list[str], report) -> dict:
             raise UserError(f"找不到目前的{'歌曲庫' if k == 'library' else '模型'}資料夾：{src}")
         plan.append((k, src, dst))
     report("計算大小", 0.01)
+    prints = {src: _storage_print(src) for _k, src, _dst in plan}   # fork：要在列檔案之前：之後才多出來、改過的沒有複製到，不能刪
     need = 0
     files: list[tuple[Path, Path, int]] = []
 
@@ -2665,7 +2701,7 @@ def move_storage(target: str, what: list[str], report) -> dict:
         for root, _dirs, fs in os.walk(src, onerror=unreadable):
             for f in fs:
                 s = Path(root) / f
-                if f.endswith((".part", ".tmp")) or ".part" in f:
+                if re.search(r"\.(tmp|part(-Frag\d+)?)$", f):   # fork：只看結尾。「歌詞.part2.lrc」是使用者的檔案，漏掉的話刪舊位置就永久遺失
                     continue   # 下載到一半的暫存檔不搬
                 try:
                     size = s.stat().st_size
@@ -2715,6 +2751,8 @@ def move_storage(target: str, what: list[str], report) -> dict:
         old = list(cfg.get("storage_old", []))
         for k, src, dst in plan:
             cfg[k + "_dir"] = str(dst)
+            cfg["storage_print"] = {**cfg.get("storage_print", {}), str(src): prints[src] if _own_storage(src, cfg) else ""}
+            cfg["storage_own"] = {**cfg.get("storage_own", {}), str(dst): _dir_id(dst)}
             if str(src) not in old:
                 old.append(str(src))
         cfg["storage_old"] = old
@@ -2737,12 +2775,32 @@ def delete_old_storage(path: str) -> None:
     p = Path(path)
     if _inside(LIB, p) or _inside(MODELS, p) or _inside(p, LIB) or _inside(p, MODELS):
         raise UserError("這是目前正在使用的位置，不能刪除")
-    shutil.rmtree(p, ignore_errors=True)
-    if p.exists():   # 有檔案刪不掉：舊位置留在清單上，之後還能再刪（拿掉的話剩下的檔案就沒人管了）
-        raise UserError(f"舊位置 {p} 有些檔案刪不掉（可能被其他程式開著），關掉相關程式後再試一次")
+    known = cfg.get("storage_print", {}).get(path)
+    not_ours = UserError("這裡不是這份練唱台自己建的，或搬走之後內容有變動，別的練唱台可能還在用，不能刪除。確定不要的話，請自己刪除資料夾")
+    if not known or known != _storage_print(p):
+        raise not_ours
+    # 例如搬走後又在原處（或它裡面）裝了原版：裡面已經是原版的檔案
+    if _other_install(p) or any("desktop.py" in files for _root, _dirs, files in os.walk(p)):
+        raise UserError("這個資料夾裝著另一份練唱台，還在用這裡的檔案，不能刪除")
+    # fork：先改名再刪。有檔案開著就改不了名，不會刪到一半；改名後別的程式也不會再寫進來，這時比對的才算數
+    tmp = p.with_name(f"{p.name}.deleting-{uuid.uuid4().hex[:8]}")
+    stuck = "有些檔案刪不掉（可能被其他程式開著），關掉相關程式後再試一次"
+    try:
+        p.rename(tmp)
+    except OSError as e:
+        raise UserError(f"舊位置 {p} {stuck}") from e
+    same = known == _storage_print(tmp)
+    if same:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if tmp.exists():   # 放回原處：舊位置留在清單上，剩下的檔案才有人管
+        with contextlib.suppress(OSError):
+            tmp.rename(p)
+        raise UserError(f"舊位置 {tmp if tmp.exists() else p} {stuck}") if same else not_ours
     with CONFIG_LOCK:   # 刪很久：重新讀一次再改
         cfg = load_config()
         cfg["storage_old"] = [x for x in cfg.get("storage_old", []) if x != path]
+        for k in ("storage_own", "storage_print"):   # 別的練唱台之後可能用同一個位置
+            cfg.get(k, {}).pop(path, None)
         save_config(cfg)
 
 
@@ -2763,9 +2821,11 @@ def adopt_storage(path: str) -> dict:
         cfg = load_config()
         cfg["library_dir"] = str(lib)
         models = lib.parent / "models"
-        if lib.name == "library" and (models / "uvr").is_dir():
+        if lib.name == "library" and (models / "uvr").is_dir() and not _other_install(models):   # fork：那一份解除安裝時會刪掉它的模型
             cfg["models_dir"] = str(models)
             out["models"] = str(models)
+        for q in (lib, models):   # fork：接用來的不算自己的
+            cfg.get("storage_own", {}).pop(str(q), None)
         save_config(cfg)
     _apply_storage()
     if "models" in out:   # 別台電腦複製來的模型資料夾：顯示卡探測結果是那台的，重新探測

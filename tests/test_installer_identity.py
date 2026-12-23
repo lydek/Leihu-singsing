@@ -1,6 +1,6 @@
-"""安裝檔的身分：預設（正式版）和上游相同；LEIHU_TEST=1 建的測試版名稱、安裝位置、登錄檔都不同，可以並存。
+"""安裝檔的身分：fork 正式版、LEIHU_TEST=1 建的測試版、原版，名稱、安裝位置、登錄檔都不同，可以並存。
 
-這台電腦沒有 makensis，這裡只讀 leihu.nsi 的定義，不實際建安裝檔。
+這裡只讀 leihu.nsi 的定義；實際建安裝檔來跑的在 test_installer_nsis.py。
 """
 
 from __future__ import annotations
@@ -31,12 +31,12 @@ def _defines(test: bool) -> dict[str, str]:
     return out
 
 
-def test_default_identity_matches_upstream():
+def test_default_identity_is_separate_from_upstream():
     d = _defines(test=False)
-    assert d["APPNAME"] == "雷虎練唱台"
-    assert d["REGKEY"] == r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeihuLiantai"
+    assert d["APPNAME"] == "雷虎練唱台 Fork 版"   # 原版是「雷虎練唱台」、LeihuLiantai：相同就會蓋掉原版
+    assert d["REGKEY"] == r"Software\Microsoft\Windows\CurrentVersion\Uninstall\LeihuLiantaiFork"
     assert d["OUTNAME"] == f"雷虎練唱台{(ROOT / 'VERSION').read_text('utf-8').strip()}.exe"   # 不寫死版號（T13）
-    assert 'InstallDir "$LOCALAPPDATA\\${INSTNAME}"' in NSI and d["INSTNAME"] == "LeihuLiantai"
+    assert 'InstallDir "$LOCALAPPDATA\\${INSTNAME}"' in NSI and d["INSTNAME"] == "LeihuLiantaiFork"
     assert 'OutFile "out\\${OUTNAME}"' in NSI   # 上游寫死檔名（含版號）；同步時採用上游那行，測試版和正式版就同名
 
 
@@ -45,6 +45,18 @@ def test_test_build_identity_is_separate():
     for k in ("APPNAME", "INSTNAME", "REGKEY", "OUTNAME"):  # 捷徑、開始功能表資料夾都用 APPNAME
         assert a[k] != b[k], k
     assert "LeihuLiantai" in b["INSTNAME"] and b["INSTNAME"] != "LeihuLiantai"
+
+
+def test_taskbar_id_is_separate(tmp_path):
+    """工作列照 APP_ID 分組：和原版相同的話，同時開著會併成一個。"""
+    line = next(ln for ln in (ROOT / "desktop.py").read_text("utf-8").splitlines() if ln.startswith("APP_ID = "))
+    ids = []
+    for _ in range(2):
+        ns = {"ROOT": tmp_path}
+        exec(line, ns)  # noqa: S102 desktop.py 載入時會改工作目錄、開紀錄檔，只取這一行
+        ids.append(ns["APP_ID"])
+        (tmp_path / ".test-install").touch()
+    assert len({*ids, "LeihuTW.LeihuLiantai"}) == 3
 
 
 def test_test_install_disables_in_app_update(tmp_path, monkeypatch, app_module):
