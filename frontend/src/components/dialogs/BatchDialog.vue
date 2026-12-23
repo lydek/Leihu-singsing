@@ -52,14 +52,18 @@ const addLabel = computed(() => {
         <div v-for="(it, i) in BATCH.items" :key="i" class="batch-item" :class="{ bad: it.error }">
           <input v-model="it.on" type="checkbox" :disabled="!!it.error" aria-label="加入這首">
           <span class="mv"><button class="ghost" aria-label="往前" @click="batchMove(i, -1)">▲</button><button class="ghost" aria-label="往後" @click="batchMove(i, 1)">▼</button></span>
-          <div><div class="t">{{ title(it) }}</div><div class="s">{{ sub(it) }}</div></div><span class="num hint">{{ fmtDur(it.duration) }}</span>
+          <div><div class="t" :title="title(it)">{{ title(it) }}</div><div class="s">{{ sub(it) }}</div></div><span class="num hint">{{ fmtDur(it.duration) }}</span>
         </div>
       </div>
-      <div v-show="BATCH.items.length" id="batch-actions" class="row">
-        <label class="hint"><input id="batch-all" type="checkbox" :checked="allOn" @change="setAll(($event.target as HTMLInputElement).checked)"> 全選</label>
-        <button id="batch-add" class="primary" :disabled="!sel.length" @click="batchAdd">{{ addLabel }}</button>
-        <span class="hint">依清單順序下載與處理，之後也可以在歌曲庫上方展開排隊清單，用 ▲▼ 調整順序。請只下載你有權使用的內容。</span>
+      <p v-show="BATCH.items.length" class="hint">依清單順序下載與處理，之後也可以在歌曲庫上方展開排隊清單，用 ▲▼ 調整順序。請只下載你有權使用的內容。</p>
+      <!-- 最後一列固定在對話框下緣：清單很長、視窗很矮時「加入下載佇列」照樣按得到 -->
+      <div class="row">
+        <span v-show="BATCH.items.length" id="batch-actions" class="row">
+          <label class="hint"><input id="batch-all" type="checkbox" :checked="allOn" @change="setAll(($event.target as HTMLInputElement).checked)"> 全選</label>
+          <button id="batch-add" class="primary" :disabled="!sel.length" @click="batchAdd">{{ addLabel }}</button>
+        </span>
+        <span class="spacer"></span>
+        <button id="batch-close" class="ghost" @click="DLG.batch = false">關閉</button>
       </div>
-      <div class="row" style="justify-content:flex-end"><button id="batch-close" class="ghost" @click="DLG.batch = false">關閉</button></div>
   </ModalDialog>
 </template>

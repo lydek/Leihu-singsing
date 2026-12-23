@@ -19,10 +19,28 @@ const jobs = computed(() => visibleJobs().filter(j => j.status !== "queued" || o
 const pct = (p: number) => Math.round(p * 100) + "%";
 // fork（F4 審查）：排隊順序變了，Vue 搬動的那列裡有焦點時焦點會掉回 body（鍵盤按 ▲▼⤒ 後要從頭 Tab），搬完放回去
 const box = ref<HTMLElement>();
-let focused: HTMLElement | null = null;
-onBeforeUpdate(() => { const a = document.activeElement; focused = a instanceof HTMLElement && box.value?.contains(a) ? a : null; });
+let focused: HTMLElement | null = null, rowAt = 0, follow = false;
+const inBox = (el: Element) => el.getBoundingClientRect().top - box.value!.getBoundingClientRect().top;
+const rowOf = (el: HTMLElement) => el.closest<HTMLElement>(".job")!;
+onBeforeUpdate(() => {
+  const a = document.activeElement;
+  focused = a instanceof HTMLElement && box.value?.contains(a) ? a : null;
+  if (!focused) return;
+  const at = inBox(focused);
+  rowAt = inBox(rowOf(focused));
+  // 按鈕原本整顆看得到才跟（看不到＝使用者自己捲開了，不搶；1px：捲動位置會取整數）。滑鼠按 ⤒ 不跟，才能接著移下面幾首
+  follow = at >= -1 && at + focused.offsetHeight <= box.value!.clientHeight + 1 && (!focused.classList.contains("job-top") || focused.matches(":focus-visible"));
+});
 onUpdated(() => {
-  if (focused?.isConnected && focused !== document.activeElement && box.value?.contains(focused)) focused.focus({ preventScroll: true });
+  if (focused?.isConnected && box.value?.contains(focused)) {
+    if (focused !== document.activeElement) focused.focus({ preventScroll: true });
+    // 清單自己會捲動：那一列移動後超出範圍就跟過去，整列露出來。沒移動的更新（進度）不捲
+    const row = rowOf(focused), at = inBox(row), h = row.offsetHeight, view = box.value.clientHeight;
+    if (follow && Math.abs(at - rowAt) > 1) {
+      if (at < 0) box.value.scrollTop += at;
+      else if (at + h > view) box.value.scrollTop += at + h - view;
+    }
+  }
   focused = null;
 });
 const label = (j: Job) => `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song)}：${j.status === "queued" ? "排隊中" : j.step}`;

@@ -597,7 +597,10 @@ export function bindEls(els: Els) {
   E = els;
   new ResizeObserver(() => (S.dirty = true)).observe(els.roll);
   new ResizeObserver(() => fitLyrNow()).observe(els.lyr);
-  document.fonts.addEventListener("loadingdone", resetLyrNodes);   // fork：字型晚到時，字級和每個字的位置重算
+  // 換字型、字型晚到時歌詞區大小可能不變，上面兩個不會觸發：字級、換行、鎖住的高度都要重量
+  new MutationObserver(resetLyrNodes).observe(document.documentElement, { attributeFilter: ["data-font"] });
+  document.fonts.addEventListener("loadingdone", resetLyrNodes);
+  addEventListener("resize", () => (S.dirty = true));   // 歌詞區高度鎖住時，只改視窗高度不會觸發上面兩個
   requestAnimationFrame(frame);
   setInterval(playbackTick, 250);   // fork（F2）
   addEventListener("pagehide", overlayLeave);
@@ -856,13 +859,65 @@ export function fitLyrNow() {
   if (!E) return;
   const el = E.lyrNow, box = E.lyr;
   el.style.fontSize = "";
+  el.classList.remove("wrap");
   const cs = getComputedStyle(box);
   const avail = box.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight) - 4;
   const w = el.scrollWidth;
-  if (avail > 40 && w > avail) el.style.fontSize = (parseFloat(getComputedStyle(el).fontSize) * avail / w).toFixed(2) + "px";
+  if (avail > 40 && w > avail) {
+    const size = parseFloat(getComputedStyle(el).fontSize) * avail / w;
+    // fork：再縮下去會比下一句還小、看不清楚：停在比下一句大一點的字級，改成換行
+    const min = parseFloat(getComputedStyle(E.lyrNext).fontSize) * 1.15;
+    if (size < min) el.classList.add("wrap");
+    el.style.fontSize = Math.max(size, min).toFixed(2) + "px";
+  }
+  wrapRows = el.classList.contains("wrap") ? rowsOf(el) : [];
+  nowEdges = undefined;
+  trimLyr();
+  S.dirty = true;   // 上色範圍要照新的排版重算：暫停時沒有別的事會重畫
+}
+// fork：換行後的逐字上色。整句當成接起來的一條長度，唱到 p（0～1）時，上面幾行全亮、目前這行亮到一半
+type Row = { left: number; top: number; bottom: number; right: number };
+let wrapRows: Row[] = [];
+let nowEdges: number[] | null | undefined;   // 目前這句的 unitEdges；undefined＝排版變過，用到時再量
+function rowsOf(el: HTMLElement): Row[] {
+  const o = el.getBoundingClientRect(), rows: Row[] = [];
+  for (const r of el.querySelector<HTMLElement>(".base")!.getClientRects()) {
+    const last = rows[rows.length - 1], mid = r.top - o.top + r.height / 2;
+    if (last && mid < last.bottom) {   // 同一行（注音會把一行切成好幾塊）
+      last.left = Math.min(last.left, r.left - o.left); last.right = Math.max(last.right, r.right - o.left);
+      last.top = Math.min(last.top, r.top - o.top); last.bottom = Math.max(last.bottom, r.bottom - o.top);
+    } else rows.push({ left: r.left - o.left, right: r.right - o.left, top: r.top - o.top, bottom: r.bottom - o.top });
+  }
+  return rows;
+}
+export function wrapClip(rows: Row[], p: number) {   // export：給 scripts/check-engine.mts
+  if (p >= 1) return "none";
+  let left = p * rows.reduce((a, r) => a + r.right - r.left, 0), k = 0;
+  while (k < rows.length - 1 && left > rows[k].right - rows[k].left) { left -= rows[k].right - rows[k].left; k++; }
+  const x = (rows[k].left + left).toFixed(1) + "px", top = k ? rows[k - 1].bottom.toFixed(1) + "px" : "-1em";   // 注音在字的上面，算在自己那一行
+  const bottom = k === rows.length - 1 ? "calc(100% + .3em)" : rows[k].bottom.toFixed(1) + "px";
+  return `polygon(0 -1em, ${k ? "100% -1em, 100%" : x} ${top}, ${x} ${top}, ${x} ${bottom}, 0 ${bottom})`;
+}
+function paintFill(el: HTMLElement, p: number) {
+  el.style.setProperty("--p", (p * 100).toFixed(1) + "%");
+  const fill = el.querySelector<HTMLElement>(".fill")!, clip = wrapRows.length ? wrapClip(wrapRows, p) : "";
+  if (fill.style.clipPath !== clip) fill.style.clipPath = clip;
+}
+// fork：直播模式歌詞區高度固定：上一句太長、把正在唱的那句擠出去時先不顯示上一句；下一句只露放得下的整行；後面第二、三句放不下就不顯示，不要露出半行
+function trimLyr() {
+  const box = E!.lyr, prev = E!.lyrPrev, next = E!.lyrNext;
+  const out = (n: HTMLElement) => n.offsetTop + n.offsetHeight > box.clientHeight + 1;
+  prev.style.display = next.style.maxHeight = next.style.overflow = "";
+  if (out(E!.lyrNow)) prev.style.display = "none";
+  if (out(next)) {
+    const line = parseFloat(getComputedStyle(next).lineHeight), rows = Math.floor((box.clientHeight - next.offsetTop) / line);
+    if (rows > 0) { next.style.maxHeight = rows * line + "px"; next.style.overflow = "hidden"; }
+  }
+  for (const n of [next, E!.lyrNext2, E!.lyrNext3]) n.style.visibility = out(n) ? "hidden" : "";
 }
 // fork：每個字的左緣佔整行寬度的比例（最後補 1），上色照字的實際寬度走：中英混排、注音的字不一樣寬。
-// 找不到字時回 null，改用平均寬度。和 static/overlay.html 的 unitEdges 同一套，要一起改
+// 換行時（wrapRows）照 wrapClip 的算法：各行接起來的一條長度。
+// 找不到字時回 null，改用平均寬度。和 static/overlay.html 的 unitEdges 同一套（那邊不換行），要一起改
 function unitEdges(base: HTMLElement, units: string[]): number[] | null {
   const W = base.getBoundingClientRect();
   if (!units.length || !W.width) return null;
@@ -873,34 +928,62 @@ function unitEdges(base: HTMLElement, units: string[]): number[] | null {
     if (n.parentElement!.tagName !== "RT") { nodes.push([n, text.length]); text += n.data; }
   }
   const range = document.createRange(), out: number[] = [];
+  const o = base.parentElement!.getBoundingClientRect(), total = wrapRows.reduce((a, r) => a + r.right - r.left, 0);
   for (const u of units) {
     const s = text.indexOf(u, at);
     if (s < 0) return null;
     at = s + u.length;
-    const [n, o] = nodes.find(([n, o]) => s < o + n.data.length)!;
-    const ruby = s === o ? n.parentElement!.closest("ruby") : null;   // 注音比字寬：從注音的左緣開始
-    range.setStart(n, s - o); range.setEnd(n, Math.min(n.data.length, at - o));
-    out.push(((ruby || range).getBoundingClientRect().left - W.left) / W.width);
+    const [n, from] = nodes.find(([n, from]) => s < from + n.data.length)!;
+    const ruby = s === from ? n.parentElement!.closest("ruby") : null;   // 注音比字寬：從注音的左緣開始
+    range.setStart(n, s - from); range.setEnd(n, Math.min(n.data.length, at - from));
+    if (!wrapRows.length) { out.push(((ruby || range).getBoundingClientRect().left - W.left) / W.width); continue; }
+    const r = [...(ruby || range).getClientRects()].find(r => r.width);
+    if (!r) return null;
+    const k = Math.max(0, wrapRows.findIndex(w => r.top - o.top + r.height / 2 < w.bottom));
+    out.push((wrapRows.slice(0, k).reduce((a, w) => a + w.right - w.left, 0) + r.left - o.left - wrapRows[k].left) / total);
   }
   out[0] = 0; out.push(1);
   return out;
 }
-let nowEdges: number[] | null = null;
 const lyrKey = new WeakMap<HTMLElement, string>();
-function setLyrNode(node: HTMLElement, text: string, li: number | null) {
+function setLyrNode(node: HTMLElement, text: string, li: number | null) {   // 回傳有沒有換字
   const h = furiHTML(text, li), key = (h ? kanaSig() + "|" + li : "T") + text;
-  if (lyrKey.get(node) === key) return;
+  if (lyrKey.get(node) === key) return false;
   lyrKey.set(node, key);
   if (h) node.innerHTML = h; else node.textContent = text;
+  return true;
 }
 // 讀音設定變了：下次畫面更新時每一行重畫
 export function resetLyrNodes() {
   if (E) for (const n of [E.lyrNow, E.lyrPrev, E.lyrNext, E.lyrNext2, E.lyrNext3]) lyrKey.delete(n);
+  lockKey = null;
   S.dirty = true;
 }
-function updateLyrics(t: number) {
+// fork：各句長短不同時歌詞區高度跟著變，下面的控制列上下跳。把整首量一遍，固定成最高的那個高度。
+// 直播模式（寬度超過 760px）的歌詞區高度本來就固定；更窄時版面隨內容長高（style.css），照樣要鎖。shortcut: 逐句量，幾百句的歌拉視窗寬度時會頓；要更快就只量最長的幾句
+let lockKey: string | null = null, typing: number | undefined;
+export function holdLyrHeight() {   // 在文字框打字：每個字都量整首會頓，停手 0.3 秒後才量
+  clearTimeout(typing);
+  typing = window.setTimeout(() => { typing = undefined; S.dirty = true; }, 300);
+}
+function lockLyrHeight() {
+  const box = E!.lyr;
+  const fixed = () => app.live && !matchMedia("(max-width: 760px)").matches;
+  const key = () => fixed() ? "" : [box.clientWidth, innerHeight, app.live, S.lyrScale, S.showMel, document.documentElement.dataset.font, kanaSig(), ...S.lines.map(l => l.text)].join("\n");
+  if (typing || key() === lockKey) return;
+  const top = scrollY;
+  box.style.minHeight = "";
+  let max = 0;
+  if (!fixed()) {
+    lyrKey.delete(E!.lyrNow);   // 正停在某一句時它的字沒換，不重跑 fitLyrNow 會量到舊字級、舊換行
+    S.lines.forEach((l, i) => { updateLyrics(l.t, i); max = Math.max(max, box.offsetHeight); });   // 直接指定第幾句：兩句太近時照時間找會跳過前一句
+  }
+  if (max) box.style.minHeight = max + "px";
+  if (scrollY !== top) scrollTo(scrollX, top);   // 量的途中頁面變短，捲在底部附近時會被往上拉
+  lockKey = key();   // 鎖完再記寬度：頁面捲軸出現或消失不會讓它每幀重量
+}
+function updateLyrics(t: number, i = lineIndexAt(t)) {
   // 三行：上一句、正在唱的、下一句。正在唱的那句會一直留到下一句開始，時間不準時也不會跑掉看不到
-  const i = lineIndexAt(t);
   const now = i >= 0 ? S.lines[i] : null;
   const prev = i > 0 ? S.lines[i - 1] : null;
   const next = S.lines[i + 1] || null;
@@ -908,13 +991,13 @@ function updateLyrics(t: number) {
   const text = now ? now.text : "";
   const sung = now?.chars?.filter(u => !isPunct(u.c)) || [];   // fork：標點不唱：不單獨上色，跟著前一個字
   const units = sung.map(u => u.c);
-  // 字型、逐字的切法變了，每個字的位置也要重量
-  const h = furiHTML(text, i), key = JSON.stringify([document.documentElement.dataset.font, units]) + (h ? kanaSig() + "|" + i : "T") + text;
-  if (lyrKey.get(el) !== key) {
+  // 逐字的切法變了，每個字的位置也要重量
+  const h = furiHTML(text, i), key = JSON.stringify(units) + (h ? kanaSig() + "|" + i : "T") + text;
+  let changed = lyrKey.get(el) !== key;
+  if (changed) {
     lyrKey.set(el, key);
     for (const c of [el.querySelector<HTMLElement>(".base")!, el.querySelector<HTMLElement>(".fill")!]) h ? (c.innerHTML = h) : (c.textContent = text);
     fitLyrNow();
-    nowEdges = unitEdges(el.querySelector<HTMLElement>(".base")!, units);
   }
   let p = now ? clamp((t - now.t) / Math.max(0.3, now.end! - now.t), 0, 1) : 0;
   if (now && sung.length) {   // 有逐字時間時，跟著每個字變色
@@ -924,15 +1007,17 @@ function updateLyrics(t: number) {
     const prevT = k > 0 ? u[k - 1].t! : now.t;
     const f = clamp((t - prevT) / Math.max(0.05, nextT - prevT), 0, 1);
     const at = (x: number) => (nowEdges ? nowEdges[x] : x / n);
+    if (k && nowEdges === undefined) nowEdges = unitEdges(el.querySelector<HTMLElement>(".base")!, units);
     p = k === 0 ? 0 : at(k - 1) + f * (at(k) - at(k - 1));
   }
-  el.style.setProperty("--p", (S.charColor ? p * 100 : 0).toFixed(1) + "%");
+  paintFill(el, S.charColor ? p : 0);
   const five = !S.showMel || app.live;   // 只看歌詞時、直播模式：一次顯示五行
   const more: [HTMLElement, Line | null][] = five ? [[E!.lyrNext2, S.lines[i + 2] || null], [E!.lyrNext3, S.lines[i + 3] || null]] : [];
   for (const [node, l] of [[E!.lyrPrev, prev], [E!.lyrNext, next], ...more] as [HTMLElement, Line | null][]) {
     const ll = l || (node === E!.lyrNext && !now ? S.lines[0] : null);
-    setLyrNode(node, ll ? ll.text : "", ll ? S.lines.indexOf(ll) : null);
+    if (setLyrNode(node, ll ? ll.text : "", ll ? S.lines.indexOf(ll) : null)) changed = true;
   }
+  if (changed) trimLyr();   // 任一行換過字（前奏、連續相同的句子時「目前這句」不會變）：重新看後面幾句放不放得下
 }
 
 /* 前奏倒數：第一句前、或長間奏之後，下一句開口前 3 秒顯示 3、2、1 */
@@ -1013,7 +1098,7 @@ export function frame() {   // export：給 scripts/check-engine.mts
     S.dirty = false;
     const t = cur();
     if (S.showMel) draw();
-    updateLyrics(t); highlightTiming(t); updateCountdown(t);
+    lockLyrHeight(); updateLyrics(t); highlightTiming(t); updateCountdown(t);
     const tt = `${fmt(t)} / ${fmt(S.dur || 0, 0)}`;
     if (tt !== lastTimeText) { E.time.textContent = tt; lastTimeText = tt; }
     if (document.activeElement !== E.seek) E.seek.value = String(t);

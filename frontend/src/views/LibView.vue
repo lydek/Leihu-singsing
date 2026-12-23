@@ -48,6 +48,15 @@ const catItems = computed(() => {
   return items;
 });
 const realCat = computed(() => LIB.cats.includes(LIB.cur));
+// 分類很多時分類列自己捲動：分類有變、換分類、切回歌曲庫、開關直播模式（分類列高度不同）時，目前選的分類要看得到（只捲分類列，不捲整頁）。
+// 比內容不比陣列：每次重讀歌曲庫都是新陣列，背景工作做完一首就會把使用者捲到一半的分類列拉回去
+watch([() => LIB.cats.join("\n"), () => LIB.cur, () => app.view, () => app.live], async () => {
+  await nextTick();
+  const box = document.getElementById("cats"), c = box?.querySelector<HTMLElement>(".cur");
+  if (!box || !c) return;
+  const at = c.getBoundingClientRect().top - box.getBoundingClientRect().top;
+  if (at < 0 || at + c.offsetHeight > box.clientHeight) box.scrollTop += at;
+});
 
 // 新增分類、改名都是把按鈕換成輸入框：Enter 或離開輸入框就送出，Esc 取消
 const adding = ref(false), renaming = ref(false), catText = ref("");
@@ -209,7 +218,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
         <button id="lq-next" class="primary" :disabled="!queueSongs().length" title="載入清單第一首（Ctrl+Alt+N）" @click="queueNext">下一首</button>
         <button id="lq-clear" class="ghost" :disabled="!LIVE.queue.length" @click="confirm2('lq') && queueClear()">{{ armed === "lq" ? "確定清空？" : "清空" }}</button></div>
       <div id="lq-list" class="lq-list">
-        <div v-for="(q, i) in queueSongs()" :key="q.id" class="lq-item"><span class="n">{{ i + 1 }}</span><span class="t">{{ q.title + (q.artist ? ` － ${q.artist}` : "") }}</span><span class="lq-acts">
+        <div v-for="(q, i) in queueSongs()" :key="q.id" class="lq-item"><span class="n">{{ i + 1 }}</span><span class="t" :title="q.title + (q.artist ? ` － ${q.artist}` : '')">{{ q.title + (q.artist ? ` － ${q.artist}` : "") }}</span><span class="lq-acts">
           <button v-if="i > 0" class="ghost" title="移到最前" :aria-label="`把「${q.title}」移到最前`" @click="queueMove(q.id, 0)">⤒</button>
           <button v-if="i > 0" class="ghost" title="往前移" :aria-label="`把「${q.title}」往前移`" @click="queueStep(q.id, -1)">▲</button>
           <button v-if="i < queueSongs().length - 1" class="ghost" title="往後移" :aria-label="`把「${q.title}」往後移`" @click="queueStep(q.id, 1)">▼</button>
@@ -278,7 +287,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
         <!-- fork（F15）：「＋」改成並排的按鈕（原本是按鈕裡的 span，鍵盤到不了） -->
         <div v-else class="live-row">
           <button class="live-song" :class="{ cur: S.song && S.song.id === r.song.id }" :disabled="!r.song.steps?.pitch"
-            :title="r.song.steps?.pitch ? '開始這首' : '還沒處理好'" @click="liveOpen(r.song.id)">
+            :title="`${r.song.steps?.pitch ? '開始這首' : '還沒處理好'}：${r.song.title}${r.song.artist ? ` － ${r.song.artist}` : ''}`" @click="liveOpen(r.song.id)">
             <span class="t">{{ (lyrNeedsFix(r.song) ? "⚑ " : "") + r.song.title }}</span><span class="a">{{ LIB.q && LIB.snip[r.song.id] ? `「${LIB.snip[r.song.id]}」`
               : [r.song.artist, r.song.key ? `KEY ${r.song.key > 0 ? "+" : ""}${r.song.key}` : ""].filter(Boolean).join("・") }}</span>
           </button>

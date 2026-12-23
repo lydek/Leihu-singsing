@@ -75,7 +75,10 @@ function ftDraw() {
   for (const i of G.ks) {
     const l = S.lines[i], x = G.x(l.t);
     g.fillStyle = ftColor(i); g.fillRect(x, FT_RULER, 3, 26);
-    g.font = "13px system-ui, sans-serif"; g.fillText(l.text.slice(0, 40), x + 7, FT_RULER + 6);
+    // 句子文字只畫到下一句開頭之前：相鄰兩句的字不疊在一起
+    const next = S.lines[i + 1];
+    g.save(); g.beginPath(); g.rect(x, FT_RULER, Math.max(0, (next ? G.x(next.t) : W) - x - 4), 26); g.clip();
+    g.font = "13px system-ui, sans-serif"; g.fillText(l.text.slice(0, 40), x + 7, FT_RULER + 6); g.restore();
   }
   // 旋律
   g.font = "11px system-ui, sans-serif"; g.fillStyle = C.muted; g.fillText("旋律", 8, G.melTop - 4);

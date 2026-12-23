@@ -648,7 +648,7 @@ body.live .cats { flex: none; }   /* 直的排列時 flex-basis 會變成高度�
 /* 內容比視窗高的對話框：最後一列（關閉）固定在下緣，不用捲到底才按得到 */
 dialog.sheet:not(.set-sheet) { scroll-padding-bottom: 64px; }
 dialog.sheet:not(.set-sheet) > .row:last-child, dialog.sheet > form > .row:last-child { position: sticky; bottom: -18px; z-index: 1; margin-bottom: -18px; padding: 8px 0 18px; background: var(--panel); }
-#lsd-body .ls-results { max-height: 36vh; overflow-y: auto; }   /* 搜尋結果多時自己捲，下面的「貼上正確歌詞」才看得到 */
+.ls-results { max-height: 36vh; overflow-y: auto; grid-template-columns: minmax(0, 1fr); }   /* 搜尋結果多時自己捲，下面的「貼上正確歌詞」才看得到 */
 /* fork：歌詞面板的分頁（換歌詞、對時間、文字／匯出）。選取的除了顏色還有底線 */
 .lyr-tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
 .lyr-tabs button { position: relative; flex: none; padding: 8px 14px; border: 0; border-radius: 6px 6px 0 0; background: none; color: var(--muted); }
@@ -658,3 +658,36 @@ dialog.sheet:not(.set-sheet) > .row:last-child, dialog.sheet > form > .row:last-
 .lyr-pane, #lsd-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .lyr-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; }
 .lyr-sec h3 { margin: 0; font-size: 14px; }
+/* fork：大量資料下的排版。很長又不換行的字串（路徑、底線檔名）只能讓自己換行，不能撐寬整列、整個面板 */
+.song > div:not(.acts) { min-width: 0; overflow-wrap: anywhere; }
+.ls-item { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.field { grid-template-columns: minmax(0, 1fr); }
+.field select { min-width: 0; max-width: 100%; }
+.set-pane { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.set-pane button { overflow-wrap: normal; }
+.set-pane select { min-width: 0; max-width: 100%; }
+.take > div, .trow .tx, .coach, #p-title, .toast, .lyr, #sh-files span { min-width: 0; overflow-wrap: anywhere; }
+/* 會一直長的清單各自捲動，不把下面的歌推出好幾個畫面 */
+.jobs { max-height: 40vh; overflow: auto; }
+.job .num { min-width: 4ch; text-align: right; }   /* 9% 變 100% 時，旁邊的歌名不重新折行、卡片不跳高 */
+body:not(.live) .lib-tools { align-items: flex-start; }
+body:not(.live) .cats { max-height: 8.5rem; overflow: auto; padding: 2px; }
+.sl-items { max-height: 40vh; }
+.sl-items .num { flex: none; min-width: 11ch; white-space: nowrap; }
+.sl-items label > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.batch-item .s { white-space: normal; overflow-wrap: anywhere; }   /* 找不到的原因、已在歌曲庫寫在最後面，不能截掉 */
+/* 長歌詞：目前這句縮到下一句的大小就不再縮，改成換行（practice/engine.ts 的 fitLyrNow） */
+.lyr-now.wrap { display: block; }
+.lyr-now.wrap .base, .lyr-now.wrap .fill { white-space: normal; }
+.lyr-now.wrap .fill { right: 0; }
+body.live .stage .lyr { justify-content: safe center; }   /* 放不下時只裁下面，上一句和目前這句留著 */
+body.live .stage .lyr > * { flex-shrink: 0; }   /* 長句折行時各行不壓扁、不疊在一起 */
+@media (max-width: 900px) {
+  .lyr, .stage.nomel .lyr, body.live .stage .lyr { padding: 30px 12px 10px; }   /* 左右留白讓給歌詞，A−／A＋ 改成佔上面那一條 */
+}
+@media (max-width: 640px) {
+  .pick-bar { padding: 6px 8px; }
+  .pick-bar select { flex: 1 1 8em; min-width: 0; }
+  .pick-bar .spacer { display: none; }
+  .pick-bar > button:last-child { margin-left: auto; }
+}
