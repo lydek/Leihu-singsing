@@ -375,5 +375,14 @@ globalThis.fetch = realFetch;
   globalThis.fetch = realFetch; globalThis.setTimeout = realSetTimeout;
 }
 
+// ---- 長歌詞換行後的逐字上色：整句當成接起來的一條，上面幾行全亮、目前這行亮到一半
+{
+  const { wrapClip } = await import("../src/practice/engine.ts");
+  const rows = [{ left: 10, right: 110, top: 0, bottom: 30 }, { left: 30, right: 90, top: 40, bottom: 70 }];   // 寬 100＋60
+  assert.equal(wrapClip(rows, 0.25), "polygon(0 -1em, 50.0px -1em, 50.0px -1em, 50.0px 30.0px, 0 30.0px)");
+  assert.equal(wrapClip(rows, 0.8125), "polygon(0 -1em, 100% -1em, 100% 30.0px, 60.0px 30.0px, 60.0px calc(100% + .3em), 0 calc(100% + .3em))");
+  assert.equal(wrapClip(rows, 1), "none");
+}
+
 console.log("引擎檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

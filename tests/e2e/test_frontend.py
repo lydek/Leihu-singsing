@@ -9,6 +9,7 @@ import re
 import time
 import urllib.request
 import wave
+from itertools import pairwise
 from urllib.parse import urlparse
 
 import pytest
@@ -642,6 +643,7 @@ def test_lyrics_panel_tabs(page):
     get, time, text = (page.locator(f"#lyr-tab-{k}") for k in ("get", "time", "text"))
     expect(page.locator("#align-local")).to_be_visible()
     get.click()
+    expect(page.locator("#time")).to_contain_text("/ 0:01")   # 音訊載好了：總長度不會再變
     at = page.locator("#time").inner_text()
     page.keyboard.press("ArrowRight")
     expect(time).to_be_focused()
@@ -945,6 +947,37 @@ def test_practice_fill_follows_character_widths_and_reload_clears_overlay(page, 
     _wait_overlay(page, server, (None, 0), 3)
 
 
+def test_wrapped_line_fill_follows_character_widths(page):
+    """長句換成好幾行時，逐字上色的邊界也停在正在唱的字的左緣（照各行接起來的長度算，不是只算一行）。"""
+    page.set_viewport_size({"width": 700, "height": 900})
+    units = _MIXED * 6
+    lrc = "[00:00.00]" + "".join(f"<00:00.{i * 2:02d}>{c}{' ' if c in ('I', 'love', 'you', '你', 'everyday') else ''}" for i, c in enumerate(units))
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "lrc": lrc}) if r.request.method == "GET" else r.continue_())
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.wait_for_function("document.getElementById('lyr-now').classList.contains('wrap')")
+    # 第二行起、不在行首的字（行首的邊界停在上一行的行尾）
+    words = page.evaluate("""units => {
+      const n = document.querySelector("#lyr-now .base").firstChild, r = document.createRange(), out = [];
+      let at = 0;
+      units.forEach((u, i) => { const s = n.data.indexOf(u, at); at = s + u.length; r.setStart(n, s); r.setEnd(n, at); const b = r.getClientRects()[0]; out.push([i, s, b.left, b.top]); });
+      return out.filter(([i, , , top]) => i && top > out[0][3] + 5 && Math.abs(out[i - 1][3] - top) < 2);
+    }""", units)
+    assert len(words) > 5
+    for i, at, _left, _top in words[:: len(words) // 5]:
+        page.locator("#seek").evaluate("(e, t) => { e.value = t; e.dispatchEvent(new Event('input', { bubbles: true })); }", i * 0.02)
+        page.wait_for_timeout(100)
+        gap, inside = page.evaluate("""at => {
+          const el = document.querySelector("#lyr-now"), n = el.querySelector(".base").firstChild, r = document.createRange(), o = el.getBoundingClientRect();
+          r.setStart(n, at); r.setEnd(n, at + 1);
+          const b = r.getBoundingClientRect(), pt = el.querySelector(".fill").style.clipPath.match(/polygon\\((.*)\\)/)[1].split(", ");
+          const [x, top] = pt[3].split(" ").map(parseFloat), y = b.top - o.top + b.height / 2;
+          return [x - (b.left - o.left), y > top];
+        }""", at)
+        assert abs(gap) < 3 and inside, (i, gap, inside)
+
+
 def test_practice_fill_counts_punctuation_with_previous_word(page):
     """練唱畫面：標點不單獨上色。標點的時間緊跟在字後面（單字對準之後就是這樣）時，「你，」照樣從 0 秒慢慢塗到 0.6 秒。"""
     page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "lrc": "[00:00.00]<00:00.00>你<00:00.05>，<00:00.60>我"}) if r.request.method == "GET" else r.continue_())
@@ -1042,3 +1075,426 @@ def test_looping_window_does_not_steal_overlay(page, server):
             assert json.load(r)["sid"] == SID1
         page.wait_for_timeout(100)
     other.close()
+
+
+def test_queue_scroll_follows_only_moved_row(page):
+    """整合審查：排隊清單捲開後，上面的歌一做完，清單就跳回有焦點的那列；在上緣按 ▲ 會多捲快一整個清單高。"""
+    order = [f"e2eq{i:02d}" for i in range(24)]
+
+    def fake_status(route):
+        st = route.fetch().json()
+        st["jobs"] = [{"id": j, "kind": "process", "status": "queued", "song": SID1, "label": j, "step": "", "progress": 0,
+                       "created": n, "order": n} for n, j in enumerate(order)]
+        route.fulfill(json=st)
+
+    def fake_move(route):
+        i = order.index(urlparse(route.request.url).path.split("/")[-2])
+        order.insert(i - 1, order.pop(i))   # 這裡只按 ▲
+        route.fulfill(json={})
+
+    page.route("**/api/status*", fake_status)
+    page.route("**/api/jobs/*/move", fake_move)
+    page.goto("/")
+    expect = _expect()
+    page.click("#jobs-toggle")
+    rows, top = page.locator("#jobs .job"), "document.getElementById('jobs').scrollTop"
+    expect(rows).to_have_count(24)
+    at = "(e => e.getBoundingClientRect().top - document.getElementById('jobs').getBoundingClientRect().top)"
+    rows.nth(15).locator(".job-mv", has_text="▲").evaluate(
+        f"e => {{ e.focus(); document.getElementById('jobs').scrollTop += {at}(e); }}")   # 按鈕貼齊清單上緣
+    before, height = page.evaluate(top), rows.nth(15).evaluate("e => e.offsetHeight")
+    button = page.evaluate_handle("document.activeElement")
+    page.keyboard.press("Enter")
+    page.wait_for_function(f"{top} < {before}")
+    assert before - page.evaluate(top) < height * 2, "只往上移一列，不能捲掉一整個清單高"
+    assert page.evaluate(f"{at}(document.activeElement)") >= -1
+    assert page.evaluate("e => document.activeElement === e && e === document.querySelectorAll('#jobs .job')[14].querySelector('.job-mv')", button)
+    assert page.evaluate(f"e => {at}(e.closest('.job'))", button) >= -1, "跟過去要整列露出來，不是只露按鈕"
+    page.evaluate(f"{top} = 0")
+    order.pop(0)                         # 最上面的做完、消失了，焦點還在下面那列
+    expect(rows).to_have_count(23)
+    page.wait_for_timeout(100)
+    assert page.evaluate(top) == 0
+
+
+def _fake_lyrics(page, sid: str, lrc: str) -> None:
+    """換掉一首歌的歌詞，長度改成 60 秒（測試歌只有 1 秒，跳不到後面的句子）。"""
+    page.route(f"**/api/songs/{sid}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "lrc": lrc}))
+    page.route(f"**/api/songs/{sid}", lambda r: r.fulfill(json={**r.fetch().json(), "duration": 60}))
+
+
+def _no_web_font(page) -> None:
+    """改用黑體。內建的粉圓載入時（loadingdone）會重量整個歌詞區，蓋掉要測的機制。"""
+    page.add_init_script("localStorage.setItem('font', '\"sans\"')")
+    page.route("**/api/config", lambda r: r.fulfill(json={**r.fetch().json(), "font": "sans"}))   # 開頁後會用伺服器的設定蓋掉
+
+
+def _web_font_unused(page) -> bool:
+    return page.evaluate("document.documentElement.dataset.font === 'sans' && [...document.fonts].every(f => f.status === 'unloaded')")
+
+
+def test_wrapped_lyric_color_follows_layout_while_paused(page):
+    """整合審查：只看歌詞、暫停時縮放視窗，長句在「換行／一行」之間切換，逐字上色要跟著新的排版。"""
+    page.set_viewport_size({"width": 700, "height": 640})
+    _no_web_font(page)
+    _fake_lyrics(page, SID1, f"[00:10.00]{'長' * 26}\n[00:20.00]下一句\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#disp-btn")
+    page.click("#mel-toggle")            # 旋律區看得到的話，它自己的 ResizeObserver 會重畫，測不到
+    page.keyboard.press("Escape")
+    page.click("#live-toggle")
+    _seek_line(page, 14, "長")
+    clip = "document.querySelector('#lyr-now .fill').style.clipPath"
+    wrapped = "document.getElementById('lyr-now').classList.contains('wrap')"
+    page.wait_for_function(f"{wrapped} && {clip}.startsWith('polygon')")
+    page.set_viewport_size({"width": 1920, "height": 900})
+    page.wait_for_function(f"!{wrapped}")
+    page.wait_for_timeout(200)
+    assert page.evaluate(clip) == ""
+    page.set_viewport_size({"width": 700, "height": 640})
+    page.wait_for_function(wrapped)
+    page.wait_for_timeout(200)
+    assert page.evaluate(clip).startswith("polygon")
+    assert _web_font_unused(page)
+
+
+def test_repeated_line_hides_lines_that_do_not_fit(page):
+    """整合審查：連續兩句一樣時「目前這句」的字沒變，後面換上來的長句放不下也沒有隱藏，露出半行。"""
+    page.set_viewport_size({"width": 960, "height": 640})   # 直播模式夠寬時歌詞區高度才固定
+    long = "很長的歌詞" * 25
+    _fake_lyrics(page, SID1, f"[00:10.00]同一句\n[00:20.00]同一句\n[00:30.00]短\n[00:40.00]{long}\n[00:50.00]{long}\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle")
+    line = """() => { const e = document.getElementById("lyr-next2"), b = document.getElementById("lyr");
+        return { text: e.textContent, hidden: e.style.visibility === "hidden", fits: e.offsetTop + e.offsetHeight <= b.clientHeight + 1 }; }"""
+    _seek_line(page, 12, "同一句")
+    assert page.evaluate(line) == {"text": "短", "hidden": False, "fits": True}
+    # 兩句的字一樣，_seek_line 分不出來；上面已經等到音檔載完，直接跳
+    page.locator("#seek").evaluate("e => { e.value = 22; e.dispatchEvent(new Event('input', { bubbles: true })); }")
+    page.wait_for_function(f"({line})().text.startsWith('很長')")
+    page.wait_for_timeout(200)
+    assert page.evaluate(line) == {"text": long, "hidden": True, "fits": False}
+
+
+def test_category_bar_keeps_scroll_on_reload(page):
+    """整合審查：背景工作做完一首會重讀歌曲庫，不能把使用者捲開的分類列拉回目前的分類；切回歌曲庫時照樣要看得到目前的分類。"""
+    job = {"id": "e2ecat", "kind": "process", "status": "running", "song": SID1, "label": "", "step": "分離人聲", "progress": 0.5,
+           "created": 1, "order": None}
+    page.route("**/api/categories", lambda r: r.fulfill(json=[f"很長的分類名稱{i:02d}" for i in range(60)]))
+    page.route("**/api/status*", lambda r: r.fulfill(json={**r.fetch().json(), "jobs": [job]}))
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)               # 先開過一首，等一下才能切到練唱畫面再切回來
+    page.click("#nav-lib")
+    cur, top = page.locator("#cats .cat", has_text="很長的分類名稱59"), "document.getElementById('cats').scrollTop"
+    cur.click()
+    expect(cur).to_have_class(re.compile(r"\bcur\b"))
+    page.evaluate(f"{top} = 0")
+    with page.expect_response(lambda r: r.url.endswith("/api/categories")):
+        job["status"] = "done"
+    page.wait_for_timeout(200)
+    assert page.evaluate(top) == 0
+    page.click("#nav-practice")
+    page.click("#nav-lib")
+    page.wait_for_function(f"{top} > 0")
+
+
+# ------------------------------------------------------------ 大量資料下的排版
+LONG_LYRIC = "很長的歌詞" * 20
+
+
+def _seek_line(page, t: int, ends: str) -> None:
+    """跳到 t 秒，直到「目前這句」換成結尾是 ends 的那句。剛開歌、音檔還沒載完時位置會被歸零，所以重複跳到生效。"""
+    page.wait_for_function("""([t, ends]) => { if (document.querySelector('#lyr-now .base').textContent.endsWith(ends)) return true;
+        const s = document.querySelector('#seek'); s.value = t; s.dispatchEvent(new Event('input', { bubbles: true })); return false; }""", arg=[t, ends])
+    page.wait_for_timeout(200)
+
+
+def test_unbroken_artist_does_not_widen_song_rows(page):
+    """路徑、底線檔名這種不換行的長字串把整列歌曲撐到畫面外。"""
+    page.set_viewport_size({"width": 390, "height": 844})
+    long = "very_long_unbroken_file_name_" * 6
+
+    def songs(r) -> None:
+        j = r.fetch().json()
+        for s in j:
+            s["artist"] = long
+        r.fulfill(json=j)
+
+    page.route("**/api/songs", songs)
+    page.goto("/")
+    _expect()(page.locator(".song").first).to_contain_text(long)
+    assert page.locator(".song").evaluate_all("es => es.every(e => e.getBoundingClientRect().right <= innerWidth && e.scrollWidth <= e.clientWidth)")
+
+
+@pytest.mark.parametrize(("width", "height"), [(390, 844), (1280, 720)])
+def test_long_lyric_line_stays_readable_and_controls_do_not_jump(page, width, height):
+    """長句把「目前這句」縮到幾 px；各句長短不同時歌詞區忽高忽低，下面的控制列跟著跳。"""
+    page.set_viewport_size({"width": width, "height": height})
+    _fake_lyrics(page, SID1, f"[00:10.00]短\n[00:20.00]{LONG_LYRIC}\n[00:30.00]短\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    state = """() => { const size = id => parseFloat(getComputedStyle(document.getElementById(id)).fontSize);
+        return { bigger: size("lyr-now") > size("lyr-next"), top: Math.round(document.querySelector(".transport").getBoundingClientRect().top + scrollY) }; }"""
+    seen = []
+    for t, text in ((12, "短"), (22, LONG_LYRIC), (32, "短")):
+        _seek_line(page, t, text)
+        seen.append(page.evaluate(state))
+    assert all(s["bigger"] for s in seen), seen
+    assert len({s["top"] for s in seen}) == 1, seen
+
+
+def test_lyrics_height_follows_window_height(page):
+    """整合審查：只看歌詞時只改視窗高度，歌詞區停在原本的高度，播放列掉到畫面外。"""
+    page.set_viewport_size({"width": 1000, "height": 1150})
+    _no_web_font(page)
+    _fake_lyrics(page, SID1, "[00:10.00]短\n[00:20.00]下一句\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#disp-btn")
+    page.click("#mel-toggle")
+    page.keyboard.press("Escape")
+    _seek_line(page, 12, "短")
+    for height, want in ((1150, 640), (620, 347), (1150, 640)):   # style.css：clamp(320px, 56vh, 640px)
+        page.set_viewport_size({"width": 1000, "height": height})
+        page.wait_for_function("h => Math.abs(document.getElementById('lyr').offsetHeight - h) <= 1", arg=want, timeout=5000)
+        assert _box(page, ".transport:not(.transport2)")["bottom"] <= height
+    assert _web_font_unused(page)
+
+
+def test_live_long_lines_do_not_overlap(page):
+    """直播模式在矮視窗遇到連續長句，各行被壓扁、字疊在一起。"""
+    page.set_viewport_size({"width": 960, "height": 640})
+    _fake_lyrics(page, SID1, "".join(f"[00:{t}.00]{LONG_LYRIC}{t}\n" for t in (10, 20, 30, 40)))
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle")
+    _seek_line(page, 22, "20")
+    rows = page.evaluate("""() => ["lyr-prev", "lyr-now", "lyr-next"].map(id => document.getElementById(id))
+        .map(e => ({ top: e.offsetTop, height: e.offsetHeight, content: e.scrollHeight }))""")
+    assert all(r["content"] <= r["height"] + 4 for r in rows), rows
+    assert all(a["top"] + a["height"] <= b["top"] + 1 for a, b in pairwise(rows)), rows
+
+
+def test_batch_add_button_visible_with_many_results(page):
+    """批次查到幾十首時，「加入下載佇列」被推到對話框下面，要捲到底才看得到。"""
+    page.set_viewport_size({"width": 1280, "height": 720})
+    page.route("**/api/youtube/resolve", lambda r: r.fulfill(json={"items": [{"url": "u", "title": f"歌{i}", "duration": 200} for i in range(50)]}))
+    page.goto("/")
+    _expect()(page.locator(".song").first).to_be_visible()
+    page.evaluate("document.body.classList.add('yt-on')")   # 測試伺服器沒開 YouTube 下載
+    page.click("#batch-open")
+    page.fill("#batch-text", "晴天")
+    page.click("#batch-resolve")
+    _expect()(page.locator(".batch-item")).to_have_count(50)
+    assert _box(page, "#batch-add")["bottom"] <= _box(page, "#batch-dlg")["bottom"]
+
+
+def test_long_queue_scrolls_by_itself(page):
+    """排隊幾十首時歌曲庫被推到好幾個畫面下面；百分比位數變多時卡片重新折行、跳高。"""
+    def status(r) -> None:
+        j = r.fetch().json()
+        j["jobs"] = [{"id": f"e2ej{i}", "kind": "process", "status": "queued", "song": SID1, "label": f"排隊的歌{i}", "step": "",
+                      "progress": 0.09, "created": i, "order": i} for i in range(30)]
+        r.fulfill(json=j)
+
+    page.route("**/api/status*", status)
+    page.goto("/")
+    page.click("#jobs-toggle")
+    _expect()(page.locator("#jobs .job")).to_have_count(30)
+    assert page.locator("#jobs").evaluate("e => e.offsetHeight <= innerHeight * 0.4 + 1 && e.scrollHeight > e.clientHeight")
+    widths = page.locator("#jobs .job .num").first.evaluate("e => { const a = e.offsetWidth; e.textContent = '100%'; return [a, e.offsetWidth]; }")
+    assert widths[0] == widths[1], widths
+
+
+TRANSPORT_TOP = "Math.round(document.querySelector('.transport').getBoundingClientRect().top + scrollY)"
+
+
+def test_narrow_live_controls_do_not_jump(page):
+    """整合審查：寬度 760px 以下的直播模式歌詞區隨內容變高，換句時下面的控制列跟著跳。"""
+    page.set_viewport_size({"width": 700, "height": 900})
+    _fake_lyrics(page, SID1, f"[00:10.00]短\n[00:20.00]短\n[00:30.00]{LONG_LYRIC}\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle")
+    tops = []
+    for t, text in ((12, "短"), (32, LONG_LYRIC), (12, "短")):
+        _seek_line(page, t, text)
+        tops.append(page.evaluate(TRANSPORT_TOP))
+    assert len(set(tops)) == 1, tops
+
+
+def test_lyrics_height_remeasured_while_on_first_line(page):
+    """整合審查：停在第一句時改視窗寬度，第一句沒重新排版就量，鎖定值偏小，換句時控制列仍會跳。"""
+    page.set_viewport_size({"width": 1400, "height": 900})
+    _no_web_font(page)
+    _fake_lyrics(page, SID1, f"[00:10.00]{'長' * 55}\n[00:20.00]短\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    _seek_line(page, 12, "長")
+    page.set_viewport_size({"width": 390, "height": 900})
+    page.wait_for_function("document.getElementById('lyr-now').classList.contains('wrap')")
+    page.wait_for_timeout(500)
+    first = page.evaluate(TRANSPORT_TOP)
+    _seek_line(page, 22, "短")
+    assert page.evaluate(TRANSPORT_TOP) == first
+    assert _web_font_unused(page)
+
+
+def test_typing_lyrics_keeps_page_scroll(page):
+    """整合審查：捲到最底改歌詞，每打一個字就重量整首歌詞的高度：頁面往上跳，打字也會頓。"""
+    page.set_viewport_size({"width": 1000, "height": 700})
+    _no_web_font(page)
+    _fake_lyrics(page, SID1, f"[00:10.00]短\n[00:20.00]{LONG_LYRIC}\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    _seek_line(page, 12, "短")
+    page.click("#lyr-tab-text")
+    _expect()(page.locator("#lrc-view")).to_be_visible()
+    seen = page.evaluate("""async () => {
+        const wait = ms => new Promise(r => setTimeout(r, ms)), frame = () => new Promise(r => requestAnimationFrame(r));
+        const v = document.getElementById("lrc-view"), tops = [];
+        let locks = 0;
+        new MutationObserver(() => locks++).observe(document.getElementById("lyr"), { attributeFilter: ["style"] });
+        scrollTo(0, 1e6); await wait(200);
+        const start = scrollY;
+        for (let i = 0; i < 5; i++) {
+            v.value += "字"; v.dispatchEvent(new Event("input", { bubbles: true }));
+            await frame(); await frame(); tops.push(scrollY);
+        }
+        const typing = locks;
+        await wait(800); tops.push(scrollY);
+        return { start, tops, typing, after: locks };
+    }""")
+    assert seen["start"] > 0 and set(seen["tops"]) == {seen["start"]}, seen
+    assert (seen["typing"], seen["after"]) == (0, 1), seen   # 打字中不量，停手後量一次
+    assert _web_font_unused(page)
+
+
+def test_queue_top_button_by_mouse_keeps_scroll(page):
+    """整合審查：滑鼠按 ⤒ 後清單跟著捲到最上面，要連續移好幾首得一直捲回來。"""
+    order = [f"e2et{i:02d}" for i in range(24)]
+
+    def status(r) -> None:
+        j = r.fetch().json()
+        j["jobs"] = [{"id": x, "kind": "process", "status": "queued", "song": SID1, "label": "", "step": "", "progress": 0,
+                      "created": n, "order": n} for n, x in enumerate(order)]
+        r.fulfill(json=j)
+
+    def top(r) -> None:
+        order.insert(0, order.pop(order.index(urlparse(r.request.url).path.split("/")[-2])))
+        r.fulfill(json={})
+
+    page.route("**/api/status*", status)
+    page.route("**/api/jobs/*/top", top)
+    page.goto("/")
+    page.click("#jobs-toggle")
+    rows = page.locator("#jobs .job")
+    _expect()(rows).to_have_count(24)
+    button = rows.nth(20).locator(".job-top")
+    button.scroll_into_view_if_needed()
+    row, before = rows.nth(20).element_handle(), page.locator("#jobs").evaluate("e => e.scrollTop")
+    button.click()
+    page.wait_for_function("e => document.querySelector('#jobs .job') === e", arg=row)
+    page.wait_for_timeout(100)
+    assert page.locator("#jobs").evaluate("e => e.scrollTop") > before - row.evaluate("e => e.offsetHeight")
+
+
+def test_live_mode_keeps_current_category_visible(page):
+    """整合審查：開直播模式後分類列變矮，目前選的分類被捲在外面。"""
+    page.route("**/api/categories", lambda r: r.fulfill(json=[f"很長的分類名稱{i:02d}" for i in range(60)]))
+    page.goto("/")
+    cur = page.locator("#cats .cat", has_text="很長的分類名稱59")
+    cur.click()
+    _expect()(cur).to_have_class(re.compile(r"\bcur\b"))
+    page.click("#live-toggle")
+    page.wait_for_function("""() => { const b = document.getElementById('cats'), c = b.querySelector('.cur');
+        const at = c.getBoundingClientRect().top - b.getBoundingClientRect().top; return at >= -1 && at + c.offsetHeight <= b.clientHeight + 1; }""", timeout=5000)
+
+
+def test_live_long_previous_line_keeps_current_line_visible(page):
+    """整合審查：直播模式上一句很長時折成好幾行，把正在唱的那句推出歌詞區。"""
+    page.set_viewport_size({"width": 960, "height": 640})
+    _fake_lyrics(page, SID1, f"[00:10.00]{LONG_LYRIC * 2}\n[00:20.00]短\n[00:30.00]下一句\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle")
+    _seek_line(page, 22, "短")
+    assert page.evaluate("""() => { const b = document.getElementById('lyr').getBoundingClientRect(), n = document.getElementById('lyr-now').getBoundingClientRect();
+        return n.top >= b.top - 1 && n.bottom <= b.bottom + 1; }""")
+
+
+def test_font_change_refits_lyrics_while_paused(page):
+    """整合審查：暫停時換字型，長句沿用舊字型量的字級和換行。"""
+    page.set_viewport_size({"width": 1280, "height": 720})
+    _fake_lyrics(page, SID1, f"[00:10.00]{'iiii ' * 8}\n[00:20.00]下一句\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle")
+    _seek_line(page, 12, "iiii")
+    page.evaluate("document.documentElement.dataset.font = 'kai'")   # 楷體和黑體只差歌詞字型，版面不會跟著動
+    page.wait_for_timeout(500)
+    size = "parseFloat(getComputedStyle(document.getElementById('lyr-now')).fontSize)"
+    before = page.evaluate(size)
+    page.add_style_tag(content='html[data-font="sans"] { --lyric: "Courier New", monospace !important; }')   # 換成寬很多的字型
+    page.evaluate("document.documentElement.dataset.font = 'sans'")
+    page.wait_for_function(f"x => {size} < x - 3", arg=before, timeout=5000)
+
+
+def test_lyrics_height_counts_lines_that_start_close_together(page):
+    """整合審查：兩句相隔不到 0.05 秒時，量高度量到的是下一句，前面那句長的漏量。"""
+    page.set_viewport_size({"width": 390, "height": 900})
+    _fake_lyrics(page, SID1, f"[00:10.02]{'長' * 55}\n[00:10.06]短\n[00:20.00]下一句\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    _seek_line(page, 10, "長")
+    first = page.evaluate(TRANSPORT_TOP)
+    _seek_line(page, 15, "短")
+    assert page.evaluate(TRANSPORT_TOP) == first
+
+
+def test_queue_mouse_up_twice_keeps_row_visible(page):
+    """整合審查：滑鼠連按 ▲，捲動錨定多捲一列，移動中的那列跳出清單上緣。"""
+    order = [f"e2em{i:02d}" for i in range(24)]
+
+    def status(r) -> None:
+        j = r.fetch().json()
+        j["jobs"] = [{"id": x, "kind": "process", "status": "queued", "song": SID1, "label": "", "step": "", "progress": 0,
+                      "created": n, "order": n} for n, x in enumerate(order)]
+        r.fulfill(json=j)
+
+    def move(r) -> None:
+        i = order.index(urlparse(r.request.url).path.split("/")[-2])
+        order.insert(i - 1, order.pop(i))   # 這裡只按 ▲
+        r.fulfill(json={})
+
+    page.route("**/api/status*", status)
+    page.route("**/api/jobs/*/move", move)
+    page.goto("/")
+    page.click("#jobs-toggle")
+    rows = page.locator("#jobs .job")
+    _expect()(rows).to_have_count(24)
+    at = "(e => e.getBoundingClientRect().top - document.getElementById('jobs').getBoundingClientRect().top)"
+    row = rows.nth(10).element_handle()
+    row.evaluate(f"e => {{ document.getElementById('jobs').scrollTop += {at}(e) - e.offsetHeight - 8; }}")   # 上面留一列多一點
+    for index in (9, 8, 7):
+        rows.nth(index + 1).locator(".job-mv", has_text="▲").click()
+        page.wait_for_function("([e, i]) => document.querySelectorAll('#jobs .job')[i] === e", arg=[row, index])
+        page.wait_for_timeout(150)
+        seen = row.evaluate(f"e => [{at}(e), {at}(e) + e.offsetHeight, document.getElementById('jobs').clientHeight]")
+        assert seen[0] >= -1 and seen[1] <= seen[2] + 1, (index, seen)
+
+def test_live_next_line_is_not_cut_mid_row(page):
+    """整合審查：直播模式「下一句」放不下時，下緣露出半行。"""
+    page.set_viewport_size({"width": 1000, "height": 620})
+    _no_web_font(page)
+    _fake_lyrics(page, SID1, f"[00:10.00]短\n[00:20.00]{LONG_LYRIC * 2}\n")
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle")
+    _seek_line(page, 12, "短")
+    page.wait_for_function("""() => { const b = document.getElementById('lyr').getBoundingClientRect(), n = document.getElementById('lyr-next');
+        const line = parseFloat(getComputedStyle(n).lineHeight), r = n.getBoundingClientRect();
+        return n.style.visibility === 'hidden' || (r.bottom <= b.bottom + 1 && Math.abs(r.height / line - Math.round(r.height / line)) < 0.1); }""", timeout=5000)

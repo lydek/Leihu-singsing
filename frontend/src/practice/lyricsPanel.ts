@@ -7,7 +7,7 @@ import { libGen, reprocessMax, setVocalMode } from "../lib/library";
 import { app, practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { fmt } from "../lib/util";
-import { autoChars, cur, distributeChars, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
+import { autoChars, cur, distributeChars, holdLyrHeight, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
 import { KS, requestFuri } from "./kana";
 import { isPunct, lrcTime, parseLrc, toLrc, type Line } from "./lyrics";
 
@@ -84,7 +84,7 @@ export function saveLyrics() {
   return flushLyrics();
 }
 // 文字框打字也自動儲存：停手 2 秒後存（每打一個字就存會一直跳「歌詞已儲存」）
-export function onLrcInput(v: string) { S.lrc = v; setLines(v); if (S.song) saveLyricsSoon(2000); }
+export function onLrcInput(v: string) { S.lrc = v; setLines(v); holdLyrHeight(); if (S.song) saveLyricsSoon(2000); }
 
 /* ------------------------------------------------------------ 復原 */
 /* 歌詞改動前的內容（時間調整、對齊、套用線上歌詞、匯入、跟拍打點），Ctrl+Z 或「復原」一步一步退回；換歌就清空

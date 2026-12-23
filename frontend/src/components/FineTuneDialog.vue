@@ -32,7 +32,7 @@ watch(() => FT.open, open => {
   <div v-show="FT.open" id="ft" ref="box" class="ft" role="dialog" aria-modal="true" aria-labelledby="ft-title">
     <header class="ft-head">
       <b id="ft-title">歌詞逐字微調</b>
-      <span id="ft-song" class="hint">{{ FT.song }}</span>
+      <span id="ft-song" class="hint" :title="FT.song">{{ FT.song }}</span>
       <span class="spacer"></span>
       <button id="ft-prev" type="button" title="上一句（PageUp）" @click="ftGo(FT.k - 1)">◀ 上一句</button>
       <span id="ft-pos" class="num">第 {{ FT.k + 1 }} / {{ FT.total }} 句</span>
