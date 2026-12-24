@@ -27,6 +27,7 @@ from .common import (
     vjobs,
     yt_submit,
 )
+from .library import _LOUD_BUSY
 from .live import _SETLIST_LOCK, _setlist_read
 
 
@@ -557,26 +558,45 @@ def hq_prefetch() -> None:
         time.sleep(120)
 
 
+def _loudness_due(d) -> bool:
+    """分軌齊了，但各組合的響度還沒量，或量過之後分軌又改寫過。"""
+    meta, sig = P.read_meta(d), P._stems_sig(d)
+    return bool(meta.get("steps", {}).get("separate") and sig
+                and not (meta.get("combo_lufs") and meta.get("combo_lufs_sig") == sig))
+
+
 def loudness_backfill() -> None:
-    """舊歌曲在背景補量各音軌組合的響度（每首約 2～3 秒）。
-    有處理工作在跑時先暫停，不和分軌、辨識搶資源；沒補到的歌第一次開啟時會當場量。"""
+    """在背景補量各音軌組合的響度（每首約 2～3 秒）：還沒量過的，還有
+    2.4.5：量過之後分軌又改寫過的（主唱搬回、精細分離…），不然播放時照舊的數字調音量，會比別首大聲或小聲。
+    平常只看檔案時間，很快；直播中、有處理工作在跑時暫停。"""
     time.sleep(60)
-    try:
-        dirs = [d for d in P.LIB.iterdir() if d.is_dir() and (d / "meta.json").exists()]
-    except OSError:
-        return
-    for d in dirs:
-        while any(j["status"] == "running" for j in jobs.active() + vjobs.active()):
-            time.sleep(30)
-        with P.library_writer():   # fork（69）：搬移中等搬完，再用新的位置
+    tried = {}   # fork：量不出來的（檔案壞了）不要每 10 分鐘重算一次，分軌再改寫過才再試
+    while True:
+        try:
+            dirs = [d for d in P.LIB.iterdir() if d.is_dir() and (d / "meta.json").exists()]
+        except OSError:
+            dirs = []
+        n = 0
+        for d in dirs:
             try:
-                d = P.LIB / d.name
-                meta = P.read_meta(d)
-                if meta.get("steps", {}).get("separate") and not meta.get("combo_lufs"):
+                if not _loudness_due(d) or tried.get(d) == P._stems_sig(d):
+                    continue
+                while P.live_status()["hold"] or P.STORAGE.get("moving") \
+                        or any(j["status"] == "running" for j in jobs.active() + vjobs.active()):
+                    time.sleep(15)
+                with P.library_writer():   # fork（69）：搬移中等搬完，再用新的位置
+                    d = P.LIB / d.name
+                    if d.name in _LOUD_BUSY or not _loudness_due(d):   # 等的期間開過這首、已經量好了，或歌刪掉了
+                        continue
+                    tried[d] = P._stems_sig(d)
                     P.measure_stem_loudness(d)
+                n += 1
+                time.sleep(1)
             except Exception as e:
                 P.log_error("loudness_backfill", e)
-        time.sleep(1)
+        if n:
+            print(f"[loudness] 重新量了 {n} 首歌的音量", flush=True)
+        time.sleep(600)
 
 
 # ---------------------------------------------------------------- 佇列跨重開保存（2.3.3）

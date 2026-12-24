@@ -285,13 +285,14 @@ _LOUD_BUSY: set = set()
 _LOUD_LOCK = threading.Lock()
 
 
-def _refresh_loudness(sid: str) -> None:
+def _refresh_loudness(sid: str) -> bool:
+    """分軌改寫過、響度還是舊的：在背景重算。回傳是不是正在重算。"""
     d = P.song_dir(sid)
     if P.read_meta(d).get("combo_lufs_sig") == P._stems_sig(d):
-        return
+        return False
     with _LOUD_LOCK:   # fork：同時開兩次也只算一次
         if sid in _LOUD_BUSY:
-            return
+            return True
         _LOUD_BUSY.add(sid)
 
     def run():
@@ -303,6 +304,14 @@ def _refresh_loudness(sid: str) -> None:
         finally:
             _LOUD_BUSY.discard(sid)
     threading.Thread(target=run, daemon=True, name="loudness-refresh").start()
+    return True
+
+
+@bp.get("/api/songs/<sid>/loudness")
+def song_loudness(sid):
+    """開歌時響度正在重算（loudness_stale）：畫面用這個問算好了沒，好了就換成新的音量。"""
+    d = P.song_dir(sid)
+    return jsonify(busy=sid in _LOUD_BUSY, combo_lufs=P.read_meta(d).get("combo_lufs"))
 
 
 @bp.get("/api/songs/<sid>")
@@ -324,7 +333,7 @@ def song(sid):
             if not meta.get("combo_lufs"):
                 meta = P.measure_stem_loudness(d)   # 各音軌組合的響度（只算一次）
             else:
-                _refresh_loudness(sid)   # 分軌後來變過：先用原本的數字開歌，在背景重算，不讓使用者等
+                meta["loudness_stale"] = _refresh_loudness(sid)   # 分軌後來變過：先用原本的數字開歌，在背景重算，不讓使用者等
     meta["norm_gain_db"] = P.norm_gain_db(meta)
     meta["norm_target"] = P.TARGET_LUFS
     meta["norm_range"] = [P.NORM_MIN_DB, P.NORM_MAX_DB]
