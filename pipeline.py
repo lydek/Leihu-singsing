@@ -2055,7 +2055,8 @@ def join_pieces(pieces: list, bounds: list[tuple[int, int]], n: int, sr: int, sp
     fork：各段是分開移調的，重疊處的相位對不上，直接線性淡化音量會凹下去。所以：
     1. 下一段在原本時間點的前後 5 ms 內找和上一段尾巴最吻合的位置。位移每段都從原本的時間點算，
        不會累積，伴奏和旋律線、歌詞不會越來越不同步。
-    2. 依兩邊的相關程度調整淡化音量：不相關時保持功率，完全同相時就是線性（不會凸起來）。"""
+    2. 依兩邊的相關程度調整淡化音量：不相關時保持功率，完全同相時就是線性（不會凸起來）；
+       會超過滿刻度時少加一點，不削波。"""
     total = int(round(n / speed))
     ch = pieces[0][0].shape[0]
     out = np.zeros((ch, total), dtype=np.float32)
@@ -2072,19 +2073,29 @@ def join_pieces(pieces: list, bounds: list[tuple[int, int]], n: int, sr: int, sp
         if not i:
             out[:, g0:g0 + l1 - l0] = seg[:, l0:l1]
             continue
+        if i == len(bounds) - 1:   # 最後一段後面沒有多帶的聲音：用尾端反折補上，才能往後找
+            seg = np.pad(seg, ((0, 0), (0, reach)), "reflect")
         tail = out[:, g0:g0 + xf]   # 上一段的尾巴（還沒淡出），下面直接改 out
         lo, hi = min(reach, l0), min(reach, seg.shape[1] - l1)
         near = seg[:, l0 - lo:l0 + xf + hi].astype(np.float64)
         match = sum(np.correlate(y, x, "valid") for y, x in zip(near, tail.astype(np.float64)))
         power = np.cumsum(np.concatenate([[0.0], (near ** 2).sum(0)]))
-        score = match / np.sqrt(power[xf:] - power[:-xf] + 1e-12)
-        lag = int(np.argmax(score)) - lo if score.max() > 0 else 0   # 沒有正相關的位置（例如靜音）就不動
+        score = match / np.sqrt(power[xf:] - power[:-xf] + 1e-30)
+        lag = 0
+        if score.max() > 0:   # 沒有正相關的位置（例如靜音）就不動
+            best = np.flatnonzero(score >= score.max() * (1 - 1e-6)) - lo   # 週期性的聲音有好幾個一樣好的位置
+            lag = int(best[np.argmin(np.abs(best))])   # 挑移動最少的
         l0, l1 = l0 + lag, l1 + lag
         head = seg[:, l0:l0 + xf]
-        rho = float(np.vdot(tail, head)) / math.sqrt(float(np.vdot(tail, tail)) * float(np.vdot(head, head)) + 1e-12)
-        gain = 1 / np.sqrt(t * t + (1 - t) ** 2 + 2 * max(rho, 0.0) * t * (1 - t))   # 負相關不再加大
-        tail *= (1 - t) * gain
-        tail += head * t * gain
+        energy = math.sqrt(float(np.vdot(tail, tail)) * float(np.vdot(head, head)))
+        rho = min(max(float(np.vdot(tail, head)) / energy, 0.0), 1.0) if energy else 0.0   # 負相關不再加大
+        gain = 1 / np.sqrt(t * t + (1 - t) ** 2 + 2 * rho * t * (1 - t))
+        limit = max(1.0, float(np.abs(tail).max()), float(np.abs(head).max()))   # 滿刻度（兩段本來就超過時用它們的峰值）
+        mix = tail * (1 - t) + head * t
+        extra = mix * (gain - 1)   # 比線性多加的音量；兩端是 0，整段乘上同一個比例不會有斷點
+        over = np.abs(mix + extra) > limit
+        keep = float(((limit - np.abs(mix[over])) / np.abs(extra[over])).min()) if over.any() else 1.0
+        tail[:] = mix + extra * keep
         out[:, g0 + xf:g0 + l1 - l0] = seg[:, l0 + xf:l1]
     return out
 

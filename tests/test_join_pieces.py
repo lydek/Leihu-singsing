@@ -33,12 +33,47 @@ def _rms(x):
     return float(np.sqrt(np.mean(x.astype(np.float64) ** 2)))
 
 
-@pytest.mark.parametrize("speed", [0.8, 1.0, 1.25])
-def test_same_signal_unchanged(P, speed):
+@pytest.mark.parametrize("level", [1.0, 1e-5])
+@pytest.mark.parametrize("speed", [0.5, 1.0, 1.5])
+def test_same_signal_unchanged(P, speed, level):
     n = SECS * P.SR + 123
-    ref = _noise(0, int(round(n / speed)))
+    ref = _noise(0, int(round(n / speed))) * np.float32(level)
     pieces, bounds = _cut(P, ref, n, speed)
-    assert np.abs(P.join_pieces(pieces, bounds, n, P.SR, speed) - ref).max() < 1e-6
+    assert np.abs(P.join_pieces(pieces, bounds, n, P.SR, speed) - ref).max() <= 1e-6 * np.abs(ref).max()
+
+
+def test_periodic_signal_stays_in_place(P):
+    """週期性的聲音有好幾個一樣好的位置：原本就對齊時不能移一個週期（後面的鼓點會跟著跑掉）。"""
+    n = SECS * P.SR
+    ref = np.tile(0.3 * np.sin(2 * np.pi * 300 * np.arange(n) / P.SR).astype(np.float32), (2, 1))
+    ref[:, 8 * P.SR] = 0.9
+    pieces, bounds = _cut(P, ref, n, 1.0)
+    assert np.abs(P.join_pieces(pieces, bounds, n, P.SR, 1.0) - ref).max() < 1e-6
+
+
+def test_every_seam_is_realigned(P):
+    """每段各偏一點（前後都有，最後一段要往後找）：每個接縫都要對回原位。"""
+    n = SECS * P.SR
+    wide = _noise(0, n + 2000)
+    ref = wide[:, 1000:1000 + n]
+    bounds = P.shift_parts(n, P.SR)
+    pieces = []
+    for (a, b), late in zip(bounds, (0, 150, -100, -80)):
+        sa, sb = max(0, a - P.SR), min(n, b + P.SR)
+        pieces.append((wide[:, 1000 + sa + late:1000 + sb + late].copy(), sa))
+    out = P.join_pieces(pieces, bounds, n, P.SR, 1.0)
+    keep = n - int(0.005 * P.SR)   # 歌的最後 5 ms 沒有多帶的聲音可讀
+    assert np.abs(out[:, :keep] - ref[:, :keep]).max() < 1e-6
+
+
+def test_louder_join_does_not_clip(P):
+    n = SECS * P.SR
+    bounds = P.shift_parts(n, P.SR)
+    pieces = []
+    for i, (a, b) in enumerate(bounds):
+        sa, sb = max(0, a - P.SR), min(n, b + P.SR)
+        pieces.append((np.random.default_rng(i).uniform(-0.99, 0.99, (2, sb - sa)).astype(np.float32), sa))
+    assert np.abs(P.join_pieces(pieces, bounds, n, P.SR, 1.0)).max() <= 1.0 + 1e-6
 
 
 def test_uncorrelated_pieces_keep_level_and_time(P):
