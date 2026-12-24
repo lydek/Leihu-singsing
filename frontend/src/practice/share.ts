@@ -6,12 +6,12 @@ import { DLG } from "../lib/dialogs";
 import { waitJob } from "../lib/jobs";
 import { store } from "../lib/store";
 import { clamp, fmt } from "../lib/util";
-import { ac, pause, S } from "./engine";
+import { ac, fadeStop, pause, S, startFaded } from "./engine";
 import { fmtKey } from "./mic";
 
 const BRAND = "雷虎練唱工具";
 // 音訊節點、緩衝區不放進 reactive
-const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, t0: 0, start: 0, req: 0, exp: 0, master: 0, drag: false, sug: null, reset: false };
+const SH: Record<string, any> = { take: null, bufs: {}, nodes: null, lim: null, t0: 0, start: 0, req: 0, exp: 0, master: 0, drag: false, sug: null, reset: false };
 // C31：記住上次的格式、範圍、人聲美化（殘響原本就記）；存的值不認得就用預設
 const FORMATS = ["mp3", "wav", "mp4", "png"];
 const savedFormats = store.get<unknown>("share:formats", null);
@@ -108,29 +108,28 @@ export async function shPrepare(withBalance: boolean) {
 let shRaf = 0;
 function shPlay() {
   const c = ac(); c.resume(); shStop(true);   // 保留剛設定的位置（不要被停止時的播放位置蓋掉）
-  const lim = c.createDynamicsCompressor();   // 和匯出時一樣加限幅
-  lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.003; lim.release.value = 0.08;
-  lim.connect(c.destination);
-  const master = c.createGain(); master.gain.value = Math.pow(10, (SH.master || 0) / 20);   // 和匯出相同的整體音量
-  master.connect(lim);
-  const nodes: Record<string, any> = {};
-  for (const k of ["vocal", "back", "inst"]) {
-    const src = c.createBufferSource(); src.buffer = SH.bufs[k];
-    const g = c.createGain(); src.connect(g); g.connect(master);
-    src.start(c.currentTime + 0.05, SHR.pos);
-    nodes[k] = g; nodes[k + "Src"] = src;
+  if (!SH.lim) {   // 和匯出時一樣加限幅。只建一個、一直接著：停止時拆掉的話，淡出的尾巴會被切掉
+    const lim = SH.lim = c.createDynamicsCompressor();
+    lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20; lim.attack.value = 0.003; lim.release.value = 0.08;
+    lim.connect(c.destination);
   }
-  nodes.lim = lim;
+  const master = c.createGain(); master.gain.value = Math.pow(10, (SH.master || 0) / 20);   // 和匯出相同的整體音量
+  master.connect(SH.lim);
+  const nodes: Record<string, any> = { faded: [] }, when = c.currentTime + 0.05;
+  for (const k of ["vocal", "back", "inst"]) {
+    const n = startFaded(SH.bufs[k], when, SHR.pos), g = c.createGain();
+    n.f.connect(g); g.connect(master);
+    nodes[k] = g; nodes.faded.push(n);
+  }
   SH.nodes = nodes; shApplyGains();
-  SHR.playing = true; SH.t0 = c.currentTime + 0.05 - SHR.pos;
+  SHR.playing = true; SH.t0 = when - SHR.pos;
   pause();   // 練唱畫面的播放先停掉
   cancelAnimationFrame(shRaf); shRaf = requestAnimationFrame(shTick);   // fork（F11）：重播時先取消舊的那條，連按跳轉才不會一按多一條
 }
 function shStop(keepPos = false) {
   if (SH.nodes) {
     if (!keepPos) SHR.pos = Math.min(SHR.max || 0, Math.max(0, ac().currentTime - SH.t0));
-    for (const k of ["vocal", "back", "inst"]) { try { SH.nodes[k + "Src"].stop(); } catch {} }
-    SH.nodes.lim.disconnect();
+    SH.nodes.faded.forEach(fadeStop);
   }
   SH.nodes = null; SHR.playing = false;
 }
