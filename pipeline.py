@@ -411,16 +411,20 @@ def song_dir(song_id: str) -> Path:
 _META_LOCK = threading.RLock()
 
 
-def _replace_retry(src: Path, dst: Path) -> None:
-    """Windows 上目標檔剛好被別的程式（防毒、雲端同步、其他讀取）開著時，取代會失敗；稍等重試幾次。"""
+def _retry_locked(fn) -> None:
+    """Windows 上檔案剛好被別的程式（防毒、雲端同步、其他讀取）開著時，取代、重新開檔會失敗；稍等重試幾次。"""
     for i in range(6):
         try:
-            src.replace(dst)
+            fn()
             return
         except PermissionError:
             if i == 5:
                 raise
             time.sleep(0.05 * (i + 1))
+
+
+def _replace_retry(src: Path, dst: Path) -> None:
+    _retry_locked(lambda: src.replace(dst))
 
 
 _MANUAL_LRC: set[Path] = set()   # fork：目前內容是手動儲存寫的歌詞檔
@@ -1052,12 +1056,19 @@ def _probe(path: Path) -> tuple[int, int, str, int] | None:
 
 def _wav_ok(base: Path, name: str) -> bool:
     """舊 WAV 可以轉成 FLAC，或已經有同名的 FLAC、可以刪掉。估算和壓縮都用它，保留下來的檔案才不會一直列為可壓縮。
-    不是 16 位元的（程式沒有寫過，是使用者自己換的）轉了會失真；有 FLAC 時，格式要相同才能比長度。"""
-    wav, out = _probe(base / f"{name}.wav"), base / f"{name}.flac"
+    不是 16 位元的（程式沒有寫過，是使用者自己換的）轉了會失真；有 FLAC 時，格式要相同才能比長度。
+    WAV 比 FLAC 新也是使用者自己放的：程式留下的舊 WAV 一定比較舊，壓縮後刪不掉的則是時間相同。"""
+    src, out = base / f"{name}.wav", base / f"{name}.flac"
+    wav = _probe(src)
     if not wav or wav[2] != "PCM_16":
         return False
     if not out.exists():
         return True
+    try:
+        if src.stat().st_mtime_ns > out.stat().st_mtime_ns:
+            return False
+    except OSError:   # 剛好被刪掉
+        return False
     flac = _probe(out)
     return flac is not None and flac[:3] == wav[:3] and flac[3] >= wav[3]
 
@@ -1133,8 +1144,10 @@ def _readable(path: Path) -> bool:
 
 def _flush_to_disk(path: Path) -> None:
     """刪掉另一份之前先呼叫：剛寫好的內容可能還在系統快取（讀回比對也是讀快取），這時斷電會新檔壞、舊檔也沒了。"""
-    with open(path, "rb+") as f:
-        os.fsync(f.fileno())
+    def flush():
+        with open(path, "rb+") as f:
+            os.fsync(f.fileno())
+    _retry_locked(flush)
 
 
 def _write_pcm(path: Path, pcm: np.ndarray, sr: int, mark: str) -> int:
@@ -1164,7 +1177,7 @@ def _compact_stem(base: Path, name: str) -> int:
     wav, out = base / f"{name}.wav", base / f"{name}.flac"
     saved = 0
     if wav.exists() and not (_wav_ok(base, name) and (not out.exists() or _readable(out))):
-        log_error(f"compact {base.name}", IOError(f"{wav.name} 不是 16 位元，或和 {out.name} 對不起來，保留不動"))
+        log_error(f"compact {base.name}", IOError(f"{wav.name} 不是 16 位元、比 {out.name} 新，或和它對不起來，保留不動"))
         return 0
     if out.exists():
         if wav.exists():   # fork：已經有 FLAC（新的分軌，舊 WAV 當時刪不掉）：以 FLAC 為準，不能拿舊 WAV 蓋掉
@@ -1239,16 +1252,20 @@ def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
 COMPACTING: set[str] = set()   # fork：正在壓縮的歌：KEY 轉換要等，不然讀到一半檔案會從 WAV 換成 FLAC
 
 
-def compact_library(report, busy_song=lambda sid: False) -> None:
+def compact_library(report, busy_song=lambda sid: False, before: dict | None = None) -> None:
+    """有別的工作在排隊時，每壓縮完一首就讓位（幾百首要半小時以上，錄音評分、匯入不能等那麼久），之後從頭再跑，
+    壓縮過的很快跳過。before：讓位前省下多少，接著加。"""
     ensure_lib()
+    before = {} if before is None else before
     dirs = [d for d in LIB.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower())]   # 其他條件由 compact_song 檢查：讀不到時只影響那一首
-    saved, errors, later = 0, 0, 0
+    saved, errors, later = before.get("saved", 0), 0, 0
 
     def size() -> str:   # 縮不到一成的軌加了標記會多幾十個位元組：不顯示負數
         return f"{saved / 1e9:.1f} GB" if saved >= 1e8 else f"{max(saved, 0) / 1e6:.0f} MB"
 
     for i, d in enumerate(dirs):
         report(f"壓縮分軌 {i + 1}/{len(dirs)}（已省 {size()}）", i / max(1, len(dirs)))
+        got = 0
         failed: list[Exception] = []
         waiting: list[bool] = []
 
@@ -1257,7 +1274,8 @@ def compact_library(report, busy_song=lambda sid: False) -> None:
             return waiting[-1]
         COMPACTING.add(d.name.lower())   # 要在第一次問 busy 之前：之後才來的 KEY 轉換會看到它
         try:
-            saved += compact_song(d, busy, failed.append)
+            got = compact_song(d, busy, failed.append)
+            saved += got
             later += any(waiting) and any(_compactable(f) for b in _compact_bases(d) for f in b.iterdir())
         except Exception as e:
             failed.append(e)
@@ -1265,6 +1283,9 @@ def compact_library(report, busy_song=lambda sid: False) -> None:
         finally:
             COMPACTING.discard(d.name.lower())
         errors += bool(failed)
+        if got > 0 and getattr(report, "others_waiting", bool)():   # 有進展才讓位，不會一直重來
+            before["saved"] = saved
+            raise JobDeferred("waiting")
     report(f"完成：省下 {size()}" + (f"，{later} 首正在轉換 KEY，請稍後再壓縮一次" if later else "") + (f"，{errors} 首沒有全部轉換（詳見紀錄）" if errors else ""), 1.0)
 
 
@@ -1503,7 +1524,7 @@ def step_import(d: Path, report) -> None:
         raise UserError(
             f"無法讀取這個音訊檔（{src.suffix}）。wav、mp3、flac、ogg 可直接讀；"
             "m4a/aac 需要先安裝 ffmpeg。") from e
-    _flush_to_disk(save_stem(d, "mix", y))   # fork：下面會刪掉原始檔
+    mix = save_stem(d, "mix", y)
     peak = float(np.max(np.abs(y))) if y.size else 0.0
     lufs = integrated_loudness(y, SR)
     with _META_LOCK:   # fork：讀出 steps 到寫回之間不讓別的執行緒改，免得蓋掉別人剛記下的步驟
@@ -1512,8 +1533,12 @@ def step_import(d: Path, report) -> None:
         update_meta(d, duration=round(y.shape[1] / SR, 3), steps=steps,
                     lufs=lufs, peak_db=round(20 * np.log10(max(peak, 1e-6)), 2))
     # 記好「已匯入」才刪原始檔：中途失敗時原始檔還在，重做匯入讀得到（mix 已經是同一首歌，統一成 44.1 kHz）
-    for f in d.glob("original.*"):
-        f.unlink(missing_ok=True)
+    try:
+        _flush_to_disk(mix)
+        for f in d.glob("original.*"):
+            f.unlink(missing_ok=True)
+    except OSError as e:   # fork：磁碟不支援，或檔案一直被佔住：先留著原始檔，「壓縮分軌」會再確認並刪掉，不能讓匯入失敗
+        log_error("import: keep original", e)
 
 
 # ---------------------------------------------------------------- 分離

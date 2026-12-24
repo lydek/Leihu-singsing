@@ -32,7 +32,8 @@ def storage_compact():
     if j:
         return jsonify(job=j)
     busy = vjobs.song_queued_or_running   # fork（A7）：這首有 KEY 轉換排隊中或執行中就先不壓縮
-    jid = jobs.submit("process", "", lambda report: P.compact_library(report, busy), label="compact")
+    before: dict = {}
+    jid = jobs.submit("process", "", lambda report: P.compact_library(report, busy, before), label="compact")
     return jsonify(job=jid)
 
 
