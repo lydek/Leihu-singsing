@@ -183,6 +183,13 @@ def _voice(seed: int, gain: float = 0.3, gap: tuple[float, float] = (0.3, 0.9), 
     return y
 
 
+def _damage(p) -> None:
+    """弄壞 FLAC 中間一小段：soundfile 讀不了，ffmpeg 會跳過那一段、後面的時間全部提早約 0.26 秒。"""
+    raw = p.read_bytes()
+    mid = len(raw) // 2
+    p.write_bytes(raw[:mid] + bytes(2000) + raw[mid + 2000:])
+
+
 @pytest.fixture
 def duet(app_module):
     """主唱和合音的開口時間完全不同的歌。"""
@@ -196,10 +203,10 @@ def duet(app_module):
     sf.write(str(d / "lead.flac"), lead, 16000)
     sf.write(str(d / "back.flac"), back, 16000)
 
-    def run(voice, mode):
+    def run(voice, mode, start=START):
         (d / "meta.json").write_text(json.dumps({"id": d.name, "title": "t", **({"vocal_mode": mode} if mode else {})}), "utf-8")
-        i = round((START + 0.2) * 16000)   # 從歌曲 5 秒開始錄、慢 0.2 秒
-        return P.onset_offset(d, voice[i:i + 16000 * 20], START, 1.0)
+        i = round((start + 0.2) * 16000)   # 從歌曲 start 秒開始錄、慢 0.2 秒
+        return P.onset_offset(d, voice[i:i + 16000 * 20], start, 1.0)
 
     yield d, lead, back, run
     shutil.rmtree(d, ignore_errors=True)
@@ -207,14 +214,29 @@ def duet(app_module):
 
 def test_onset_offset_all_mode_uses_lead_and_back(duet):
     """合唱模式：你唱的那幾句被分到合音軌，也要對得到。"""
-    d, lead, back, run = duet
+    _, lead, back, run = duet
     assert abs(run(back, None) - 0.2) > 0.3   # 只看主唱軌會對到不相干的位置
     assert run(back, "all") == pytest.approx(0.2, abs=0.011)
     assert run(lead, "all") == pytest.approx(0.2, abs=0.011)
-    (d / "back.flac").write_bytes(b"broken")   # 合音軌讀不了、沒有合音軌：只用主唱
-    assert run(lead, "all") == pytest.approx(0.2, abs=0.011)
-    (d / "back.flac").unlink()
-    assert run(lead, "all") == pytest.approx(0.2, abs=0.011)
+
+
+@pytest.mark.parametrize("state", ["damaged", "broken", "missing"])
+def test_onset_offset_all_mode_uses_lead_only_when_back_is_bad(duet, monkeypatch, state):
+    """合音軌壞一小段也不能用：ffmpeg 讀得出來，但是時間軸變短，會把錄音的位置帶偏。"""
+    import pipeline as P
+
+    d, lead, back, run = duet
+    logged = []
+    monkeypatch.setattr(P, "log_error", lambda where, err: logged.append(where))
+    p = d / "back.flac"
+    if state == "damaged":
+        _damage(p)
+    elif state == "broken":
+        p.write_bytes(b"broken")
+    else:
+        p.unlink()
+    assert run(lead * 0.3 + back, "all", 17.0) == pytest.approx(0.2, abs=0.011)   # 17 秒：在壞掉的地方之後
+    assert logged == ([] if state == "missing" else ["onset_offset back"])
 
 
 def test_onset_offset_all_mode_loud_busy_back_does_not_hide_lead(duet):
@@ -246,9 +268,7 @@ def test_onset_offset_still_reads_damaged_lead(duet, mode):
 
     d, lead, _, run = duet
     p = d / "lead.flac"
-    raw = p.read_bytes()
-    mid = len(raw) // 2
-    p.write_bytes(raw[:mid] + bytes(2000) + raw[mid + 2000:])
+    _damage(p)
     with pytest.raises(sf.SoundFileRuntimeError):
         P.analysis_vocal(d)
     assert run(lead, mode) == pytest.approx(0.2, abs=0.011)
