@@ -74,10 +74,11 @@ def test_vocal_track_keeps_reverb_tail_and_clips_at_song_end(SH, tmp_path):
         assert dry.shape == (10 * SR,) and not dry[2 * SR:].any()
 
 
-def test_mix_take_range_take_entirely_before_the_song(SH, tmp_path, monkeypatch):
+@pytest.mark.parametrize("start", [-4.0, -1.25, -1.0])   # 後兩個：錄音在歌曲前，但殘響尾音會跨進歌曲
+def test_mix_take_range_take_entirely_before_the_song(SH, tmp_path, monkeypatch, start):
     import pipeline as P
 
-    _take(tmp_path, _voice(1.0), start=-4.0)
+    _take(tmp_path, _voice(1.0), start=start)
     z = np.zeros((2, 10 * SR), np.float32)
     monkeypatch.setattr(SH, "_stems", lambda d, info: (z, z, SR, 0, 1.0))
     with pytest.raises(P.UserError, match="太短"):   # 不能把負的結尾當成從歌曲尾端倒數
@@ -108,6 +109,14 @@ def test_suggest_balance_puts_voice_3_db_above_the_bed(SH, tmp_path, monkeypatch
         assert above == pytest.approx(3.0, abs=1.0)
     assert got["none"] == pytest.approx(got["light"], abs=1.0)
 
+    # 只有一邊有聲音：平均功率少 3 dB，建議音量要多 3 dB（只看左聲道是 0、先混成單聲道是 6）
+    v = SH.vocal_track(tmp_path, "t1", {"reverb": "none"}, SR, inst.shape[1]) * 2
+    one_side = []
+    for pair in ((v, v), (v, np.zeros_like(v))):
+        monkeypatch.setattr(SH, "vocal_track", lambda *a, pair=pair: np.stack(pair))
+        one_side.append(SH.suggest_balance(tmp_path, "t1")["vocal_db"])
+    assert one_side[1] - one_side[0] == pytest.approx(3.0, abs=0.5)
+
 
 def test_limiter_only_releases_after_the_peak(SH):
     x = np.full(2 * SR, 0.5, np.float32)
@@ -137,14 +146,26 @@ def test_limiter_later_peak_does_not_pull_the_release_down_early(SH, gap):
     assert np.abs(np.diff(b)).max() < 0.01   # 沒有瞬間跳動
 
 
+@pytest.mark.parametrize("sr", [100, 700, 8000, SR])
+@pytest.mark.parametrize("amp", [1.5, 1e4, 1e8])
+def test_limiter_stays_finite_for_extreme_input(SH, sr, amp):
+    y = SH.peak_limit(np.full(40000, amp, np.float32), sr)
+    assert y == pytest.approx(np.full_like(y, 10 ** (-1 / 20)), rel=1e-3)   # 整段超限：全部壓到上限，不是 NaN 或靜音
+
+
+def test_pure_dc_stays_silent(SH):
+    assert not SH.polish_vocal(np.full((1, 10 * SR), 0.1, np.float32), SR, "none").any()
+
+
 def test_limiter_release_is_the_same_across_chunk_boundaries(SH):
-    x = np.full(SR, 0.5, np.float32)
-    x[(1 << 14) - 100] = 1.5   # 峰值在分段交界前一點
-    y = np.full(SR, 0.5, np.float32)
+    chunk = int(20 * 0.03 * SR)   # share._release 的分段長度
+    x = np.full(2 * SR, 0.5, np.float32)
+    x[chunk - 100] = 1.5   # 峰值在分段交界前一點
+    y = np.full(2 * SR, 0.5, np.float32)
     y[5000] = 1.5
     g1, g2 = SH.peak_limit(x, SR)[0] / x, SH.peak_limit(y, SR)[0] / y
     n = 6000
-    assert np.abs(g1[(1 << 14) - 100:(1 << 14) - 100 + n] - g2[5000:5000 + n]).max() < 1e-5
+    assert np.abs(g1[chunk - 100:chunk - 100 + n] - g2[5000:5000 + n]).max() < 1e-5
 
 
 def test_limiter_keeps_ceiling_with_many_peaks(SH):
