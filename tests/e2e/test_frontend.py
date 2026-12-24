@@ -1164,6 +1164,28 @@ def test_compact_button_follows_the_library_in_use(page):
     page.errors[:] = [e for e in page.errors if "500" not in e]   # 故意讓查詢失敗
 
 
+def test_late_answer_for_the_previous_library_is_dropped(page):
+    """歌曲庫很大時查詢較慢：改用另一份之後，前一份的答案才到，不能蓋掉新的數字和按鈕。"""
+    expect = _expect()
+    held = []
+    page.route("**/api/storage", lambda r: r.fulfill(json={"songs": 3, "bytes": 1e9, "saving": 0}) if held else held.append(r))
+    page.route("**/api/storage/adopt", lambda r: r.fulfill(json={"library": "D:\\x", "songs": 3}))
+    page.goto("/")
+    page.click("#btn-settings")
+    page.click("#set-tab-storage")
+    page.click("#st-open")
+    page.fill("#st-target", "D:\\x")
+    page.click("#st-adopt")
+    page.click("#st-adopt")
+    expect(page.locator("#storage-info")).to_contain_text("3 首")
+    with page.expect_response("**/api/storage") as late:
+        held[0].fulfill(json={"songs": 7, "bytes": 1e9, "saving": 5e8})
+    late.value.finished()
+    page.wait_for_timeout(200)   # 讓畫面有機會處理晚到的答案
+    expect(page.locator("#storage-info")).to_contain_text("3 首")
+    expect(page.locator("#storage-compact")).to_be_hidden()
+
+
 def test_settings_tabs_arrow_keys(page):
     """設定的分頁列：方向鍵左右切換分頁、焦點跟著走；Alt+← 留給瀏覽器，不攔截也不換分頁。"""
     page.goto("/")

@@ -1062,6 +1062,14 @@ def _wav_ok(base: Path, name: str) -> bool:
     return flac is not None and flac[:3] == wav[:3] and flac[3] >= wav[3]
 
 
+def _compactable(f: Path) -> bool:
+    """這個分軌檔（在 _compact_bases 的資料夾裡）按「壓縮分軌」會處理。"""
+    if f.suffix == ".wav":
+        return f.stem in ("mix", *STEMS) and _wav_ok(f.parent, f.stem)
+    return f.suffix == ".flac" and f.stem in STEMS and stem_mark(f) == "" and _probe(f) is not None \
+        and (not f.with_suffix(".wav").exists() or _wav_ok(f.parent, f.stem))   # WAV 要保留時，FLAC 也不動
+
+
 def _stems_complete(d: Path) -> bool:
     """匯入完成、mix 和三軌都在，長度也和匯入時記下的一樣，原始檔才是多餘的。後半段不見的 WAV 照樣能從頭讀到尾，
     只有長度看得出來；沒有記下長度就不能確認。"""
@@ -1100,15 +1108,12 @@ def storage_report() -> dict:
             total += sz
             if not bases:
                 continue
-            stem = f.stem if f.parent in bases else ""
-            if f.suffix == ".wav" and stem in ("mix", *STEMS) and _wav_ok(f.parent, stem):   # FLAC 通常是 WAV 的 40～60%，用 50% 估
+            if f.parent in bases and _compactable(f):
                 convertible += sz
-                # 已經有同名的 FLAC：整個 WAV 會刪掉
-                saving += sz if f.with_suffix(".flac").exists() else sz * (1 - 0.5 * (1 - _STEM_SAVING.get(stem, 0)))
-            elif f.suffix == ".flac" and stem in STEMS and stem_mark(f) == "" and _probe(f) \
-                    and (not f.with_suffix(".wav").exists() or _wav_ok(f.parent, stem)):   # WAV 要保留時，FLAC 也不動
-                convertible += sz
-                saving += sz * _STEM_SAVING[stem]
+                rate = _STEM_SAVING.get(f.stem, 0)
+                if f.suffix == ".wav":   # 已經有同名的 FLAC：整個 WAV 會刪掉。沒有的話 FLAC 通常是 WAV 的 40～60%，用 50% 估
+                    rate = 1 if f.with_suffix(".flac").exists() else 1 - 0.5 * (1 - rate)
+                saving += sz * rate
             elif f.parent == d and f.name.startswith("original.") and _stems_complete(d):
                 removable += sz
             elif f.parent in old:
@@ -1217,7 +1222,7 @@ def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
 def compact_library(report, busy_song=lambda sid: False) -> None:
     ensure_lib()
     dirs = [d for d in LIB.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower())]   # 其他條件由 compact_song 檢查：讀不到時只影響那一首
-    saved, errors = 0, 0
+    saved, errors, later = 0, 0, 0
 
     def size() -> str:   # 縮不到一成的軌加了標記會多幾十個位元組：不顯示負數
         return f"{saved / 1e9:.1f} GB" if saved >= 1e8 else f"{max(saved, 0) / 1e6:.0f} MB"
@@ -1225,13 +1230,19 @@ def compact_library(report, busy_song=lambda sid: False) -> None:
     for i, d in enumerate(dirs):
         report(f"壓縮分軌 {i + 1}/{len(dirs)}（已省 {size()}）", i / max(1, len(dirs)))
         failed: list[Exception] = []
+        waiting: list[bool] = []
+
+        def busy(sid=d.name.lower(), waiting=waiting) -> bool:   # fork（S3 審查第 2 輪）：佇列用小寫編號登記
+            waiting.append(busy_song(sid))
+            return waiting[-1]
         try:
-            saved += compact_song(d, lambda: busy_song(d.name.lower()), failed.append)   # fork（S3 審查第 2 輪）：佇列用小寫編號登記
+            saved += compact_song(d, busy, failed.append)
+            later += any(waiting) and any(_compactable(f) for b in _compact_bases(d) for f in b.iterdir())
         except Exception as e:
             failed.append(e)
             log_error(f"compact {d.name}", e)
         errors += bool(failed)
-    report(f"完成：省下 {size()}" + (f"，{errors} 首沒有全部轉換（詳見紀錄）" if errors else ""), 1.0)
+    report(f"完成：省下 {size()}" + (f"，{later} 首正在轉換 KEY，請稍後再壓縮一次" if later else "") + (f"，{errors} 首沒有全部轉換（詳見紀錄）" if errors else ""), 1.0)
 
 
 def save_stem(base: Path, name: str, y: np.ndarray, sr: int = SR) -> Path:
