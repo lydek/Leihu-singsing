@@ -122,7 +122,6 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
     except Exception as e:
         log_error("early lyrics", e)
         return False
-    mismatch = False
     if run:   # fork：歌詞沒有時間：先逐字對齊，下面逐句檢查主唱才有正確的時間可以用
         try:
             run(lambda step, p: report(step, 0.62))
@@ -133,7 +132,7 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
         except JobCancelled:
             raise
         except JobSkipped:   # 歌詞和歌聲對不上：留著粗略的時間
-            mismatch = True
+            pass
         except Exception as e:   # 例如歌詞檔被別的程式鎖住：留著粗略的時間，匯入照常做完
             log_error("early align", e)
     with _META_LOCK:
@@ -142,13 +141,17 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
         meta.setdefault("lyrics_recognized", False)
         write_meta(d, meta)
     if (d / "lyrics.lrc").exists():
+        moved = 0.0
         try:
-            fix_lead_gaps(d)   # 有歌詞了：逐句檢查一次（分離時只看得到整段的）
+            moved = fix_lead_gaps(d)   # 有歌詞了：逐句檢查一次（分離時只看得到整段的）
         except Exception as e:
             log_error("fix_lead_gaps(early)", e)
-        # fork：剛自動改用合唱模式：前面只聽主唱才對不上，加上合音再對一次
-        if mismatch and ALIGN_SUBMIT and meta.get("vocal_mode") != "all" and read_meta(d).get("vocal_mode") == "all":
-            ALIGN_SUBMIT(d.name, run)
+        # fork：剛把句子從合音搬回主唱，或自動改用合唱模式：前面對齊時聽到的主唱不完整（不管有沒有對上），再對一次。
+        # 歌詞可能已經換成對齊過的，舊的 run 會以為使用者改過，要用現在的歌詞重做一個
+        if run and ALIGN_SUBMIT and (moved or meta.get("vocal_mode") != "all" and read_meta(d).get("vocal_mode") == "all"):
+            again = auto_align(d, _read_lyrics(d))
+            if again:
+                ALIGN_SUBMIT(d.name, again)
     return True
 
 

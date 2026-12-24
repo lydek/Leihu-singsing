@@ -134,6 +134,8 @@ def test_bopomofo_is_read_instead_of_rejecting_the_song(_no_mms_align, monkeypat
 
     line = "阮ㄟ心"
     assert _no_mms_align([line]) is True and _no_mms_align(["阮ê心"]) is False
+    assert _no_mms_align(["ㄅㄨˊ ㄅㄚˇ ㄅㄚˋ ㄚ˙ 阮ㆤ"]) is True   # 聲調、台語擴充注音：不拼，但不能擋住整首
+    assert M.line_units("ㄅㄨˊㆤ心") == [(0, "ㄅ"), (1, "ㄨ"), (4, "心")]
     monkeypatch.setitem(sys.modules, "pypinyin", types.SimpleNamespace(
         lazy_pinyin=lambda s, **k: ["ruan", "xin"], Style=types.SimpleNamespace(NORMAL=0)))
     assert M._romanize(M.line_units(line)) == ["ruan", "e", "xin"]
@@ -507,22 +509,45 @@ def test_import_survives_a_failed_alignment(P, song, ready, monkeypatch, error):
     assert queued == ([(SID, run)] if error == "deferred" else [])
 
 
-@pytest.mark.parametrize(("before", "after", "again"), [(None, "all", True), (None, None, False), ("all", "all", False)])
-def test_import_aligns_again_after_switching_to_chorus_mode(P, song, monkeypatch, before, after, again):
-    """只聽主唱對不上、接著自動改用合唱模式：加上合音再對一次。本來就是合唱模式的不用。"""
+@pytest.mark.parametrize("fits", [False, True])   # 第一次對齊的分數有沒有過門檻
+@pytest.mark.parametrize(("before", "after", "moved", "again"), [
+    (None, "all", 0.0, True), (None, None, 0.0, False), ("all", "all", 0.0, False), (None, None, 4.0, True), ("all", "all", 4.0, True)])
+def test_import_aligns_again_when_the_first_time_heard_an_incomplete_lead(P, song, ready, monkeypatch, fits, before, after, moved, again):
+    """對齊完才把句子從合音搬回主唱、或自動改用合唱模式：用現在的分軌再對一次。第一次就對上的也要，歌詞這時已經換過。"""
     queued = []
 
     def run(report):
-        raise P.JobSkipped("對不上")
+        if not fits:
+            raise P.JobSkipped("對不上")
+        (song / "lyrics.lrc").write_text("[00:09.00]<00:09.00>第一句\n[00:09.50]<00:09.50>第二句\n", "utf-8")
+
+    def fix(d):
+        P.update_meta(d, vocal_mode=after)
+        return moved
 
     fut = types.SimpleNamespace(done=lambda: True, result=lambda: ([], {}))
     monkeypatch.setattr(P, "find_and_store_candidates", lambda *a, **k: run)
     monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda sid, r: queued.append((sid, r)))
-    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: P.update_meta(d, vocal_mode=after))
+    monkeypatch.setattr(P, "fix_lead_gaps", fix)
     (song / "lyrics.lrc").write_text(LRC, "utf-8")
     P.update_meta(song, vocal_mode=before)
     assert P._apply_early_lyrics(song, {}, fut, lambda *a: None) is True
-    assert queued == ([(SID, run)] if again else [])
+    assert [sid for sid, _ in queued] == ([SID] if again else [])
+    if again:
+        queued[0][1](lambda *a: None)
+        assert ready == [(["第一句", "第二句"], True)]
+        assert (song / "lyrics.lrc").read_text("utf-8").startswith("[00:01.00]")   # 真的寫入，不會以為使用者改過而跳過
+
+
+def test_import_does_not_align_lyrics_that_came_with_times(P, song, ready, monkeypatch):
+    """線上歌詞本來就有時間（沒有排對齊工作）：搬了分軌也不能自動換掉它的時間。"""
+    queued = []
+    fut = types.SimpleNamespace(done=lambda: True, result=lambda: ([], {}))
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda *a, **k: None)
+    monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda *a: queued.append(a))
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: 4.0)
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    assert P._apply_early_lyrics(song, {}, fut, lambda *a: None) is True and queued == []
 
 
 # ---------------------------------------------------------------- 準確度
@@ -532,6 +557,8 @@ def test_import_aligns_again_after_switching_to_chorus_mode(P, song, monkeypatch
     (["汪：我", "By2：你"], {"artist": "汪蘇瀧／BY2"}, ["  我", "    你"]),
     (["汪苏泷：我"], {"lyrics_online": {"artist": "汪蘇瀧"}}, ["    我"]),   # 歌手名繁簡不同
     (["作詞：某人", "Composer: A", "曲終人散"], {}, ["     ", "           ", "曲終人散"]),
+    (["和聲：某人", "愛"], {}, ["     ", "愛"]),
+    (["和聲：啦啦啦", "愛", "和聲：喔喔"], {}, ["   啦啦啦", "愛", "   喔喔"]),   # 兩句不同的：是唱的，只去掉標籤
     (["Yumi：一", "Yumi：二", "Yumi：三"], {}, ["     一", "     二", "     三"]),
     (["他說：走", "愛", "他說：走", "他說：走"], {}, ["他說：走", "愛", "他說：走", "他說：走"]),   # 副歌重複同一句：是歌詞
     (["我說：再見", "我說：晚安", "我說：別走"], {}, ["我說：再見", "我說：晚安", "我說：別走"]),
@@ -611,6 +638,33 @@ def test_quiet_vocals_are_not_taken_for_silence():
     em = M.cost_in_silence(np.zeros((100, 5), np.float32), y)
     assert not em[15:85].any() and (em[:15, 1:-1] < 0).all() and (em[85:, 1:-1] < 0).all()
     assert (M.cost_in_silence(np.zeros((100, 5), np.float32), y * 0.01)[:, 1:-1] < 0).all()
+
+
+def test_leftover_noise_is_silence_when_singing_is_rare():
+    """整首只唱幾秒：分離殘留的底噪不能當成有人聲。"""
+    import numpy as np
+
+    import mms_align as M
+
+    y = np.full(1000 * 320, 5e-4, np.float32)
+    y[100 * 320:120 * 320] = 0.1   # 2%
+    em = M.cost_in_silence(np.zeros((1000, 5), np.float32), y)
+    assert not em[100:120].any() and (em[200:, 1:-1] == -M.SILENT_COST).all()
+
+
+@pytest.mark.parametrize(("level", "flagged"), [(0.1, [False, True]), (0.002, [False, True])])
+def test_a_quiet_track_does_not_flag_every_line(monkeypatch, tmp_path, level, flagged):
+    """「主唱聲音很小」和這首歌的大聲處比：整軌很小聲的歌不能每句都標，真的沒聲音的句子照標。"""
+    import numpy as np
+
+    import mms_align as M
+
+    lead = np.full(1000, level)
+    lead[500:] = level * 0.03
+    monkeypatch.setattr(M, "_rms", lambda d, name: lead.copy() if name == "lead" else np.zeros(1000))
+    units = [{"line": i, "pos": 0, "text": "愛", "start": 1.0 + 6 * i, "end": 1.5 + 6 * i, "ctc": 0.5, "nlet": 2, "reasons": []} for i in (0, 1)]
+    M.refine(units, tmp_path, [])
+    assert ["主唱聲音很小" in u["reasons"] for u in units] == flagged
 
 
 def test_align_uses_the_silence_cost(monkeypatch, tmp_path):
