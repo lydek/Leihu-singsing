@@ -1032,11 +1032,11 @@ _STEM_SAVING = {"lead": 0.45, "back": 0.15, "inst": 0.5}
 
 
 def _compact_bases(d: Path) -> list[Path]:
-    """「壓縮分軌」會處理的資料夾：原調，和沒有作廢的移調版本。
+    """「壓縮分軌」會處理的資料夾：原調，和沒有作廢、不是正在產生（有暫存檔）的移調版本。
     不是歌曲編號的資料夾、名稱不符的子資料夾（使用者自己放的備份）不碰，和 list_songs、clean_song 一樣：壓縮不能復原。"""
     if not _SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists():
         return []
-    return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and not variant_stale(v))]
+    return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and not variant_stale(v) and not any(v.glob("*.tmp.*")))]
 
 
 def _probe(path: Path) -> tuple[int, int, str, int] | None:
@@ -1067,10 +1067,11 @@ def _stems_complete(d: Path) -> bool:
     只有長度看得出來；沒有記下長度就不能確認。"""
     try:
         meta = read_meta(d)
-        want = float(meta.get("duration") or 0)
-    except (OSError, TypeError, ValueError):
+    except (OSError, ValueError):
         return False
-    if not want > 0 or not (meta.get("steps") or {}).get("import"):   # 沒有長度時不能當成 0 秒去比：壞到只剩幾毫秒的分軌會通過
+    want = meta.get("duration")
+    # 沒有長度時不能當成 0 秒去比：壞到只剩幾毫秒的分軌會通過。型別不對的（true、"false"、超大的整數）也不能相信
+    if type(want) not in (int, float) or not 0 < want < 1e6 or (meta.get("steps") or {}).get("import") is not True:
         return False
     stems = [_probe(stem_path(d, s)) for s in ("mix", *STEMS)]
     return all(p and abs(p[3] / p[0] - want) < 0.01 for p in stems)
@@ -1180,26 +1181,36 @@ def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
         return 0
     saved = 0
     meta = read_meta(d)
-    for base in bases:
-        # 正在產生的移調版本：這次先跳過。原調的暫存檔是上次中途關閉留下的（壓縮時沒有別的工作會寫），會直接蓋掉
-        if (base != d and any(base.glob("*.tmp.*"))) or busy():
+
+    def fail(what, e):
+        log_error(f"compact {d.name} {what}", e)
+        on_fail(e)
+
+    for base in bases:   # 原調資料夾的暫存檔是上次中途關閉留下的（壓縮時沒有別的工作會寫），會直接蓋掉
+        if busy():
             continue
         for name in ("mix", *STEMS):
             try:
                 saved += _compact_stem(base, name)
             except Exception as e:
-                log_error(f"compact {d.name} {base.name}/{name}", e)
-                on_fail(e)
+                fail(f"{base.name}/{name}", e)
     for v in [v for v in _variant_dirs(d) if v.name.startswith("v_k")]:   # 1.3 以前的移調版本，已經用不到
-        saved += sum(f.stat().st_size for f in v.rglob("*") if f.is_file())
+        saved += _tree_info(v)[0]
         shutil.rmtree(v, ignore_errors=True)
+        if v.exists():   # 有檔案正在用：只算真的刪掉的
+            saved -= _tree_info(v)[0]
+            fail(v.name, IOError("舊的移調版本沒有全部刪掉"))
     originals = list(d.glob("original.*")) if (meta.get("steps") or {}).get("import") else []
     if originals and not (_stems_complete(d) and _readable(stem_path(d, "mix"))):   # 原始檔可能是唯一能重新分離的來源
         log_error(f"compact {d.name}", IOError("分軌不完整或 mix 讀不到，保留原始檔"))
     else:
         for f in originals:
-            saved += f.stat().st_size
-            f.unlink(missing_ok=True)
+            try:
+                size = f.stat().st_size
+                f.unlink()
+                saved += size
+            except OSError as e:
+                fail(f.name, e)
     return saved
 
 

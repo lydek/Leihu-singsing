@@ -1135,6 +1135,35 @@ def test_compact_button_shows_for_small_saving_and_asks_twice(page):
     assert posts == [{"reduce_stems": True}]
 
 
+def test_compact_button_follows_the_library_in_use(page):
+    """設定開著時改用另一份歌曲庫：估算要重查，不能拿舊歌曲庫的數字去按不能復原的壓縮。查詢失敗時也不留按鈕。"""
+    expect = _expect()
+    answers = [{"songs": 7, "bytes": 1e9, "saving": 5e8}, {"songs": 3, "bytes": 1e9, "saving": 0}]
+    page.route("**/api/storage", lambda r: r.fulfill(json=answers.pop(0)) if answers else r.fulfill(status=500, json={"error": "x"}))
+    page.route("**/api/storage/adopt", lambda r: r.fulfill(json={"library": "D:\\x", "songs": 3}))
+    page.goto("/")
+    page.click("#btn-settings")
+    page.click("#set-tab-storage")
+    button = page.locator("#storage-compact")
+    expect(button).to_be_visible()
+    expect(page.locator("#storage-info")).to_contain_text("7 首")
+    page.click("#st-open")
+    page.fill("#st-target", "D:\\x")
+    page.click("#st-adopt")
+    page.click("#st-adopt")
+    expect(page.locator("#storage-info")).to_contain_text("3 首")
+    expect(button).to_be_hidden()
+    answers.append({"songs": 3, "bytes": 1e9, "saving": 5e8})
+    page.click("#st-open")
+    page.click("#st-close")
+    expect(button).to_be_visible()
+    page.click("#st-open")
+    page.click("#st-close")
+    expect(page.locator("#storage-info")).to_have_text("")
+    expect(button).to_be_hidden()
+    page.errors[:] = [e for e in page.errors if "500" not in e]   # 故意讓查詢失敗
+
+
 def test_settings_tabs_arrow_keys(page):
     """設定的分頁列：方向鍵左右切換分頁、焦點跟著走；Alt+← 留給瀏覽器，不攔截也不換分頁。"""
     page.goto("/")
