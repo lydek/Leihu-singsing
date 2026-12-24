@@ -29,6 +29,7 @@ test = [
     "pillow==11.3.0",
     "sudachipy==0.7.0",
     "sudachidict_small==20261015",
+    "taibun==1.1.8",
 ]
 # 前端煙霧測試（tests/e2e/）：只在開發、CI 用。第一次先 uv run --group e2e playwright install chromium，
 # 之後 uv run --group e2e pytest -m e2e

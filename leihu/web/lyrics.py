@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 
 from flask import Blueprint, jsonify, request
 
@@ -428,15 +429,22 @@ def lyrics_apply(sid):
     if not (cand.get("synced") or cand.get("plain")):
         raise P.UserError("這筆歌詞沒有內容")
     lrc, how = P.apply_candidate(d, cand)
-    return jsonify(lrc=lrc, how=how)
+    return jsonify(lrc=lrc, how=how, **({} if cand.get("synced") else _auto_align(d, lrc)))
+
+
+def _auto_align(d, lrc: str) -> dict:
+    """fork：歌詞沒有時間：排一個自動逐字對齊的工作，畫面等它做完再換上。不能自動做時不加這個欄位。"""
+    run = P.auto_align(d, lrc)
+    return {"job": P.ALIGN_SUBMIT(d.name, run)} if run else {}
 
 
 @bp.post("/api/songs/<sid>/lyrics/import")
 def lyrics_import(sid):
     d = P.song_dir(sid)
     body = json_body()
-    lrc, how = P.import_lyrics(d, body_field(body, "text", str, ""), P.load_config(), body_field(body, "name", str, ""))
-    return jsonify(lrc=lrc, how=how)
+    text = body_field(body, "text", str, "")
+    lrc, how = P.import_lyrics(d, text, P.load_config(), body_field(body, "name", str, ""))
+    return jsonify(lrc=lrc, how=how, **({} if re.search(r"\[\d+:\d+|-->", text) else _auto_align(d, lrc)))
 
 
 @bp.post("/api/songs/<sid>/lyrics/keep")

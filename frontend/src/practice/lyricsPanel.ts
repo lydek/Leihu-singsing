@@ -8,6 +8,7 @@ import { app, practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { fmt } from "../lib/util";
 import { autoChars, cur, distributeChars, holdLyrHeight, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
+import { FT } from "./fineTune";
 import { KS, requestFuri } from "./kana";
 import { isPunct, lrcTime, parseLrc, toLrc, type Line } from "./lyrics";
 
@@ -224,7 +225,8 @@ export async function importLrcFile(f: File) {
     dropTap(); pushUndo();
     S.lrc = r.lrc; setLines(r.lrc); S.dirty = true; clearAlignResult();
     LP.candOpen = false; reloadLyrState().catch(() => {});
-    toast(`已匯入「${f.name}」：${r.how}`, 5000);
+    toast(`已匯入「${f.name}」：${r.job ? "正在自動逐字對齊" : r.how}`, 5000);
+    if (r.job) followAutoAlign(r.job, r.lrc);
     return true;
   } catch (err: any) { toast(err.message); }
 }
@@ -461,7 +463,9 @@ export async function applyCandidate(it: Cand) {
     LP.candOpen = false;
     reloadLyrState().catch(() => {});
     LP.ref = (it.plain || "").split(/\r?\n/).map((x: string) => x.trim()).filter(Boolean).join("\n");
-    toast(`已套用「${it.track}」，${r.how}。時間不準可以用${app.live ? "「逐句調整視窗」" : "歌詞面板的「對時間」"}`, 5000);
+    toast(r.job ? `已套用「${it.track}」，正在自動逐字對齊`
+      : `已套用「${it.track}」，${r.how}。時間不準可以用${app.live ? "「逐句調整視窗」" : "歌詞面板的「對時間」"}`, 5000);
+    if (r.job) followAutoAlign(r.job, r.lrc);
     return true;   // 有套用：「換歌詞」對話框可以關了
   } catch (e: any) { toast(e.message); }
   finally { applying = false; }
@@ -550,13 +554,15 @@ function rollNotice(text: string, ms = 3000) {
   clearNotice(); LP.notice = text;
   noticeT = [window.setTimeout(() => (LP.noticeFade = true), ms), window.setTimeout(clearNotice, ms + 400)];
 }
-function afterAlign(lrc: string, msg: string) {
+function afterAlign(lrc: string, msg: string, save = true) {
   dropTap(); pushUndo(true);
   S.lrc = lrc; setLines(lrc);
-  S.lines.forEach((l, i) => {   // 有逐字時間就用；沒有的句子才依旋律分配
-    if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) autoChars(l, i);
-  });
-  setLineEnds(); commitLines(true, false);   // 復原點在最上面已經記過（對齊前的歌詞），這裡再記會多一步對齊後的內容
+  if (save) {   // fork：自動對齊的不再存一次：伺服器已經存好，晚一點才送出的存檔會蓋掉別的視窗剛改的
+    S.lines.forEach((l, i) => {   // 有逐字時間就用；沒有的句子才依旋律分配
+      if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) autoChars(l, i);
+    });
+    setLineEnds(); commitLines(true, false);   // 復原點在最上面已經記過（對齊前的歌詞），這裡再記會多一步對齊後的內容
+  }
   LP.alignDone = true;   // 面板在結果旁邊放「逐字微調」按鈕
   LP.alignState = msg;   // 顯示方式維持使用者原本的設定（上游 384a4f5：不再自動改成「字在旋律上」）
   rollNotice("自動對齊完成");
@@ -584,6 +590,44 @@ export async function align() {
   }
   finally { clearInterval(tick); LP.alignBusy = false; }
 }
+const alignMsg = (m: any) => m.align_method === "mms"
+  ? `對齊完成，已儲存。${m.align_check == null ? "有幾句沒把握，但需檢查清單沒有存到；再按一次本機對齊就會有"
+    : m.align_check ? `有 ${m.align_check} 句沒把握：打開「逐字微調」按 N 一句一句檢查` : "每句都有把握"}`
+  : `對齊完成，已儲存${pct(m.align_ratio)}。可以打開「調整歌詞」微調`;
+const alignShown = new Set<string>();   // 已經換上（或不用換）的對齊工作
+const ownAlign = new Map<string, string>();   // 這個視窗套用、匯入時排的對齊 → 先套上的粗略歌詞
+/* fork：對齊做完，把伺服器上的結果換到畫面，不然留著舊的時間，之後一存就蓋掉對齊結果。
+   歌詞動過就不換；現在不能換（打點中、逐字微調或別的對齊還沒完、還沒存完、連線失敗）就等下一次輪詢（pollJobs 每次都會叫） */
+export async function showAligned(job: string) {
+  const sid = S.song!.id, gen = libGen, old = S.lrc;
+  const here = () => S.song?.id === sid && libGen === gen && S.lrc === old && !tap && !savePending && !LP.alignBusy && !FT.open;
+  if (alignShown.has(job) || !here() || old !== (ownAlign.get(job) ?? lyrState?.lrc)) return;
+  alignShown.add(job);
+  try {
+    const m = await api(`/api/songs/${sid}`), lyr = await api(`/api/songs/${sid}/lyrics`);
+    if (!here()) { alignShown.delete(job); return; }
+    if (lyr.lrc === old) return;
+    if (LP.ref === refFromLrc(old)) LP.ref = refFromLrc(lyr.lrc);   // 「貼上正確歌詞」還是開歌時帶入的：跟著換；自己貼的不動
+    S.autoLrc = lyr.auto; applyLyrState(lyr);
+    afterAlign(lyr.lrc, alignMsg(m), false);
+    if (!ownAlign.has(job)) clearUndo();   // 別處排的，同 useLyrics：復原點可能是另一份歌詞，退回去會蓋掉線上歌詞那一份
+  } catch (e) { alignShown.delete(job); console.error(e); }
+}
+/* fork：套用沒有時間的歌詞後，伺服器自動逐字對齊（lrc 是先套上的粗略時間）：面板顯示進度，做完換上。
+   伺服器也會比對，歌詞改過或歌詞和歌聲對不上時不寫入 */
+async function followAutoAlign(job: string, lrc: string) {
+  const sid = S.song!.id, gen = libGen;
+  const here = () => S.song?.id === sid && libGen === gen && S.lrc === lrc && !tap && !LP.alignBusy;   // 使用者自己又按了對齊：狀態列讓給那一個
+  let shown = "";
+  ownAlign.set(job, lrc);
+  try {
+    pollJobs();
+    const j = await waitJob(job, j => { if (here()) LP.alignState = shown = j.step || "自動對齊中…"; });
+    if (j.skipped) { if (here()) LP.alignState = `沒有換上自動對齊的時間：${j.step}`; }
+    else if (S.song?.id === sid && libGen === gen) await showAligned(job);
+  } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消自動對齊，時間只是粗略分配" : e.message; }
+  finally { if (shown && LP.alignState === shown) LP.alignState = ""; }   // 等待期間改過歌詞、換了歌：不留著「對齊中」
+}
 export async function alignLocal() {
   const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
@@ -599,10 +643,8 @@ export async function alignLocal() {
     if (!lyr || !here()) return;
     const m = await api(`/api/songs/${sid}`);
     if (!here()) return;
-    afterAlign(lyr.lrc || S.lrc, m.align_method === "mms"
-      ? `對齊完成，已儲存。${m.align_check == null ? "有幾句沒把握，但需檢查清單沒有存到；再按一次本機對齊就會有"
-        : m.align_check ? `有 ${m.align_check} 句沒把握：打開「逐字微調」按 N 一句一句檢查` : "每句都有把握"}`
-      : `對齊完成，已儲存${pct(m.align_ratio)}。可以打開「調整歌詞」微調`);
+    alignShown.add(job);
+    afterAlign(lyr.lrc || S.lrc, alignMsg(m));
     LP.alignCost = "";
   } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消" : e.message; }
   finally { LP.alignBusy = false; }

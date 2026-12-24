@@ -409,7 +409,7 @@ def recognition_reliable(meta: dict) -> bool:
 
 def guess_language(text: str) -> str:
     """從歌詞文字猜語言（沒有自動辨識時用）。"""
-    if re.search(r"[\u3040-\u30ff]", text):
+    if re.search(r"[\u3040-\u30fa\u30fc-\u30ff]", text):   # fork：同 is_japanese，不含「・」
         return "ja"
     if re.search(r"[\uac00-\ud7af]", text):
         return "ko"
@@ -448,7 +448,8 @@ def _lyrics_note(d: Path, note: str | None) -> None:
         write_meta(d, meta)
 
 
-def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool = False, pre=None) -> None:
+def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool = False, pre=None):
+    """回傳要接著做的自動對齊工作（fork，auto_align；套用了沒有時間軸的歌詞時才有），沒有就是 None。"""
     _, cands = find_candidates(d, cfg, check=check, pre=pre)
     meta = read_meta(d)
     # 候選一律保留給使用者看，不再用辨識結果過濾。是否主動提示「有線上歌詞可選」：
@@ -477,9 +478,10 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
     if res is None:
         _lyrics_note(d, None)   # 對齊期間使用者存了歌詞：不覆蓋
         return
-    _, how = res
+    lrc_new, how = res
     lang = guess_language((c.get("plain") or "") + (c.get("synced") or ""))
     if lang and not read_meta(d).get("language"):
         update_meta(d, language=lang)
     _lyrics_note(d, f"已自動套用線上歌詞（{c.get('track') or ''}／{c.get('artist') or ''}，{how}）。"
                     "不對的話可以在練唱畫面的「換歌詞」換其他版本。")
+    return None if c.get("synced") else auto_align(d, lrc_new)

@@ -7,6 +7,7 @@ import { app, applyYt, libShown } from "./state";
 import { store } from "./store";
 import { loadStorage } from "./storage";
 import { openSong, S } from "../practice/engine";
+import { showAligned } from "../practice/lyricsPanel";
 import { refreshTakes } from "../practice/mic";
 
 export type Job = Record<string, any> & { id: string; kind: string; status: string; song: string; progress: number };
@@ -54,6 +55,8 @@ export async function pollJobs() {
       finished = true;
       if (j.kind === "take" && S.song && j.song === S.song.id) refreshTakes(j.label);
     }
+    // 不看 jobSeen：兩次輪詢之間可能整個做完，做完時也可能正在打點、開歌，還不能換；換過的由 showAligned 自己記
+    if (j.status === "done" && j.label === "align" && !j.skipped && j.song === S.song?.id) showAligned(j.id);
     jobSeen[j.id] = j.status;
     if (j.kind === "storage" && j.status !== "running" && jobSeen["_st" + j.id] !== j.status) {   // 搬移結束：通知、更新畫面
       jobSeen["_st" + j.id] = j.status;

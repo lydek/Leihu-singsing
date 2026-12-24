@@ -688,6 +688,160 @@ def test_align_result_opens_fine_tune(page):
     expect(btn).to_have_count(0)
 
 
+ROUGH = "[00:00.50]新歌詞\n"
+
+
+def _apply_untimed(page, skipped=False, offline=False) -> dict:
+    """開歌、套用一份沒有時間的歌詞，停在「逐字強制對齊」。回傳的 job 改成 done 就是對齊完；
+    skipped：沒有寫入；offline：等工作的請求在做完那一刻斷線。"""
+    done = "[00:00.80]<00:00.80>新<00:00.90>歌<00:01.00>詞\n"
+    state: dict = {"job": "running", "applied": False, "puts": []}
+    cand = {"track": "新", "artist": "", "source": "LRCLIB", "duration": 1, "plain": "新歌詞", "preview": "新歌詞"}
+
+    def lyrics(r) -> None:
+        if r.request.method == "PUT":
+            state["puts"].append(r.request.post_data_json["lrc"])
+            return r.fulfill(json={"ok": True})
+        if not state["applied"]:
+            return r.fallback()
+        r.fulfill(json={**r.fetch().json(), "lrc": done if state["job"] == "done" and not skipped else ROUGH})
+
+    def apply(r) -> None:
+        state["applied"] = True
+        r.fulfill(json={"lrc": ROUGH, "how": "粗略", "job": "e2eauto"})
+
+    def job_state() -> dict:
+        why = {"step": "歌詞和歌聲對不上", "skipped": True} if skipped and state["job"] == "done" else {}
+        return {"id": "e2eauto", "kind": "process", "label": "align", "song": SID1, "status": state["job"], "step": "逐字強制對齊",
+                "progress": 0, "error": None, "created": 1, **why}
+
+    def status(r) -> None:
+        j = r.fetch().json()
+        r.fulfill(json={**j, "jobs": [*j["jobs"], *([job_state()] if state["applied"] else [])]})
+
+    page.route("**/lyrics/search*", lambda r: r.fulfill(json={"query": "", "queries": [], "results": [cand]}))
+    page.route("**/lyrics/apply", apply)
+    page.route(f"**/api/songs/{SID1}/lyrics", lyrics)
+    page.route("**/api/status*", status)
+    page.route("**/api/jobs/e2eauto", lambda r: r.abort() if offline and state["job"] == "done" else r.fulfill(json=job_state()))
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#adj-btn")
+    page.click("#lv-search")
+    page.locator("#ls-dlg .ls-item button").first.click()
+    expect(page.locator("#lrc")).to_have_value(ROUGH)
+    expect(page.locator("#align-state")).to_have_text("逐字強制對齊")
+    return state
+
+
+def _expect_aligned(page, state) -> None:
+    expect = _expect()
+    expect(page.locator("#lrc")).to_have_value(re.compile("<00:00.80>新"), timeout=8000)
+    expect(page.locator("#align-state")).to_contain_text("對齊完成")
+    expect(page.locator("#lv-undo")).to_have_count(1)   # 自己套用的：還可以退回套用前的歌詞
+    page.wait_for_timeout(1000)
+    assert state["puts"] == []   # 伺服器已經存好，再存一次會蓋掉別的視窗剛改的
+
+
+@pytest.mark.parametrize("case", ["aligned", "edited", "mismatch"])
+def test_untimed_lyrics_are_aligned_after_applying(page, case):
+    """套用沒有時間的歌詞：先放粗略的時間，伺服器對齊完自動換上；等待期間改過歌詞、歌詞和歌聲對不上時不換。"""
+    expect = _expect()
+    state = _apply_untimed(page, skipped=case == "mismatch")
+    if case == "edited":
+        page.locator("#lrc-view").evaluate("e => { e.value = '[00:00.30]自己改的'; e.dispatchEvent(new Event('input')); }")
+        expect(page.locator("#lrc")).to_have_value(re.compile("自己改的"))
+    state["job"] = "done"   # 對不上、期間被別的視窗改過：伺服器回「沒有做」和原因
+    if case == "aligned":
+        _expect_aligned(page, state)
+        expect(page.locator("#align-ft")).to_have_count(1)
+    elif case == "mismatch":
+        expect(page.locator("#align-state")).to_contain_text("歌詞和歌聲對不上")
+        expect(page.locator("#lrc")).to_have_value(ROUGH)
+    else:
+        page.wait_for_timeout(1500)
+        assert "自己改的" in page.locator("#lrc").input_value()
+        expect(page.locator("#align-state")).not_to_contain_text("逐字強制對齊")
+
+
+@pytest.mark.parametrize("case", ["tapping", "fine-tune", "offline"])
+def test_alignment_that_cannot_be_shown_yet_is_shown_later(page, case):
+    """對齊完的那一刻不能換（打點中、逐字微調開著、連線斷了一下）：之後要補換，不然一存就蓋掉對齊結果。"""
+    expect = _expect()
+    state = _apply_untimed(page, offline=case == "offline")
+    if case == "tapping":
+        page.click("#lyr-tab-time")
+        page.click("#tap-start")
+    elif case == "fine-tune":
+        page.click("#ft-open")
+        expect(page.locator("#ft")).to_be_visible()
+    state["job"] = "done"
+    if case != "offline":
+        page.wait_for_timeout(2000)
+        expect(page.locator("#lrc")).to_have_value(ROUGH)
+    if case == "tapping":
+        page.click("#tap-stop")
+    elif case == "fine-tune":
+        expect(page.locator("#ft")).to_be_visible()   # 不能換到一半把視窗關掉
+        page.keyboard.press("Escape")
+    _expect_aligned(page, state)
+    if case == "offline":   # 上面故意斷線的那一次，瀏覽器自己會記一筆
+        page.errors[:] = [e for e in page.errors if "ERR_FAILED" not in e]
+
+
+@pytest.mark.parametrize("case", ["idle", "tapping", "edited"])
+def test_alignment_queued_elsewhere_reaches_the_open_song(page, case):
+    """匯入後在背景找到的歌詞對齊完：開著的這首換上新時間，不然之後一存就蓋掉對齊結果。
+    打點中先不換，結束後再換；歌詞改過就不換。"""
+    done = "[00:00.80]<00:00.80>新<00:00.90>歌\n"
+    state = {"done": False}
+    puts = []
+
+    def status(r) -> None:
+        j = r.fetch().json()
+        job = {"id": "e2ebg", "kind": "process", "label": "align", "song": SID1, "status": "done", "step": "完成", "progress": 1, "error": None, "created": 1}
+        r.fulfill(json={**j, "jobs": [*j["jobs"], *([job] if state["done"] else [])]})
+
+    def lyrics(r) -> None:
+        if r.request.method == "PUT":
+            puts.append(r.request.post_data_json["lrc"])
+            return r.fulfill(json={"ok": True})
+        j = r.fetch().json()
+        r.fulfill(json={**j, "lrc": done if state["done"] else puts[-1] if puts else j["lrc"]})
+
+    page.route("**/api/status*", status)
+    page.route(f"**/api/songs/{SID1}/lyrics", lyrics)
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#adj-btn")
+    before = page.locator("#lrc").input_value()
+    assert before and before != done
+    if case == "edited":
+        page.locator("#lrc-view").evaluate("e => { e.value = '[00:00.30]自己改的'; e.dispatchEvent(new Event('input')); }")
+    elif case == "tapping":
+        page.click("#lyr-tab-time")
+        page.click("#tap-start")
+    else:
+        with page.expect_response(lambda r: r.request.method == "GET" and r.url.endswith("/lyrics")):   # 改過、存好、重讀過
+            page.click("#lv-plus")
+        expect(page.locator("#lv-undo")).to_have_count(1)
+    saved = len(puts)
+    state["done"] = True
+    if case != "idle":
+        page.wait_for_event("response", lambda r: "/api/status" in r.url)
+        page.wait_for_timeout(500)
+        assert ("自己改的" if case == "edited" else before) in page.locator("#lrc").input_value()
+    if case == "tapping":
+        page.click("#tap-stop")
+    if case != "edited":
+        expect(page.locator("#lrc")).to_have_value(done, timeout=8000)
+        expect(page.locator("#lv-undo")).to_have_count(0)   # 復原點是舊歌詞的：退回去會蓋掉對齊結果
+        page.wait_for_timeout(1000)
+        assert len(puts) == saved
+
+
 def test_fine_tune_opened_by_keyboard_space_plays(page):
     """用鍵盤打開逐字微調視窗後按 Space：播放這三句，視窗不能被關掉（審查：焦點原本放在「完成」，Space 就按下「完成」）。"""
     page.goto("/")

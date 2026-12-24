@@ -31,6 +31,10 @@ class JobCancelled(Exception):
     """工作被新的要求取代（例如又換了 KEY），中途停止。"""
 
 
+class JobSkipped(Exception):
+    """fork：工作自己決定不做（訊息是原因）。不是使用者按停止：touched_songs 不算，這首還會自動補處理。"""
+
+
 # ---------------------------------------------------------------- 直播中暫停背景處理（2.1.0）
 # 分離、辨識會把顯示卡吃滿，直播畫面和 VTube Studio 的模型追蹤會掉格。
 # 偵測到直播軟體在跑、或練唱台的直播模式開著時，背景的重工作（全部歌曲升級高品質分離、精細分離、高品質分離、壓縮）先停住；結束後自動繼續。
@@ -742,6 +746,8 @@ class Jobs:
             free_gpu()
         except JobCancelled:
             self.update(jid, status="cancelled", step="已取消")
+        except JobSkipped as e:
+            self.update(jid, status="done", step=str(e), progress=1.0, skipped=True)
         except UserError as e:
             self.update(jid, status="error", error=str(e))
         except Exception as e:

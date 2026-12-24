@@ -602,20 +602,52 @@ def ensure_words(d: Path, cfg: dict, report) -> None:
 CHECK_FILE = "lyrics_check.json"   # 強制對齊後「需檢查」的句子（逐字微調視窗用）
 
 
-def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[list[dict], list[dict]]:
+SINGER_RE = re.compile(r"^\s*([^\s:：]{1,8})\s*[:：]")
+
+
+def _sung(lines: list[str], meta: dict) -> list[str]:
+    """fork：不會唱的字換成空白再判斷語言、對齊（位置不變，寫回時還是原本的文字）：
+    [副歌]、[Chorus] 這類方括號裡的字，和合唱歌句首的「男：」「歌手名：」。
+    只認固定的幾個字、這首的歌手（全名、姓、兩個字以上的簡稱）、或三句以上不同歌詞都用的開頭（「我說：」除外）：
+    「腦子卻回覆說：」是歌詞，要唱。"""
+    online = meta.get("lyrics_online")
+    names = [meta.get("artist"), meta.get("yt_artist"), online.get("artist") if isinstance(online, dict) else None]
+    singers = [_norm(n) for s in names if isinstance(s, str) for n in re.split(r"\W+", s)]
+    lines = [re.sub(r"\[[^\]]*\]", lambda m: " " * len(m[0]), l) for l in lines]
+    used: dict = {}
+    for l in lines:
+        if m := SINGER_RE.match(l):
+            used.setdefault(_norm(m[1]), set()).add(_norm(l))
+
+    def blank(l: str) -> str:
+        m = SINGER_RE.match(l)
+        who = _norm(m[1]) if m else ""
+        if who and (who in ("男", "女", "合", "男女", "合唱", "all", "both")
+                    or any(n.startswith(who) or len(who) > 1 and who in n for n in singers)
+                    or len(used[who]) >= 3 and who[-1] not in "说问道想讲喊叫"):
+            return " " * m.end() + l[m.end():]
+        return l
+    return [blank(l) for l in lines]
+
+
+def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: bool = False) -> tuple[list[dict], list[dict]]:
     """2.5.0 強制對齊（MMS）：歌詞已知，直接找每個字的發音落在哪裡，不先聽寫。
     回傳 (每句 {t, text, chars}, 需檢查的句子 [{line, reasons, low:[字的位置]}])。
-    skip 的句子（這版沒唱）和對不到字的句子：時間照前後句推算、沒有逐字時間。"""
+    skip 的句子（這版沒唱）和對不到字的句子：時間照前後句推算、沒有逐字時間。
+    strict（fork，自動對齊用）：歌詞和歌聲對不上（多半是別首、別的版本）時丟 UserError。"""
     import gpu_worker as G
     import mms_align as M
-    if not M.can_align(lines):
-        raise UserError("日文、韓文和帶重音符號、西里爾字母的歌詞先用舊的對齊方式")
     meta = read_meta(d)
+    sung = _sung(lines, meta)
+    if not M.can_align(sung):
+        raise UserError("帶重音符號或西里爾字母的歌詞，以及還沒有讀音字典的日文歌詞，先用舊的對齊方式")
     cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
     # fork：合唱模式整首用主唱＋合音（同 analysis_vocal），不然另一位歌手的句子對到沒聲音的地方
     ranges = [[0, 1e9]] if meta.get("vocal_mode") == "all" else [list(r) for r in _back_ranges(meta)] or None
-    units = G.call("mms", str(d), list(lines), list(skip), ranges, cpu,
+    units = G.call("mms", str(d), sung, list(skip), ranges, cpu,
                    progress=report, cpu=cpu)
+    if strict and M.mean_score(units) < M.MIN_SCORE:
+        raise UserError(f"歌詞和歌聲對不上（比對分數 {M.mean_score(units):.2f}）")
     by = {}
     for u in units:
         by.setdefault(u["line"], []).append(u)
@@ -674,23 +706,52 @@ def clear_check(d: Path) -> None:
         save_check(d, [], [])
 
 
-def local_align_job(song_id: str, lines: list[str]):
-    """本機對齊（不用 Claude、不花錢）。2.5.0：先用強制對齊（MMS，最準）；不能用時（日文、模型下載失敗）改用舊方法：
-    語音辨識的逐字時間比對，每句開頭對準主唱開口。"""
+ALIGN_SUBMIT = None   # fork：leihu.web.common 設定：把對齊工作排進處理佇列 (歌曲編號, 工作) -> 工作編號
+
+
+def auto_align(d: Path, lrc: str):
+    """fork：剛套用的歌詞原本沒有時間（lrc 裡的只是粗略分配）時，回傳自動逐字對齊的工作。
+    不能用強制對齊的語言、模型還沒下載（1.2 GB，不自動下載）時回傳 None，留著粗略的時間。"""
+    import mms_align as M
+    # 不用 parse_lrc：它會去掉方括號裡的字（[副歌]），寫回時就不見了
+    lines = [l for l in (re.sub(r"^\[\d+:\d+(?:\.\d+)?\]|<\d+:\d+(?:\.\d+)?>", "", l).strip() for l in lrc.splitlines()) if l]
+    if not lines or not M.can_align(_sung(lines, read_meta(d))) or not M.model_file(MODELS).exists():
+        return None
+    return local_align_job(d.name, lines, only_if=lrc)
+
+
+def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
+    """本機對齊（不用 Claude、不花錢）。2.5.0：先用強制對齊（MMS，最準）；不能用時（西里爾字母、模型下載失敗…）改用舊方法：
+    語音辨識的逐字時間比對，每句開頭對準主唱開口。
+    only_if（fork，auto_align 用）：歌詞還是這個內容才寫入（期間使用者改過就不換），只用強制對齊，對不好就維持原樣；
+    沒有寫入時丟 JobSkipped，說明原因。"""
+    gen = library_gen()
+
     def run(report):
+        if only_if is not None:   # fork：排隊期間換了歌曲庫（同編號的不是這首）、模型被刪掉（不自動下載）：不做
+            import mms_align as M
+            if library_gen() != gen or not M.model_file(MODELS).exists():
+                raise JobSkipped("歌曲庫換過了，或對齊模型已經刪除")
         d = song_dir(song_id)
+        changed = JobSkipped("歌詞在等待期間改過了")
+        if only_if is not None and _read_lyrics(d) != only_if:   # 先看一次：已經換掉的歌詞不用再跑一次對齊
+            raise changed
         cfg = load_config()
-        check = None
+        check, why = None, "對齊失敗"
+        instead = "改用舊方法" if only_if is None else "維持原本的時間"
         try:
             report("逐字強制對齊", 0.03)
-            out, check = mms_align_lines(d, lines, report=report)
+            out, check = mms_align_lines(d, lines, report=report, strict=only_if is not None)
         except JobCancelled:   # fork：按了停止（或讓位重排）不能當成強制對齊失敗、改跑舊方法
             raise
         except UserError as e:
-            print(f"[lyrics] {d.name}：強制對齊不能用（{e}），改用舊方法", flush=True)
+            why = str(e)
+            print(f"[lyrics] {d.name}：強制對齊不能用（{e}），{instead}", flush=True)
         except Exception as e:
             log_error("mms align", e)
-            print(f"[lyrics] {d.name}：強制對齊失敗（{type(e).__name__}: {e}），改用舊方法", flush=True)
+            print(f"[lyrics] {d.name}：強制對齊失敗（{type(e).__name__}: {e}），{instead}", flush=True)
+        if check is None and only_if is not None:
+            raise JobSkipped(why)
         if check is None:
             report("取得每個字的時間（舊歌要重新聽一次，約 1 分鐘）", 0.05)
             ensure_words(d, cfg, report)
@@ -706,13 +767,15 @@ def local_align_job(song_id: str, lines: list[str]):
         lrc = lines_to_lrc(out)
         report("寫入歌詞", 0.98)   # 對齊途中按了停止：這裡就停下，不寫入（之後才發現取消會變成「已取消」卻換了歌詞）
 
+        saved = False
         listed = True   # 有沒把握的句子時，清單有沒有存到
 
         def save(m):   # fork（A2）：歌詞和來源在同一把鎖裡一起換；meta 已經被刪掉（歌刪了）就都不寫
-            nonlocal listed
-            if not m:
+            nonlocal listed, saved
+            if not m or (only_if is not None and _read_lyrics(d) != only_if):
                 return False
             atomic_write_text(d / "lyrics.lrc", lrc)
+            saved = True
             if check is None:
                 clear_check(d)
             else:
@@ -720,16 +783,26 @@ def local_align_job(song_id: str, lines: list[str]):
             m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
             for k in ("align_ratio", "align_check"):   # fork：不留上一次對齊的數字
                 m.pop(k, None)
-            m.update(lyrics_source="aligned", **fields)
+            if only_if is None:
+                m["lyrics_source"] = "aligned"
+            else:   # fork：自動對齊：歌詞來源不變，只換時間；歌曲庫裡的說明跟著改
+                if m.get("lyrics_source") == "online":   # 同 put_lyrics：線上歌詞那一份也換，切換來源再切回來才不會變回粗略的時間
+                    atomic_write_text(d / "lyrics_online.lrc", lrc)
+                m["notes"] = [x.replace(ROUGH_HOW, "已自動逐字對齊") for x in m.get("notes", [])]
+            m.update(fields)
             if not listed:   # 不回報清單裡找不到的句數
                 m.pop("align_check", None)
             return True
 
         mutate_meta(d, save)
+        if only_if is not None and not saved:
+            print(f"[lyrics] {d.name}：對齊期間歌詞改過了，不換", flush=True)
+            raise changed
         if not listed:
             done = f"有 {len(check)} 句沒把握，但需檢查清單沒有存到"
         print(f"[lyrics] {d.name}：本機逐字對齊完成，{done}", flush=True)
-        report(f"對齊完成（{done}）", 1.0)
+        with contextlib.suppress(JobCancelled):   # fork：歌詞已經換好，這時才按停止或全部暫停：照做完算，不能回報沒換上
+            report(f"對齊完成（{done}）", 1.0)
     return run
 
 
@@ -759,6 +832,8 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
         raise UserError("讀不到歌詞內容，請確認檔案格式（LRC、SRT 或 TXT）")
     if cfg.get("convert_to_taiwan", True) and re.search(r"[\u4e00-\u9fff]", lrc):
         lrc = to_taiwan(lrc)
+    if is_japanese(lrc):   # fork：同 GET /lyrics：讀歌詞時會換成日文字形寫回，先換好，自動對齊才不會當成歌詞改過了
+        lrc = tw_to_ja(lrc)
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
         atomic_write_text(d / "lyrics.lrc", lrc)
         clear_check(d)
@@ -770,6 +845,9 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
         meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
         write_meta(d, meta)
     return lrc, how
+
+
+ROUGH_HOW = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
 
 
 def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[str, str] | None:
@@ -797,8 +875,10 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
             how = "依辨識結果的時間自動對齊"
         else:
             lines = align_by_voice(plain_lines, d)
-            how = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
+            how = ROUGH_HOW
     lrc = to_lrc(lines)
+    if is_japanese(lrc):   # fork：同 import_lyrics
+        lrc = tw_to_ja(lrc)
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
         cur = d / "lyrics.lrc"
         if only_if_empty and (read_meta(d).get("lyrics_source") or (cur.exists() and cur.read_text("utf-8").strip())):

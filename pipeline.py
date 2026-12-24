@@ -1439,7 +1439,7 @@ PUNCT_END = "，。！？、,.!?;；：:…"
 
 def is_japanese(text: str) -> bool:
     """文字裡有一定比例的平假名／片假名 → 日文（日文的漢字不能轉成台灣繁體，例如「来」會被改成「來」）。"""
-    kana = len(re.findall(r"[\u3040-\u30ff]", text or ""))
+    kana = len(re.findall(r"[\u3040-\u30fa\u30fc-\u30ff]", text or ""))   # fork：不含「・」，中文也用它隔開人名
     han = len(re.findall(r"[\u3400-\u9fff]", text or ""))
     return kana >= 3 and kana >= 0.15 * (kana + han)
 

@@ -5,6 +5,7 @@ import math
 import os
 import threading
 import time
+from functools import partial
 
 from flask import request
 
@@ -30,6 +31,7 @@ def _locked(fn):
 
 
 jobs = P.Jobs(live_safe=True, pipeline=True)   # 分離、分析、辨識：直播中暫停，不搶顯示卡
+P.ALIGN_SUBMIT = partial(jobs.submit, "process", label="align")
 
 
 vjobs = P.Jobs(wait_for=lambda st: jobs.stems_busy(st["song"]))   # 移調／變速另外排隊：不會被分軌、評分卡住，也不會卡住它們

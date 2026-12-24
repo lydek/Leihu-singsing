@@ -245,6 +245,9 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("requirements.txt", r"[-+]torch(>=2\.6)?", 2),   # 2.6 以前 weights_only=True 也擋不住惡意模型檔（CVE-2025-32434）
     # 2.4.3 審查：強制對齊要用；requirements-win.txt 上游已經有
     ("requirements.txt", r"\+pypinyin", 1),
+    # Q4：台語歌詞逐字對齊的讀音
+    ("requirements.txt", r"\+taibun", 1),
+    ("requirements-win.txt", r"\+taibun==1\.1\.8", 1),
     ("requirements-win.txt", r"\+soxr==1\.1\.0", 1),
     # setup/install.ps1：2.3.5.1 審查 L7（路徑含 [ ]：-LiteralPath、先下載到暫存再搬、.NET 解壓）、O14（Python 與
     # get-pip.py 釘版本並核對 SHA-256）、下一版第 4 批 38（停止程式用 StartsWith）；逐行原字比對、限次數
