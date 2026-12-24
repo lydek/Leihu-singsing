@@ -314,18 +314,22 @@ def test_broken_flac_does_not_break_report_or_compact(P, song):
     assert P.storage_report()["saving"] == 0
 
 
-@pytest.mark.parametrize("cut", [False, True])   # False：不是音檔；True：檔頭是好的，後半段不見了
-def test_compact_keeps_the_only_good_source(P, song, cut):
+@pytest.mark.parametrize("broken", ["not audio", "half", "middle"])   # half：後半段不見了；middle：頭尾都好，只有中間壞掉
+def test_compact_keeps_the_only_good_source(P, song, broken):
     """FLAC 壞掉時，同名的 WAV 和匯入的原始檔是僅剩的來源，不能當成多餘的刪掉。"""
     for n in ("mix", "lead"):
         P.write_wav(song / f"{n}.wav", _noise(0.2))
         data = (song / f"{n}.flac").read_bytes()
-        (song / f"{n}.flac").write_bytes(data[:len(data) // 2] if cut else b"bad")
+        i = len(data) // 2
+        (song / f"{n}.flac").write_bytes({"not audio": b"bad", "half": data[:i],
+                                          "middle": data[:i] + bytes(b ^ 255 for b in data[i:i + 64]) + data[i + 64:]}[broken])
+        assert not P._readable(song / f"{n}.flac") and bool(P._probe(song / f"{n}.flac")) is (broken == "middle")
     (song / "original.mp3").write_bytes(b"x")
     P.update_meta(song, duration=round(N / P.SR, 3))
     for n in ("back", "inst"):
         P.write_wav(song / f"{n}.flac", _noise(0.2), mark=P.STEM_REDUCED)
-    assert P.storage_report()["saving"] == 0
+    if broken != "middle":   # 中間壞掉要整個解碼才知道，估算不做
+        assert P.storage_report()["saving"] == 0
     P.compact_song(song)
     assert (song / "mix.wav").exists() and (song / "lead.wav").exists() and (song / "original.mp3").exists()
 
@@ -363,8 +367,9 @@ def test_compact_keeps_wav_that_does_not_match_flac(P, song, name, n, rate, ch):
 
 
 def test_compact_deletes_wav_that_matches_flac(P, song):
+    before = P.storage_report()["saving"]
     P.write_wav(song / "mix.wav", _noise(0.2))
-    assert P.storage_report()["convertible"] > (song / "mix.wav").stat().st_size
+    assert P.storage_report()["saving"] == before + (song / "mix.wav").stat().st_size
     P.compact_song(song)
     assert not (song / "mix.wav").exists() and (song / "mix.flac").exists()
 
@@ -404,6 +409,43 @@ def test_only_real_variant_folders_are_deleted(P, song):
         act()
         assert not v.exists()
         assert all([f.name for f in m.iterdir()] == ["lead.wav"] for m in mine)
+
+
+def test_unreadable_folder_only_skips_itself(P, song, monkeypatch):
+    """外接硬碟根目錄的 System Volume Information、沒有權限的一首歌：不能讓整個報告失敗、其他歌都不壓縮。"""
+    system, locked = P.LIB / "System Volume Information", P.LIB / "abcdef0123"
+    system.mkdir()
+    shutil.copytree(song, locked)
+    real = type(song).iterdir
+
+    def iterdir(self):
+        if self in (system, locked):
+            raise PermissionError(13, "Access is denied", str(self))
+        return real(self)
+    monkeypatch.setattr(type(song), "iterdir", iterdir)
+    msgs = []
+    try:
+        assert P.storage_report()["saving"] > 0
+        P.compact_library(lambda m, p: msgs.append(m))
+        assert P.stem_mark(song / "lead.flac") == P.STEM_REDUCED and P.stem_mark(locked / "lead.flac") == ""
+        assert "1 首沒有轉換" in msgs[-1]
+        assert P.storage_report()["saving"] == 0
+    finally:
+        shutil.rmtree(system)
+        shutil.rmtree(locked)
+
+
+def test_compact_skips_busy_song_and_variant_being_made(P, song):
+    """上次中途關閉留在原調資料夾的暫存檔不能讓整首被跳過；移調版本有暫存檔是正在產生，要跳過。"""
+    v = P.variant_dir(song, 2, 1.0)
+    shutil.copytree(song, v, ignore=lambda *a: ["meta.json", "mix.flac"])
+    for base in (song, v):
+        (base / "lead.tmp.flac").write_bytes(b"half")
+    P.compact_song(song, lambda: True)
+    assert [P.stem_mark(b / "lead.flac") for b in (song, v)] == ["", ""]
+    P.compact_song(song)
+    assert [P.stem_mark(b / "lead.flac") for b in (song, v)] == [P.STEM_REDUCED, ""]
+    assert not (song / "lead.tmp.flac").exists() and (v / "lead.tmp.flac").read_bytes() == b"half"
 
 
 def test_compact_leaves_user_backup_folders_alone(P, song):

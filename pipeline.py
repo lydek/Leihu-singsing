@@ -981,7 +981,7 @@ def reduce_bits(pcm: np.ndarray) -> np.ndarray:
         rms = np.sqrt(np.mean(block.astype(np.float64) ** 2, axis=0))
         used = np.bitwise_or.reduce(block.view(np.uint16), axis=0)
         for ch, level in enumerate(rms * _STEM_STEP):
-            n = min(int(np.log2(level)), 10) if level >= 2 else 0
+            n = int(np.log2(level)) if level >= 2 else 0   # 滿刻度也只到 9
             if n and int(block[:, ch].max()) > 32767 - (1 << n - 1):
                 n -= 1   # 捨入後會超過滿刻度、只能往下截：少丟一個位元，誤差才不會加倍
             if not n:
@@ -1085,8 +1085,11 @@ def storage_report() -> dict:
         if not d.is_dir() or d.name.startswith("."):   # fork（複審 P3-1）：.trash 不是歌
             continue
         songs += 1
-        bases = _compact_bases(d)
-        old = [v for v in _variant_dirs(d) if v.name.startswith("v_k")]
+        try:
+            bases = _compact_bases(d)
+            old = [v for v in _variant_dirs(d) if v.name.startswith("v_k")] if bases else []
+        except OSError:   # 沒有權限的資料夾：只跳過它，其他歌照樣估算
+            bases = old = []
         for f in d.rglob("*"):
             if not f.is_file():
                 continue
@@ -1097,7 +1100,8 @@ def storage_report() -> dict:
             stem = f.stem if f.parent in bases else ""
             if f.suffix == ".wav" and stem in ("mix", *STEMS) and _wav_ok(f.parent, stem):   # FLAC 通常是 WAV 的 40～60%，用 50% 估
                 convertible += sz
-                saving += sz * (1 - 0.5 * (1 - _STEM_SAVING.get(stem, 0)))
+                # 已經有同名的 FLAC：整個 WAV 會刪掉
+                saving += sz if f.with_suffix(".flac").exists() else sz * (1 - 0.5 * (1 - _STEM_SAVING.get(stem, 0)))
             elif f.suffix == ".flac" and stem in STEMS and stem_mark(f) == "" \
                     and (not f.with_suffix(".wav").exists() or _wav_ok(f.parent, stem)):   # WAV 要保留時，FLAC 也不動
                 convertible += sz
@@ -1168,10 +1172,14 @@ def _compact_stem(base: Path, name: str) -> int:
 
 def compact_song(d: Path, busy=lambda: False) -> int:
     """壓縮一首歌的分軌（含移調版本）、刪掉已經不需要的原始檔。回傳省下的位元組。"""
+    bases = _compact_bases(d)
+    if not bases:
+        return 0
     saved = 0
     meta = read_meta(d)
-    for base in _compact_bases(d):
-        if any(base.glob("*.tmp.*")) or busy():   # 正在產生的移調版本：這次先跳過
+    for base in bases:
+        # 正在產生的移調版本：這次先跳過。原調的暫存檔是上次中途關閉留下的（壓縮時沒有別的工作會寫），會直接蓋掉
+        if (base != d and any(base.glob("*.tmp.*"))) or busy():
             continue
         for name in ("mix", *STEMS):
             saved += _compact_stem(base, name)
@@ -1189,7 +1197,7 @@ def compact_song(d: Path, busy=lambda: False) -> int:
 
 
 def compact_library(report, busy_song=lambda sid: False) -> None:
-    dirs = [d for d in LIB.iterdir() if _compact_bases(d)]
+    dirs = [d for d in LIB.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower())]   # 其他條件由 compact_song 檢查：讀不到時只影響那一首
     saved, errors = 0, 0
 
     def size() -> str:   # 縮不到一成的軌加了標記會多幾十個位元組：不顯示負數
