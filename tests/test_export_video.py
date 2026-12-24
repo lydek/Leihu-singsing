@@ -27,7 +27,9 @@ def make(app_module, monkeypatch):
     monkeypatch.setattr(P, "load_pitch", lambda d: (ref, notes))
     monkeypatch.setattr(P, "lyric_lines", lambda d: LINES)
     midi = [None if i % 97 == 0 else 60.0 + (i % 40) / 20 for i in range(1200)]
-    midi[200:220] = [20.0] * 20   # 音高遠低於卷軸：線會畫到歌詞的位置，歌詞要蓋在線上面
+    # 沒有原唱音高可以折返、又低於卷軸：音高線會畫到歌詞的位置（y 約 1560），歌詞要蓋在線上面
+    ref[150:260] = np.nan
+    midi[150:260] = [52.5] * 110
     info = {"pitch": {"midi": midi, "t0": 0.0, "hop": P.HOP_S}, "acc": 0.8}
     timing = {"key": 0, "song_t0": 0.0, "speed": 1.0, "dur": 14.0}
     yield lambda title="測試歌": SH.VideoPainter(None, info, timing, title)
@@ -73,6 +75,12 @@ def test_cached_frames_match_redrawing_every_frame(make, family):
     assert cached._fit(LINES[1]["text"], cached.f_now).endswith("…")
     if family == "huninn":   # 粉圓：粗體用描邊，韓文換備用字型
         assert cached.f_now._sw > 0 and SH._ff(cached.f_now, LINES[2]["text"]) is not cached.f_now
+    over = make()
+    over.lines = []
+    text, at = cached._mask(cached._fit(LINES[0]["text"], cached.f_now), cached.f_now, 1560)
+    box = (*at, at[0] + text.width, at[1] + text.height)
+    line = np.any(np.asarray(over.frame(2.5).crop(box)) != np.asarray(over.bg.crop(box)), axis=-1)
+    assert (line & (np.asarray(text) > 0)).any()   # 音高線真的穿過歌詞，畫的順序錯了才看得出來
     for vt in TIMES:
         bare = make()
         bare.lines = []
