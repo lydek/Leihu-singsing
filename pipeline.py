@@ -1131,14 +1131,28 @@ def _readable(path: Path) -> bool:
         return False
 
 
+def _flush_to_disk(path: Path) -> None:
+    """刪掉另一份之前先呼叫：剛寫好的內容可能還在系統快取（讀回比對也是讀快取），這時斷電會新檔壞、舊檔也沒了。"""
+    with open(path, "rb+") as f:
+        os.fsync(f.fileno())
+
+
 def _write_pcm(path: Path, pcm: np.ndarray, sr: int, mark: str) -> int:
-    """寫成 FLAC 再讀回來逐一比對，不同就報錯。回傳檔案大小。"""
+    """寫成 FLAC（STEM_REDUCED 時先降位元）再讀回來逐一比對，不同就報錯。回傳檔案大小。
+    分塊處理：一小時的音檔每多一份就是 600 MB。"""
+    def block(i):
+        c = pcm[i:i + WAV_CHUNK]
+        return reduce_bits(c) if mark == STEM_REDUCED else c
+
+    at = range(0, len(pcm), WAV_CHUNK)
     with sf.SoundFile(str(path), "w", sr, pcm.shape[1], subtype="PCM_16") as f:
         if mark:
             f.comment = mark
-        f.write(pcm)
+        for i in at:
+            f.write(block(i))
     with sf.SoundFile(str(path)) as f:
-        same = (f.samplerate, f.comment) == (sr, mark) and np.array_equal(f.read(dtype="int16", always_2d=True), pcm)
+        same = (f.samplerate, f.comment, f.frames) == (sr, mark, len(pcm)) \
+            and all(np.array_equal(f.read(WAV_CHUNK, dtype="int16", always_2d=True), block(i)) for i in at)
     if not same:
         raise IOError(f"{path.name} 寫出的內容不符，保留原檔")
     return path.stat().st_size
@@ -1155,6 +1169,7 @@ def _compact_stem(base: Path, name: str) -> int:
     if out.exists():
         if wav.exists():   # fork：已經有 FLAC（新的分軌，舊 WAV 當時刪不掉）：以 FLAC 為準，不能拿舊 WAV 蓋掉
             saved = wav.stat().st_size
+            _flush_to_disk(out)
             wav.unlink()
         if name == "mix" or stem_mark(out) != "":   # 轉換過，或讀不到
             return saved
@@ -1166,10 +1181,11 @@ def _compact_stem(base: Path, name: str) -> int:
     tmp = base / f"{name}.tmp.flac"
     try:
         size = st.st_size if src == out else _write_pcm(tmp, pcm, sr, "" if name == "mix" else STEM_LOSSLESS)
-        if name != "mix" and _write_pcm(tmp, reduce_bits(pcm), sr, STEM_REDUCED) > size * 0.9:
+        if name != "mix" and _write_pcm(tmp, pcm, sr, STEM_REDUCED) > size * 0.9:
             _write_pcm(tmp, pcm, sr, STEM_LOSSLESS)
         # 修改時間照舊（到奈秒）：_stems_sig 用它判斷分軌換過沒有，變了會重量響度、讓正在做的移調版本作廢
         os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+        _flush_to_disk(tmp)
         _replace_retry(tmp, out)
     finally:
         tmp.unlink(missing_ok=True)
@@ -1212,11 +1228,15 @@ def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
         for f in originals:
             try:
                 size = f.stat().st_size
+                _flush_to_disk(stem_path(d, "mix"))
                 f.unlink()
                 saved += size
             except OSError as e:
                 fail(f.name, e)
     return saved
+
+
+COMPACTING: set[str] = set()   # fork：正在壓縮的歌：KEY 轉換要等，不然讀到一半檔案會從 WAV 換成 FLAC
 
 
 def compact_library(report, busy_song=lambda sid: False) -> None:
@@ -1235,12 +1255,15 @@ def compact_library(report, busy_song=lambda sid: False) -> None:
         def busy(sid=d.name.lower(), waiting=waiting) -> bool:   # fork（S3 審查第 2 輪）：佇列用小寫編號登記
             waiting.append(busy_song(sid))
             return waiting[-1]
+        COMPACTING.add(d.name.lower())   # 要在第一次問 busy 之前：之後才來的 KEY 轉換會看到它
         try:
             saved += compact_song(d, busy, failed.append)
             later += any(waiting) and any(_compactable(f) for b in _compact_bases(d) for f in b.iterdir())
         except Exception as e:
             failed.append(e)
             log_error(f"compact {d.name}", e)
+        finally:
+            COMPACTING.discard(d.name.lower())
         errors += bool(failed)
     report(f"完成：省下 {size()}" + (f"，{later} 首正在轉換 KEY，請稍後再壓縮一次" if later else "") + (f"，{errors} 首沒有全部轉換（詳見紀錄）" if errors else ""), 1.0)
 
@@ -1480,7 +1503,7 @@ def step_import(d: Path, report) -> None:
         raise UserError(
             f"無法讀取這個音訊檔（{src.suffix}）。wav、mp3、flac、ogg 可直接讀；"
             "m4a/aac 需要先安裝 ffmpeg。") from e
-    save_stem(d, "mix", y)
+    _flush_to_disk(save_stem(d, "mix", y))   # fork：下面會刪掉原始檔
     peak = float(np.max(np.abs(y))) if y.size else 0.0
     lufs = integrated_loudness(y, SR)
     with _META_LOCK:   # fork：讀出 steps 到寫回之間不讓別的執行緒改，免得蓋掉別人剛記下的步驟
@@ -2093,8 +2116,8 @@ def join_pieces(pieces: list, bounds: list[tuple[int, int]], n: int, sr: int, sp
         limit = max(1.0, float(np.abs(tail).max()), float(np.abs(head).max()))   # 滿刻度（兩段本來就超過時用它們的峰值）
         mix = tail * (1 - t) + head * t
         extra = mix * (gain - 1)   # 比線性多加的音量；兩端是 0，整段乘上同一個比例不會有斷點
-        over = np.abs(mix + extra) > limit
-        keep = float(((limit - np.abs(mix[over])) / np.abs(extra[over])).min()) if over.any() else 1.0
+        over = (np.abs(mix + extra) > limit) & (extra != 0)   # 兩段相同時 extra 是 0，mix 卻會因為捨入超過一點點
+        keep = max(0.0, float(((limit - np.abs(mix[over])) / np.abs(extra[over])).min())) if over.any() else 1.0
         tail[:] = mix + extra * keep
         out[:, g0 + xf:g0 + l1 - l0] = seg[:, l0 + xf:l1]
     return out

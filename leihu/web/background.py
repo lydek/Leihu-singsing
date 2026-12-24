@@ -388,7 +388,7 @@ def _clean_library() -> int:
             sid = d.name.lower()   # fork：佇列和 _VARIANT_USED 用小寫編號登記
             if any(q.song_queued_or_running(sid) for q in (jobs, vjobs)):
                 continue
-            if jobs.find("process", "", "compact"):   # fork：壓縮分軌沒有登記歌曲編號；它的暫存檔沿用原檔的修改時間，會被當成過期
+            if jobs.stems_busy(""):   # fork：正在壓縮分軌（沒有登記歌曲編號）；它的暫存檔沿用原檔的修改時間，會被當成過期
                 break
             try:
                 got = P.clean_song(d, lambda sid=sid: _VARIANT_USED.get(sid, 0.0), idle)
