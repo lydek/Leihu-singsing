@@ -58,7 +58,7 @@ def polish_vocal(v: np.ndarray, sr: int, reverb: str) -> np.ndarray:
     except ImportError:
         return v
     # 先去掉直流和 80 Hz 以下的雜音：不然低頻會決定下面的峰值，同一段歌聲被壓的程度就不一樣
-    v = Pedalboard([HighpassFilter(cutoff_frequency_hz=80)])((v - v.mean()).astype(np.float32), sr)
+    v = Pedalboard([HighpassFilter(cutoff_frequency_hz=80)])((v - v.mean(dtype=np.float64)).astype(np.float32), sr)
     # 再把音量對齊（峰值約 -6 dB），壓縮器才不會因為錄音音量大小不同而壓太多或沒作用；
     # 輕度壓縮（2.5:1、10 ms 起音）保留歌聲的動態和咬字，不會聽起來扁扁的
     pk = float(np.percentile(np.abs(v), 99.9)) or 1.0
@@ -169,12 +169,13 @@ def master_db(d: Path, key: int, speed: float) -> float:
 
 def _release(g: np.ndarray, sr: int, tau: float = 0.03) -> None:
     """就地處理增益曲線：降下去之後依時間常數指數回到 1（30 ms：約 60 ms 回來九成）。"""
-    decay = np.exp(-np.arange(1 << 14) / (tau * sr))   # 分段算：不必整首配置 float64，1/decay 也不會溢位
-    held = 0.0                                         # 上一段結尾還壓著多少
+    # 分段算：不必整首配置 float64；每段 20 個時間常數，1/decay 不會溢位
+    decay = np.exp(-np.arange(max(2, int(20 * tau * sr))) / (tau * sr))
+    held = 0.0   # 上一段結尾還壓著多少
     for i in range(0, len(g), len(decay)):
         part = g[i:i + len(decay)]
         d = decay[:len(part)]
-        depth = (1.0 - part) / d
+        depth = (1.0 - part.astype(np.float64)) / d   # float32 相減會把很小的增益變成 0
         depth[0] = max(depth[0], held * decay[1])
         np.maximum.accumulate(depth, out=depth)
         depth *= d
@@ -215,10 +216,11 @@ def mix_take(d: Path, tid: str, opts: dict) -> tuple[np.ndarray, int, dict]:
     del back, inst, vocal   # 後面量響度、限幅會再配置整首大小的暫存，先放掉三軌輸入
 
     if opts.get("range") == "take":
-        voc_len = sf.info(str(d / "takes" / f"{tid}.wav")).duration + tail
+        voc_len = sf.info(str(d / "takes" / f"{tid}.wav")).duration
         v0 = (float(info.get("start", 0)) + float(info.get("offset", 0))) / speed
         a = max(0, int(v0 * sr))
-        b = max(a, min(total, int((v0 + voc_len) * sr)))
+        b = min(total, int((v0 + voc_len) * sr))
+        b = min(total, b + int(tail * sr)) if b > a else a   # 錄音本身沒有落在歌曲裡：不能只匯出尾音
         out, start = out[:, a:b], a / sr
     else:
         start = 0.0
