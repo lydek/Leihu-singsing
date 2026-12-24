@@ -2232,7 +2232,7 @@ def onset_offset(d: Path, y16: np.ndarray, start: float, speed: float,
         # fork：合唱模式也看合音軌，被分到那裡的句子才對得到。兩軌各自找開口再相加：先混音的話，大聲的合音會蓋掉主唱的開口
         bp = stem_path(d, "back")
         if read_meta(d).get("vocal_mode") == "all" and bp.exists():
-            back = _onset_env(read_audio(bp, sr=PITCH_SR, mono=True), PITCH_SR // 100)
+            back = _onset_env(read_audio(bp, sr=PITCH_SR, mono=True, fallback=False), PITCH_SR // 100)
             n = min(len(ref), len(back))
             ref[:n] += back[:n]
     except Exception as e:   # 合音軌讀不了：只用主唱軌
