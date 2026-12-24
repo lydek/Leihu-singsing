@@ -210,6 +210,16 @@ def test_private_lead_in_the_phones_does_not_click(page):
     assert live == 0
 
 
+def test_private_lead_follows_the_loudness_target_while_playing(page):
+    """播放中把合音拉掉，標準化的目標變了：耳機裡的原唱和伴奏一起慢慢跟上，不用等下次跳轉或播放。"""
+    _open(page, LEAD_ONLY, phones="ok", private=True,
+          song={"combo_lufs": {"011": -17, "001": -20}, "norm_target": -14, "norm_range": [-15, 12]})
+    _render(page, [[0, ["play"]], [0.3, ["#vol-back=0"]]])
+    x = page.phones
+    assert _part(x, 0.97, 0.99).mean() / _part(x, 0.1, 0.29).mean() == pytest.approx(10 ** (3 / 20), rel=0.02)
+    assert np.abs(np.diff(x)).max() < MAX_STEP
+
+
 @pytest.mark.parametrize("phones", ["wait", "ok"])
 def test_guide_stays_out_of_the_audience_when_private(page, phones):
     """「原唱只給我聽」時導引音也只給自己（說明頁的承諾）：耳機還沒接好就先不出聲。"""
