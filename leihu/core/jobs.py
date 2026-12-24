@@ -711,6 +711,12 @@ class Jobs:
                 if jid in self.state:
                     self.state[jid]["stems_done"] = True
         report.stems_done = stems_done
+
+        def others_waiting() -> bool:
+            """fork：有別的工作在排隊：可以分段做的長工作（壓縮整個歌曲庫）用 JobDeferred("waiting") 讓它們先做。"""
+            with self.lock:
+                return any((self.state.get(j) or {}).get("status") == "queued" for j, _ in self.pending)
+        report.others_waiting = others_waiting
         with self.cv:
             self.state.get(jid, {}).pop("stems_done", None)   # 讓位後重做：分軌又要重寫
 
@@ -730,7 +736,8 @@ class Jobs:
             fn(report)
             self.update(jid, status="done", step="完成", progress=1.0)
         except JobDeferred as e:
-            paused = bool(e.args) and e.args[0] == "paused"
+            why = e.args[0] if e.args else ""
+            paused = why == "paused"
             with self.cv:
                 self.state[jid].pop("pause", None)
                 if self.state[jid].get("cancel"):   # fork：讓位的同時按了停止，照停止處理，不排回佇列
@@ -738,7 +745,8 @@ class Jobs:
                     free_gpu()
                     return
                 self.state[jid].update(status="queued", progress=0.0,
-                                       step="已全部暫停，繼續後重新開始這首" if paused else "直播中暫停，結束後重新開始")
+                                       step={"paused": "已全部暫停，繼續後重新開始這首", "waiting": "先做其他工作，之後接著做"}
+                                       .get(why, "直播中暫停，結束後重新開始"))
                 if paused:
                     self.pending.insert(0, (jid, fn))   # 繼續處理時先做這首
                 else:

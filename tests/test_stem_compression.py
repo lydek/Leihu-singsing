@@ -21,6 +21,11 @@ def _noise(level, n=N, ch=2, seed=0):
     return np.clip(np.random.default_rng(seed).standard_normal((ch, n)) * level, -1, 1).astype(np.float32)
 
 
+def _older(path):
+    """程式留下的舊 WAV 比 FLAC 舊；比較新的當成使用者自己放的，一律保留。"""
+    os.utime(path, (1, 1))
+
+
 def _snr(a, b):
     a = a.astype(np.float64)
     return 10 * np.log10((a**2).sum() / max(((a - b) ** 2).sum(), 1e-9))
@@ -247,6 +252,7 @@ def test_compact_skips_wav_that_is_not_16_bit(P, song, subtype, with_flac):
         if not with_flac:
             (song / f"{n}.flac").unlink()
         sf.write(str(song / f"{n}.wav"), _noise(1e-5).T, P.SR, subtype=subtype)
+        _older(song / f"{n}.wav")
     before = {f.name: f.read_bytes() for f in song.glob("*.*") if f.suffix in (".wav", ".flac")}
     assert P.storage_report()["saving"] == 0
     assert P.compact_song(song) == 0
@@ -362,6 +368,7 @@ def test_compact_keeps_the_only_good_source(P, song, broken):
     """FLAC 壞掉時，同名的 WAV 和匯入的原始檔是僅剩的來源，不能當成多餘的刪掉。"""
     for n in ("mix", "lead"):
         P.write_wav(song / f"{n}.wav", _noise(0.2))
+        _older(song / f"{n}.wav")
         (song / f"{n}.flac").write_bytes(_broken((song / f"{n}.flac").read_bytes(), broken))
         assert not P._readable(song / f"{n}.flac") and bool(P._probe(song / f"{n}.flac")) is (broken == "middle")
     (song / "original.mp3").write_bytes(b"x")
@@ -442,6 +449,7 @@ def test_compact_keeps_wav_that_does_not_match_flac(P, song, name, n, rate, ch):
     for s in P.STEMS:
         P.write_wav(song / f"{s}.flac", _noise(0.2), mark="" if s == name else P.STEM_REDUCED)
     P.write_wav(song / f"{name}.wav", _noise(0.2, n)[:ch], rate)
+    _older(song / f"{name}.wav")
     before = (song / f"{name}.wav").read_bytes(), (song / f"{name}.flac").read_bytes()
     assert P.storage_report()["saving"] == 0   # 不然按鈕會一直在，按了也沒有用
     assert P.compact_song(song) == 0
@@ -451,9 +459,24 @@ def test_compact_keeps_wav_that_does_not_match_flac(P, song, name, n, rate, ch):
 def test_compact_deletes_wav_that_matches_flac(P, song):
     before = P.storage_report()["saving"]
     P.write_wav(song / "mix.wav", _noise(0.2))
+    t = (song / "mix.flac").stat().st_mtime_ns
+    os.utime(song / "mix.wav", ns=(t, t))   # 壓縮後刪不掉的舊 WAV：FLAC 沿用它的時間
     assert P.storage_report()["saving"] == before + (song / "mix.wav").stat().st_size
     P.compact_song(song)
     assert not (song / "mix.wav").exists() and (song / "mix.flac").exists()
+
+
+def test_compact_keeps_wav_that_the_user_put_next_to_the_flac(P, song):
+    """使用者修好主唱另存成 lead.wav 放在旁邊：格式、長度都一樣，但比 FLAC 新，不能當成舊檔刪掉。"""
+    for n in P.STEMS:
+        P.write_wav(song / f"{n}.flac", _noise(0.2), mark="" if n == "lead" else P.STEM_REDUCED)
+    P.write_wav(song / "lead.wav", _noise(0.1, seed=9))
+    t = (song / "lead.flac").stat().st_mtime_ns + 10**9
+    os.utime(song / "lead.wav", ns=(t, t))
+    before = (song / "lead.wav").read_bytes(), (song / "lead.flac").read_bytes()
+    assert P.storage_report()["saving"] == 0
+    assert P.compact_song(song) == 0
+    assert ((song / "lead.wav").read_bytes(), (song / "lead.flac").read_bytes()) == before
 
 
 def test_original_is_not_removable_before_import_or_in_subfolders(P, song):
@@ -658,6 +681,8 @@ def test_nothing_is_deleted_before_the_new_file_is_on_disk(P, song, monkeypatch,
     if case == "convert":
         (song / "mix.flac").unlink()
     P.write_wav(old, _noise(0.2))
+    _older(old)
+    P.update_meta(song, steps={"import": case != "import", "separate": True})
     flushed = []
 
     def fail(path):
@@ -665,15 +690,77 @@ def test_nothing_is_deleted_before_the_new_file_is_on_disk(P, song, monkeypatch,
         raise OSError("還沒寫進磁碟")
 
     monkeypatch.setattr(P, "_flush_to_disk", fail)
-    if case == "import":
-        with pytest.raises(OSError, match="還沒寫進磁碟"):
-            P.step_import(song, lambda *a: None)
+    if case == "import":   # 磁碟不支援時每次都會失敗：匯入要照常完成，只是原始檔先留著
+        P.step_import(song, lambda *a: None)
+        assert P.read_meta(song)["steps"]["import"] is True
     else:
         P.compact_song(song)
     assert old.exists() and ("mix.tmp.flac" if case == "convert" else "mix.flac") in flushed
     monkeypatch.undo()
-    P.step_import(song, lambda *a: None) if case == "import" else P.compact_song(song)
+    P.compact_song(song)
     assert not old.exists() and P._readable(song / "mix.flac")
+
+
+@pytest.mark.parametrize(("times", "done"), [(2, True), (99, False)])
+def test_flush_tries_again_when_another_program_has_the_file(P, song, monkeypatch, times, done):
+    """防毒、雲端同步會短暫佔住剛寫好的檔案。"""
+    calls = []
+
+    def fsync(fd):
+        calls.append(fd)
+        if len(calls) <= times:
+            raise PermissionError(13, "locked")
+
+    monkeypatch.setattr(P.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P.os, "fsync", fsync)
+    if done:
+        P._flush_to_disk(song / "mix.flac")
+        assert len(calls) == 3
+    else:
+        with pytest.raises(PermissionError):
+            P._flush_to_disk(song / "mix.flac")
+
+
+def test_compact_library_lets_other_jobs_go_first(P, song, monkeypatch):
+    """幾百首要壓縮半小時以上：有錄音評分、匯入在排隊時，做完一首就讓位；接著做時省下的大小要接著加。"""
+    other = P.LIB / "stemcomp02"
+    shutil.copytree(song, other)
+    try:
+        sizes, msgs = [], []
+        real = P.compact_song
+        monkeypatch.setattr(P, "compact_song", lambda *a: sizes.append(real(*a)) or sizes[-1])
+        q = P.Jobs()
+        before: dict = {}
+        jid = q.submit("process", "", lambda r: P.compact_library(r, before=before), label="compact")
+        take = q.submit("take", SID, lambda r: None)
+        for want in (jid, take, jid):
+            got, fn, _ = q._next(False, 1)
+            assert got == want
+            q._work(got, fn)
+            msgs.append(q.get(jid)["step"])
+            if want == jid and len(msgs) == 1:
+                assert len([s for s in sizes if s > 0]) == 1 and q.get(jid)["status"] == "queued"
+                assert msgs[0] == "先做其他工作，之後接著做"
+                assert before["saved"] == sum(sizes)
+        assert q.get(jid)["status"] == "done"   # 沒有別的工作在等：一次做完
+        assert len([s for s in sizes if s > 0]) == 2 and before["saved"] < sum(sizes)
+        assert all(P.stem_mark(d / "lead.flac") == P.STEM_REDUCED for d in (song, other))
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+
+
+def test_compact_library_does_not_yield_without_progress(P, song):
+    """沒有東西可壓縮時不讓位：不然排隊中的工作一直不能開始時，會永遠從頭重來。"""
+    for n in P.STEMS:
+        P.write_wav(song / f"{n}.flac", _noise(0.2), mark=P.STEM_REDUCED)
+    msgs = []
+
+    def report(m, p):
+        msgs.append(m)
+
+    report.others_waiting = lambda: True
+    P.compact_library(report)
+    assert msgs[-1].startswith("完成")
 
 
 @pytest.mark.parametrize("error", [None, OSError("x")])

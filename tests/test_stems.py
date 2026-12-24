@@ -453,6 +453,7 @@ def test_compact_keeps_newer_flac_over_leftover_wav(song):
     P.write_wav(song / "lead.wav", np.full((2, N), 0.1, np.float32))
     P.save_stem(song, "lead", np.full((2, N), 0.6, np.float32))
     P.write_wav(song / "lead.wav", np.full((2, N), 0.1, np.float32))  # save_stem 刪掉了，再放回去當作刪不掉的舊檔
+    os.utime(song / "lead.wav", (1, 1))   # 舊檔的時間比新分軌早；比較新的是使用者自己放的，會保留
     P.compact_song(song)
     assert _level(P, song, "lead") == 0.6
     assert not (song / "lead.wav").exists()
