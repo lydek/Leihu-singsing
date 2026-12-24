@@ -1152,9 +1152,6 @@ def _compact_stem(base: Path, name: str) -> int:
             wav.unlink()
         if name == "mix" or stem_mark(out) != "":   # 轉換過，或讀不到
             return saved
-        if not _probe(out):   # 後半段不見了：只跳過這一軌，其他軌照樣壓縮
-            log_error(f"compact {base.name}", IOError(f"{out.name} 不完整，保留不動"))
-            return saved
     src = out if out.exists() else wav
     if not src.exists():
         return 0
@@ -1175,8 +1172,9 @@ def _compact_stem(base: Path, name: str) -> int:
     return saved + st.st_size - out.stat().st_size
 
 
-def compact_song(d: Path, busy=lambda: False) -> int:
-    """壓縮一首歌的分軌（含移調版本）、刪掉已經不需要的原始檔。回傳省下的位元組。"""
+def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
+    """壓縮一首歌的分軌（含移調版本）、刪掉已經不需要的原始檔。回傳省下的位元組。
+    一軌壞掉或正在播放時只跳過那一軌（on_fail），其他的照樣做：不然同一首歌的好檔永遠壓不到。"""
     bases = _compact_bases(d)
     if not bases:
         return 0
@@ -1187,7 +1185,11 @@ def compact_song(d: Path, busy=lambda: False) -> int:
         if (base != d and any(base.glob("*.tmp.*"))) or busy():
             continue
         for name in ("mix", *STEMS):
-            saved += _compact_stem(base, name)
+            try:
+                saved += _compact_stem(base, name)
+            except Exception as e:
+                log_error(f"compact {d.name} {base.name}/{name}", e)
+                on_fail(e)
     for v in [v for v in _variant_dirs(d) if v.name.startswith("v_k")]:   # 1.3 以前的移調版本，已經用不到
         saved += sum(f.stat().st_size for f in v.rglob("*") if f.is_file())
         shutil.rmtree(v, ignore_errors=True)
@@ -1211,12 +1213,14 @@ def compact_library(report, busy_song=lambda sid: False) -> None:
 
     for i, d in enumerate(dirs):
         report(f"壓縮分軌 {i + 1}/{len(dirs)}（已省 {size()}）", i / max(1, len(dirs)))
+        failed: list[Exception] = []
         try:
-            saved += compact_song(d, lambda: busy_song(d.name.lower()))   # fork（S3 審查第 2 輪）：佇列用小寫編號登記
+            saved += compact_song(d, lambda: busy_song(d.name.lower()), failed.append)   # fork（S3 審查第 2 輪）：佇列用小寫編號登記
         except Exception as e:
-            errors += 1
+            failed.append(e)
             log_error(f"compact {d.name}", e)
-    report(f"完成：省下 {size()}" + (f"，{errors} 首沒有轉換（詳見紀錄）" if errors else ""), 1.0)
+        errors += bool(failed)
+    report(f"完成：省下 {size()}" + (f"，{errors} 首沒有全部轉換（詳見紀錄）" if errors else ""), 1.0)
 
 
 def save_stem(base: Path, name: str, y: np.ndarray, sr: int = SR) -> Path:
