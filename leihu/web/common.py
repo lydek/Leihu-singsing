@@ -34,7 +34,7 @@ jobs = P.Jobs(live_safe=True, pipeline=True)   # 分離、分析、辨識：直�
 P.ALIGN_SUBMIT = partial(jobs.submit, "process", label="align")
 
 
-vjobs = P.Jobs(wait_for=lambda st: jobs.stems_busy(st["song"]))   # 移調／變速另外排隊：不會被分軌、評分卡住，也不會卡住它們
+vjobs = P.Jobs(wait_for=lambda st: jobs.stems_busy(st["song"]) or st["song"] in P.COMPACTING)   # 移調／變速另外排隊：不會被分軌、評分卡住，也不會卡住它們
 # fork（D6）：同一首歌正在重寫分軌時，這首的移調先等（不然會讀到寫到一半的分軌）
 
 

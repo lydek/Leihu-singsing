@@ -641,12 +641,57 @@ def test_cleaner_waits_for_compact(app_module, P, song, monkeypatch):
     tmp = song / "lead.tmp.flac"
     tmp.write_bytes(b"x")
     os.utime(tmp, (1, 1))
-    monkeypatch.setattr(B.jobs, "find", lambda kind, sid, label=None: "job" if label == "compact" else None)
+    st = {"id": "c1", "kind": "process", "song": "", "label": "compact", "status": "running", "created": 0.0}
+    monkeypatch.setitem(B.jobs.state, "c1", st)
     B._clean_library()
     assert tmp.exists()
-    monkeypatch.setattr(B.jobs, "find", lambda *a: None)
+    st["status"] = "queued"   # 還在排隊（例如直播中暫停）：清理照常，不然會整晚停著
     B._clean_library()
     assert not tmp.exists()
+
+
+@pytest.mark.parametrize("case", ["convert", "duplicate", "original", "import"])
+def test_nothing_is_deleted_before_the_new_file_is_on_disk(P, song, monkeypatch, case):
+    """新檔還沒真的寫進磁碟就刪另一份，這時斷電會兩份都沒了。"""
+    P.update_meta(song, duration=N / P.SR)
+    old = song / ("original.wav" if case in ("original", "import") else "mix.wav")
+    if case == "convert":
+        (song / "mix.flac").unlink()
+    P.write_wav(old, _noise(0.2))
+    flushed = []
+
+    def fail(path):
+        flushed.append(path.name)
+        raise OSError("還沒寫進磁碟")
+
+    monkeypatch.setattr(P, "_flush_to_disk", fail)
+    if case == "import":
+        with pytest.raises(OSError, match="還沒寫進磁碟"):
+            P.step_import(song, lambda *a: None)
+    else:
+        P.compact_song(song)
+    assert old.exists() and ("mix.tmp.flac" if case == "convert" else "mix.flac") in flushed
+    monkeypatch.undo()
+    P.step_import(song, lambda *a: None) if case == "import" else P.compact_song(song)
+    assert not old.exists() and P._readable(song / "mix.flac")
+
+
+@pytest.mark.parametrize("error", [None, OSError("x")])
+def test_key_change_waits_for_the_song_being_compacted(app_module, P, song, monkeypatch, error):
+    """壓縮到這首時才按升降 KEY：等這首壓縮完再轉，不然讀到一半檔案會從 WAV 換成 FLAC。"""
+    from leihu.web.common import vjobs
+
+    waits = []
+
+    def compact(d, *a):
+        waits.append([vjobs.wait_for({"song": s}) for s in (SID, "othersong1")])
+        if error:
+            raise error
+        return 0
+
+    monkeypatch.setattr(P, "compact_song", compact)
+    P.compact_library(lambda *a: None)
+    assert [True, False] in waits and not vjobs.wait_for({"song": SID})
 
 
 def test_compact_progress_shows_small_sizes(P, song, monkeypatch):
