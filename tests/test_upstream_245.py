@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import json
+import shutil
+import threading
+import time
 
 import numpy as np
 import pytest
 
 SR = 16000
+SID = "upstr24501"
 
 
 def _syllables(sec: float, amp: float, seed: int = 0) -> np.ndarray:
@@ -82,3 +86,82 @@ def test_lead_fix_needed_until_block_check_recorded(P, monkeypatch, tmp_path):
     assert P.lead_fix_needed(m)
     assert not P.lead_fix_needed({**m, "block_fix": P.BLOCK_FIX_V})
     assert not P.lead_fix_needed({**m, "lyrics_source": "online"})
+
+
+# ---------------------------------------------------------------- 響度
+
+
+def _stems(P, d):
+    for k in ("mix", *P.STEMS):
+        (d / f"{k}{P.STEM_EXT}").write_bytes(b"x")
+
+
+@pytest.fixture
+def song(P):
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def test_loudness_route_reports_busy_then_new_numbers(app_module, P, monkeypatch, song):
+    """開歌時響度是舊的：回 loudness_stale，前端再問 /loudness，算好就拿到新的數字。"""
+    P.write_meta(song, {"id": SID, "title": "t", "steps": {"separate": True}, "lufs": -14.0, "acapella": False,
+                        "combo_lufs": {"111": -20.0}, "combo_lufs_sig": "舊的"})
+    _stems(P, song)
+    go = threading.Event()
+
+    def measure(p):
+        assert go.wait(5)
+        P.update_meta(p, combo_lufs={"111": -30.0}, combo_lufs_sig=P._stems_sig(p))
+
+    monkeypatch.setattr(P, "measure_stem_loudness", measure)
+    c = app_module.app.test_client()
+    assert c.get(f"/api/songs/{SID}").get_json()["loudness_stale"] is True
+    assert c.get(f"/api/songs/{SID}/loudness").get_json() == {"busy": True, "combo_lufs": {"111": -20.0}}
+    go.set()
+    for _ in range(200):
+        r = c.get(f"/api/songs/{SID}/loudness").get_json()
+        if not r["busy"]:
+            break
+        time.sleep(0.02)
+    assert r == {"busy": False, "combo_lufs": {"111": -30.0}}
+    assert c.get(f"/api/songs/{SID}").get_json()["loudness_stale"] is False
+    assert P.norm_gain_db({"combo_lufs": {"111": -45.0}}, {}) == P.NORM_MAX_DB == 24.0
+
+
+def test_loudness_backfill_measures_missing_and_changed_only(P, monkeypatch, tmp_path):
+    from leihu.web import background
+
+    monkeypatch.setattr(P, "LIB", tmp_path)
+    for sid, steps in (("new", True), ("stale", True), ("ok", True), ("bad", True), ("raw", False)):
+        d = tmp_path / sid
+        d.mkdir()
+        _stems(P, d)
+        P.write_meta(d, {"id": sid, "steps": {"separate": steps}})
+    P.update_meta(tmp_path / "stale", combo_lufs={"111": -9.0}, combo_lufs_sig="舊的")
+    P.update_meta(tmp_path / "ok", combo_lufs={"111": -9.0}, combo_lufs_sig=P._stems_sig(tmp_path / "ok"))
+    seen = []
+
+    def measure(d):
+        seen.append(d.name)
+        if d.name != "bad":   # 量不出來的不會寫回
+            P.update_meta(d, combo_lufs={"111": -20.0}, combo_lufs_sig=P._stems_sig(d))
+
+    class Stop(Exception):
+        pass
+
+    rounds = []
+
+    def sleep(sec):
+        if sec == 600:
+            rounds.append(sorted(seen))
+            if len(rounds) == 2:
+                raise Stop
+
+    monkeypatch.setattr(P, "measure_stem_loudness", measure)
+    monkeypatch.setattr(P, "live_status", lambda cfg=None: {"hold": False})
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    with pytest.raises(Stop):
+        background.loudness_backfill()
+    assert rounds == [["bad", "new", "stale"]] * 2   # 第二輪：量好的、量不出來的都不再算

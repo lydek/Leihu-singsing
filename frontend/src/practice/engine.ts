@@ -175,6 +175,7 @@ export async function openSong(id: string) {
   S.editLyr = false; S.dirty = true;
   resetPanel(id, lyr.lrc);
   app.view = "practice";
+  if (song.loudness_stale) waitLoudness(id);
   await (audioLoad = loadAudio());
 }
 
@@ -406,17 +407,30 @@ function songBus() {
 const comboKey = () => ["lead", "back", "inst"].map(k => ((S.vol[k] ?? 1) >= 0.5 && !(k === "lead" && S.leadPrivate) ? "1" : "0")).join("");
 /* 1.6.5：依開著的音軌那一種組合的實際響度計算要加減多少，和伺服器端 norm_gain_db 的算法相同 */
 function songNormDb() {
-  const m = S.song;
+  const m = app.song;   // 和 S.song 是同一個物件；用 app 的，響度重算好時畫面上的數字才會跟著變
   if (!m) return 0;
   const lufs = (m.combo_lufs || {})[comboKey()];
   if (lufs == null || m.norm_target == null) return m.norm_gain_db || 0;
-  const [lo, hi] = m.norm_range || [-15, 12];
+  const [lo, hi] = m.norm_range || [-15, 24];
   return Math.min(hi, Math.max(lo, m.norm_target - lufs));
+}
+/** 2.4.5：這首的分軌改過、響度正在重算：算好就換成新的音量（通常在按播放前就好了） */
+async function waitLoudness(id: string) {
+  for (let i = 0; i < 30; i++) {
+    await new Promise(r => setTimeout(r, 700));
+    if (S.song?.id !== id) return;
+    try {
+      const r = await api(`/api/songs/${id}/loudness`);
+      if (r.busy) continue;
+      if (S.song?.id === id && app.song && r.combo_lufs) { app.song.combo_lufs = r.combo_lufs; syncNorm(); }
+    } catch { /* 讀不到就照原本的音量 */ }
+    return;
+  }
 }
 const busGain = () => Math.pow(10, (S.normVol && S.song ? songNormDb() : 0) / 20);
 export function normText() {
   const db = songNormDb();
-  const lufs = S.song ? ((S.song.combo_lufs || {})[comboKey()] ?? S.song.lufs) : null;
+  const lufs = app.song ? ((app.song.combo_lufs || {})[comboKey()] ?? app.song.lufs) : null;
   return lufs != null ? `這首 ${lufs.toFixed(1)} LUFS，${S.normVol ? (db >= 0 ? "+" : "") + db.toFixed(1) + " dB" : "未調整"}` : "";
 }
 export function syncNorm() {

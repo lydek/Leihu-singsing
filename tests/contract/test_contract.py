@@ -85,6 +85,7 @@ CASES = [
     ("song_old_get_again", "GET", "/api/songs/{old}", {}),
     ("song_bad_id", "GET", "/api/songs/BAD-ID", {}),
     ("song_missing", "GET", "/api/songs/zzzzzz", {}),
+    ("song_loudness", "GET", S + "/loudness", {}),  # 2.4.5
     # 歌名帶「.」：後面 take_export_png 回傳的檔名順便涵蓋 M4（不能被 with_suffix 截斷）
     ("song_patch", "PATCH", S, {"json": {"title": "S.H.E 改過的歌名", "key": 2}}),
     ("song_patch_key_text", "PATCH", S, {"json": {"key": "abc"}}),

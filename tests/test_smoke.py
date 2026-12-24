@@ -6,7 +6,7 @@ from pathlib import Path
 def test_app_imports_with_all_routes(app_module):
     # CI 不跑契約快照，只靠這裡發現路由不見了；含 /api/debug/stacks
     rules = [r for r in app_module.app.url_map.iter_rules() if r.endpoint != "static"]
-    assert len(rules) == 97
+    assert len(rules) == 98
 
 
 def test_installer_check_still_works(app_module):
