@@ -2225,11 +2225,18 @@ def onset_offset(d: Path, y16: np.ndarray, start: float, speed: float,
     if not lp.exists():
         return None
     try:
-        # fork：合唱模式和旋律分析用同一個來源（主唱＋合音），被分到合音軌的句子才對得到
-        y = analysis_vocal(d) if read_meta(d).get("vocal_mode") == "all" else read_audio(lp, sr=PITCH_SR, mono=True)
-        ref = _onset_env(y, PITCH_SR // 100)
+        ref = _onset_env(read_audio(lp, sr=PITCH_SR, mono=True), PITCH_SR // 100)
     except Exception:
         return None
+    try:
+        # fork：合唱模式也看合音軌，被分到那裡的句子才對得到。兩軌各自找開口再相加：先混音的話，大聲的合音會蓋掉主唱的開口
+        bp = stem_path(d, "back")
+        if read_meta(d).get("vocal_mode") == "all" and bp.exists():
+            back = _onset_env(read_audio(bp, sr=PITCH_SR, mono=True), PITCH_SR // 100)
+            n = min(len(ref), len(back))
+            ref[:n] += back[:n]
+    except Exception as e:   # 合音軌讀不了：只用主唱軌
+        log_error("onset_offset back", e)
     mine = _onset_env(y16, PITCH_SR // 100)
     if len(mine) < 500 or len(ref) < 500:
         return None
