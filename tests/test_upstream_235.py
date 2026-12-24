@@ -92,7 +92,7 @@ CFG = {"vocal_quality": "auto", "karaoke_quality": "auto",
     (("kara",), True),     # 這次主唱高品質失敗改標準
 ])
 def test_standard_fallback_is_not_a_finished_upgrade(song, monkeypatch, fail, want_light):
-    """r5-3：補做高品質時高品質失敗改用標準模型，step_separate 原本回 False，呼叫端清掉 live_light、之後不再補做。"""
+    """r5-3：補做高品質分離時高品質失敗改用標準模型，step_separate 原本回 False，呼叫端清掉 live_light、之後不再補做。"""
     import pipeline as P
 
     _fake_models(P, monkeypatch, fail)
@@ -159,7 +159,7 @@ def test_process_song_keeps_live_light_on_fallback(song, monkeypatch, fail, keep
 
 @pytest.mark.parametrize(("fail", "keep"), [((), False), (("kara",), True)])
 def test_fine_job_keeps_live_light_on_fallback(song, monkeypatch, fail, keep):
-    """複審 P2-1：精細處理（高品質模型都在時等於補做）途中高品質失敗改標準，不算補做完成。"""
+    """複審 P2-1：精細分離（高品質模型都在時等於補做）途中高品質失敗改標準，不算補做完成。"""
     import pipeline as P
 
     _fake_models(P, monkeypatch, fail)
@@ -236,7 +236,7 @@ def test_bad_model_resets_only_its_own_download_state(app_module, monkeypatch, t
 
 @pytest.fixture
 def library_songs(app_module, monkeypatch):
-    """重做全部歌曲用：兩首沒分離完的歌，佇列換成空的。"""
+    """全部歌曲升級高品質分離用：兩首沒分離完的歌，佇列換成空的。"""
     import pipeline as P
     from leihu.web import common
 
@@ -246,7 +246,7 @@ def library_songs(app_module, monkeypatch):
         monkeypatch.setattr(q, "running", {})
     monkeypatch.setattr(P, "hqv_ready", lambda: True)
     monkeypatch.setattr(P, "vocal_model", lambda cfg: P.HQ_VOCAL)
-    monkeypatch.setattr(P, "cuda_ok", lambda: True)   # fork（2.4.0.1 審查）：重做全部歌曲先看顯示卡再看模型
+    monkeypatch.setattr(P, "cuda_ok", lambda: True)   # fork（2.4.0.1 審查）：全部歌曲升級高品質分離先看顯示卡再看模型
     monkeypatch.setattr(P, "hq_vram_ok", lambda: True)
     songs = [{"id": f"unfin0000{i}", "steps": {"import": True}, "created": i} for i in (1, 2)]
     monkeypatch.setattr(P, "list_songs", lambda: songs)
@@ -273,7 +273,7 @@ def test_redo_all_includes_recently_failed_song(library_songs):
 
 
 def test_redo_all_unfinished_pauses_while_live(library_songs, monkeypatch):
-    """r5-5：重做全部歌曲批次補做的工作（原本標籤 separate,pitch）不在 LIVE_BACKGROUND，直播中照樣開始；
+    """r5-5：全部歌曲升級高品質分離批次補做的工作（原本標籤 separate,pitch）不在 LIVE_BACKGROUND，直播中照樣開始；
     改用 unfinished 標籤，直播中跳過、重開後也照樣是 unfinished。單首優先處理照舊直播中也做。"""
     import pipeline as P
     from leihu.web import background, common
@@ -297,7 +297,7 @@ def test_redo_all_unfinished_pauses_while_live(library_songs, monkeypatch):
 
 
 def test_prioritize_queued_unfinished_runs_while_live(library_songs):
-    """複審 P3-4：直播中對已經被「重做全部歌曲」排進去的歌按「優先處理」，原本只移到最前面、標籤仍是
+    """複審 P3-4：直播中對已經被「全部歌曲升級高品質分離」排進去的歌按「優先處理」，原本只移到最前面、標籤仍是
     unfinished，直播中照樣跳過。改成取消後用步驟標籤重排。"""
     jobs, (_, b) = library_songs
     import app

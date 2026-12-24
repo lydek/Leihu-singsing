@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -148,7 +150,7 @@ def test_upgrade_is_not_redone_with_the_standard_model(env, app_module, monkeypa
 
 
 def test_a_batch_that_cannot_upgrade_reports_once(env, monkeypatch):
-    """重做全部歌曲排了很多首：第一首說明原因，後面排隊的升級一起取消；別種工作照留。"""
+    """全部歌曲升級高品質分離排了很多首：第一首說明原因，後面排隊的升級一起取消；別種工作照留。"""
     from leihu.web import common
 
     P, jobs, ran, _ = env
@@ -161,8 +163,13 @@ def test_a_batch_that_cannot_upgrade_reports_once(env, monkeypatch):
     jobs.update(jid, status="running")
     jobs._work(jid, fn)
     assert {j["id"]: j["status"] for j in jobs.active()} == {other: "queued", jid: "error"}
-    assert "後面排隊的 2 首" in jobs.state[jid]["error"] and ran == []
+    assert "後面排隊的 2 首升級高品質分離也取消了" in jobs.state[jid]["error"] and ran == []
     assert "不會自動補排" in jobs.state[jid]["error"]   # 取消了的不在 queue.json，不能讓人以為重開就好
+    # 說明裡寫的按鈕名稱，要和設定頁、說明頁上的一樣
+    src = Path(__file__).parents[1] / "frontend" / "src"
+    name = re.search(r'id="cfg-upgrade"[^>]*>\s*([^<]+?)\s*<', (src / "components/dialogs/SettingsDialog.vue").read_text("utf-8"))[1]
+    assert f"到設定按「{name}」" in jobs.state[jid]["error"]
+    assert f"<td>{name}</td>" in (src / "help/HelpPage.vue").read_text("utf-8")
 
 
 def test_manual_upgrade_runs_when_only_the_karaoke_model_is_disabled(env, app_module, monkeypatch):

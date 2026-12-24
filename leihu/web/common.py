@@ -66,10 +66,10 @@ def prerender_key(sid: str) -> str | None:
 
 
 def after_process(sid: str) -> None:
-    """一首歌處理完：先做好預設 KEY 的移調版本；合音多的歌，依設定自動排一次精細處理（排在佇列最後）。"""
+    """一首歌處理完：先做好預設 KEY 的移調版本；合音多的歌，依設定自動排一次精細分離（排在佇列最後）。"""
     meta = P.read_meta(P.song_dir(sid))
     if meta.get("fine_suggest") and not meta.get("fine_done") and P.load_config().get("auto_fine", True):
-        queue_fine(sid)   # 精細處理完才做移調版本（重新分軌會清掉舊的移調版本）
+        queue_fine(sid)   # 精細分離完才做移調版本（重新分離會清掉舊的移調版本）
     else:
         prerender_key(sid)
 
@@ -97,7 +97,7 @@ def queue_fine(sid: str) -> str:
 # 例外：主唱補回（leadfix）只有背景掃描會排，做法依掃描結果不同，留在 background；align、compact 只有一個按鈕，留在路由
 
 def _prerender_after(sid: str, where: str) -> None:
-    """重新分軌會清掉舊的移調版本：重做預設 KEY 的版本。失敗不影響這首歌已經處理好。"""
+    """重新分離會清掉舊的移調版本：重做預設 KEY 的版本。失敗不影響這首歌已經處理好。"""
     try:
         prerender_key(sid)
     except Exception as e:
@@ -129,7 +129,7 @@ def submit_steps(sid: str, steps: list[str]) -> str:
 
 
 def require_hq_vocal() -> None:
-    """現在會用高品質人聲模型才升級得了；不會用就丟 UserError 說明原因。按下按鈕和輪到這首時都檢查。"""
+    """現在會用高品質人聲分離模型才升級得了；不會用就丟 UserError 說明原因。按下按鈕和輪到這首時都檢查。"""
     # fork（2.4.0.1 審查）：先看顯示卡再下載；沒有顯示卡或記憶體不夠時 vocal_model 永遠不會選高品質，
     # 上游先下載約 640 MB 的模型才擋，是白下載（load_config 一律是 auto，_uses_hq 只看這兩項）
     why = ("沒有偵測到顯示卡" if not P.cuda_ok() else
@@ -137,12 +137,12 @@ def require_hq_vocal() -> None:
     if not why:
         if not P.hqv_ready():
             P.start_hqv_download()
-            raise P.UserError("高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次")
+            raise P.UserError("高品質人聲分離模型（約 640 MB）還在下載，下載完成後再按一次")
         if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
             # fork（2.4.0 審查）：模型已經下載好、顯示卡也夠，剩下的原因只有連續失敗先停用（vocal_model）
-            why = "高品質人聲模型這次開程式已經連續失敗，先停用；重開程式會再試"
+            why = "高品質人聲分離模型這次開程式已經連續失敗，先停用；重開程式會再試"
     if why:
-        raise P.UserError(f"目前不會用高品質模型（{why}），升級不會有差別")
+        raise P.UserError(f"目前不會用高品質模型（{why}），升級高品質分離不會有差別")
 
 
 def _cancel_queued_upgrades() -> int:
@@ -169,8 +169,8 @@ def submit_upgrade(sid: str, auto: bool = False) -> str:
             except P.UserError as e:
                 # 後面排的也都做不了：一起取消，整批只留這一則說明，不要幾百首各顯示一次錯誤
                 n = _cancel_queued_upgrades()
-                raise P.UserError(f"{e}。這首沒有重做" + (f"，後面排隊的 {n} 首升級也取消了" if n else "")
-                                  + "；重開程式不會自動補排，可以用時到設定按「用高品質人聲模型重做全部歌曲」") from e
+                raise P.UserError(f"{e}。這首沒有重做" + (f"，後面排隊的 {n} 首升級高品質分離也取消了" if n else "")
+                                  + "；重開程式不會自動補排，可以用時到設定按「全部歌曲升級高品質分離」") from e
         proc(report)
         _prerender_after(sid, "submit_upgrade")
     return jobs.submit("process", sid, run, label="upgrade")
@@ -184,7 +184,7 @@ def submit_back(sid: str) -> str:
 def submit_unfinished(sid: str, steps: list[str], label: str | None = None) -> str:
     """2.3.5：補做沒處理完的歌（分離、旋律），做完如果還沒有歌詞，就上網找歌詞並套用最相符的版本。
     以前重開練唱台時佇列不會保存，匯入到一半的歌會一直停在「旋律未完成」「無歌詞」。
-    label（fork，Codex r5-5）：「重做全部歌曲」批次排的用 "unfinished"（在 LIVE_BACKGROUND，直播中暫停）；
+    label（fork，Codex r5-5）：「全部歌曲升級高品質分離」批次排的用 "unfinished"（在 LIVE_BACKGROUND，直播中暫停）；
     使用者按單首優先處理的照舊用步驟當標籤，直播中照樣做。2.3.6 開程式後自動補排的用 "resume"（上游，同樣直播中暫停）。"""
     proc = P.process_song(sid, steps)
 
@@ -209,7 +209,7 @@ def resume_steps(meta: dict) -> list[str]:
 
 
 def unfinished_steps(meta: dict) -> list[str]:
-    """fork（2.3.6 審查）：「重做全部歌曲」的補做（unfinished）是要升級分離，但已經用高品質人聲模型分離完、
+    """fork（2.3.6 審查）：「全部歌曲升級高品質分離」的補做（unfinished）是要重新分離，但已經用高品質人聲分離模型分離完、
     只差旋律的歌只補旋律（直播中按優先處理會用 CPU 標準模型重新分離，蓋掉高品質分軌）。"""
     st = meta.get("steps") or {}
     done = st.get("separate") and meta.get("separation") == "uvr" and meta.get("vocal_model") == "bs_roformer"
@@ -264,7 +264,7 @@ def _downloading(sid: str) -> bool:
 
 
 def queue_max(sid: str) -> str:
-    """1.6.5：用最高品質重新分離人聲（高品質模型＋最精細設定），再重新分析旋律、重新辨識歌詞。
+    """1.6.5：高品質分離（高品質模型＋最精細設定），再重新分析旋律、重新辨識歌詞。
     合唱、合音多的歌，標準處理常把合音算進主唱，旋律線和辨識都會亂；這個選項最慢但最乾淨。
     目前使用的線上／匯入歌詞不會被覆蓋（辨識結果另外保存，可以在歌詞面板切換）。"""
     # fork（2.4.2.1 實測）：有顯示卡時人聲也用高品質模型，兩個都要下載好再做。原本只等主唱／合音模型（約 900 MB），
@@ -275,7 +275,7 @@ def queue_max(sid: str) -> str:
         if vocal:
             P.start_hqv_download()
         size = "約 1.5 GB" if vocal and not P.hq_ready() and not P.hqv_ready() else "約 640 MB" if P.hq_ready() else "約 900 MB"
-        raise P.UserError(f"最高品質的分離模型（{size}）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
+        raise P.UserError(f"高品質分離模型（{size}）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
     jid = jobs.find("process", sid, "max")
     if jid:
         return jid
@@ -286,7 +286,7 @@ def queue_max(sid: str) -> str:
         proc(report)
         P.update_meta(P.song_dir(sid), fine_suggest=False, fine_done=True, fine_queued=False)
         try:
-            prerender_key(sid)   # 重新分軌會清掉舊的移調版本，重做預設 KEY 的版本
+            prerender_key(sid)   # 重新分離會清掉舊的移調版本，重做預設 KEY 的版本
         except Exception as e:
             P.log_error("queue_max prerender", e)
     return jobs.submit("process", sid, run, label="max")

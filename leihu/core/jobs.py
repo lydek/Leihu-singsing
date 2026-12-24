@@ -33,7 +33,7 @@ class JobCancelled(Exception):
 
 # ---------------------------------------------------------------- 直播中暫停背景處理（2.1.0）
 # 分離、辨識會把顯示卡吃滿，直播畫面和 VTube Studio 的模型追蹤會掉格。
-# 偵測到直播軟體在跑、或練唱台的直播模式開著時，背景的重工作（升級、細修、最高品質、壓縮）先停住；結束後自動繼續。
+# 偵測到直播軟體在跑、或練唱台的直播模式開著時，背景的重工作（全部歌曲升級高品質分離、精細分離、高品質分離、壓縮）先停住；結束後自動繼續。
 # 直播中自己匯入的歌照常處理，但改用輕量模型（標準分離），處理快、佔顯示卡時間短，
 # 直播結束後再自動用高品質模型補做一次（live_light 標記）。KEY 轉換、錄音評分照常。
 LIVE_HOLD = {"apps": [], "live_seen": 0.0, "override_until": 0.0, "checked": 0.0}
@@ -234,7 +234,7 @@ def live_status(cfg: dict | None = None) -> dict:
 # 上游在 LIVE_BACKGROUND、PIPELINE_LABELS 加了新的種類時，改成加在這裡
 def _job_kind(needs: str = "", covers: str | None = None, live_hold: bool = False, overlap: bool = False,
               restore: bool = True, stems: bool = True) -> dict:
-    """needs：要做哪些步驟；使用者排的工作已經包含時，重開後不用再排這份。有自己做法的（精細處理、最高品質等）是空的，
+    """needs：要做哪些步驟；使用者排的工作已經包含時，重開後不用再排這份。有自己做法的（精細分離、高品質分離等）是空的，
     一般的處理不能取代它們。covers：排了這種工作，哪些步驟就一定會做（沒寫就和 needs 一樣）。
     live_hold：直播中先停住（使用者沒有在等結果的）。overlap：可以和下一首重疊處理。
     restore：存進 queue.json，重開後排回（background._resubmit）。stems：會重寫分軌，這首的移調要等。"""
@@ -253,7 +253,7 @@ JOB_KINDS = {
     # shortcut: 這兩種做完還會搜尋線上歌詞，/process 的「separate,pitch」不會，從標籤分不出來：
     # 重開後沒有歌詞的歌可能少搜尋一次，使用者可以自己按搜尋
     "resume": _job_kind("separate pitch", covers="pitch", live_hold=True),
-    "unfinished": _job_kind("separate pitch", covers="pitch", live_hold=True),   # Codex r5-5：「重做全部歌曲」補做沒處理完的歌
+    "unfinished": _job_kind("separate pitch", covers="pitch", live_hold=True),   # Codex r5-5：「全部歌曲升級高品質分離」補做沒處理完的歌
     "back": _job_kind(),   # 指定段落當合音（2.4.3）
     "leadfix": _job_kind(live_hold=True, restore=False),   # 重開後由掃描自己接續
     "compact": _job_kind(live_hold=True, restore=False),   # 整理歌曲庫，不屬於哪首歌

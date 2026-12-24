@@ -226,7 +226,7 @@ async function upgrade() {
   upgrading.value = true;
   try {
     const r = await api("/api/upgrade-separation", { json: {} });
-    toast(r.queued ? `已排入 ${r.queued} 首${r.unfinished ? `（其中 ${r.unfinished} 首是之前沒處理完的，會補做分離、旋律和歌詞）` : ""}，會在背景慢慢處理（直播中會暫停）` : "所有歌都已經是用高品質人聲模型處理的", 6000);
+    toast(r.queued ? `已排入 ${r.queued} 首${r.unfinished ? `（其中 ${r.unfinished} 首是之前沒處理完的，會補做分離、旋律和歌詞）` : ""}，會在背景慢慢處理（直播中會暫停）` : "所有歌都已經是用高品質人聲分離模型處理的", 6000);
     pollJobs();
   } catch (e: any) { toast(e.message, 6000); }
   finally { upgrading.value = false; }
@@ -297,17 +297,17 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
       <div :hidden="tab !== 'process'" class="set-pane" data-pane="process" id="set-pane-process" role="tabpanel" aria-label="處理品質">
         <div class="field"><span>分離品質</span>
           <div class="qual-box"><b>高品質</b><span id="qual-note" class="hint">{{ st.modules && !st.modules.cuda
-            ? "這台電腦沒有偵測到可用的顯示卡（NVIDIA 或支援的 AMD 顯示卡），分離會自動改用標準模式（處理時會顯示原因）；裝好顯示卡和驅動後會自動改用高品質。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱歌分離」。"
-            : "有 NVIDIA 或支援的 AMD 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱歌分離」。" }}</span></div>
+            ? "這台電腦沒有偵測到可用的顯示卡（NVIDIA 或支援的 AMD 顯示卡），分離會自動改用標準模式（處理時會顯示原因）；裝好顯示卡和驅動後會自動改用高品質。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱模式」。"
+            : "有 NVIDIA 或支援的 AMD 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱模式」。" }}</span></div>
           <select id="cfg-vq" v-model="cfg.vq" hidden aria-hidden="true"><option value="auto">自動</option></select>
           <select id="cfg-kq" v-model="cfg.kq" hidden aria-hidden="true"><option value="auto">自動</option></select></div>
-        <label class="field"><span>高品質分離的速度（大量匯入時建議「快速」）</span>
+        <label class="field"><span>匯入和升級時的分離速度（大量匯入時建議「快速」）</span>
           <select id="cfg-kov" v-model="cfg.kov"><option value="2">快速（建議，結果幾乎相同）</option><option value="4">最精細（約慢一倍）</option></select></label>
-        <label class="row"><input id="cfg-autofine" v-model="cfg.autofine" type="checkbox"> 合音多、需要更精細處理的歌，自動再用最精細的方式分一次（排在佇列最後，不影響其他歌的處理）</label>
-        <label class="row"><input id="cfg-parallel" v-model="cfg.parallel" type="checkbox" :disabled="st.parallel_ok === false"> <span>閒置時兩首同時分離（實驗性）：沒在直播時，大量匯入或升級可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上 <span id="cfg-parallel-note" class="hint">{{ parallelNote() }}</span></span></label>
+        <label class="row"><input id="cfg-autofine" v-model="cfg.autofine" type="checkbox"> 合音多的歌自動再做一次精細分離（排在佇列最後，不影響其他歌的處理）</label>
+        <label class="row"><input id="cfg-parallel" v-model="cfg.parallel" type="checkbox" :disabled="st.parallel_ok === false"> <span>閒置時兩首同時分離（實驗性）：沒在直播時，大量匯入或升級高品質分離可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上 <span id="cfg-parallel-note" class="hint">{{ parallelNote() }}</span></span></label>
         <label class="row"><input id="cfg-lowmem" v-model="cfg.lowmem" type="checkbox"> 省記憶體模式（電腦記憶體不夠時打開）：分離稍慢；沒有顯示卡加速時歌詞辨識比較快，但難唱的歌可能漏幾句</label>
         <div class="field"><span>已經處理過的歌</span>
-          <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">用高品質人聲模型重做全部歌曲</button></div>
+          <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">全部歌曲升級高品質分離</button></div>
           <span class="hint">把還沒用新模型處理的歌排進佇列，重新分離人聲與伴奏、重新分析旋律；歌詞、錄音、KEY 設定都保留。排在最後、直播中會暫停，可以放著慢慢跑（有顯示卡一首約 1～2 分鐘）。</span></div>
         <!-- 2.4.0：音高模型、標準品質的模型名稱不再顯示，值照舊保存 -->
         <select id="cfg-pitch" v-model="cfg.pitch" hidden aria-hidden="true"><option value="auto">自動</option><option value="full">full</option><option value="tiny">tiny</option></select>

@@ -67,7 +67,7 @@ def queue(app_module, monkeypatch):
 
 
 def test_resume_and_unfinished_survive_restart(queue):
-    """上游 2.3.6 的 resume（開程式後自動補排）和 fork 的 unfinished（重做全部歌曲，Codex r5-5）都是背景工作：
+    """上游 2.3.6 的 resume（開程式後自動補排）和 fork 的 unfinished（全部歌曲升級高品質分離，Codex r5-5）都是背景工作：
     直播中暫停；關程式時存進佇列快照（2.3.6 同步審查：上游的 _restorable 漏了 resume），重開排回來標籤照舊。"""
     import pipeline as P
     from leihu.web import background as B

@@ -189,7 +189,7 @@ def load_config() -> dict:
         except Exception:
             pass
     # 2.3.7：分離品質不再讓使用者選：有顯示卡用高品質，沒有顯示卡自動用標準（分離時會顯示原因）。
-    # 舊設定存的「標準」「高品質」一律當「自動」；直播輕量、最高品質重做這些程式內部的覆寫不受影響
+    # 舊設定存的「標準」「高品質」一律當「自動」；直播輕量、高品質分離這些程式內部的覆寫不受影響
     cfg["vocal_quality"] = cfg["karaoke_quality"] = "auto"
     return cfg
 
@@ -1237,7 +1237,7 @@ def measure_stem_loudness(d: Path) -> dict:
     """1.6.5：量「主唱／合音／伴奏」每一種開關組合的響度（共 7 種）。
     只用整首歌的響度來調音量時，關掉原唱（卡拉OK）後的音量會差很多：
     人聲很突出的歌，拿掉人聲後伴奏會小聲很多。分軌之間有相關性，不能把各軌響度直接相加，
-    所以連同兩兩的內積一起算，和實際混起來量相同。分軌重新處理過（例如精細處理）會自動重算。"""
+    所以連同兩兩的內積一起算，和實際混起來量相同。分軌重新處理過（例如精細分離）會自動重算。"""
     meta = read_meta(d)
     sig = _stems_sig(d)
     if not sig or (meta.get("combo_lufs") and meta.get("combo_lufs_sig") == sig):
@@ -1836,7 +1836,7 @@ def shift_parts(n: int, sr: int, cpus: int = 0) -> list[tuple[int, int]]:
     好處有兩個：所有 CPU 核心可以一起算；而且移調演算法處理長音檔時時間會慢慢漂移
     （實測 40 秒累積約 45 毫秒），切短後每段重新對齊，伴奏和旋律線、歌詞不會越來越不同步。"""
     if n <= 0:   # 0 秒的分軌切不出段落，join_pieces 也接不回去
-        raise UserError("分軌檔是空的（0 秒），請重新處理這首歌再移調")
+        raise UserError("分軌檔是空的（0 秒），請重新分離這首歌再移調")
     parts = max(1, -(-n // (6 * sr)))
     step = -(-n // parts)
     return [(a, min(n, a + step)) for a in range(0, n, step)]

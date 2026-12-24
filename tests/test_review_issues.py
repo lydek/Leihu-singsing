@@ -57,7 +57,7 @@ def test_f1_failed_reprocess_keeps_ai_stems(song, monkeypatch):
 
 
 def test_f1_first_time_falls_back_to_dsp_and_is_not_full_quality(song, monkeypatch):
-    """第一次處理照舊退回聲像分離；回傳 True，live_light 才不會被當成「高品質補做完成」清掉。"""
+    """第一次處理照舊退回聲像分離；回傳 True，live_light 才不會被當成「高品質分離補做完成」清掉。"""
     import pipeline as P
 
     dsp = _fail_uvr(monkeypatch, P)

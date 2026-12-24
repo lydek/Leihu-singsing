@@ -1,7 +1,7 @@
 """docs/next-version-plan.md 第 6a 批：分軌一致性（69、70）。
 
 KEY 版本跟著原調分軌失效（含資料夾刪不掉時的 .stale 記號）、主唱與合音兩軌一起換、分軌改了要重新分析旋律
-（pitch_stale）、補做高品質時顯示卡又卡住不清掉 live_light、伺服器讀自己的分軌不退回 audioread。
+（pitch_stale）、補做高品質分離時顯示卡又卡住不清掉 live_light、伺服器讀自己的分軌不退回 audioread。
 """
 
 from __future__ import annotations
@@ -330,7 +330,7 @@ def test_queued_mixdown_checks_stale_when_it_runs(song, monkeypatch, app_module)
 
 
 def test_upgrade_keeps_live_light_when_gpu_stalls(song, monkeypatch):
-    """補做高品質時顯示卡又被佔滿、中途改用 CPU 標準模型：還是輕量版，live_light 要留著，之後再補做。"""
+    """補做高品質分離時顯示卡又被佔滿、中途改用 CPU 標準模型：還是輕量版，live_light 要留著，之後再補做。"""
     import pipeline as P
 
     P.update_meta(song, live_light=True)
@@ -347,7 +347,7 @@ def test_upgrade_keeps_live_light_when_gpu_stalls(song, monkeypatch):
 
 
 def test_fine_job_keeps_live_light_when_gpu_stalls(song, monkeypatch):
-    """精細處理（高品質模型都在時等於補做）中途改用 CPU 標準模型：不算補做完成。"""
+    """精細分離（高品質模型都在時等於補做）中途改用 CPU 標準模型：不算補做完成。"""
     import pipeline as P
 
     P.update_meta(song, live_light=True)

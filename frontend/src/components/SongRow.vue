@@ -32,7 +32,7 @@ const redl = () => run(async () => {
   await api(`/api/songs/${props.s.id}/redownload`, { method: "POST", json: {} }); toast("已重新加入下載佇列"); loadSongs(); pollJobs();
 });
 const fine = () => run(async () => {
-  await api(`/api/songs/${props.s.id}/fine`, { method: "POST", json: {} }); toast("已排入精細處理（排在佇列最後）"); loadSongs(); pollJobs();
+  await api(`/api/songs/${props.s.id}/fine`, { method: "POST", json: {} }); toast("已排入精細分離（排在佇列最後）"); loadSongs(); pollJobs();
 });
 // 2.4.0（上游 96eea6f、9b4d245）：刪除要按兩次，3 秒內再按一次才刪
 // fork：第一次按改按鈕文字（同刪除分類），寫出錄音也會一起刪；只跳 toast 容易沒看到
@@ -57,8 +57,8 @@ const todos = computed(() => {
   const s = props.s, t: Todo[] = [];
   if (["failed", "cancelled", "paused"].includes(s.dl_state)) t.push({ text: "重新下載", tip: "重新排隊從 YouTube 下載", act: redl });
   if (hqUpgrade.value) t.push({ text: "升級高品質分離", tip: "用高品質模型重新分離主唱與合音，並重新分析旋律（歌詞不變）", act: hqsep });
-  if (!s.fine_queued && s.fine_suggest && !s.fine_done && st.value.separate) t.push({ text: "建議精細處理",
-    tip: `這首合音比較多（合音約是主唱的 ${Math.round((s.harmony || 0) * 100)}%），用最精細的方式重新分主唱與合音，旋律會更準（歌詞不變）`, act: fine });
+  if (!s.fine_queued && s.fine_suggest && !s.fine_done && st.value.separate) t.push({ text: "建議精細分離",
+    tip: `這首合音比較多（合音約是主唱的 ${Math.round((s.harmony || 0) * 100)}%），用最精細的方式重新分離主唱與合音，旋律會更準（歌詞不變）`, act: fine });
   if (st.value.pitch && !(s.pitch_algo >= 2)) t.push({ text: "更新旋律分析", tip: "用 1.4.2 改良的方式重新分析旋律（約 1 分鐘，不影響歌詞與錄音）", act: () => repitch(s.id) });
   if (lyricsWeak.value) t.push({ text: "建議找線上歌詞", tip: "自動辨識不夠準確，已先留白" });
   if (s.lyrics_pending) t.push({ text: "有線上歌詞可選" });
@@ -95,8 +95,9 @@ const dismissNote = (text: string) => run(async () => {
   props.s.notes = (props.s.notes || []).filter((x: string) => x !== text);
 });
 const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多…) → 只重新辨識歌詞」/g, "練唱畫面歌詞面板的「重新辨識歌詞」")
-  // 2.4.0 起「用最高品質人聲分離重新辨識」「合唱模式」按鈕已藏起來；舊版寫進歌曲資料的說明還是舊名稱，改成上游 401d932 的說法
-  .replace("「用最高品質人聲分離重新辨識」", "「重新分離… → 高品質分離」").replace("可以開「合唱模式」", "可以選「合唱歌分離」");
+  // 2.4.0 起「用最高品質人聲分離重新辨識」「合唱模式」按鈕已藏起來；舊版寫進歌曲資料的說明還是舊名稱：高品質分離照上游 401d932 的說法，合唱模式用 fork 的名稱（上游叫「合唱歌分離」）
+  .replace("「用最高品質人聲分離重新辨識」", "「重新分離… → 高品質分離」").replace(/可以(開「合唱模式」|選「合唱歌分離」)/, "可以選「合唱模式」")
+  .replace("（高品質模式需要", "（高品質人聲分離模型需要");
 </script>
 
 <template>
@@ -115,8 +116,8 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
       <div class="m">
         <span v-if="st.separate" class="chip" :class="s.separation === 'uvr' ? 'ok' : 'warn'">{{ s.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
         <span v-if="s.acapella" class="chip acap">清唱</span>
-        <span v-if="s.fine_queued" class="chip" title="用最精細的方式重新分主唱與合音，排在佇列最後">精細處理排隊中</span>
-        <span v-else-if="s.fine_done" class="chip ok" title="已用最精細的方式分離主唱與合音">精細處理</span>
+        <span v-if="s.fine_queued" class="chip" title="用最精細的方式重新分離主唱與合音，排在佇列最後">精細分離排隊中</span>
+        <span v-else-if="s.fine_done" class="chip ok" title="已用最精細的方式分離主唱與合音">精細分離</span>
         <span class="chip" :class="{ ok: st.pitch }">{{ st.pitch ? "旋律" : "旋律未完成" }}</span>
         <span v-if="!lyricsWeak" class="chip" :class="{ ok: st.lyrics }">{{ st.lyrics ? "歌詞" : "無歌詞" }}</span>
         <template v-if="todos.length === 1">
