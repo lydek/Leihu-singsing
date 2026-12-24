@@ -165,7 +165,7 @@ def take_mixprep(sid, tid):
         key, speed = SH.variant_needed(d, info)
         back = P.stem_path(P.variant_dir(d, key, speed), "back")
         sr, n = sf_info(back)
-        tag = f"v2_{int(opts['polish'])}_{opts['reverb']}"   # v2：1.4.9 改了人聲處理，舊的暫存要重做
+        tag = f"v3_{int(opts['polish'])}_{opts['reverb']}"   # v3：人聲處理改了（低切順序、立體聲殘響），舊的暫存要重做
         vp = d / "takes" / f"{tid}.vocal_{tag}.wav"
         with _mixprep_lock(sid, tid):
             if not vp.exists():

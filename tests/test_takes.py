@@ -204,7 +204,7 @@ def test_take_deleted_with_real_reads_returns_404(app_module, take, monkeypatch,
     info = json.loads((td / f"{TID}.json").read_text("utf-8"))
     (td / f"{TID}.json").write_text(json.dumps(dict(info, status="done")), "utf-8")
     if cached:
-        (td / f"{TID}.vocal_v2_1_light.wav").write_bytes(b"x")
+        (td / f"{TID}.vocal_v3_1_light.wav").write_bytes(b"x")
     back = tmp_path / "back.wav"
     sf.write(str(back), np.zeros((100, 2), dtype=np.float32), 44100)
     real_load, calls = SH.load_take, []
