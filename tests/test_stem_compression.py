@@ -304,13 +304,15 @@ def test_compact_variants_but_not_stale_ones(P, song):
     assert P.storage_report()["saving"] == 0
 
 
-def test_broken_flac_does_not_break_report_or_compact(P, song):
-    (song / "back.flac").write_bytes(b"not a flac")
-    os.utime(song / "back.flac")
+@pytest.mark.parametrize("half", [False, True])   # False：不是音檔；True：檔頭是好的，後半段不見了
+def test_broken_flac_does_not_break_report_or_compact(P, song, half):
+    data = (song / "lead.flac").read_bytes()
+    bad = data[:len(data) // 2] if half else b"not a flac"
+    (song / "lead.flac").write_bytes(bad)
     assert P.storage_report()["saving"] > 0
     P.compact_song(song)
-    assert (song / "back.flac").read_bytes() == b"not a flac"
-    assert P.stem_mark(song / "inst.flac") == P.STEM_REDUCED   # 其他軌照樣壓縮
+    assert (song / "lead.flac").read_bytes() == bad
+    assert P.stem_mark(song / "back.flac") == P.stem_mark(song / "inst.flac") == P.STEM_REDUCED   # 其他軌照樣壓縮
     assert P.storage_report()["saving"] == 0
 
 
@@ -352,6 +354,47 @@ def test_compact_deletes_original_only_when_stems_are_complete(P, song, half):
     assert P.storage_report()["removable"] == (0 if half else 1000)
     P.compact_song(song)
     assert original.exists() is bool(half)
+
+
+@pytest.mark.parametrize("duration", [None, 0, -1, float("nan")])
+def test_compact_keeps_original_when_duration_is_unknown(P, song, duration):
+    """meta.json 修復過的歌沒有長度：分軌壞到只剩幾毫秒時，不能當成「長度和 0 秒一樣」而刪掉原始檔。"""
+    for n in ("mix", *P.STEMS):
+        P.write_wav(song / f"{n}.flac", _noise(0.2, 200))
+    (song / "original.mp3").write_bytes(b"x" * 1000)
+    P.update_meta(song, duration=duration)
+    assert P.storage_report()["removable"] == 0
+    P.compact_song(song)
+    assert (song / "original.mp3").exists()
+
+
+def test_report_survives_files_deleted_meanwhile(P, song, monkeypatch):
+    """背景清理和查詢空間同時進行：列出來之後才被刪掉的檔案、資料夾，只略過它們。"""
+    gone, v = song / "a.tmp", song / "v2_k+2_s100"
+    gone.write_bytes(b"x")
+    v.mkdir()
+    before = P.storage_report()["bytes"]
+    real_stat, real_scandir = type(song).stat, os.scandir
+
+    def stat(self, **k):
+        if self == gone:
+            raise FileNotFoundError(2, "gone", str(self))
+        return real_stat(self, **k)
+
+    def scandir(p="."):
+        if os.fspath(p) == str(v):
+            raise FileNotFoundError(2, "gone", str(v))
+        return real_scandir(p)
+    monkeypatch.setattr(type(song), "stat", stat)
+    monkeypatch.setattr(os, "scandir", scandir)
+    assert P.storage_report()["bytes"] == before - 1
+
+
+def test_compact_library_says_when_the_drive_is_missing(P, monkeypatch, tmp_path):
+    """歌曲庫在沒接上的外接硬碟：要說明原因，不能顯示「完成：省下 0 MB」。"""
+    monkeypatch.setattr(P, "LIB", tmp_path / "gone" / "library")
+    with pytest.raises(P.UserError, match="外接硬碟"):
+        P.compact_library(lambda *a: None)
 
 
 @pytest.mark.parametrize("name", ["mix", "lead"])
