@@ -183,6 +183,18 @@ def test_old_song_stays_lossless_when_rewritten(P, song, monkeypatch, ext):
     assert (P.stem_mark(song / "lead.flac"), P.stem_mark(song / "back.flac")) == ("", "")
 
 
+@pytest.mark.parametrize("old", ["PCM_24", "broken"])
+def test_rewrite_of_foreign_or_unreadable_stem_stays_lossless(P, song, old):
+    """現有的檔案是使用者自己換的 24 位元，或讀不到：不知道原本是不是有損，重寫時一律無損。"""
+    if old == "broken":
+        (song / "lead.flac").write_bytes(b"bad")
+    else:
+        sf.write(str(song / "lead.flac"), _noise(0.2).T, P.SR, subtype=old)
+    y = _noise(0.25, seed=5)
+    P._replace_stems(song, {"lead": y})
+    assert P.stem_mark(song / "lead.flac") == "" and np.array_equal(_pcm(P, song, "lead"), P.to_pcm16(y.T))
+
+
 def test_rewrite_keeps_samples_format_until_setting_is_off(P, song, setting):
     P.write_wav(song / "lead.flac", _noise(0.2), P.SR, P.STEM_REDUCED)
     P.write_wav(song / "back.flac", _noise(0.2), P.SR, P.STEM_LOSSLESS)
@@ -241,15 +253,18 @@ def test_compact_skips_wav_that_is_not_16_bit(P, song, subtype, with_flac):
     assert {f.name: f.read_bytes() for f in song.glob("*.*") if f.suffix in (".wav", ".flac")} == before
 
 
-def test_compact_keeps_samples_when_not_worth_it(P, song):
+@pytest.mark.parametrize("ext", [".flac", ".wav"])   # .wav：要和無損 FLAC 的大小比，不能和 WAV 比（一定小很多）
+def test_compact_keeps_samples_when_not_worth_it(P, song, ext):
     """很小聲的合音降位元也縮不了多少：保留原本的取樣、做記號，之後不再試。"""
     y = _noise(90 / 32768, 40 * 4096)
     y[:, :4096] = _noise(0.1, 4096)
     assert not np.array_equal(P.reduce_bits(P.to_pcm16(y.T)), P.to_pcm16(y.T))   # 真的有取樣會被改掉
-    P.write_wav(song / "back.flac", y)
+    (song / "back.flac").unlink()
+    P.write_wav(song / f"back{ext}", y)
+    before = _pcm(P, song, "back")
     P.compact_song(song)
     assert P.stem_mark(song / "back.flac") == P.STEM_LOSSLESS
-    assert np.array_equal(_pcm(P, song, "back"), P.to_pcm16(y.T))
+    assert np.array_equal(_pcm(P, song, "back"), before)
     assert P.storage_report()["saving"] == 0
 
 
@@ -285,8 +300,9 @@ def test_compact_keeps_original_when_written_file_is_wrong(P, song, monkeypatch,
 
     monkeypatch.setattr(P.sf, "SoundFile", Bad)
     (song / "mix.flac").touch()   # mix 已經是 FLAC，不會寫：第一個寫的是 lead
-    with pytest.raises(IOError, match="內容不符"):
-        P.compact_song(song)
+    failed = []
+    P.compact_song(song, on_fail=failed.append)
+    assert len(failed) == 1 and isinstance(failed[0], IOError) and "內容不符" in str(failed[0])
     assert P.stem_path(song, "lead") == src and src.read_bytes() == before
     assert not list(song.glob("*.tmp.*"))
 
@@ -304,27 +320,49 @@ def test_compact_variants_but_not_stale_ones(P, song):
     assert P.storage_report()["saving"] == 0
 
 
-@pytest.mark.parametrize("half", [False, True])   # False：不是音檔；True：檔頭是好的，後半段不見了
-def test_broken_flac_does_not_break_report_or_compact(P, song, half):
-    data = (song / "lead.flac").read_bytes()
-    bad = data[:len(data) // 2] if half else b"not a flac"
+def _broken(data, how):
+    """half：檔頭是好的，後半段不見了；middle：頭尾都好，只有中間壞掉。"""
+    i = len(data) // 2
+    return {"not audio": b"not a flac", "half": data[:i],
+            "middle": data[:i] + bytes(b ^ 255 for b in data[i:i + 64]) + data[i + 64:]}[how]
+
+
+@pytest.mark.parametrize("how", ["not audio", "half", "middle"])
+def test_broken_flac_does_not_break_report_or_compact(P, song, how):
+    """一軌壞掉、又沒有同名的 WAV：那一軌不動，同一首歌的其他軌、移調版本、原始檔照樣處理。"""
+    v = P.variant_dir(song, 2, 1.0)
+    shutil.copytree(song, v, ignore=lambda *a: ["meta.json", "mix.flac"])
+    bad = _broken((song / "lead.flac").read_bytes(), how)
     (song / "lead.flac").write_bytes(bad)
     assert P.storage_report()["saving"] > 0
-    P.compact_song(song)
+    msgs = []
+    P.compact_library(lambda m, p: msgs.append(m))
     assert (song / "lead.flac").read_bytes() == bad
-    assert P.stem_mark(song / "back.flac") == P.stem_mark(song / "inst.flac") == P.STEM_REDUCED   # 其他軌照樣壓縮
-    assert P.storage_report()["saving"] == 0
+    assert [P.stem_mark(f) for f in (song / "back.flac", song / "inst.flac", *(v / f"{n}.flac" for n in P.STEMS))] == [P.STEM_REDUCED] * 5
+    assert ("1 首沒有全部轉換" in msgs[-1]) is (how != "not audio")   # 連檔頭都讀不到的當成使用者自己的檔案，直接略過
+    left = P.storage_report()["saving"]
+    assert left == (int(len(bad) * P._STEM_SAVING["lead"]) if how == "middle" else 0)   # 中間壞掉要整個解碼才知道，估算不做
 
 
-@pytest.mark.parametrize("broken", ["not audio", "half", "middle"])   # half：後半段不見了；middle：頭尾都好，只有中間壞掉
+@pytest.mark.parametrize("name", ["lead", "back"])
+def test_compact_goes_on_when_one_file_is_in_use(P, song, name):
+    """正在播放的檔案換不掉：原檔不變，其他軌照樣壓縮，放開之後再按一次會接著做。"""
+    before = (song / f"{name}.flac").read_bytes()
+    failed = []
+    with open(song / f"{name}.flac", "rb"):
+        P.compact_song(song, on_fail=failed.append)
+    assert len(failed) == 1 and (song / f"{name}.flac").read_bytes() == before and not list(song.glob("*.tmp.*"))
+    assert all(P.stem_mark(song / f"{n}.flac") == P.STEM_REDUCED for n in P.STEMS if n != name)
+    P.compact_song(song)
+    assert P.stem_mark(song / f"{name}.flac") == P.STEM_REDUCED
+
+
+@pytest.mark.parametrize("broken", ["not audio", "half", "middle"])
 def test_compact_keeps_the_only_good_source(P, song, broken):
     """FLAC 壞掉時，同名的 WAV 和匯入的原始檔是僅剩的來源，不能當成多餘的刪掉。"""
     for n in ("mix", "lead"):
         P.write_wav(song / f"{n}.wav", _noise(0.2))
-        data = (song / f"{n}.flac").read_bytes()
-        i = len(data) // 2
-        (song / f"{n}.flac").write_bytes({"not audio": b"bad", "half": data[:i],
-                                          "middle": data[:i] + bytes(b ^ 255 for b in data[i:i + 64]) + data[i + 64:]}[broken])
+        (song / f"{n}.flac").write_bytes(_broken((song / f"{n}.flac").read_bytes(), broken))
         assert not P._readable(song / f"{n}.flac") and bool(P._probe(song / f"{n}.flac")) is (broken == "middle")
     (song / "original.mp3").write_bytes(b"x")
     P.update_meta(song, duration=round(N / P.SR, 3))
@@ -471,7 +509,7 @@ def test_unreadable_folder_only_skips_itself(P, song, monkeypatch):
         assert P.storage_report()["saving"] > 0
         P.compact_library(lambda m, p: msgs.append(m))
         assert P.stem_mark(song / "lead.flac") == P.STEM_REDUCED and P.stem_mark(locked / "lead.flac") == ""
-        assert "1 首沒有轉換" in msgs[-1]
+        assert "1 首沒有全部轉換" in msgs[-1]
         assert P.storage_report()["saving"] == 0
     finally:
         shutil.rmtree(system)
