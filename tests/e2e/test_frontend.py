@@ -1718,6 +1718,22 @@ def _many_songs(page, n: int) -> None:
     page.route("**/api/songs", songs)
 
 
+def test_stored_old_note_wording_is_shown_with_the_new_names(page):
+    """舊版存進歌曲資料的說明：畫面上換成現在的名稱，關掉時照樣送原文（後端用原文比對）。"""
+    old = ["可以按「用最高品質人聲分離重新辨識」，或可以開「合唱模式」", "多人輪流唱的歌可以選「合唱歌分離」",
+           "沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）"]
+    sent = []
+    page.route("**/api/songs", lambda r: r.fulfill(json=[{**r.fetch().json()[0], "notes": old}]))
+    page.route("**/notes/dismiss", lambda r: (sent.append(r.request.post_data_json), r.fulfill(json={"ok": True})))
+    page.goto("/")
+    notes = page.locator(".song .note > span")
+    _expect()(notes).to_have_text(["可以按「重新分離… → 高品質分離」，或可以選「合唱模式」", "多人輪流唱的歌可以選「合唱模式」",
+                                   "沒有偵測到顯示卡，這首用標準模式分離（高品質人聲分離模型需要 NVIDIA 顯示卡）"])
+    page.locator(".song .note-x").last.click()
+    _expect()(notes).to_have_count(2)
+    assert sent == [{"texts": [old[2]]}]
+
+
 def test_library_is_a_table_with_pages(page):
     """歌多時一直往下捲找不到歌：改成表格，一頁 20 首，可以換頁、改每頁筆數（會記住）；全選照樣是全部的歌。"""
     expect = _expect()

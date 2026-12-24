@@ -135,7 +135,7 @@ export async function importFiles(files: File[]) {
 
 // 2.1.1 優先處理：排到處理佇列最前面
 const PRIO_MSG: Record<string, string> = { moved: "已移到佇列最前面", download: "已排到最前面下載並處理", process: "已排到最前面處理",
-  upgrade: "已排到最前面，用高品質模型重新分離" };
+  upgrade: "已排到最前面升級高品質分離" };
 export async function prioritize(id: string) {
   try {
     const r = await api(`/api/songs/${id}/prioritize`, { method: "POST", json: {} });
@@ -190,8 +190,8 @@ export async function setVocalMode(id: string, group: boolean) {
   await api(`/api/songs/${id}/process`, { json: { steps: ["pitch", "lyrics"], vocal_mode: group ? "all" : "lead" } });
   // 練唱中的 S.song 是 openSong 另外抓的物件（不是 LIB.songs 那筆）：從歌曲庫、對話框或歌詞面板切換都要改它，按鈕和對話框才不會停在舊模式
   if (S.song?.id === id) { S.song.vocal_mode = group ? "all" : null; syncGroupBtn(); }
-  toast(group ? "已設為合唱模式，正在用主唱＋合音重新分析旋律、重新辨識歌詞（不用重新分軌，很快）。目前用的線上或匯入歌詞不會被覆蓋"
-              : "已改回只用主唱，正在重新分析旋律、重新辨識歌詞", 6000);
+  toast(group ? "已設為合唱模式，正在用主唱＋合音重新分析旋律、重新辨識歌詞（不會重新分離人聲，很快）。目前用的線上或匯入歌詞不會被覆蓋"
+              : "已改回一般歌（只用主唱分析），正在重新分析旋律、重新辨識歌詞", 6000);
   loadSongs();
 }
 
@@ -199,8 +199,8 @@ export async function reprocessMax(id: string) {
   const st = await api("/api/status").catch(() => ({}));
   await api(`/api/songs/${id}/process`, { json: { steps: ["separate", "pitch", "lyrics"], max_quality: true } });
   toast(st.modules && !st.modules.cuda
-    ? "已加入處理佇列。沒有顯示卡加速，最高品質分離一首可能要十幾分鐘"
-    : "已加入處理佇列：最高品質分離人聲 → 重新分析旋律 → 重新辨識歌詞。目前用的線上或匯入歌詞不會被覆蓋", 6000);
+    ? "已加入處理佇列。沒有顯示卡加速，高品質分離一首可能要十幾分鐘"
+    : "已加入處理佇列：高品質分離 → 重新分析旋律 → 重新辨識歌詞。目前用的線上或匯入歌詞不會被覆蓋", 6000);
 }
 
 export { openSong } from "../practice/engine";

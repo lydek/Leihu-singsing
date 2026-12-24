@@ -1,6 +1,6 @@
 <script setup lang="ts">
-// 對照上游 2.4.0 的 #rp-dlg（96eea6f）：重新處理只留兩種：高品質、合唱歌
-// fork：名稱統一用歌曲說明（separation.py）寫的「重新分離… → 高品質分離／合唱歌分離／改回一般歌」；歌曲庫和練唱畫面都開這個對話框
+// 對照上游 2.4.0 的 #rp-dlg（96eea6f）：重新處理只留兩種：高品質分離、合唱模式
+// fork：名稱統一用歌曲說明（separation.py）寫的「重新分離… → 高品質分離／合唱模式／改回一般歌」；歌曲庫和練唱畫面都開這個對話框
 import { computed, nextTick, ref, watch } from "vue";
 import { toast } from "../../lib/api";
 import { DLG } from "../../lib/dialogs";
@@ -39,9 +39,9 @@ async function go() {
         <label class="rp-opt"><input v-model="pick" type="radio" name="rp" value="max">
           <span><b>高品質分離</b><span class="hint">一般的歌都用這個。用最精細的方式重新分離人聲，再重新分析旋律、重新辨識歌詞（目前用的線上或匯入歌詞不會被覆蓋）</span></span></label>
         <label class="rp-opt"><input v-model="pick" type="radio" name="rp" value="group">
-          <span><b id="rp-group-t">{{ group ? "改回一般歌（只用主唱分析）" : "合唱歌分離（多人輪流唱）" }}</b><span id="rp-group-d" class="hint">{{ group
-            ? "這首目前是合唱歌模式。改回只用主唱分析旋律和歌詞（不用重新分軌，很快）"
-            : "好幾個人輪流唱的歌（例如 S.H.E）：旋律和歌詞改用主唱＋合音一起分析，旋律線不會斷斷續續。不用重新分軌，很快" }}</span></span></label>
+          <span><b id="rp-group-t">{{ group ? "改回一般歌（只用主唱分析）" : "合唱模式（多人輪流唱）" }}</b><span id="rp-group-d" class="hint">{{ group
+            ? "這首目前是合唱模式。改回只用主唱分析旋律和歌詞（不會重新分離人聲，很快）"
+            : "好幾個人輪流唱的歌（例如 S.H.E）：旋律和歌詞改用主唱＋合音一起分析，旋律線不會斷斷續續。不會重新分離人聲，很快" }}</span></span></label>
       </fieldset>
       <div class="row">
         <button id="rp-go" class="primary" @click="go">開始處理</button>

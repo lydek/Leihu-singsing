@@ -316,7 +316,7 @@ def _to_front(sid: str, j: dict) -> tuple[str, str] | None:
 
 
 def _reprioritize_unfinished(sid: str, old: str, steps: list[str] | None = None) -> str | None:
-    """fork（複審 P3-4）：「重做全部歌曲」排的（和 2.3.6 開程式自動補排的 resume）在 LIVE_BACKGROUND，只移到最前面直播中還是會暫停；
+    """fork（複審 P3-4）：「全部歌曲升級高品質分離」排的（和 2.3.6 開程式自動補排的 resume）在 LIVE_BACKGROUND，只移到最前面直播中還是會暫停；
     取消後改用單首優先處理的步驟標籤重排到最前面（unfinished 一律是分離＋旋律）。已經不在排隊就回 None。"""
     if not jobs.cancel(old, queued_only=True):   # 剛好開始了就不動
         if (jobs.get(old) or {}).get("status") == "running":   # Codex r6-2：不能再往下補排一份
@@ -333,7 +333,7 @@ _PRIORITIZE_LOCK = threading.Lock()   # fork（Codex r6-2）：連按兩次時�
 @bp.post("/api/songs/<sid>/prioritize")
 def prioritize(sid):
     """2.1.1「優先處理」：這首歌排到處理佇列最前面。
-    已經在排隊 → 移到最前面；還沒排（沒下載完、沒分離完、旋律沒分析完、還沒升級高品質）→ 補排並放最前面。"""
+    已經在排隊 → 移到最前面；還沒排（沒下載完、沒分離完、旋律沒分析完、還沒升級高品質分離）→ 補排並放最前面。"""
     with _PRIORITIZE_LOCK:
         return _prioritize(sid)
 

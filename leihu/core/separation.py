@@ -88,8 +88,8 @@ _HQ_FAIL = {"vocal": 0, "kara": 0}   # 這次執行中高品質模型失敗幾�
 
 
 def hq_disabled(cfg: dict) -> bool:
-    """fork（Codex r5-3）：設定要用的高品質模型，有一個這次執行已經停用（連續失敗 2 次），補做高品質也只會用標準模型。
-    只看目前設定要用的（Codex r6-1：人聲失敗兩次後改成標準，主唱的高品質補做照做）。"""
+    """fork（Codex r5-3）：設定要用的高品質模型，有一個這次執行已經停用（連續失敗 2 次），補做高品質分離也只會用標準模型。
+    只看目前設定要用的（Codex r6-1：人聲失敗兩次後改成標準，主唱的高品質分離補做照做）。"""
     return ((_uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] >= 2)
             or (_uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] >= 2))
 
@@ -694,7 +694,7 @@ def _split_text(weak: int, auto: bool) -> str:
         return (f"{SPLIT_NOTE}：有 {weak} 句主唱聲音很小、合音很大（疊錄、對唱或多人合唱的歌常見），"
                 "已自動改用合唱模式（旋律用主唱＋合音一起分析）。如果這首其實是一個人唱，可以用「重新分離… → 改回一般歌」")
     return (f"{SPLIT_NOTE}：有 {weak} 句主唱聲音很小、合音很大（疊錄、對唱或多人合唱的歌常見）。"
-            "可以試「重新分離… → 高品質分離」；多人輪流唱的歌可以選「合唱歌分離」")
+            "可以試「重新分離… → 高品質分離」；多人輪流唱的歌可以選「合唱模式」")
 
 
 def user_vocal_mode(meta: dict) -> bool:
@@ -854,7 +854,7 @@ def lead_fix_needed(meta: dict) -> bool:
 
 
 def fine_job(song_id: str, after=None):
-    """精細處理：用最精細的設定（重疊 4 次）重新分主唱與合音，再重新分析旋律。歌詞、錄音不變。"""
+    """精細分離：用最精細的設定（重疊 4 次）重新分離主唱與合音，再重新分析旋律。歌詞、錄音不變。"""
     def run(report):
         d = song_dir(song_id)
         cfg = dict(load_config())
@@ -1012,7 +1012,7 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     # 要高品質、這次卻用了標準模型（這次執行已停用、模型還在下載、壞檔）：直播補做的標記要留著，模型好了再補一次
     missed = not vhq and _uses_hq(cfg, "vocal_quality")
     ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
-    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
+    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質分離）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
     report(vlabel, 0.08)
     # 2.3.7：沒有顯示卡自動用標準，歌曲下方也寫出原因。fork（2.4.0 審查 C）：分離品質一律自動之後，
     # 顯示卡記憶體不到門檻（22）也改用標準，同樣寫出原因
@@ -1020,7 +1020,7 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
         with _META_LOCK:
             meta = read_meta(d)
             # fork（2.4.2.1）：AMD 加速版（ROCm）也用高品質，原文只寫 NVIDIA
-            msg = ("沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 或支援的 AMD 顯示卡）" if not cuda_ok() else
+            msg = ("沒有偵測到顯示卡，這首用標準模式分離（高品質人聲分離模型需要 NVIDIA 或支援的 AMD 顯示卡）" if not cuda_ok() else
                    f"顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，人聲與伴奏用標準模式分離（高品質模型放不下）")
             if msg not in meta.get("notes", []):
                 meta["notes"] = meta.get("notes", []) + [msg]
@@ -1045,7 +1045,7 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
         # fork（36）：和別首重疊處理時記憶體不夠，交給佇列一次一首重做，不在這裡退回標準模型
         if not vhq or type(e).__name__ == "GpuStalled" or _overlap_oom(e) or _no_worker(e):
             raise
-        # 2.3.5：高品質人聲模型載入或執行失敗（模型檔損壞、顯示卡不支援…）：改用標準模型，不要整首退回聲像分離。
+        # 2.3.5：高品質人聲分離模型載入或執行失敗（模型檔損壞、顯示卡不支援…）：改用標準模型，不要整首退回聲像分離。
         # 模型檔核對不過就刪掉，下次會重新下載
         print(f"[separate] 高品質人聲分離失敗，改用標準模型：{type(e).__name__}: {e}", flush=True)
         log_error("hq vocal separation", e)
@@ -1116,7 +1116,7 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     _replace_stems(d, {name: fit_length(read_audio(p), n)
                        for name, p in (("lead", lead_p), ("back", back_p), ("inst", inst_p))})
     # fork（2.3.6 審查）：模型名稱等三軌真的換好才寫。之前先寫，分離途中失敗、保留舊分軌（F1）時 meta 會記成新模型，
-    # 「升級全部歌曲」「優先處理」就以為升級過了
+    # 「全部歌曲升級高品質分離」「優先處理」就以為升級過了
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
         meta = read_meta(d)
         meta["vocal_model"] = vname
@@ -1211,12 +1211,12 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
             except Exception as e:
                 if type(e).__name__ != "GpuStalled" or cfg.get("_cpu"):
                     raise
-                # 2.3.2：顯示卡被其他程式佔滿、分離沒有進度 → 改用 CPU＋標準模型重做，之後自動補做高品質
-                print("[gpu] 顯示卡太忙，這首改用 CPU＋標準模型分離（之後自動補做高品質）", flush=True)
+                # 2.3.2：顯示卡被其他程式佔滿、分離沒有進度 → 改用 CPU＋標準模型重做，之後自動補做高品質分離
+                print("[gpu] 顯示卡太忙，這首改用 CPU＋標準模型分離（之後自動補做高品質分離）", flush=True)
                 cfg = dict(cfg, **LIGHT_CFG)
                 light = True
                 update_meta(d, live_light=True)
-                report("顯示卡太忙：改用 CPU 輕量處理（之後自動補做高品質）", 0.08)
+                report("顯示卡太忙：改用 CPU 輕量處理（之後自動補做高品質分離）", 0.08)
                 missed = separate_uvr(d, cfg, report)
             method = "uvr"
             # fork（Codex r5-3）：這次途中高品質失敗改用標準模型、或高品質這次執行已停用，不算補做完成。

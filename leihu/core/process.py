@@ -27,14 +27,14 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
         if "separate" in steps:
             # 2.3.2：直播中不管是匯入、優先處理或重新處理，都改用 CPU＋標準模型（不碰顯示卡），下播後自動補做
             light = live_light_cfg(cfg)
-            if light:   # 直播中匯入：先用輕量模型，直播結束後自動補做高品質
+            if light:   # 直播中匯入：先用輕量模型，直播結束後自動補做高品質分離
                 cfg.update(light)
                 update_meta(d, live_light=True)
-                report("直播中：改用輕量模型分離（下播後自動補做高品質）", 0.1)
+                report("直播中：改用輕量模型分離（下播後自動補做高品質分離）", 0.1)
             used_light = step_separate(d, cfg, report)
-            # fork（69）：依實際的分離方式。補做時顯示卡又卡住、中途改用 CPU＋標準模型，還要再補做高品質
+            # fork（69）：依實際的分離方式。補做時顯示卡又卡住、中途改用 CPU＋標準模型，還要再補做高品質分離
             if not light and not used_light and meta.get("live_light"):
-                update_meta(d, live_light=False)   # 高品質補做完成
+                update_meta(d, live_light=False)   # 高品質分離補做完成
             recognize = "lyrics" in steps and not ("import" in steps and not cfg.get("auto_recognize_lyrics", False))
             if not recognize:   # 接下來只剩分析旋律、存檔：下一首可以先開始分離
                 getattr(report, "gpu_done", lambda: None)()

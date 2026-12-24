@@ -210,7 +210,7 @@ def test_low_vram_standard_separation_says_why(song, fake_sep, monkeypatch):  # 
     (True, True, "這次開程式已經連續失敗"),
 ])
 def test_upgrade_separation_says_actual_reason(app_module, monkeypatch, cuda, vram, why):
-    """2.4.0 審查：「用高品質人聲模型重做全部歌曲」不會用高品質時，錯誤訊息說出實際的原因（原本一律說沒有顯示卡或記憶體不夠）。"""
+    """2.4.0 審查：「全部歌曲升級高品質分離」不會用高品質時，錯誤訊息說出實際的原因（原本一律說沒有顯示卡或記憶體不夠）。"""
     import pipeline as P
 
     monkeypatch.setattr(P, "hqv_ready", lambda: True)

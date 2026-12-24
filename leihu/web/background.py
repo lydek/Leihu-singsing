@@ -400,7 +400,7 @@ def _clean_library() -> int:
 def unfinished_sweep() -> None:
     """2.3.6：音檔已經下載好、卻沒分離完／沒分析完旋律，而且也不在佇列裡的歌（舊版關掉時佇列沒保存、
     處理到一半被中斷留下來的），開程式後自動補排到佇列最後；之後每 5 分鐘再看一次。
-    以前要按「用高品質人聲模型重做全部歌曲」才會補做。排成背景工作：直播中暫停，不搶直播的 CPU／顯示卡。被取消下載的不排；
+    以前要按「全部歌曲升級高品質分離」才會補做。排成背景工作：直播中暫停，不搶直播的 CPU／顯示卡。被取消下載的不排；
     這次開程式已經補排過一次的（例如失敗了）不會一直重排，重開程式才會再試一次。"""
     _QUEUE_READY.wait()
     time.sleep(20)
@@ -538,9 +538,9 @@ def loudness_backfill() -> None:
 
 
 # ---------------------------------------------------------------- 佇列跨重開保存（2.3.3）
-# 佇列只存在記憶體裡：以前重開練唱台，還在排的匯入、精細處理、最高品質、重新處理都會不見，
+# 佇列只存在記憶體裡：以前重開練唱台，還在排的匯入、精細分離、高品質分離、重新處理都會不見，
 # 歌曲停在「旋律未完成」或一直顯示「排隊中」。現在每 3 秒把排隊中的工作（歌曲＋種類）存到檔案，
-# 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質本來就會自己接續，不在這裡。
+# 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質分離本來就會自己接續，不在這裡。
 QUEUE_FILE = P.DATA / "queue.json"   # fork（S28）：使用者資料放 DATA；沒設 LIANTAI_DATA 時和上游一樣是程式資料夾
 _QUEUE_READY = threading.Event()
 
@@ -598,7 +598,7 @@ def _resubmit(sid: str, label: str) -> None:
         try:
             queue_max(sid)
         except P.UserError:
-            pass   # 最高品質模型不在了：不排
+            pass   # 高品質分離模型不在了：不排
         return
     if label == "upgrade":
         submit_upgrade(sid)   # fork：queue.json 分不出是誰排的，當成使用者排的：能做就做，不能做要說原因
@@ -606,7 +606,7 @@ def _resubmit(sid: str, label: str) -> None:
     if label == "resume":
         submit_unfinished(sid, resume_steps(meta), label="resume")
         return
-    if label == "unfinished":   # fork（Codex r5-5）：重做全部歌曲排的補做，重開後照樣直播中暫停
+    if label == "unfinished":   # fork（Codex r5-5）：全部歌曲升級高品質分離排的補做，重開後照樣直播中暫停
         submit_unfinished(sid, unfinished_steps(meta), label="unfinished")
         return
     if label == "all":
@@ -614,7 +614,7 @@ def _resubmit(sid: str, label: str) -> None:
         return
     parts = label.split(",")
     st = meta.get("steps") or {}
-    # 聲像分離的（AI 分離失敗）也算沒處理完，和「重做全部歌曲」一樣
+    # 聲像分離的（AI 分離失敗）也算沒處理完，和「全部歌曲升級高品質分離」一樣
     done = st.get("separate") and st.get("pitch") and meta.get("separation") == "uvr"
     if "import" not in parts and "lyrics" not in parts and not done:
         submit_unfinished(sid, parts)   # 補做分離／旋律，做完沒歌詞的順便找線上歌詞
@@ -652,8 +652,8 @@ def restore_queue() -> None:
                     n += 1
                 except Exception as e:
                     P.log_error("restore_queue", e)
-        # 舊版留下的「精細處理排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
-        # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細處理」按鈕，要做再按
+        # 舊版留下的「精細分離排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
+        # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細分離」按鈕，要做再按
         for m in P.list_songs():
             if m.get("fine_queued") and not jobs.find("process", m["id"], "fine"):
                 P.update_meta(P.song_dir(m["id"]), fine_queued=False)

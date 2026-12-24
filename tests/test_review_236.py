@@ -454,7 +454,7 @@ def test_r2_3_leadfix_is_submitted_only_inside_writer_slot(queues, app_module, m
 
 
 def test_r2_4_unfinished_only_redoes_pitch_after_hq_separation(app_module, monkeypatch, tmp_path):
-    """「重做全部歌曲」是要升級分離，但已經用高品質人聲模型分離完、只差旋律的只補旋律；舊的標準模型照樣重新分離。"""
+    """「全部歌曲升級高品質分離」是要重新分離，但已經用高品質人聲分離模型分離完、只差旋律的只補旋律；舊的標準模型照樣重新分離。"""
     import pipeline as P
     from leihu.web import background as B
     from leihu.web import common

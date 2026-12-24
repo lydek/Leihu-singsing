@@ -280,7 +280,7 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     </div>
     <div v-if="liveHold" id="live-hold" class="yt-pause live-hold" role="status">
       <div><b>直播中或顯示卡忙碌，背景工作已暫停。</b>
-        <span class="hint"><span id="live-hold-why">{{ liveHold.reason ? `原因：${liveHold.reason}。` : "" }}</span>升級分離、細修、最高品質處理會把顯示卡吃滿，直播畫面和 VTube Studio 會掉格；直播軟體關掉、關閉直播模式或顯示卡空出來後會自動繼續。這段時間匯入的歌照常處理（只用 CPU＋輕量模型，之後自動補做高品質），KEY 轉換、錄音評分也不受影響。</span></div>
+        <span class="hint"><span id="live-hold-why">{{ liveHold.reason ? `原因：${liveHold.reason}。` : "" }}</span>全部歌曲升級高品質分離、高品質分離、精細分離會把顯示卡吃滿，直播畫面和 VTube Studio 會掉格；直播軟體關掉、關閉直播模式或顯示卡空出來後會自動繼續。這段時間匯入的歌照常處理（只用 CPU＋輕量模型，之後自動補做高品質分離），KEY 轉換、錄音評分也不受影響。</span></div>
       <button id="live-hold-go" class="ghost" title="接下來一小時不管直播偵測，照常處理（會影響直播流暢度）" @click="confirm2('hold') && liveOverride()">{{ armed === "hold" ? "確定一小時內照常處理？" : "直播中也照常處理" }}</button>
     </div>
     <div v-if="ytPauseShown" id="yt-pause" class="yt-pause" role="alert">

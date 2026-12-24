@@ -3975,7 +3975,7 @@
  },
  "upgrade_separation_not_ready": {
   "body": {
-   "error": "目前不會用高品質模型（沒有偵測到顯示卡），升級不會有差別"
+   "error": "目前不會用高品質模型（沒有偵測到顯示卡），升級高品質分離不會有差別"
   },
   "content_type": "application/json",
   "files": {},
