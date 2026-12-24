@@ -67,7 +67,6 @@ def test_lead_fix_job_reanalyses_pitch_when_group_pending(app_module, monkeypatc
     d = _song(tmp_path, {"group_auto_pending": True})
     calls = []
     monkeypatch.setattr(P, "song_dir", lambda sid: d)
-    monkeypatch.setattr(P, "undo_misplaced_lead", lambda dd: 0)
     monkeypatch.setattr(P, "fix_lead_gaps", lambda dd: 0)
     monkeypatch.setattr(P, "step_pitch", lambda dd, cfg, report: calls.append("pitch"))
     report = lambda *a: None  # noqa: E731

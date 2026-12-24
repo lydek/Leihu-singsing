@@ -179,8 +179,6 @@ def test_num_arg_turns_bad_numbers_into_user_errors(app_module):
 
 @pytest.mark.parametrize(("method", "url", "body"), [
     ("post", "/api/setlist/add", {"id": "x", "title": "t", "key": "abc"}),
-    ("get", "/api/timing/state?owner=a&after=abc", None),
-    ("get", "/api/timing/cmds?owner=a&after=x1", None),
     ("post", "/api/export/setlist", {"format": "xlsx", "start": "abc"}),
     ("post", "/api/export/setlist", {"format": "xlsx", "start": "nan"}),
     ("post", "/api/overlay", {"sid": "x", "t": "abc"}),

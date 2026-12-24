@@ -14,7 +14,7 @@ import { shClose } from "./share";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
 import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
 import {
-  applyLyrState, charAdjust, commitLines, undoLyrics, flushLyrics, LYR_SAVING, highlightTiming, liveAdjust, renderTiming, resetPanel, endTap, stopTap, tapHit, tapping, unsavedLyrics, tpSync,
+  applyLyrState, charAdjust, commitLines, undoLyrics, flushLyrics, LYR_SAVING, liveAdjust, syncFirstLine, resetPanel, endTap, stopTap, tapHit, tapping, unsavedLyrics,
 } from "./lyricsPanel";
 import { LIVE, queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
 import { overlayLeave, overlaySeek, overlaySync } from "./overlay";
@@ -709,7 +709,7 @@ export function setLines(text: string) {
   // 沒有逐字時間的句子先自動分配（只用於顯示，不寫回歌詞，除非使用者調整或按「自動分配」）
   S.lines.forEach((l, i) => { if (!l.chars) autoChars(l, i); });
   S.dirty = true;
-  renderTiming();
+  syncFirstLine();
   requestFuri();
 }
 export function lineIndexAt(t: number) {
@@ -1266,13 +1266,12 @@ export function frame() {   // export：給 scripts/check-engine.mts
   requestAnimationFrame(frame);   // fork（F1）：先排下一幀：中間任何一步丟一次例外，畫面、A-B 循環、歌曲結束偵測、直播歌詞同步都不會停住
   playbackTick();
   micFrame();
-  tpSync();
   dragFollow();
   if (S.dirty && practiceShown() && E) {
     S.dirty = false;
     const t = Math.min(cur(), S.dur || 0);   // 按著進度條停在結尾時，時間不超過歌長
     if (S.showMel) draw();
-    lockLyrHeight(); updateLyrics(t); highlightTiming(t); updateCountdown(t);
+    lockLyrHeight(); updateLyrics(t); updateCountdown(t);
     const tt = `${fmt(t)} / ${fmt(S.dur || 0, 0)}`;
     if (tt !== lastTimeText) { E.time.textContent = tt; lastTimeText = tt; }
     if (!seeking) E.seek.value = String(t);

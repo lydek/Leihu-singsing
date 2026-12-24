@@ -1,15 +1,9 @@
-// 歌詞面板（存檔、Claude 對齊、逐句調整視窗同步）和直播歌詞同步的自我檢查（不需要瀏覽器）：npm test
+// 歌詞面板（存檔、Claude 對齊）和直播歌詞同步的自我檢查（不需要瀏覽器）：npm test
 // 移植自 tests/test_frontend_live.py 的 F7、Codex 全面審查測試，tests/test_frontend_raf.py 的 F14 測試
 import assert from "node:assert/strict";
 import { computed } from "vue";
 const { toasts } = await import("./stub-dom.mts");
-// lyricsPanel 載入時開的 setInterval(tpSync, 500) 不開：它會在下面的同步檢查中間多送一次，這裡都是手動呼叫 tpSync
-const realSetInterval = globalThis.setInterval;
-let skippedTpSync = 0;
-globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, applyLyrState, autoShift, clearUndo, commitLines, copyLost, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, lyricsAtRisk, onLrcInput, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics, unsavedLyrics } = await import("../src/practice/lyricsPanel.ts");
-globalThis.setInterval = realSetInterval;
-assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
+const { align, alignLocal, applyCandidate, applyLyrState, autoShift, clearUndo, commitLines, copyLost, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, lyricsAtRisk, onLrcInput, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, UNDO, undoLyrics, useLyrics, unsavedLyrics } = await import("../src/practice/lyricsPanel.ts");
 const { overlayLeave, overlaySync } = await import("../src/practice/overlay.ts");
 const { openSong, S, seek, setLines } = await import("../src/practice/engine.ts");
 const { bumpLibGen, LIB } = await import("../src/lib/library.ts");
@@ -138,32 +132,29 @@ for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"])
   }
 }
 
-// ---- 逐句調整視窗、直播歌詞的同步請求：伺服器卡住時 5 秒逾時，busy 清掉之後照常再送
+// ---- 直播歌詞的同步請求：伺服器卡住時 5 秒逾時，busy 清掉之後照常再送
 // （test_overlay_and_timing_sync_requests_time_out、test_sync_requests_still_send_without_abortsignal_timeout）
 let NOW = 0;
 Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => (NOW += 10000) } });
 const sent: [string, boolean][] = [];
 let stuck = true;
 globalThis.fetch = ((url: string, o: RequestInit = {}) => {
-  if (url.startsWith("/api/timing/cmds")) return new Promise(() => {});   // 調整視窗的指令輪詢：這裡用不到
   sent.push([url, o.signal === undefined]);
   if (!stuck) return Promise.resolve(json({}));
   return new Promise((_, rej) => o.signal?.addEventListener("abort", () => rej(o.signal!.reason)));   // 伺服器卡住：永遠不回
 }) as any;
-globalThis.open = (() => ({ focus() {} })) as any;
 app.view = "practice";
 S.song = { id: "s", title: "t", artist: "" } as any; S.playing = false; S.lines = [];
-await openTimingPopup();   // 有調整視窗，tpSync 才會送
 {
   const ms: number[] = [];
   const realTimeout = AbortSignal.timeout;
   AbortSignal.timeout = (n: number) => { ms.push(n); const c = new AbortController(); setTimeout(() => c.abort(new Error("逾時")), 5); return c.signal; };
-  tpSync(); overlaySync();
+  overlaySync();
   await sleep(50);
-  tpSync(); overlaySync();
+  overlaySync();
   AbortSignal.timeout = realTimeout;
-  assert.deepEqual(ms.slice(0, 2), [5000, 5000]);
-  assert.deepEqual(sent.map(s => s[0]), ["/api/timing/state", "/api/overlay", "/api/timing/state", "/api/overlay"]);
+  assert.deepEqual(ms.slice(0, 1), [5000]);
+  assert.deepEqual(sent.map(s => s[0]), ["/api/overlay", "/api/overlay"]);
 }
 // 很舊的瀏覽器沒有 AbortSignal.timeout：照樣送，busy 也不會卡住
 {
@@ -171,19 +162,11 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   delete (AbortSignal as any).timeout;
   await sleep(50);   // 上面最後一輪逾時、busy 清掉
   stuck = false; sent.length = 0;
-  tpSync(); overlaySync();
+  overlaySync();
   await sleep(10);
-  tpSync(); overlaySync();
+  overlaySync();
   AbortSignal.timeout = realTimeout;
-  assert.deepEqual(sent, [["/api/timing/state", true], ["/api/overlay", true], ["/api/timing/state", true], ["/api/overlay", true]]);
-}
-// 都沒有含時間歌詞的兩首：換歌時歌名也要送給逐句調整視窗，不然一直寫著上一首；沒變就不重送
-{
-  const real = globalThis.fetch, titles: unknown[] = [];
-  globalThis.fetch = (async (_u: string, o: RequestInit) => { const b = JSON.parse(String(o.body)); if (b.lines) titles.push([b.title, b.lines]); return json({}); }) as any;
-  for (const title of ["甲", "甲", "乙"]) { S.song = { id: title, title } as any; S.lines = []; tpSync(); await sleep(10); }
-  assert.deepEqual(titles, [["甲", []], ["乙", []]]);
-  globalThis.fetch = real; S.song = { id: "s", title: "t", artist: "" } as any;
+  assert.deepEqual(sent, [["/api/overlay", true], ["/api/overlay", true]]);
 }
 
 // ---- 直播歌詞：哪些算使用者有動作（beat:false，會接手別的視窗的直播歌詞），哪些只是定時同步（beat:true）；要求補送時馬上帶歌詞

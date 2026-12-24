@@ -5,7 +5,6 @@ import { JOBS, pollJobs } from "./jobs";
 import { app, DELETING, type Song } from "./state";
 import { store } from "./store";
 import { S } from "../practice/engine";
-import { syncGroupBtn } from "../practice/lyricsPanel";
 import { dropTakesOf } from "../practice/mic";
 
 export type Item = Song | { head: string };
@@ -222,7 +221,7 @@ export async function repitch(id: string) {
 export async function setVocalMode(id: string, group: boolean) {
   await api(`/api/songs/${id}/process`, { json: { steps: ["pitch", "lyrics"], vocal_mode: group ? "all" : "lead" } });
   // 練唱中的 S.song 是 openSong 另外抓的物件（不是 LIB.songs 那筆）：從歌曲庫、對話框或歌詞面板切換都要改它，按鈕和對話框才不會停在舊模式
-  if (S.song?.id === id) { S.song.vocal_mode = group ? "all" : null; syncGroupBtn(); }
+  if (S.song?.id === id) S.song.vocal_mode = group ? "all" : null;
   toast(group ? "已設為合唱模式，正在用主唱＋合音重新分析旋律、重新辨識歌詞（不會重新分離人聲，很快）。目前用的線上或匯入歌詞不會被覆蓋"
               : "已改回一般歌（只用主唱分析），正在重新分析旋律、重新辨識歌詞", 6000);
   loadSongs();

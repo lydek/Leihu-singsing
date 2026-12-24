@@ -1236,9 +1236,8 @@ def _main_window(monkeypatch):
 
 def test_js_api_exposes_only_functions(monkeypatch):
     """2.4.4.1 實測：主視窗掛在 Api 的公開屬性上，pywebview 每次載入頁面都走訪整個 .NET 視窗，啟動或點設定時卡死。"""
-    api, window = _main_window(monkeypatch)
-    assert api._main is window
-    assert {n for n in dir(api) if not n.startswith("_")} == {"open_timing", "pick_folder", "set_busy"}
+    api, _ = _main_window(monkeypatch)
+    assert {n for n in dir(api) if not n.startswith("_")} == {"pick_folder", "set_busy"}
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 用 WebView2")

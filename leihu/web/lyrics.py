@@ -192,7 +192,7 @@ def claude_align(sid):
     meta = P.read_meta(d)
     words = P.load_words(d)
     if not words:
-        raise P.UserError("這首還沒有逐字的辨識結果：先在歌詞面板按「重新辨識歌詞」（不會蓋掉你的歌詞），再用 Claude 校正")
+        raise P.UserError("這首還沒有逐字的辨識結果：先用「重新分離…」處理一次（會重新辨識歌詞，不會蓋掉你的歌詞），再用 Claude 校正；也可以直接用「本機對齊」")
     stream, stimes = P.word_stream(words)
     n = len(ref_lines)
     # 辨識結果：照停頓分段，每個字都有編號和秒數

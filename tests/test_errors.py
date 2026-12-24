@@ -217,10 +217,10 @@ def test_api_get_rejects_cross_site(client, path):
 
 def test_pages_open_from_other_sites(client):
     """從別的網站點連結開練唱台的頁面是正常操作，只擋 /api/。"""
-    assert client.get("/timing", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
+    assert client.get("/overlay", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
 
 
-@pytest.mark.parametrize("path", ["/", "/timing", "/static/help.html", "/api/config"])
+@pytest.mark.parametrize("path", ["/", "/static/help.html", "/api/config"])
 def test_pages_cannot_be_framed(client, path):
     r = client.get(path)
     assert r.headers["X-Frame-Options"] == "DENY"

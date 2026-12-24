@@ -92,7 +92,10 @@ const dismissNote = (text: string) => run(async () => {
   await api(`/api/songs/${props.s.id}/notes/dismiss`, { json: { texts: [text] } });
   props.s.notes = (props.s.notes || []).filter((x: string) => x !== text);
 });
-const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多…) → 只重新辨識歌詞」/g, "練唱畫面歌詞面板的「重新辨識歌詞」")
+const noteText = (n: string) => n
+  // 2.4.5：「重新辨識歌詞」和逐句調整拿掉了
+  .replace(/(再試一次)?，?或用(練唱畫面歌詞面板的「重新辨識歌詞」|(歌曲庫)?「(重新處理|更多…) → 只重新辨識歌詞」)(自動辨識|再試一次)?/g, (_, again) => again ? "再試一次，或貼上歌詞後按「本機對齊」" : "後按「本機對齊」")
+  .replace(/和逐句調整微調/g, "或「調整歌詞」微調")
   // 2.4.0 起「用最高品質人聲分離重新辨識」「合唱模式」按鈕已藏起來；舊版寫進歌曲資料的說明還是舊名稱：高品質分離照上游 401d932 的說法，合唱模式用 fork 的名稱（上游叫「合唱歌分離」）
   .replace("「用最高品質人聲分離重新辨識」", "「重新分離… → 高品質分離」").replace(/可以(開「合唱模式」|選「合唱歌分離」)/, "可以選「合唱模式」")
   .replace("（高品質模式需要", "（高品質人聲分離模型需要");

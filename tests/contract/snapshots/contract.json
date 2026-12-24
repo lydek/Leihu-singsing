@@ -1531,15 +1531,6 @@
   },
   "status": 200
  },
- "page_timing": {
-  "content_type": "text/html; charset=utf-8",
-  "files": {},
-  "headers": {
-   "Accept-Ranges": "bytes",
-   "Cache-Control": "no-cache, max-age=0"
-  },
-  "status": 200
- },
  "ping": {
   "body": {
    "ok": true
@@ -3917,60 +3908,6 @@
    "DATA/-library/songnew001/takes/20000101-000000-fix2.json": null,
    "DATA/-library/songnew001/takes/20000101-000000-fix2.wav": null
   },
-  "headers": {},
-  "status": 200
- },
- "timing_cmd_put": {
-  "body": {
-   "ok": true
-  },
-  "content_type": "application/json",
-  "files": {},
-  "headers": {},
-  "status": 200
- },
- "timing_cmds": {
-  "body": {
-   "alive": true,
-   "cmds": [
-    {
-     "seek": 1
-    }
-   ],
-   "seq": 1
-  },
-  "content_type": "application/json",
-  "files": {},
-  "headers": {},
-  "status": 200
- },
- "timing_cmds_first": {
-  "body": {
-   "alive": false,
-   "cmds": [],
-   "seq": 0
-  },
-  "content_type": "application/json",
-  "files": {},
-  "headers": {},
-  "status": 200
- },
- "timing_state_get": {
-  "body": {
-   "line": 1,
-   "seq": 1
-  },
-  "content_type": "application/json",
-  "files": {},
-  "headers": {},
-  "status": 200
- },
- "timing_state_put": {
-  "body": {
-   "ok": true
-  },
-  "content_type": "application/json",
-  "files": {},
   "headers": {},
   "status": 200
  },

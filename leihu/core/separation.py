@@ -723,10 +723,68 @@ def _lead_gap_gain(lead_m: np.ndarray, back_m: np.ndarray, sr: int,
     return g, sec, stats
 
 
+BLOCK_FIX_V = 1   # 沒有歌詞可以參考的歌，用聲音判斷主唱在不在合音軌（2.4.5）。改了判斷方式就加一
+
+
+def _no_lyric_ref(meta: dict) -> bool:
+    """沒有歌詞、或歌詞是自動辨識的（只聽主唱軌，主唱被分走的段落本來就辨識不到）：歌詞時間不能當依據。"""
+    return meta.get("lyrics_source") in (None, "whisper")
+
+
+def _sung_blocks(lead_m: np.ndarray, back_m: np.ndarray, sr: int, skip=()) -> list[tuple[float, float]]:
+    """2.4.5：不靠歌詞，找出「真正的主唱整段在合音軌」的地方。分離模型偶爾會把主唱的副歌、甚至整首歌當成合音
+    （〈思念是一種病〉的副歌、整首〈斑馬斑馬〉）。條件：主唱連續 5 秒以上沒聲音，合音
+    （1）和主唱平常唱歌一樣大聲，而且（2）一直在換咬字（唱歌詞）。
+    間奏的和聲、哼唱通常比較小聲，或拉長音「喔～啊～」、咬字變化小，不會被選到。"""
+    H = sr // 10
+    n = min(len(lead_m), len(back_m)) // H
+    if n < 50:
+        return []
+    rms = lambda x: np.sqrt(np.mean(x[:n * H].reshape(n, H) ** 2, axis=1))
+    lr, br = rms(lead_m), rms(back_m)
+    k = np.ones(15) / 15
+    ls, bs = (np.sqrt(np.convolve(v ** 2, k, "same")) for v in (lr, br))
+    ref = float(np.percentile(np.maximum(ls, bs), 95))
+    if ref <= 1e-5:
+        return []
+    cand = (bs > 0.12 * ref) & (ls < 0.1 * bs)
+    for a, b in skip:
+        cand[max(0, int(a * 10)):int(b * 10) + 1] = False
+    act = lr > 0.1 * ref
+    level = float(np.sqrt(np.mean(lr[act] ** 2))) if act.sum() >= 100 else 0.0   # 主唱平常多大聲；幾乎沒有主唱＝0
+    hop, blocks, i = 320, [], 0
+    while i < n:
+        if not cand[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and cand[j]:
+            j += 1
+        if j - i >= 50:
+            import librosa   # fork：有可疑的段落才載入（伺服器行程平常不載入，見 leihu/audio_io.py）
+            y = back_m[i * H:j * H]
+            if sr != PITCH_SR:
+                y = librosa.resample(np.asarray(y, dtype=np.float32), orig_sr=sr, target_sr=PITCH_SR)
+            mf = librosa.feature.mfcc(y=y, sr=PITCH_SR, n_mfcc=13, hop_length=hop)[1:]
+            e = librosa.feature.rms(y=y, hop_length=hop)[0][:mf.shape[1]]
+            v = (e > 0.2 * np.percentile(e, 95))[4:]
+            move = float(np.abs(mf[:, 4:] - mf[:, :-4]).mean(axis=0)[v].mean()) if v.any() else 0.0
+            loud = float(np.sqrt(np.mean(br[i:j] ** 2))) >= 0.85 * level
+            blocks.append((i, j, loud and move >= 9.8))
+        i = j
+    hit = [(a, b) for a, b, ok in blocks if ok]
+    if not hit:
+        return []
+    if not level:   # 整首幾乎沒有主唱：多數段落在唱歌詞才算（只剩和聲的伴奏版不算），是的話整首都搬
+        return [(0.0, n / 10)] if len(hit) >= 3 and len(hit) > 0.6 * len(blocks) else []
+    return [(max(0.0, a / 10 - 0.3), b / 10 + 0.3) for a, b in hit]
+
+
 def lead_gap_check(d: Path, lead_m: np.ndarray, back_m: np.ndarray, sr: int) -> tuple[np.ndarray | None, float, dict]:
     """fork：_lead_gap_gain 加上使用者指定當合音的段落（back_ranges）。判斷前先把這些段落在兩軌都當成沒聲音
     （直接改傳進來的兩個陣列）：主唱本來就是空的，不能算成「主唱被分到合音」，也不能帶著旁邊真正的和聲一起搬。"""
-    ranges = _back_ranges(read_meta(d))
+    meta = read_meta(d)
+    ranges = _back_ranges(meta)
     cut = [slice(max(0, int(a * sr)), max(0, int(b * sr))) for a, b in ranges]
     for s in cut:
         lead_m[s] = 0
@@ -735,6 +793,18 @@ def lead_gap_check(d: Path, lead_m: np.ndarray, back_m: np.ndarray, sr: int) -> 
     spans = [(st, en) for st, en in _lyric_spans(d) or []
              if sum(max(0.0, min(en, b) - max(st, a)) for a, b in ranges) <= (en - st) / 2]
     g, sec, stats = _lead_gap_gain(lead_m, back_m, sr, spans)
+    if _no_lyric_ref(meta):   # 2.4.5：沒有歌詞可以參考：用聲音判斷
+        blocks = _sung_blocks(lead_m, back_m, sr, ranges)
+        if blocks:
+            g = np.zeros(len(lead_m), dtype=np.float32) if g is None else g
+            f = max(1, int(0.15 * sr))
+            for a, b in blocks:
+                i, j = int(a * sr), min(len(g), int(b * sr))
+                w = np.ones(j - i, dtype=np.float32)
+                r = np.linspace(0, 1, min(f, len(w) // 2), dtype=np.float32)
+                w[:len(r)], w[len(w) - len(r):] = r, r[::-1]
+                g[i:j] = np.maximum(g[i:j], w)
+            sec = float((g > 0.5).sum()) / sr
     if g is not None and cut:
         for s in cut:   # 接縫的淡入淡出、整句搬都會蓋到段落裡面，這裡再清一次
             g[s] = 0
@@ -819,71 +889,22 @@ def fix_lead_gaps(d: Path) -> float:
         invalidate_variants(d)   # 換的期間做好的 KEY 版本（移調在換之前就開始了）也是舊的
         print(f"[separate] 主唱有 {sec:.0f} 秒（{stats['moved_lines']} 句歌詞）被分到合音，已搬回主唱", flush=True)
     _split_note(d, stats)
-    update_meta(d, lead_fix=LEAD_FIX_V, lead_fix_sec=round(sec, 1), lead_fix_lrc=_lrc_stamp(d))
-    return sec
-
-
-def undo_misplaced_lead(d: Path) -> float:
-    """2.3.6：以前（主唱補回第 2 版）會把沒有歌詞的間奏、前奏、尾奏整段搬到主唱，
-    關掉主唱時那段就跟著不見。被搬過的地方合音軌會是完全無聲，找出這些地方裡不在歌詞句子內的，
-    把聲音從主唱搬回合音。回傳搬回幾秒。"""
-    lp, bp = stem_path(d, "lead"), stem_path(d, "back")
-    if not lp.exists() or not bp.exists():
-        return 0.0
-    lead, back = read_audio(lp, fallback=False), read_audio(bp, fallback=False)   # fork（70）：讀自己的分軌不改用 ffmpeg
-    n = min(lead.shape[-1], back.shape[-1])
-    lead, back = lead[..., :n], back[..., :n]
-    H = SR // 10
-    F = n // H
-    if F < 50:
-        return 0.0
-    bmax = np.abs(back[..., :F * H]).reshape(-1, F, H).max(axis=(0, 2)) if back.ndim == 2 \
-        else np.abs(back[:F * H]).reshape(F, H).max(axis=1)
-    lm = lead.mean(axis=0) if lead.ndim == 2 else lead
-    lr = np.sqrt(np.mean(lm[:F * H].reshape(F, H) ** 2, axis=1))
-    ref = float(np.percentile(lr, 95)) or 1e-4
-    moved = (bmax < 1e-6) & (lr > max(1e-4, 0.03 * ref))
-    undo = moved & ~_span_mask(_lyric_spans(d), F, pad=0.5)
-    blk = np.zeros(F, dtype=np.float32)
-    i = 0
-    while i < F:
-        if not undo[i]:
-            i += 1
-            continue
-        j = i
-        while j < F and undo[j]:
-            j += 1
-        if j - i >= 5:   # 0.5 秒以上才算
-            blk[max(0, i - 3):min(F, j + 3)] = 1.0   # 連當初 0.3 秒的淡入淡出一起搬回
-        i = j
-    sec = float((blk > 0).sum()) / 10
-    if sec < 1.0:
-        return 0.0
-    fade = np.convolve(blk, np.ones(3) / 3, "same")
-    g = np.interp(np.arange(n), np.arange(F) * H + H / 2, fade).astype(np.float32)
-    # fork（69、70）：和 fix_lead_gaps 一樣，先標記舊的 KEY 版本失效、旋律要重新分析，再兩軌一起換
-    invalidate_variants(d)
-    update_meta(d, pitch_stale=True)
-    back += lead * g   # 原地運算，和 fix_lead_gaps 一樣逐位元相同
-    lead *= 1 - g
-    _replace_stems(d, {"back": back, "lead": lead})
-    invalidate_variants(d)
-    print(f"[separate] {d.name}：{sec:.0f} 秒沒有歌詞的段落之前被搬到主唱，已搬回合音", flush=True)
+    update_meta(d, lead_fix=LEAD_FIX_V, lead_fix_sec=round(sec, 1), lead_fix_lrc=_lrc_stamp(d), block_fix=BLOCK_FIX_V)
     return sec
 
 
 def lead_fix_job(song_id: str, after=None):
-    """舊歌：主唱被分到合音的段落搬回主唱，再重新分析旋律（不用重新分離）。
-    2.3.6：先把以前誤搬到主唱的間奏、尾奏搬回合音，再用新的判斷檢查一次。"""
+    """舊歌：主唱被分到合音的段落搬回主唱，再重新分析旋律（不用重新分離）。"""
     def run(report):
         d = song_dir(song_id)
         report("檢查主唱有沒有被分到合音", 0.05)
         # fork（69）：上次分軌改了、旋律還沒分析完就停止的，這次就算沒有要搬的也重新分析旋律
-        undone = undo_misplaced_lead(d)
         moved = fix_lead_gaps(d)
+        if moved > 0:
+            measure_stem_loudness(d)   # 主唱和合音變了，卡拉OK 的音量也要重算
         getattr(report, "stems_done", lambda: None)()   # 之後只分析旋律
         meta = read_meta(d)
-        if moved > 0 or undone > 0 or meta.get("pitch_stale") or meta.get("group_auto_pending"):
+        if moved > 0 or meta.get("pitch_stale") or meta.get("group_auto_pending"):
             step_pitch(d, load_config(), report)
             if after:
                 after(song_id)
@@ -905,7 +926,7 @@ def lead_fix_needed(meta: dict) -> bool:
     stp = meta.get("steps") or {}
     if not (stp.get("separate") and meta.get("separation") == "uvr" and meta.get("id")):
         return False
-    if meta.get("lead_fix") != LEAD_FIX_V:
+    if meta.get("lead_fix") != LEAD_FIX_V or (_no_lyric_ref(meta) and meta.get("block_fix") != BLOCK_FIX_V):
         return True
     return meta.get("lead_fix_lrc", 0.0) != _lrc_stamp(song_dir(meta["id"]))
 

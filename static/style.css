@@ -301,13 +301,6 @@ textarea { width: 100%; min-height: 160px; resize: vertical; font-family: var(--
   background: var(--panel); border: 1px solid var(--melody); color: var(--ink); cursor: pointer; }
 .char-edit { position: absolute; width: 5em; font-family: var(--lyric); font-size: 16px; padding: 2px 4px; z-index: 3; }
 #roll.editing { cursor: ew-resize; }
-.timing { display: grid; gap: 2px; max-height: 320px; overflow: auto; }
-.trow { display: grid; grid-template-columns: 92px auto minmax(0, 1fr); gap: 6px; align-items: center; padding: 3px 4px; border-radius: 6px; }
-.trow.cur { background: var(--shade); }
-.trow input { width: 92px; font-family: var(--mono); font-size: 12.5px; padding: 3px 6px; }
-.trow .btns { display: flex; gap: 2px; }
-.trow .btns button { padding: 2px 7px; font-size: 12px; }
-.trow .tx { font-family: var(--lyric); font-size: 15px; overflow-wrap: anywhere; }   /* 1.6.5：長句換行，不再被截掉 */
 .ls-results { display: grid; gap: 6px; }
 .ls-item { border: 1px solid var(--line); border-radius: 8px; padding: 8px 10px; display: grid; gap: 4px; }
 .ls-item .h { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; }
@@ -678,6 +671,7 @@ dialog.sheet:not(.set-sheet) > .row:last-child, dialog.sheet > form > .row:last-
 .lyr-pane, #lsd-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .lyr-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; }
 .lyr-sec h3 { margin: 0; font-size: 14px; }
+#lsd-body #ls-box { order: -1; }   /* 「換歌詞」對話框：打開就搜尋，結果排在「貼上正確歌詞」前面 */
 .to-top { position: fixed; right: 16px; bottom: 16px; z-index: 4; background: var(--panel); box-shadow: 0 4px 16px rgb(0 0 0 / .25); }   /* fork：捲下去才出現 */
 body:not(.live) main { padding-bottom: 64px; }   /* 捲到底時「最上面」不蓋住最後一列的按鈕 */
 /* fork：歌曲庫表格。一首歌一個 tbody；窄視窗放不下四欄，疊成一首一塊 */
@@ -714,7 +708,7 @@ body:not(.live) main { padding-bottom: 64px; }   /* 捲到底時「最上面」�
 .set-pane { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
 .set-pane button { overflow-wrap: normal; }
 .set-pane select { min-width: 0; max-width: 100%; }
-.take > div, .trow .tx, .coach, #p-title, .toast, .lyr, #sh-files span { min-width: 0; overflow-wrap: anywhere; }
+.take > div, .coach, #p-title, .toast, .lyr, #sh-files span { min-width: 0; overflow-wrap: anywhere; }
 /* 會一直長的清單各自捲動，不把下面的歌推出好幾個畫面 */
 .jobs { max-height: 40vh; overflow: auto; }
 .job .num { min-width: 4ch; text-align: right; }   /* 9% 變 100% 時，旁邊的歌名不重新折行、卡片不跳高 */

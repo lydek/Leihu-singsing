@@ -19,14 +19,3 @@ def js_fn(src: str, name: str, where: str) -> str:
     if end < 0:
         pytest.fail(f"{where} 的 function {name} 找不到在行首的結尾 }}")
     return src[m.start():end + 3]
-
-
-def js_listener(src: str, start: str, where: str) -> str:
-    """從 start（例如 document.addEventListener("keydown", e => {）到行首的 });。"""
-    i = src.find(start)
-    if i < 0:
-        pytest.fail(f"{where} 找不到 {start!r}：改名或改了格式的話，要一起改這個測試")
-    end = src.find("\n});\n", i)
-    if end < 0:
-        pytest.fail(f"{where} 的 {start!r} 找不到在行首的結尾 }});")
-    return src[i:end + 5]

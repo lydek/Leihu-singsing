@@ -4,9 +4,8 @@ import { nextTick, ref, watch } from "vue";
 import { S } from "../practice/engine";
 import {
   align, alignLocal, autoShift, candKeep, copyLost, distributeAll, exportLyrics, fromCur, fromNext,
-  importLrcFile, LP, nudgeFirst, onLrcInput, openTimingPopup, redoLyrics, redoMax, revealExport, saveLyrics,
-  searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, tapStart, endTap, timingAction, timingInput, UNDO, undoLyrics,
-  toggleGroup, useLyrics,
+  importLrcFile, LP, nudgeFirst, onLrcInput, revealExport, saveLyrics,
+  searchLyrics, setFirstLine, shiftAllLyrics, tapStart, endTap, UNDO, undoLyrics, useLyrics,
 } from "../practice/lyricsPanel";
 import { cur, tapPress } from "../practice/engine";
 import { openFineTune } from "../practice/fineTune";
@@ -83,7 +82,6 @@ function onFindKey(e: KeyboardEvent) { if (e.key === "Enter" && !imeBusy(e)) { e
 watch(() => S.lrc, v => { if (v !== ownLrc) { mergeBase = v; renderView(); } ownLrc = null; }, { immediate: true });
 watch(() => S.song?.id, () => { mergeBase = S.lrc; });   // 換歌後歌詞剛好一樣（例如都是空的）時上面不會觸發
 watch(lrcRaw, v => { store.set("lrcRaw", v); mergeBase = S.lrc; renderView(); });   // 文字框重畫了：從現在的歌詞重新開始
-const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], ["ja", "日文"], ["en", "英文"], ["ko", "韓文"], ["yue", "粵語"]];
 // B11：步長統一 0.1（逐字微調視窗的精細步長 0.05）；差很多直接輸入時間或用「依歌聲自動校正」
 const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
 </script>
@@ -112,16 +110,6 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
     </div>
     <div class="lyr-pane" :hidden="LP.tab !== 'get'" role="tabpanel" aria-labelledby="lyr-tab-get">
       <Teleport defer to="#lsd-body" :disabled="!LIVE.lsDlg">
-        <section ref="lsBox" id="ls-box" class="lyr-sec">
-          <h3>搜尋線上歌詞 <span class="hint">需連網</span></h3>
-          <div class="detail">
-            <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" aria-label="用歌名、歌手搜尋歌詞" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter="!imeBusy($event) && ($event.preventDefault(), searchLyrics(LP.lsQ.trim()))"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
-            <b v-if="LP.candOpen">找到線上歌詞，選一版使用</b>
-            <span id="ls-msg" class="hint">{{ LP.candOpen ? LP.candHint : LP.lsMsg }}</span>
-            <LyricsCands :items="LP.lsResults" />
-            <div v-if="LP.candOpen" class="row"><button id="cand-keep" class="ghost" @click="candKeep">都不用</button></div>
-          </div>
-        </section>
         <section class="lyr-sec">
           <h3>貼上正確歌詞，自動對齊時間</h3>
           <div class="detail">
@@ -136,22 +124,21 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
             <span id="align-cost" class="hint">{{ LP.alignCost }}</span>
           </div>
         </section>
+        <section ref="lsBox" id="ls-box" class="lyr-sec">
+          <h3>搜尋線上歌詞 <span class="hint">需連網</span></h3>
+          <div class="detail">
+            <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" aria-label="用歌名、歌手搜尋歌詞" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter="!imeBusy($event) && ($event.preventDefault(), searchLyrics(LP.lsQ.trim()))"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
+            <b v-if="LP.candOpen">找到線上歌詞，選一版使用</b>
+            <span id="ls-msg" class="hint">{{ LP.candOpen ? LP.candHint : LP.lsMsg }}</span>
+            <LyricsCands :items="LP.lsResults" />
+            <div v-if="LP.candOpen" class="row"><button id="cand-keep" class="ghost" @click="candKeep">都不用</button></div>
+          </div>
+        </section>
         <section class="lyr-sec">
-          <h3>歌詞檔、重新辨識</h3>
+          <h3>歌詞檔</h3>
           <div class="row">
             <button id="lrc-import" class="ghost" title="匯入 LRC、SRT 或 TXT 歌詞檔" @click="pickLrc">匯入歌詞檔</button>
             <input ref="lrcFile" id="lrc-file" type="file" accept=".lrc,.srt,.txt,text/plain" hidden @change="onLrcFile">
-          </div>
-          <div class="row lyr-src">
-            <label for="lyr-lang" class="hint">這首的辨識語言</label>
-            <select id="lyr-lang" :value="LP.lang" aria-label="這首歌的辨識語言" @change="setLyrLang(($event.target as HTMLSelectElement).value)">
-              <option v-for="[v, n] in LANGS" :key="v" :value="v">{{ n }}</option>
-            </select>
-            <button id="lyr-redo" class="ghost" title="用選的語言重新辨識；目前用的線上或匯入的歌詞不會被覆蓋" @click="redoLyrics">重新辨識歌詞</button>
-            <!-- 2.4.0：改由「重新分離…」對話框處理，保留按鈕但不顯示（同上游） -->
-            <button id="lyr-group" class="ghost" hidden :class="{ on: LP.group }" title="多人輪流唱的歌（例如 S.H.E）：分離常把某位成員的句子歸到合音，旋律斷斷續續。開啟後旋律分析與歌詞辨識改用主唱＋合音（不會重新分離人聲，很快）"
-              @click="toggleGroup">{{ LP.group ? "改回一般歌（只用主唱分析）" : "合唱模式（多人輪流唱）" }}</button>
-            <button id="lyr-redo-max" class="ghost" hidden title="合唱、合音多的歌：先做高品質分離，再重新分析旋律、重新辨識歌詞（較慢）" @click="redoMax">高品質分離</button>
           </div>
         </section>
       </Teleport>
@@ -159,8 +146,8 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
     <div class="lyr-pane" :hidden="LP.tab !== 'time'" role="tabpanel" aria-labelledby="lyr-tab-time">
       <div class="row">
         <button id="ft-open2" title="開一個專用的大畫面，一次看三句、逐字拖曳調整時間" @click="openFineTune">逐字微調</button>
-        <button id="timing-pop" title="另開一個可以縮放的視窗，邊唱邊調每一句的開始時間" @click="openTimingPopup">逐句調整視窗</button>
         <button id="tap-start" title="播放時每唱到新的一句按一次，重新排每句的時間" :disabled="LP.tapOn" @click="tapStart">跟拍打點</button>
+        <button id="lyr-dist" class="ghost" title="沒有逐字時間的歌詞：依旋律音符把每個字放到對應的音上" @click="distributeAll">自動分配每個字的時間</button>
       </div>
       <section class="lyr-sec first-line">
         <h3>整首平移：第一句開始時間</h3>
@@ -179,22 +166,6 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
           <span class="hint">中段以後才不準：</span>
           <button id="from-cur" title="把目前顯示的這句對到播放位置，這句和後面每一句一起移動" @click="fromCur" @keydown.enter="noRepeat">這句以後對準目前位置</button>
           <button id="from-next" title="把還沒出現的下一句對到播放位置（歌詞慢半拍時用），下一句和後面每一句一起移動" @click="fromNext" @keydown.enter="noRepeat">下一句以後對準目前位置</button>
-        </div>
-      </section>
-      <section id="timing-box" class="lyr-sec">
-        <h3>逐句調整開始時間</h3>
-        <div class="detail">
-          <span class="hint">播放到某句開頭時按「對準」，或用 ±0.1 秒微調。改完會自動儲存。</span>
-          <div id="timing" class="timing">
-            <span v-if="!LP.rows.length" class="hint">還沒有含時間的歌詞。</span>
-            <div v-for="(r, i) in LP.rows" :key="i" class="trow" role="group" :aria-label="r.text" :class="{ cur: i === LP.timingCur }">
-              <input type="text" aria-label="開始時間" :value="r.t" @input="r.t = ($event.target as HTMLInputElement).value" @change="timingInput(i, $event.target as HTMLInputElement)"><span class="btns">
-                <button title="從這句前 1 秒播放" aria-label="從這句前 1 秒播放" @click="timingAction(i, 'play')">▶</button>
-                <button title="把這句的開始對準目前播放位置" @click="timingAction(i, 'now')" @keydown.enter="noRepeat">對準</button>
-                <button title="提早 0.1 秒" aria-label="提早 0.1 秒" @click="timingAction(i, 'm')">−</button><button title="延後 0.1 秒" aria-label="延後 0.1 秒" @click="timingAction(i, 'p')">＋</button></span><span class="tx">{{ r.text }}</span>
-            </div>
-          </div>
-          <div class="row"><button id="lyr-dist" @click="distributeAll">自動分配每個字的時間</button><span class="hint">依旋律音符把每個字放到對應的音上</span></div>
         </div>
       </section>
     </div>

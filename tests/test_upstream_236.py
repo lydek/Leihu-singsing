@@ -167,54 +167,6 @@ def test_twp_fix_library_uses_data_dir(app_module, monkeypatch, tmp_path):
     assert json.loads((data / ".twp_fixed.json").read_text("utf-8")) == {"done": True, "fixed": 2}
     assert not (P.ROOT / ".twp_fixed.json").exists()
 
-def test_undo_misplaced_lead_replaces_both_stems_and_marks_stale(app_module, monkeypatch, tmp_path):
-    """fork（69、70）：上游 2.3.6 的 undo_misplaced_lead 搬回合音時，和 fix_lead_gaps 一樣先讓 KEY 版本失效、
-    標記旋律要重新分析，再兩軌一起換（不是 save_stem 兩次）。"""
-    import numpy as np
-
-    import pipeline as P
-
-    d = tmp_path / "song"
-    d.mkdir()
-    n = 10 * P.SR
-    rng = np.random.default_rng(0)
-    lead = (0.3 * rng.standard_normal((2, n))).astype(np.float32)
-    back = (0.05 * rng.standard_normal((2, n))).astype(np.float32)
-    back[:, 2 * P.SR:6 * P.SR] = 0.0   # 以前被整段搬到主唱、合音完全無聲的 4 秒（沒有歌詞）
-    P.save_stem(d, "lead", lead)
-    P.save_stem(d, "back", back)
-    calls = []
-    monkeypatch.setattr(P, "invalidate_variants", lambda dd: calls.append("invalidate"))
-    monkeypatch.setattr(P, "update_meta", lambda dd, **kw: calls.append(("meta", kw)))
-    monkeypatch.setattr(P, "_replace_stems", lambda dd, stems: calls.append(("replace", sorted(stems))))
-    monkeypatch.setattr(P, "save_stem", lambda *a, **k: calls.append("save_stem"))
-    sec = P.undo_misplaced_lead(d)
-    assert sec >= 3.5
-    assert calls == ["invalidate", ("meta", {"pitch_stale": True}), ("replace", ["back", "lead"]), "invalidate"]
-
-
-def test_lead_fix_scan_rechecks_songs_moved_by_old_version(app_module, monkeypatch):
-    """2.3.6 上游：以前（第 2 版）搬過的歌先排一次 leadfix，檢查有沒有把間奏誤搬到主唱；fork 的補做旋律照舊在前面。"""
-    import pipeline as P
-    from leihu.web import background as B
-
-    songs = [{"id": "lfx0000001", "lead_fix": 2, "lead_fix_sec": 12.0},
-             {"id": "lfx0000002", "lead_fix": 2, "lead_fix_sec": 0}]
-    sent, read = [], []
-    monkeypatch.setattr(P, "list_songs", lambda: songs)
-    monkeypatch.setattr(P, "usage_score", lambda m, sl: 0)
-    monkeypatch.setattr(P, "lead_fix_needed", lambda s: True)
-    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
-    monkeypatch.setattr(P, "lead_fix_job", lambda sid, after=None: sid)
-    monkeypatch.setattr(B.jobs, "find", lambda *a: None)
-    monkeypatch.setattr(B.jobs, "submit", lambda kind, sid, fn, label: sent.append((sid, label)))
-    monkeypatch.setattr(B, "_lead_gap", lambda sid: read.append(sid))
-    monkeypatch.setattr(B, "_setlist_read", lambda: {"items": []})
-    monkeypatch.setattr(B.time, "sleep", lambda s: None)
-    monkeypatch.setitem(P.STORAGE, "moving", False)   # sleep 換掉了：別的測試留下 moving 會變成無限迴圈
-    B._lead_fix_scan()
-    assert sent == [("lfx0000001", "leadfix")] and read == ["lfx0000002"]
-
 def test_twp_fix_song_keeps_lyrics_saved_while_fetching(app_module, monkeypatch, tmp_path):
     """2.3.6 同步審查 P1：連網抓原文期間使用者存了歌詞，寫回時要套在新的內容上，不能用連網前讀的蓋掉。"""
     import contextlib

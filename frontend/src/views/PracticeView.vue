@@ -18,7 +18,7 @@ import LyricsPanel from "../components/LyricsPanel.vue";
 import SingPanel from "../components/SingPanel.vue";
 import { LIVE, liveAction, openLsDlg, toggleLyricsFlag } from "../practice/live";
 import { openFineTune } from "../practice/fineTune";
-import { charAdjust, LP, openTimingPopup, UNDO, undoLyrics } from "../practice/lyricsPanel";
+import { charAdjust, LP, UNDO, undoLyrics } from "../practice/lyricsPanel";
 import { MIC, setJudge, toggleRec } from "../practice/mic";
 import { DLG } from "../lib/dialogs";
 
@@ -283,8 +283,7 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <button id="lv-search" title="歌詞不對、或整份換掉：搜尋線上歌詞、貼上歌詞自動對齊、匯入歌詞檔、重新辨識" @click="openLsDlg">換歌詞</button>
         <!-- 歌詞待修：一般版面在上面那排已經有，只在直播模式（上面那排藏起來）顯示 -->
         <button v-if="app.live" id="lv-flag" class="ghost" :class="{ on: LIVE.flag }" title="歌詞不準先標起來，下播後到歌曲庫的「歌詞待修」一次處理（Ctrl+Alt+F）" @click="toggleLyricsFlag">{{ LIVE.flag ? "已標待修" : "歌詞待修" }}</button>
-        <!-- 直播模式看不到上面那排和下面的歌詞面板：直播歌單、逐句調整視窗放這裡 -->
-        <button v-if="app.live" id="lv-pop" class="ghost" title="另開視窗逐句調整" @click="openTimingPopup">逐句調整視窗</button>
+        <!-- 直播模式看不到上面那排和下面的歌詞面板：直播歌單放這裡 -->
         <button v-if="app.live" id="lv-setlist" class="ghost" title="這段時間唱過的歌（播放超過 30 秒就會記下來）；也能回顧過去的場次、產生 YouTube 章節" @click="DLG.setlist = true">直播歌單</button>
         <button v-if="UNDO.n" id="lv-undo" title="復原上一次的歌詞修改（Ctrl+Z）" @click="undoLyrics">復原</button>
       </div>

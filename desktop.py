@@ -187,11 +187,6 @@ class Api:
     def __init__(self, base: str, own: bool = True):
         self._base = base
         self._own = own   # False：伺服器是別的練唱台開的，關這個視窗不會停
-        self._timing = None
-        # 練唱台主視窗（main() 建好後設定）；逐句調整視窗開在它旁邊。
-        # 一定要底線開頭：pywebview 每次載入頁面都會在背景走訪這個物件的公開屬性，
-        # 走進視窗的 .NET 元件會和視窗執行緒互相卡死（沒有回應，還會吃掉幾 GB 記憶體）
-        self._main = None
         self._busy = ""
 
     def set_busy(self, why: str = "") -> None:
@@ -217,44 +212,6 @@ class Api:
         import ctypes
         msg = f"{why}，現在關閉的話會中斷，沒存好的會不見。\n\n仍要關閉嗎？"
         return ctypes.windll.user32.MessageBoxW(None, msg, "雷虎練唱台 Fork", 0x4 | 0x30 | 0x100 | 0x2000 | 0x40000) == 6   # 是／否、預設「否」、問的時候主視窗不能按、最上層；6＝是
-
-    def open_timing(self, owner: str) -> bool:
-        """1.6.5：逐句調整的獨立視窗，用練唱台自己的視窗開（不經過 Edge，不會帶出瀏覽器的擴充功能或還原舊視窗）。"""
-        import re
-        import webview
-        if not re.fullmatch(r"[a-z0-9]{4,20}", str(owner)):
-            return False
-        url = f"{self._base}/timing?owner={owner}"
-        w = self._timing
-        if w is not None:
-            try:
-                w.load_url(url)
-                w.restore()
-                w.show()
-                return True
-            except Exception:
-                self._timing = None
-        w = webview.create_window("逐句調整 · 雷虎練唱台 Fork", url, width=560, height=860, min_size=(320, 360),
-                                  background_color="#0E1318", text_select=True, **self._beside_main(560))
-        set_window_icon("逐句調整 · 雷虎練唱台 Fork")
-
-        def closed():
-            if self._timing is w:
-                self._timing = None
-        w.events.closed += closed
-        self._timing = w
-        return True
-
-    def _beside_main(self, width: int) -> dict:
-        """fork（2.4.2.1 實測）：小視窗開在練唱台主視窗的右側裡面（同一個螢幕、一定看得到），不是系統預設的位置。
-        桌面版只有主視窗能開逐句調整，所以照主視窗；拿不到位置（還沒顯示、已關閉）時交給系統決定。"""
-        m = self._main
-        if m is None:
-            return {}
-        try:
-            return {"x": max(m.x, m.x + m.width - width - 24), "y": m.y + 80}
-        except Exception:
-            return {}
 
     def pick_folder(self, start: str = "") -> str:
         """2.3.0：搬移歌曲庫時選資料夾（網頁本身打不開資料夾選擇視窗）。取消時回傳空字串。"""
@@ -516,7 +473,6 @@ def main():
             title, html=SPLASH, width=1380, height=920, min_size=(960, 640),
             background_color="#0E1318", text_select=True, js_api=api,
         )
-        api._main = window
         done: list = []
         window.events.loaded += lambda: allow_microphone(window, base, done)
         window.events.before_load += lambda: api.set_busy()   # 重新整理、換頁：上一頁的錄音已經不在了，不要再問。不能等到 loaded：新的頁面已經先講過一次

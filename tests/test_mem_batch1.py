@@ -1,7 +1,7 @@
 """降記憶體第 1 批：只改記憶體用法，輸出要和改之前逐位元相同。
 
 - write_wav 分塊截斷寫入：和原本整首 np.clip 再 sf.write 寫出的檔案逐位元組相同；
-- 主唱補回（fix_lead_gaps、undo_misplaced_lead）原地運算：和原本的 lead + back * g、back * (1 - g) 逐位元相同；
+- 主唱補回（fix_lead_gaps）原地運算：和原本的 lead + back * g、back * (1 - g) 逐位元相同；
 - step_variant 哪一軌先做完就先接回、寫檔：和全部做完再一起接回寫出的檔案逐位元組相同；
   第一軌不等另外兩軌就寫檔；中途停止或某段出錯時版本不算完成，下次只補沒寫到的軌。
 """
@@ -51,7 +51,7 @@ def test_write_wav_same_bytes_as_before(app_module, tmp_path, monkeypatch, ext, 
 
 # ---------------------------------------------------------------- 主唱補回
 
-N = 8 * 44100   # undo_misplaced_lead 至少要 5 秒
+N = 8 * 44100
 
 
 @pytest.fixture
@@ -63,7 +63,6 @@ def lead_back(app_module, tmp_path):
     rng = np.random.default_rng(0)
     lead = (0.3 * rng.standard_normal((2, N))).astype(np.float32)
     back = (0.2 * rng.standard_normal((2, N))).astype(np.float32)
-    back[:, 2 * 44100:5 * 44100] = 0.0   # undo_misplaced_lead：合音完全無聲、又不在歌詞裡的 3 秒
     P.save_stem(d, "lead", lead)
     P.save_stem(d, "back", back)
     return d
@@ -94,21 +93,6 @@ def test_fix_lead_gaps_in_place_matches_old_formula(lead_back, monkeypatch):
     assert _same_bits(got["lead"], lead + back * g)
     assert _same_bits(got["back"], back * (1 - g))
     assert not _same_bits(back * (1 - g), back - back * g)   # 用 back -= back * g 就不會逐位元相同
-
-
-def test_undo_misplaced_lead_in_place_matches_old_formula(lead_back, monkeypatch):
-    import pipeline as P
-
-    seen = []
-    interp = np.interp
-    monkeypatch.setattr(np, "interp", lambda *a, **k: seen.append(interp(*a, **k)) or seen[-1])   # 記下函式裡算出的 g
-    got = _capture(monkeypatch, P)
-    lead = P.read_audio(P.stem_path(lead_back, "lead"), fallback=False)
-    back = P.read_audio(P.stem_path(lead_back, "back"), fallback=False)
-    assert P.undo_misplaced_lead(lead_back) >= 1.0
-    g = seen[-1].astype(np.float32)
-    assert _same_bits(got["back"], back + lead * g)
-    assert _same_bits(got["lead"], lead * (1 - g))
 
 
 # ---------------------------------------------------------------- step_variant

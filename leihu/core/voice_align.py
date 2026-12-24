@@ -132,7 +132,7 @@ def align_by_voice(lines: list[str], d: Path, bonus: float = 0.6) -> list[dict]:
     """只有文字的歌詞：依每句的字數，找出最符合「有唱歌的時間長度」的分句位置（動態規劃）。
 
     候選的句子開頭是主唱開口的位置（段落開頭、音符開頭）；每句預期唱的時間和字數成正比。
-    和語言無關，但只是估計，通常還需要用「對準目前位置」和逐句調整微調。"""
+    和語言無關，但只是估計，通常還需要用「本機對齊」或「調整歌詞」微調。"""
     try:
         pj = json.loads((d / "pitch.json").read_text("utf-8"))
     except Exception:
@@ -1072,7 +1072,7 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "", known: list
             how = UNTIMED + "，已依辨識結果自動對上每一句"
         elif (d / "pitch.json").exists():
             lrc = to_lrc(align_by_voice(lines, d))
-            how = UNTIMED + "，已依主唱有聲音的段落分配每一句，可以用「對準目前位置」和逐句調整微調"
+            how = UNTIMED + "，已依主唱有聲音的段落分配每一句，可以用「本機對齊」或「調整歌詞」微調"
         else:
             lrc = to_lrc(align_to_recognized(lines, d))
             how = UNTIMED + "，暫時每句間隔 3.5 秒，可以用「跟拍打點」或 Claude 對齊調整"
@@ -1097,7 +1097,7 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "", known: list
     return lrc, how
 
 
-ROUGH_HOW = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
+ROUGH_HOW = "依主唱有聲音的段落分配時間（建議用「本機對齊」或「調整歌詞」微調）"
 
 
 def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False, known: list[str] | None = None) -> tuple[str, str] | None:
