@@ -1070,7 +1070,7 @@ def _stems_complete(d: Path) -> bool:
         want = float(meta.get("duration") or 0)
     except (OSError, TypeError, ValueError):
         return False
-    if not (meta.get("steps") or {}).get("import"):
+    if not want > 0 or not (meta.get("steps") or {}).get("import"):   # 沒有長度時不能當成 0 秒去比：壞到只剩幾毫秒的分軌會通過
         return False
     stems = [_probe(stem_path(d, s)) for s in ("mix", *STEMS)]
     return all(p and abs(p[3] / p[0] - want) < 0.01 for p in stems)
@@ -1090,10 +1090,12 @@ def storage_report() -> dict:
             old = [v for v in _variant_dirs(d) if v.name.startswith("v_k")] if bases else []
         except OSError:   # 沒有權限的資料夾：只跳過它，其他歌照樣估算
             bases = old = []
-        for f in d.rglob("*"):
-            if not f.is_file():
+        # os.walk：列到一半被背景清理刪掉的資料夾會自己略過（rglob 會丟 FileNotFoundError）
+        for f in (Path(root, name) for root, _, names in os.walk(d) for name in names):
+            try:
+                sz = f.stat().st_size
+            except OSError:   # 剛好被刪掉，或沒有權限
                 continue
-            sz = f.stat().st_size
             total += sz
             if not bases:
                 continue
@@ -1102,7 +1104,7 @@ def storage_report() -> dict:
                 convertible += sz
                 # 已經有同名的 FLAC：整個 WAV 會刪掉
                 saving += sz if f.with_suffix(".flac").exists() else sz * (1 - 0.5 * (1 - _STEM_SAVING.get(stem, 0)))
-            elif f.suffix == ".flac" and stem in STEMS and stem_mark(f) == "" \
+            elif f.suffix == ".flac" and stem in STEMS and stem_mark(f) == "" and _probe(f) \
                     and (not f.with_suffix(".wav").exists() or _wav_ok(f.parent, stem)):   # WAV 要保留時，FLAC 也不動
                 convertible += sz
                 saving += sz * _STEM_SAVING[stem]
@@ -1149,6 +1151,9 @@ def _compact_stem(base: Path, name: str) -> int:
             saved = wav.stat().st_size
             wav.unlink()
         if name == "mix" or stem_mark(out) != "":   # 轉換過，或讀不到
+            return saved
+        if not _probe(out):   # 後半段不見了：只跳過這一軌，其他軌照樣壓縮
+            log_error(f"compact {base.name}", IOError(f"{out.name} 不完整，保留不動"))
             return saved
     src = out if out.exists() else wav
     if not src.exists():
@@ -1197,6 +1202,7 @@ def compact_song(d: Path, busy=lambda: False) -> int:
 
 
 def compact_library(report, busy_song=lambda sid: False) -> None:
+    ensure_lib()
     dirs = [d for d in LIB.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower())]   # 其他條件由 compact_song 檢查：讀不到時只影響那一首
     saved, errors = 0, 0
 
