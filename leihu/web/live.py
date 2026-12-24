@@ -1,4 +1,4 @@
-"""直播與練唱畫面周邊：歌詞疊加、全域快捷鍵、本場歌單、app 視窗、逐句調整視窗。"""
+"""直播與練唱畫面周邊：歌詞疊加、全域快捷鍵、本場歌單、app 視窗。"""
 from __future__ import annotations
 
 import json
@@ -409,77 +409,3 @@ def open_app():
         if not P.spawned("browser", url):
             webbrowser.open(url)
     return jsonify(ok=True, app=bool(exe))
-
-
-# ---------------------------------------------------------------- 逐句調整的獨立視窗（1.6.5）
-# 獨立視窗（/timing）和練唱畫面可能在不同的程式裡（桌面版視窗、Edge 視窗），所以透過伺服器轉送：
-# 練唱畫面把歌詞與播放時間送上來，獨立視窗用長輪詢讀；獨立視窗按的按鈕變成指令，練唱畫面用長輪詢收。
-# owner 是練唱畫面開視窗時產生的代號，指令只送給開它的那個畫面。
-# seen：調整視窗最後一次出現（alive 只看它）；pub：練唱畫面最後一次送狀態（只用來清掉很久沒用的）
-TIMING: dict = {"state": {}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {}, "pub": {}}
-
-
-_TCOND = threading.Condition()
-
-
-@bp.post("/api/timing/state")
-def timing_state_put():
-    body = json_body()
-    owner = str(body.pop("owner", ""))[:20]
-    if not owner:
-        raise P.UserError("缺少 owner")
-    with _TCOND:
-        last = lambda o: max(TIMING["seen"].get(o, 0), TIMING["pub"].get(o, 0))  # noqa: E731
-        for o in [o for o in set(TIMING["seen"]) | set(TIMING["pub"]) if time.time() - last(o) > 3600 and o != owner]:   # 很久沒開的調整視窗
-            TIMING["seen"].pop(o, None); TIMING["pub"].pop(o, None); TIMING["state"].pop(o, None)
-        TIMING["pub"][owner] = time.time()   # 只寫不讀的視窗也要記時間：不然它的狀態永遠清不掉（不算調整視窗還開著）
-        st = TIMING["state"].setdefault(owner, {})
-        st.update(body)
-        TIMING["sseq"] += 1
-        st["seq"] = TIMING["sseq"]
-        _TCOND.notify_all()
-    return jsonify(ok=True)
-
-
-@bp.get("/api/timing/state")
-def timing_state_get():
-    owner = request.args.get("owner", "")[:20]
-    after = num_arg(request.args.get("after", 0) or 0, int, "after")   # fork（A8）
-    with _TCOND:
-        TIMING["seen"][owner] = time.time()
-        _TCOND.wait_for(lambda: TIMING["state"].get(owner, {}).get("seq", 0) > after, timeout=15)
-        st = dict(TIMING["state"].get(owner, {}))
-    return jsonify(st)
-
-
-@bp.post("/api/timing/cmd")
-def timing_cmd_put():
-    body = json_body()
-    owner = str(body.get("owner", ""))[:20]
-    with _TCOND:
-        TIMING["seen"][owner] = time.time()
-        TIMING["cseq"] += 1
-        TIMING["cmds"] = TIMING["cmds"][-200:] + [{"seq": TIMING["cseq"], "owner": owner, "cmd": body.get("cmd") or {}}]
-        _TCOND.notify_all()
-    return jsonify(ok=True)
-
-
-@bp.get("/api/timing/cmds")
-def timing_cmds_get():
-    owner = request.args.get("owner", "")[:20]
-    after = num_arg(request.args.get("after", -1) or 0, int, "after")   # fork（A8）
-
-    def mine():
-        return [c for c in TIMING["cmds"] if c["owner"] == owner and c["seq"] > after]
-    with _TCOND:
-        if after < 0:   # 第一次：從現在開始收
-            return jsonify(seq=TIMING["cseq"], cmds=[], alive=False)
-        _TCOND.wait_for(lambda: bool(mine()), timeout=20)
-        out = mine()
-        alive = time.time() - TIMING["seen"].get(owner, 0) < 40
-        return jsonify(seq=max([after] + [c["seq"] for c in out]), cmds=[c["cmd"] for c in out], alive=alive)
-
-
-@bp.get("/timing")
-def timing_page():
-    return send_from_directory(P.ROOT / "static", "timing.html", max_age=0)

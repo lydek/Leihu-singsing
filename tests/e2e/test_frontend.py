@@ -238,38 +238,6 @@ def test_queue_reorder_keeps_focus(page):
     assert page.evaluate("document.activeElement === document.body")
 
 
-def test_timing_window_poll_stops_and_reopen_restarts_count(page):
-    """fork：逐句調整視窗關掉後，連續 5 次輪詢都說視窗不在就停，同步也跟著停（不再定時 POST）；
-    快停之前重開，要從頭數，不能把新開的視窗當成已關掉（舊前端 test_review_perf 的兩個 timing 測試）。"""
-    held, posts = [], []
-    page.route("**/api/timing/cmds*", lambda r: held.append(r))   # 先扣住，由測試一次回一個
-    page.route("**/api/timing/state", lambda r: posts.append(1) or r.fulfill(content_type="application/json", body="{}"))
-    page.on("popup", lambda p: p.close())   # 調整視窗本身不在這裡測
-
-    def answer() -> bool:
-        """回下一次輪詢「視窗不在」；2 秒內沒有下一次輪詢就回傳 False。"""
-        for _ in range(40):
-            if held:
-                held.pop(0).fulfill(content_type="application/json", body=json.dumps({"seq": 0, "cmds": [], "alive": False}))
-                return True
-            page.wait_for_timeout(50)
-        return False
-
-    page.goto("/")
-    _open_song(page, SID1)
-    page.click("#lyr-tab-time")
-    page.click("#timing-pop")
-    assert all(answer() for _ in range(3))
-    page.click("#timing-pop")          # 還在輪詢時重開
-    n = 0
-    while answer():
-        n += 1
-    assert n == 5, n                   # 沒有從頭數時，再 2 次就停
-    sent = len(posts)
-    page.wait_for_timeout(6000)        # 同步在沒變化時也每 5 秒送一次
-    assert len(posts) == sent, (sent, len(posts))
-
-
 def test_practice_keys_respect_keyboard_focus_and_dialogs(page):
     """fork（F3）：練唱畫面鍵盤移到按鈕上時，Space 是按那個按鈕，不是播放／暫停；滑鼠點過的按鈕（包括選單選完把焦點還回去的
     按鈕）、沒有焦點時照舊播放。對話框開著時方向鍵不跳（舊前端 test_space_on_a_keyboard_focused_button_presses_the_button）。"""
@@ -460,43 +428,6 @@ def test_toast_shown_before_a_dialog_stays_on_top(page):
     expect(page.locator("#keys-dlg")).to_be_visible()
     assert page.evaluate("window.shownOver") == ["keys-dlg"]
     expect(toast).to_be_visible()
-
-
-def test_timing_window_space_on_buttons(page):
-    """逐句調整視窗（static/timing.html）：鍵盤移到按鈕上時 Space 是按那個按鈕，滑鼠點過的按鈕、沒有焦點時照舊播放／暫停
-    （fork F3；Chromium 在按鍵當下讓滑鼠點過的按鈕也變成 :focus-visible，不能靠它分辨）。"""
-    sent: list[str] = []
-    page.route("**/api/timing/cmd", lambda r: sent.append(json.loads(r.request.post_data)["cmd"]["a"])
-               or r.fulfill(content_type="application/json", body="{}"))
-
-    def wait_sent(want: list[str]) -> None:
-        for _ in range(40):
-            if sent == want:
-                return
-            page.wait_for_timeout(50)
-        assert sent == want, sent
-
-    page.goto("/timing")
-    _kb_focus(page, "#b-back")
-    page.keyboard.press("Space")         # 按「−5 秒」
-    wait_sent(["seekrel"])
-    page.click("#b-back")
-    wait_sent(["seekrel", "seekrel"])
-    page.keyboard.press("Space")         # 滑鼠點過的按鈕：播放／暫停，不再按一次
-    wait_sent(["seekrel", "seekrel", "toggle"])
-    page.evaluate("document.activeElement.blur()")
-    page.keyboard.press("Space")
-    wait_sent(["seekrel", "seekrel", "toggle", "toggle"])
-
-
-def test_timing_window_play_button_shows_state(page, server):
-    """逐句調整視窗的播放鈕看得出現在是播放還是暫停（原本一直是「播放／暫停」）。"""
-    page.goto("/timing?owner=e2eplay")
-    for playing, text in ((True, "暫停"), (False, "播放")):   # 練唱畫面送來的狀態
-        req = urllib.request.Request(f"{server}/api/timing/state", headers={"Content-Type": "application/json"},  # noqa: S310  本機伺服器
-                                     data=json.dumps({"owner": "e2eplay", "t": 0, "playing": playing}).encode())
-        urllib.request.urlopen(req, timeout=5).close()  # noqa: S310  本機伺服器
-        _expect()(page.locator("#b-play")).to_have_text(text)
 
 
 def test_fine_tune_mark_line_ok_without_moving_buttons(page):
@@ -805,9 +736,9 @@ def test_untimed_lyrics_are_aligned_after_applying(page, case):
 
 
 @pytest.mark.parametrize("keep", [False, True])
-@pytest.mark.parametrize("case", ["char", "time", "first"])
+@pytest.mark.parametrize("case", ["char", "first"])
 def test_alignment_waits_for_an_edit_in_progress(page, case, keep):
-    """對齊完時正在旋律上改字、或時間（逐句、第一句）打到一半：不能換掉，改的才不會不見。改完存使用者的；取消才換上對齊結果。"""
+    """對齊完時正在旋律上改字、或第一句的時間打到一半：不能換掉，改的才不會不見。改完存使用者的；取消才換上對齊結果。"""
     expect = _expect()
     state = _apply_untimed(page)
     if case == "char":
@@ -816,7 +747,7 @@ def test_alignment_waits_for_an_edit_in_progress(page, case, keep):
         box, text, old = page.locator("#char-edit"), "改", None
     else:
         page.click("#lyr-tab-time")
-        box, text, old = page.locator("#fl-time" if case == "first" else "#timing .trow input").first, "0:00.7", "0:00.50" if case == "first" else "00:00.50"
+        box, text, old = page.locator("#fl-time"), "0:00.7", "0:00.50"
     box.fill(text)
     state["job"] = "done"
     page.wait_for_timeout(2000)
@@ -948,7 +879,6 @@ def test_fine_tune_opened_by_keyboard_space_plays(page):
     expect(page.locator("#ft-play")).to_be_focused()
     _space_loops_then_pauses(page)
     expect(page.locator("#ft")).to_be_visible()
-
 
 
 def test_select_focus_ring_stays_inside(page):
@@ -1531,7 +1461,7 @@ def test_lyrics_panel_tabs(page):
     page.evaluate("() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))")
     assert page.locator("#time").inner_text() == at   # 方向鍵只切分頁，不會同時快轉
     expect(time).to_have_attribute("aria-selected", "true")
-    expect(page.locator("#timing-box")).to_be_visible()
+    expect(page.locator("#fl-time")).to_be_visible()
     expect(page.locator("#align-local")).to_be_hidden()
     page.keyboard.press("End")
     expect(text).to_be_focused()
@@ -1552,7 +1482,7 @@ def test_change_lyrics_dialog(page, live):
     page.click("#live-toggle" if live else "#adj-btn")
     page.click("#lv-search")
     dlg = page.locator("#ls-dlg")
-    for x in ("#ls-q", "#align-local", "#lrc-import", "#lyr-redo"):
+    for x in ("#ls-q", "#align-local", "#lrc-import"):
         expect(dlg.locator(x)).to_be_visible()
     page.click("#align-local")
     page.click("#align-ft")
@@ -1574,9 +1504,8 @@ def test_change_lyrics_dialog(page, live):
         dlg.locator(".ls-item button").first.click()
         expect(dlg).to_be_hidden()
         expect(page.locator("#lrc")).to_have_value("[00:00.50]新")
-    if live:                              # 這兩個在直播模式只有這裡找得到；旋律區藏起來，沒有東西可以拖
+    if live:                              # 直播歌單在直播模式只有這裡找得到；旋律區藏起來，沒有東西可以拖
         expect(page.locator("#lyr-edit")).to_have_count(0)
-        expect(page.locator("#lv-pop")).to_be_visible()
         expect(page.locator("#lv-setlist")).to_be_visible()
 
 
@@ -2333,7 +2262,7 @@ def test_pasted_word_times_survive_switching_the_view(page, lyrics):
     assert page.locator("#lrc").input_value() == lrc + "\n二"
 
 
-@pytest.mark.parametrize("button", ["#fl-now", "#from-cur", "#from-next", "#timing .trow:nth-child(2) button >> nth=1"])
+@pytest.mark.parametrize("button", ["#fl-now", "#from-cur", "#from-next"])
 def test_holding_enter_on_an_align_button_counts_once(page, lyrics, button):
     """按住 Enter 不放，「對準目前位置」這類按鈕只對準一次，不會一直往後改（Codex 審查）。"""
     lyrics(TAP_LRC)
@@ -3698,41 +3627,6 @@ def test_fine_tune_held_nudge_is_one_undo_step(page, lyrics):
     page.keyboard.press("Control+z")   # 沒有更早的了
     expect(t).to_have_text(start)
     page.wait_for_timeout(1000)   # 排著的存檔送完，fixture 才放回原本的歌詞
-
-
-def test_timing_window_says_why_the_list_is_empty(page, server):
-    """逐句調整視窗：沒開歌、開了沒有時間的歌，說明不一樣；沒有歌詞的歌也會換歌名。"""
-    page.goto("/timing?owner=e2eempty")
-    empty = page.locator("#list .empty")
-    for title, text in (("乙", "還沒有含時間的歌詞"), ("", "請在練唱畫面打開一首歌"), ("甲", "還沒有含時間的歌詞"), ("", "請在練唱畫面打開一首歌")):
-        req = urllib.request.Request(f"{server}/api/timing/state", headers={"Content-Type": "application/json"},  # noqa: S310  本機伺服器
-                                     data=json.dumps({"owner": "e2eempty", "t": 0, "playing": False, "title": title, "lines": []}).encode())
-        urllib.request.urlopen(req, timeout=5).close()  # noqa: S310  本機伺服器
-        _expect()(empty).to_contain_text(text)
-        _expect()(page.locator("#title")).to_have_text(f"逐句調整：{title}" if title else "逐句調整")
-
-
-def test_timing_window_space_after_clicking_a_checkbox(page):
-    """逐句調整視窗也一樣：滑鼠點過勾選框，空白鍵是播放；鍵盤移過去才是勾選。"""
-    sent: list[str] = []
-    page.route("**/api/timing/cmd", lambda r: sent.append(json.loads(r.request.post_data)["cmd"]["a"])
-               or r.fulfill(content_type="application/json", body="{}"))
-    page.goto("/timing?owner=e2ebox")
-    box = page.locator("#follow")
-    was = box.is_checked()
-    box.click()
-    page.keyboard.press("Space")
-    _expect()(box).to_be_checked(checked=not was)
-    for _ in range(40):
-        if sent:
-            break
-        page.wait_for_timeout(50)
-    assert sent == ["toggle"]
-    _kb_focus(page, "#b-play")
-    _kb_focus(page, "#follow")
-    page.keyboard.press("Space")
-    _expect()(box).to_be_checked(checked=was)
-    assert sent == ["toggle"]
 
 
 def test_dialogs_without_edits_close_from_outside(page):

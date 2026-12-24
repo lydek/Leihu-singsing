@@ -566,15 +566,6 @@ def test_separate_uvr_removes_temp_on_failure(P, monkeypatch, tmp_path):
     assert not (tmp_path / "_sep").exists()
 
 
-def test_timing_state_put_marks_owner_seen(P, client, monkeypatch):
-    from leihu.web import live
-
-    monkeypatch.setattr(live, "TIMING", {"state": {"old": {}}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {"old": 0.0}, "pub": {}})
-    assert client.post("/api/timing/state", json={"owner": "w1", "k": 1}).status_code == 200
-    assert "w1" in live.TIMING["pub"]   # 只送不讀的練唱畫面也記時間，之後清得掉
-    assert "old" not in live.TIMING["state"]   # 很久沒開的視窗照舊清掉
-
-
 def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, tmp_path):
     import json
 
@@ -888,19 +879,6 @@ def test_youtube_batch_non_text_url_is_skipped(P, client, song):
 
 
 # ---------------------------------------------------------------- 全專案 Codex 審查
-
-
-def test_timing_alive_only_counts_the_timing_window(P, client, monkeypatch):
-    """練唱畫面自己送狀態不算調整視窗還開著：不然關掉調整視窗後，同步和長輪詢永遠停不下來。"""
-    from leihu.web import live
-
-    monkeypatch.setattr(live, "TIMING", {"state": {}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {}, "pub": {}})
-    client.post("/api/timing/state", json={"owner": "w1", "k": 1})
-    live.TIMING["cmds"].append({"seq": 1, "owner": "w1", "cmd": {}})
-    assert client.get("/api/timing/cmds?owner=w1&after=0").get_json()["alive"] is False
-    client.get("/api/timing/state?owner=w1&after=0")   # 調整視窗來讀
-    live.TIMING["cmds"].append({"seq": 2, "owner": "w1", "cmd": {}})
-    assert client.get("/api/timing/cmds?owner=w1&after=1").get_json()["alive"] is True
 
 
 def test_auto_apply_candidate_keeps_lyrics_saved_meanwhile(P, song, monkeypatch):

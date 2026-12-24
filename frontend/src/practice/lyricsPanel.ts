@@ -1,16 +1,15 @@
-// 移植自 static/app.js 的歌詞面板：歌詞來源切換、儲存、匯入匯出、校時（第一句、逐句、這句以後）、
-// 跟拍打點、線上歌詞候選與搜尋、Claude 對齊、自動分配逐字時間、逐句調整視窗（/timing）
+// 移植自 static/app.js 的歌詞面板：歌詞來源切換、儲存、匯入匯出、校時（第一句、這句以後）、
+// 跟拍打點、線上歌詞候選與搜尋、Claude 對齊、自動分配逐字時間
 import { reactive, shallowReactive } from "vue";
 import { api, libMoving, toast } from "../lib/api";
 import { isUpdating, JOBS, pollJobs, waitJob } from "../lib/jobs";
-import { LIB, libGen, reprocessMax, setVocalMode } from "../lib/library";
-import { app, practiceShown } from "../lib/state";
+import { LIB, libGen } from "../lib/library";
 import { store } from "../lib/store";
 import { fmt } from "../lib/util";
-import { autoChars, cur, distributeChars, holdLyrHeight, lineIndexAt, lineLimit, pause, play, rollEditing, S, seek, setLineEnds, setLines } from "./engine";
+import { autoChars, cur, distributeChars, holdLyrHeight, lineIndexAt, lineLimit, play, rollEditing, S, seek, setLineEnds, setLines } from "./engine";
 import { FT } from "./fineTune";
 import { KS, requestFuri } from "./kana";
-import { isPunct, lrcTime, orderedLrc, parseLrc, toLrc, type Line } from "./lyrics";
+import { isPunct, orderedLrc, parseLrc, toLrc, type Line } from "./lyrics";
 
 export type Cand = Record<string, any> & { track?: string; artist?: string; source?: string };
 
@@ -19,14 +18,12 @@ export const LP = reactive({
   srcName: "—", useAuto: false, useAutoText: "改用辨識結果", useOnline: false, useAligned: false,
   lost: "",   // 哪裡都寫不進去的 Claude 對齊結果：付過費，留到複製走為止（換歌、換歌曲庫也留著）
   warn: false, warnTitle: "", warnWhy: "", warnShow: false, candHint: "",
-  lang: "__cfg", group: false,
   // 線上歌詞
   candOpen: false,   // C32：背景找到的候選版本放在「換歌詞」分頁的線上歌詞清單（LP.lsResults），這時多一個「都不用」
   tab: store.get<"get" | "time" | "text">("lyrTab", "get"),   // 面板的分頁：換歌詞、對時間、文字／匯出
   lsQ: "", lsMsg: "", lsResults: [] as Cand[],
   // 校時
   flTime: "", flAutoBusy: false,
-  rows: [] as { t: string; text: string }[], timingCur: -1,
   tapOn: false, tapNext: "",
   // Claude 對齊、匯出
   ref: "", alignBusy: false, alignState: "", alignDone: false, alignCost: "", notice: "", noticeFade: false,
@@ -46,7 +43,7 @@ export function commitLines(save: boolean, undo = true, ft?: FtStep) {
     else (groups[Math.min(k, groups.length - 1)] ?? head).push(l);
   }
   editLrc(toLrc([head, ...groups].flat()));
-  renderTiming(); S.dirty = true;
+  syncFirstLine(); S.dirty = true;
   if (save) saveLyricsSoon();
 }
 /* 排程時就記下歌曲和內容：700 ms 內切歌的話，不能把現在這首的歌詞存回去 */
@@ -206,7 +203,7 @@ function keepMine(id: string, lrc: string, now: string, ask = ""): boolean {
   if (here) {
     if ([...drops].some(d => d.lrc === S.lrc)) dropTap(); else stopTap();   // 剛才已經同意放棄打好的：復原也不用留著
     pushUndo(false, undefined, true);   // 這個視窗改的還能用「復原」拿回來
-    editLrc(now); setLines(now); renderTiming(); S.dirty = true;
+    editLrc(now); setLines(now); syncFirstLine(); S.dirty = true;
     reloadLyrState().catch(() => {});
   }
   return false;
@@ -253,7 +250,7 @@ export function undoLyrics() {
   const save = p.lrc !== S.lrc || p.align;   // 「這句沒問題」不改歌詞，復原也不用存：存了來源會變成「手動編輯」
   if (refInSync()) LP.ref = p.ref;   // 框裡還是跟著歌詞的：回到那時的字（可能是自己貼的）；之後又貼過別的就留著
   S.lrc = p.lrc; syncTap();
-  setLines(p.lrc); renderTiming(); S.dirty = true;
+  setLines(p.lrc); syncFirstLine(); S.dirty = true;
   if (save) saveLyricsSoon(undefined, p.align, p.swap);
   for (const c of p.ft?.checks || []) sendCheck(p.id, c, true);
   if (p.align) clearAlignResult();
@@ -299,7 +296,6 @@ export function applyLyrState(lyr: Record<string, any>, shown = true) {   // sho
   const rec = lyr.recognized !== false;   // 1.6.5：匯入時沒有自動辨識的歌
   LP.warnTitle = rec ? "自動辨識的歌詞不夠準確，已先留白" : "還沒有歌詞（線上沒有找到相符的版本，或還在背景搜尋）";
   LP.warnShow = rec && !!lyr.auto;
-  LP.lang = lyr.song_language == null ? "__cfg" : lyr.song_language;
   requestFuri();
   LP.candHint = lyr.unreliable || !lyr.auto
     ? (rec ? "辨識結果不可靠，依歌名和歌曲長度排序；選有「時間軸」的版本最省事。" : "依歌名和歌曲長度排序；選有「時間軸」的版本最省事。")
@@ -324,29 +320,6 @@ export async function useLyrics(which: "auto" | "online" | "aligned") {
     await reloadLyrState();
     toast({ auto: "已改用辨識結果", online: "已改用線上歌詞", aligned: "已改用對齊結果" }[which], 2000);
   } catch (e: any) { toast(e.message); }
-}
-export async function setLyrLang(v: string) {
-  LP.lang = v;
-  KS.langUser = v === "__cfg" ? null : v; if (KS.langUser) KS.lang = KS.langUser; requestFuri();
-  try { await api(`/api/songs/${S.song!.id}`, { method: "PATCH", json: { lyrics_language: v === "__cfg" ? null : v } }); toast("已設定這首歌的辨識語言，按「重新辨識歌詞」套用", 2500); }
-  catch (err: any) { toast(err.message); }
-}
-export function syncGroupBtn() { LP.group = !!S.song && S.song.vocal_mode === "all"; }
-export async function toggleGroup() {
-  if (!S.song) return;
-  const song = S.song, group = song.vocal_mode !== "all";
-  try {
-    await setVocalMode(song.id, group); song.vocal_mode = group ? "all" : null;   // 目前的 S.song 由 setVocalMode 更新
-    pollJobs();
-  }
-  catch (e: any) { toast(e.message); }
-}
-export async function redoMax() {
-  try { await reprocessMax(S.song!.id); pollJobs(); } catch (e: any) { toast(e.message); }
-}
-export async function redoLyrics() {
-  try { await api(`/api/songs/${S.song!.id}/process`, { json: { steps: ["lyrics"] } }); toast("已加入處理佇列，完成後重新開啟這首歌"); pollJobs(); }
-  catch (e: any) { toast(e.message); }
 }
 
 /* 匯入歌詞檔（LRC／SRT／TXT），自動判斷 UTF-8、Big5、GBK 編碼 */
@@ -394,17 +367,12 @@ export function resetPanel(id: string, lrc = "") {
   clearNotice();
   stopTap();
   clearUndo();
-  syncGroupBtn();
   LP.lsResults = []; LP.lsMsg = ""; LP.lsQ = "";
   LP.expMsg = ""; LP.expPath = ""; LP.alignCost = ""; LP.alignState = ""; LP.alignDone = false;
   checkCandidates(id);
 }
 
-/* ------------------------------------------------------------ 逐句調整開始時間 */
-function parseTimeInput(v: string) {
-  const m = String(v).trim().match(/^(?:(\d+):)?(\d+(?:\.\d+)?)$/);
-  return m ? (+(m[1] || 0)) * 60 + +m[2] : null;
-}
+/* ------------------------------------------------------------ 校時 */
 /* 歌詞順序一律視為正確，調整時間絕不改變順序。
    對準／調整的那一句以「現在的時間」為準；前面的句子如果因此排到它後面（例如前面錯太多、時間太晚），
    就往前推到它之前，後面的句子排到它前面時往後推，每句至少間隔 0.1 秒 */
@@ -454,7 +422,7 @@ export function shiftLine(l: Line, nt: number, ft?: FtStep) {
   moveLineTo(l, nt);
   const moved = keepOrder(i, d);
   if (moved) toast(`為了維持歌詞順序，${moved} 句相鄰的歌詞也一起移動了`, 2500);
-  setLineEnds(); commitLines(true, true, ft);   // 逐句清單、九宮格、獨立視窗的調整都自動儲存（原本只有獨立視窗會存）
+  setLineEnds(); commitLines(true, true, ft);   // 九宮格、微調列、逐字微調視窗的調整都自動儲存
 }
 /* 第一句開始時間：整份歌詞一起平移（1.3.1） */
 export function shiftAllLyrics(firstT: number) {
@@ -529,8 +497,8 @@ export function charAdjust(from: boolean) {
   toast(`「${u.c}」→ ${fmt(u.t)}`, 1500);
 }
 
-// 輸入框在打字時把草稿寫回 LP.flTime／LP.rows（Vue 每次重繪都會套用 :value，不寫回會蓋掉正在打的字）
-function syncFirstLine() {
+// 輸入框在打字時把草稿寫回 LP.flTime（Vue 每次重繪都會套用 :value，不寫回會蓋掉正在打的字）
+export function syncFirstLine() {
   if (document.activeElement?.id !== "fl-time") LP.flTime = S.lines.length ? fmt(S.lines[0].t, 2) : "";
 }
 function parseTime(v: string) {
@@ -562,35 +530,8 @@ export async function autoShift() {
   finally { LP.flAutoBusy = false; }
 }
 
-// 逐句調整清單：每次歌詞變動都重算（同原版 renderTiming）
-export function renderTiming() {
-  syncFirstLine();
-  LP.rows = S.lines.map(l => ({ t: lrcTime(l.t), text: l.text }));
-}
-/* fork：逐句調整、第一句的時間打到一半（草稿在 LP.rows、LP.flTime，離開輸入框才寫回） */
-const typingTime = () => {
-  const el = document.activeElement;
-  if (el?.id === "fl-time") return !!S.lines.length && LP.flTime !== fmt(S.lines[0].t, 2);
-  return !!el?.closest(".trow") && LP.rows.some((r, i) => S.lines[i] && r.t !== lrcTime(S.lines[i].t));
-};
-export function highlightTiming(t: number) {
-  if (LP.tab !== "time") return;
-  let k = -1; for (let i = 0; i < S.lines.length; i++) if (S.lines[i].t <= t + 0.05) k = i;
-  if (LP.timingCur !== k) LP.timingCur = k;
-}
-export function timingAction(i: number, a: string) {
-  const l = S.lines[i]; if (!l) return;
-  if (a === "play") { seek(Math.max(0, l.t - 1)); if (!S.playing) play(); }
-  if (a === "now") shiftLine(l, cur() - 0.08 * S.speed);
-  if (a === "m") shiftLine(l, l.t - 0.1);
-  if (a === "p") shiftLine(l, l.t + 0.1);
-}
-export function timingInput(i: number, el: HTMLInputElement) {
-  const l = S.lines[i]; if (!l) return;
-  const v = parseTimeInput(el.value);
-  if (v == null) { el.value = LP.rows[i].t = lrcTime(l.t); return toast("時間格式是 分:秒，例如 01:23.45"); }
-  shiftLine(l, v);
-}
+/* fork：第一句的時間打到一半（草稿在 LP.flTime，離開輸入框才寫回） */
+const typingTime = () => document.activeElement?.id === "fl-time" && !!S.lines.length && LP.flTime !== fmt(S.lines[0].t, 2);
 export function distributeAll() {
   if (!S.lines.length) return toast("先要有含時間的歌詞");
   S.lines.forEach((l, i) => { l.chars = distributeChars({ ...l, chars: null }, lineLimit(i)); l.autoChars = false; });
@@ -615,7 +556,7 @@ export async function applyCandidate(it: Cand) {
     reloadLyrState().catch(() => {});
     LP.ref = refFromLrc(r.lrc);
     toast(r.job ? `已套用「${it.track}」，正在自動逐字對齊`
-      : `已套用「${it.track}」，${r.how}。時間不準可以用${app.live ? "「逐句調整視窗」" : "歌詞面板的「對時間」"}`, 5000);
+      : `已套用「${it.track}」，${r.how}。時間不準可以用「本機對齊」`, 5000);
     if (r.job) followAutoAlign(r.job, r.lrc);
     return true;   // 有套用：「換歌詞」對話框可以關了
   } catch (e: any) { toast(e.message); }
@@ -712,7 +653,7 @@ export function endTap() {
   // 還原要再按一次確定：在對話框按 Esc 等於「取消」，連按也不會把打好的時間丟掉
   if (confirm(`已經打了 ${t.i}／${t.n} 句。要保留打好的時間嗎？\n按「取消」會還原成打點前的歌詞。`)
       || !confirm(`剛才打的 ${t.i} 句會不見。確定還原成打點前的歌詞？`)) return saveLyrics();
-  untap(t); setLines(t.orig); renderTiming(); S.dirty = true;
+  untap(t); setLines(t.orig); syncFirstLine(); S.dirty = true;
   if (t.saved) saveLyricsSoon();   // 伺服器留著打一半的：存回打點前的（沒存過就不存，免得來源變成「手動編輯」）
   toast("已還原成打點前的歌詞", 2000);
 }
@@ -870,70 +811,3 @@ export async function exportLyrics() {
   } catch (e: any) { LP.expMsg = e.message; LP.expPath = ""; }
 }
 export const revealExport = () => LP.expPath && api("/api/reveal", { json: { path: LP.expPath } }).catch(e => toast(e.message));
-
-/* ------------------------------------------------------------ 逐句調整的獨立視窗（1.6.5）
-   歌詞和播放時間經由伺服器送給 /timing，那邊按的按鈕變成指令送回來 */
-const TP = { owner: "", seq: -1, polling: false, lines: "", sent: null as null | { t: number; playing: boolean; rate: number; at: number }, last: 0, busy: false, idle: 0 };
-export async function openTimingPopup() {
-  if (!S.song) return;
-  TP.owner ||= Math.random().toString(36).slice(2, 12).replace(/[^a-z0-9]/g, "x").padEnd(6, "x");
-  TP.lines = ""; TP.sent = null; TP.idle = 0;   // 剛關掉又重開：還在跑的輪詢從頭數，不會把新視窗當成已關掉
-  if (!TP.polling) tpPoll();
-  // 桌面版：用練唱台自己的視窗開；瀏覽器（直播分享用視窗等）：開一個小視窗
-  let ok = false;
-  const pw = (window as any).pywebview;
-  try { if (pw?.api?.open_timing) ok = await pw.api.open_timing(TP.owner); } catch (e) { console.error(e); }
-  if (!ok) {
-    // fork（2.4.2 實測）：開在按下按鈕的這個視窗右側裡面（有好幾個練唱台視窗時照按的那一個），不是瀏覽器預設的位置
-    const left = Math.max(window.screenX, window.screenX + window.outerWidth - 560 - 24), top = window.screenY + 80;
-    const w = window.open(`/timing?owner=${TP.owner}`, "liantai-timing", `popup=yes,width=560,height=860,left=${left},top=${top}`);
-    if (!w) return toast("視窗被瀏覽器擋下來了，請允許這個網站開啟彈出式視窗");
-    try { w.focus(); } catch {}
-  }
-  toast("已開啟逐句調整視窗，可以拉到旁邊、調整大小", 3500);
-}
-async function tpPoll() {
-  TP.polling = true;
-  while (TP.owner) {
-    try {
-      const r = await fetch(`/api/timing/cmds?owner=${TP.owner}&after=${TP.seq}`).then(x => { if (!x.ok) throw new Error(`${x.status}`); return x.json(); });   // 錯誤回應沒有 seq：照用的話之後每次都送出 after=undefined
-      TP.seq = r.seq;
-      for (const c of r.cmds) { try { tpApply(c); } catch (e) { console.error(e); } }
-      if (r.alive || r.cmds.length) TP.idle = 0; else if (++TP.idle > 4) { TP.owner = ""; break; }   // 視窗關掉後（伺服器 40 秒沒看到它才回 alive:false，每次最多等 20 秒）約一分半鐘停止，tpSync 也跟著停（fork）
-    } catch { await new Promise(res => setTimeout(res, 2000)); }
-  }
-  TP.polling = false;
-}
-function tpNow(c: any) {   // 按下按鈕那一刻的播放位置（扣掉傳送的時間）
-  const lag = S.playing ? Math.max(0, (Date.now() - (c.at || Date.now())) / 1000) * S.speed : 0;
-  return Math.max(0, cur() - lag - 0.08 * S.speed);
-}
-function tpApply(c: any) {
-  if (c.a === "toggle") return S.playing || S.wantPlay ? pause() : play();
-  if (c.a === "seekrel") return seek(cur() + (+c.d || 0));
-  const l = S.lines[c.i];
-  if (!l || l.text !== c.text) { TP.lines = ""; return toast("歌詞剛剛有變動，調整視窗已更新，請再按一次"); }
-  if (c.a === "play") { seek(Math.max(0, l.t - 1)); if (!S.playing) play(); return; }
-  if (c.a === "now") c.from ? shiftFrom(c.i, tpNow(c)) : shiftLine(l, tpNow(c));
-  else if (c.a === "nudge") c.from ? shiftFrom(c.i, l.t + (+c.d || 0)) : shiftLine(l, l.t + (+c.d || 0));
-  else return;
-  setTimeout(tpSync, 30);   // 馬上把新的時間送回調整視窗
-}
-setInterval(tpSync, 500);   // 練唱視窗被蓋住、畫面暫停更新時也持續同步
-export function tpSync() {
-  if (!TP.owner || TP.busy) return;
-  const now = performance.now();
-  const body: Record<string, any> = { owner: TP.owner };
-  const active = practiceShown() && S.song;
-  const title = active ? (S.song!.title || "") : "", key = JSON.stringify([title, active ? S.lines.map(l => [l.t, l.text]) : []]);
-  if (key !== TP.lines) { [body.title, body.lines] = JSON.parse(key); TP.lines = key; }   // 沒有歌詞的歌也要送歌名
-  const t = active ? cur() : 0, playing = !!(active && S.playing), rate = S.speed || 1;
-  const p = TP.sent;
-  const drift = p ? Math.abs(t - (p.t + (p.playing ? (Date.now() - p.at) / 1000 * p.rate : 0))) : 1;
-  if (!body.lines && p && p.playing === playing && p.rate === rate && drift < 0.15 && now - TP.last < 5000) return;
-  Object.assign(body, { t, playing, rate, at: Date.now() });
-  TP.sent = { t, playing, rate, at: body.at }; TP.last = now; TP.busy = true;
-  fetch("/api/timing/state", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout?.(5000) })   // fork（F14）：卡住的請求不能讓 busy 永遠不清；沒有 timeout 的舊瀏覽器不設
-    .catch(() => { TP.lines = ""; }).finally(() => { TP.busy = false; });
-}
-

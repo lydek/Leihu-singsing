@@ -59,7 +59,7 @@ def test_titles_say_fork(app_module):
     import desktop
 
     assert desktop.app_title() == f"雷虎練唱台 Fork {VERSION}"
-    files = [ROOT / p for p in ("app.py", "desktop.py", "installer.py", "setup/install.ps1", "static/timing.html", "static/overlay.html",
+    files = [ROOT / p for p in ("app.py", "desktop.py", "installer.py", "setup/install.ps1", "static/overlay.html",
                                 "static/help.html", "frontend/index.html", "frontend/src/App.vue", "frontend/src/lib/jobs.ts",
                                 "frontend/src/help/render.ts", "frontend/src/help/HelpPage.vue")]
     # 名稱後面直接接版號（變數或數字）的，和視窗、頁面標題

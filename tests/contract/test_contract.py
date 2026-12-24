@@ -61,7 +61,6 @@ JSON_CT = {"Content-Type": "application/json"}
 CASES = [
     ("page_index", "GET", "/", {}),
     ("page_overlay", "GET", "/overlay", {}),
-    ("page_timing", "GET", "/timing", {}),
     ("status", "GET", "/api/status", {}),
     ("config_get", "GET", "/api/config", {}),
     ("config_set", "POST", "/api/config", {"json": {"font": "kai", "balance_usd": "12.5"}}),
@@ -241,11 +240,6 @@ CASES = [
     ("setlist_delete_current", "POST", "/api/setlist/delete", {"json": {}}),
     # 成功時檔名含日期，快照隔天就不同；成功的情況在 tests/test_review_fixes.py
     ("export_songlist_empty", "POST", "/api/export/songlist", {"json": {"format": "csv", "category": "沒有這個分類"}}),
-    ("timing_state_put", "POST", "/api/timing/state", {"json": {"owner": "own123", "line": 1}}),
-    ("timing_state_get", "GET", "/api/timing/state?owner=own123&after=0", {}),
-    ("timing_cmds_first", "GET", "/api/timing/cmds?owner=own123&after=-1", {}),
-    ("timing_cmd_put", "POST", "/api/timing/cmd", {"json": {"owner": "own123", "cmd": {"seek": 1}}}),
-    ("timing_cmds", "GET", "/api/timing/cmds?owner=own123&after=0", {}),
     # 上游 2.3.1：YouTube 下載、歌單批次匯入、下載範本預設隱藏，開啟後才錄原本的案例
     ("youtube_locked", "POST", "/api/youtube", {"json": {"url": "https://youtu.be/AAAAAAAAAAA"}}),
     ("yt_unlock", "POST", "/api/yt-unlock", {}),

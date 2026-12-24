@@ -14,7 +14,7 @@ OLD = re.compile("精細處理|最高品質|細修|升級分離|重做全部|一
 
 @pytest.mark.parametrize("pattern", [
     "*.py", "leihu/**/*.py", "frontend/src/**/*.ts", "frontend/src/**/*.vue",
-    "static/timing.html", "static/overlay.html", "installer/*.ns[ih]", "setup/*.ps1",
+    "static/overlay.html", "installer/*.ns[ih]", "setup/*.ps1",
 ])
 def test_old_separation_names_are_gone(pattern):
     files = [p for p in ROOT.glob(pattern) if p.name != "Changelog.vue"]   # 版本紀錄照當時的名稱

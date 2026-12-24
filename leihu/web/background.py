@@ -380,12 +380,6 @@ def _lead_fix_scan() -> None:
             mark = (sid, P._lrc_stamp(d))
             if mark in _LEAD_TRIED:
                 continue
-            if (s.get("lead_fix") or 0) < 3 and (s.get("lead_fix_sec") or 0) > 0:
-                # 2.3.6：以前搬過的歌，先檢查有沒有把沒歌詞的間奏、尾奏誤搬到主唱（背景、直播中暫停）
-                if _submit_leadfix(sid, lib0):
-                    _LEAD_TRIED.add(mark)
-                time.sleep(0.5)
-                continue
             sec = _lead_gap(sid)
             if sec is None:
                 _LEAD_TRIED.add(mark)
@@ -501,7 +495,7 @@ def _lead_gap(sid: str) -> float | None:
             g, sec, stats = P.lead_gap_check(d, lead, back, P.PITCH_SR)
             if g is None:
                 switched = P._split_note(d, stats)
-                P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d))
+                P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d), block_fix=P.BLOCK_FIX_V)
                 if switched and (P.read_meta(d).get("steps") or {}).get("pitch"):   # 2.3.7：自動改用合唱模式，重新分析旋律
                     jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
                 return None
