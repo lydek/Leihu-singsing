@@ -227,12 +227,14 @@ def test_onset_offset_all_mode_loud_busy_back_does_not_hide_lead(duet):
         assert run(lead, "all") == pytest.approx(0.2, abs=0.011), seed
 
 
-def test_onset_offset_normal_song_ignores_back(duet):
-    d, lead, _, run = duet
-    got = run(lead, None)
-    assert got == pytest.approx(0.2, abs=0.011)
-    (d / "back.flac").write_bytes(b"broken")   # 一般的歌不讀合音軌
-    assert run(lead, None) == got
+def test_onset_offset_normal_song_ignores_back(duet, monkeypatch):
+    import pipeline as P
+
+    _, lead, _, run = duet
+    real, read = P.read_audio, []
+    monkeypatch.setattr(P, "read_audio", lambda p, *a, **k: read.append(p.name) or real(p, *a, **k))
+    assert run(lead, None) == pytest.approx(0.2, abs=0.011)
+    assert read == ["lead.flac"]   # 一般的歌不讀合音軌
 
 
 @pytest.mark.parametrize("mode", [None, "all"])
