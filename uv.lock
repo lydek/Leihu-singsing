@@ -359,6 +359,7 @@ test = [
     { name = "soxr" },
     { name = "sudachidict-small" },
     { name = "sudachipy" },
+    { name = "taibun" },
     { name = "yt-dlp" },
 ]
 
@@ -386,6 +387,7 @@ test = [
     { name = "soxr", specifier = "==1.1.0" },
     { name = "sudachidict-small", specifier = "==20261015" },
     { name = "sudachipy", specifier = "==0.7.0" },
+    { name = "taibun", specifier = "==1.1.8" },
     { name = "yt-dlp" },
 ]
 
@@ -742,6 +744,18 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/fc/1d/b34702f38a8bd34972836538d222209095d5aba7faff79d56bce3fb2640c/sudachipy-0.7.0.tar.gz", hash = "sha256:14a2505e7d086fe9da64c0048d8e2de13cdded3aac4f1e047929cef51dba338c", size = 304664, upload-time = "2026-09-24T01:34:56.238Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e9/a1/03e40b0eadbdd48ed47aef7aaf27d4703f5cc225750872af1a26de08ec2b/sudachipy-0.7.0-cp310-abi3-win_amd64.whl", hash = "sha256:8d0429db2d02d408daa7dccd062a6d8c2984a07f8e448b49a3ea694377617658", size = 1515929, upload-time = "2026-09-24T01:34:49.307Z" },
+]
+
+[[package]]
+name = "taibun"
+version = "1.1.8"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "msgpack" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/7f/4c/de79f46d27a6b28d1277e5ea3e3d85ec5ed21279dd551a0bbc14658440c1/taibun-1.1.8.tar.gz", hash = "sha256:439e443dc7df92c598bdcb4db1fe7eb38850e78f225f5ee2c4284453945a8518", size = 619269, upload-time = "2026-04-25T01:54:11.726Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/a4/28/d44edabeab7d1b74724c33194b2de93112609f0fd844bb66dc408dc65299/taibun-1.1.8-py3-none-any.whl", hash = "sha256:34d7b7d604746259b6dba9be07418a255d1d32982ed9d8ffb1818eb5e0c19956", size = 566255, upload-time = "2026-04-25T01:54:10.091Z" },
 ]
 
 [[package]]

@@ -345,7 +345,7 @@ def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu:
         pass
     try:
         return M.align(d, lines, P.MODELS, notes, back_ranges=back_ranges, skip=skip, progress=progress,
-                       device="cpu" if cpu else None)
+                       device="cpu" if cpu else None, furigana=P.furigana)
     finally:
         M._MODEL.clear()   # fork：和其他工作一樣做完就放掉模型（1.2 GB），不然接著分離可能顯示卡記憶體不夠
 

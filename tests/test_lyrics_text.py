@@ -64,11 +64,13 @@ def test_strip_hallucinations_keeps_real_lines(P):
 def test_is_japanese_needs_enough_kana(P):
     assert P.is_japanese("君の名は。あなたへ")
     assert not P.is_japanese("漢" * 20 + "の")  # 中文裡夾一個假名不算日文
+    assert not P.is_japanese("你・我・他・未來")  # 「・」不是假名
     assert not P.is_japanese("")
 
 
 @pytest.mark.parametrize(
-    "text, lang", [("あいうえお", "ja"), ("사랑해", "ko"), ("愛你", "zh"), ("love", "en"), ("123", "")]
+    "text, lang", [("あいうえお", "ja"), ("사랑해", "ko"), ("愛你", "zh"), ("love", "en"), ("123", ""),
+                    ("陳奕迅・十年", "zh")]  # 「・」不是假名
 )
 def test_guess_language(P, text, lang):
     assert P.guess_language(text) == lang

@@ -118,10 +118,23 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
         return False
     try:
         pre = fut.result()
-        find_and_store_candidates(d, cfg, apply_first=True, pre=pre)
+        run = find_and_store_candidates(d, cfg, apply_first=True, pre=pre)
     except Exception as e:
         log_error("early lyrics", e)
         return False
+    if run:   # fork：歌詞沒有時間：先逐字對齊，下面逐句檢查主唱才有正確的時間可以用
+        try:
+            run(lambda step, p: report(step, 0.62))
+        except JobDeferred:   # 讓位後從頭重跑時已經有歌詞，不會再走到這裡：對齊另外排
+            if ALIGN_SUBMIT:
+                ALIGN_SUBMIT(d.name, run)
+            raise
+        except JobCancelled:
+            raise
+        except JobSkipped:   # 歌詞和歌聲對不上：留著粗略的時間
+            pass
+        except Exception as e:   # 例如歌詞檔被別的程式鎖住：留著粗略的時間，匯入照常做完
+            log_error("early align", e)
     with _META_LOCK:
         meta = read_meta(d)
         meta["steps"]["lyrics"] = True
@@ -146,6 +159,7 @@ def search_lyrics_later(d: Path, cfg: dict, apply_first: bool = False) -> None:
     gen = library_gen()   # 排隊期間切換到另一份歌曲庫（可能有同編號的歌）：不寫進那份
 
     def run():
+        align = None
         # fork（69）：搬移中等搬完，再用新的位置。上網搜尋（最久 45 秒）不佔寫入者：不然這段時間「改用現有歌曲庫」會等到逾時
         err = None
         try:
@@ -164,10 +178,12 @@ def search_lyrics_later(d: Path, cfg: dict, apply_first: bool = False) -> None:
                 return
             try:
                 if err is None:
-                    find_and_store_candidates(dd, cfg, apply_first=apply_first, pre=pre)
+                    align = find_and_store_candidates(dd, cfg, apply_first=apply_first, pre=pre)
             except Exception as e:
                 traceback.print_exc()
                 err = e
             if err is not None and apply_first:
                 _lyrics_note(dd, f"線上歌詞搜尋失敗（{err}）。可以在練唱畫面用「換歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
+        if align and ALIGN_SUBMIT:   # fork：套用了沒有時間的歌詞：排進處理佇列逐字對齊，不在這個背景執行緒搶顯示卡
+            ALIGN_SUBMIT(d.name, align)
     _LYRICS_POOL.submit(run)

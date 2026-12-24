@@ -29,7 +29,7 @@ function jaSong() {
   if (KS.langUser && KS.langUser !== "ja") return false;
   if (KS.lang === "ja") return true;
   let k = 0, n = 0;
-  for (const l of S.lines || []) for (const c of l.text) { if (/[぀-ヿ]/.test(c)) { k++; n++; } else if (/[㐀-鿿]/.test(c)) n++; }
+  for (const l of S.lines || []) for (const c of l.text) { if (/[぀-ヺー-ヿ]/.test(c)) { k++; n++; } else if (/[㐀-鿿]/.test(c)) n++; }
   return n > 0 && k / n >= 0.15;
 }
 

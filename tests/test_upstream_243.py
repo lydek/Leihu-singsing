@@ -273,8 +273,9 @@ def test_claude_align_tolerates_malformed_items(song, client, monkeypatch):
     assert P.read_meta(song)["align_method"] == "claude" and not (song / P.CHECK_FILE).exists()
 
 
-def test_korean_lyrics_skip_forced_alignment(_no_mms_align):
-    assert _no_mms_align(["사랑해"]) is False
+def test_korean_lyrics_use_forced_alignment(_no_mms_align):
+    """原本沒有韓文的讀音轉換所以走舊方法；Q4 加了（mms_align._hangul）。"""
+    assert _no_mms_align(["사랑해"]) is True
     assert _no_mms_align(["愛 love"]) is True
 
 
