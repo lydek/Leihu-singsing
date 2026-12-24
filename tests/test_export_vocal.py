@@ -93,6 +93,22 @@ def test_mix_take_range_take_includes_tail(SH, tmp_path, monkeypatch, reverb, so
     assert y.shape == (2, int(dur * SR)) and timing["dur"] == pytest.approx(dur)
 
 
+def test_suggest_balance_puts_voice_3_db_above_the_bed(SH, tmp_path, monkeypatch):
+    """單聲道（沒有殘響）和雙聲道（有殘響）的人聲都要算出同樣意義的建議音量。"""
+    _take(tmp_path, _voice(2.0), start=1.0)
+    t = np.arange(5 * SR) / SR
+    inst = np.stack([0.4 * np.sin(2 * np.pi * 330 * t)] * 2).astype(np.float32)
+    monkeypatch.setattr(SH, "_stems", lambda d, info: (np.zeros_like(inst), inst, SR, 0, 1.0))
+    got = {}
+    for reverb in ("none", "light"):
+        opts = {"polish": True, "reverb": reverb}
+        got[reverb] = SH.suggest_balance(tmp_path, "t1", opts)["vocal_db"]
+        voice = SH.vocal_track(tmp_path, "t1", opts, SR, inst.shape[1])[..., SR:3 * SR]
+        above = 20 * np.log10(np.sqrt(np.mean(voice ** 2)) / np.sqrt(np.mean(inst ** 2))) + got[reverb]
+        assert above == pytest.approx(3.0, abs=1.0)
+    assert got["none"] == pytest.approx(got["light"], abs=1.0)
+
+
 def test_limiter_only_releases_after_the_peak(SH):
     x = np.full(2 * SR, 0.5, np.float32)
     x[SR] = 1.5
