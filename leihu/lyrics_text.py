@@ -90,8 +90,11 @@ def to_simplified(text: str) -> str:
         return text
 
 
-_CREDIT = re.compile(r"^\s*(作词|作曲|编曲|作詞|編曲|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|混音|录音|錄音|和声|和聲|"
-                     r"吉他|贝斯|貝斯|鼓|弦乐|弦樂|出品|发行|發行|OP|SP|Lyrics|Composer|Arranger|Producer)\s*[:：]", re.I)
+# fork：職稱可以連著寫（作詞/作曲：）。前端 frontend/src/practice/lyrics.ts 的 CREDIT_ROLE 是同一份，要一起改（有測試）
+_CREDIT_ROLE = ("作词|作曲|编曲|作詞|編曲|词曲|詞曲|填词|填詞|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|"
+                "混音[师師]?|母[带帶]|录音[师師]?|錄音[师師]?|和声|和聲|吉他|贝斯|貝斯|鼓|弦乐|弦樂|出品|发行|發行|OP|SP|"
+                "Lyrics|Composer|Arranger|Producer|(?:Written|Composed|Arranged|Produced|Lyrics|Music) by")
+_CREDIT = re.compile(rf"^\s*(?:{_CREDIT_ROLE})(?:[\s/／、&＆]+(?:{_CREDIT_ROLE}))*\s*[:：]", re.I)
 
 
 def clean_lrc(text: str, track: str = "", artist: str = "") -> str:

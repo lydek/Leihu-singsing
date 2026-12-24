@@ -620,11 +620,13 @@ def _sung(lines: list[str], meta: dict) -> list[str]:
             used.setdefault(_norm(m[1]), set()).add(_norm(l))
 
     def blank(l: str) -> str:
-        if _CREDIT.match(l):
-            return " " * len(l)
         m = SINGER_RE.match(l)
         who = _norm(m[1]) if m else ""
-        if who and (who in ("男", "女", "合", "男女", "合唱", "all", "both")
+        # 「和聲：某某」是製作資訊；兩句以上不同的「和聲：啦啦」是歌詞。shortcut: 只有一句時分不出來，當成製作資訊（句首用內插）
+        backing = who in ("和声", "和聲") and len(used[who]) > 1
+        if _CREDIT.match(l) and not backing:
+            return " " * len(l)
+        if who and (backing or who in ("男", "女", "合", "男女", "合唱", "all", "both")
                     or any(n.startswith(who) or len(who) > 1 and who in n for n in singers)
                     or len(used[who]) >= 3 and who[-1] not in "说问道想讲喊叫"):
             return " " * m.end() + l[m.end():]

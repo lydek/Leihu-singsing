@@ -90,7 +90,11 @@ export function fillCharTimes(l: Line) {
 }
 
 /* 2.3.5：歌詞開頭的「歌名 - 歌手」標題行、作詞作曲這類資訊行（線上歌詞常有，例如「五天幾年 - 林凡」在 0:02） */
-const CREDIT_RE = /^\s*(作词|作曲|编曲|作詞|編曲|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|混音|录音|錄音|和声|和聲|吉他|贝斯|貝斯|鼓|弦乐|弦樂|出品|发行|發行|OP|SP|Lyrics|Composer|Arranger|Producer)\s*[:：]/i;
+// fork：職稱可以連著寫（作詞/作曲：）。和後端 leihu/lyrics_text.py 的 _CREDIT_ROLE 同一份，要一起改（有測試）
+const CREDIT_ROLE = "作词|作曲|编曲|作詞|編曲|词曲|詞曲|填词|填詞|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|" +
+  "混音[师師]?|母[带帶]|录音[师師]?|錄音[师師]?|和声|和聲|吉他|贝斯|貝斯|鼓|弦乐|弦樂|出品|发行|發行|OP|SP|" +
+  "Lyrics|Composer|Arranger|Producer|(?:Written|Composed|Arranged|Produced|Lyrics|Music) by";
+const CREDIT_RE = new RegExp(`^\\s*(?:${CREDIT_ROLE})(?:[\\s/／、&＆]+(?:${CREDIT_ROLE}))*\\s*[:：]`, "i");
 export function isInfoLine(text: string, song: { title?: string; artist?: string } | null) {
   const t = (text || "").trim();
   if (!t) return true;

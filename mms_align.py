@@ -41,7 +41,7 @@ MIN_SCORE = 0.18
 # 2.4.4 放寬：原本照〈童話鎮〉調的標準（0.7）用在實際的歌上，七成以上的句子都被標，太多了。
 # 唱歌時聲學比對分數本來就偏低，單獨一個「分數很低」或「長音＋轉音」不再單獨標；兩個以上的原因疊在一起才標。
 SILENT_RMS, SILENT_COST = 0.001, 6.0   # fork：見 cost_in_silence；音量 0.001～0.004、扣 6～12 分效果都差不多
-QUIET_RATIO = 0.03   # fork：整軌很小聲時改用大聲處的這個比例；實測 64 首的大聲處 0.041～0.3，都還是用 SILENT_RMS
+QUIET_RATIO = 0.03   # fork：見 _silence_level；實測 64 首的第 95 百分位都在 0.041 以上（第 99 只會更高），都還是用 SILENT_RMS
 BLANK_COST = 0.05   # fork：見 force_align；0.02～0.1 效果相同，0.2 以上會把長音句尾的字拉到前面
 PENALTY = {"查不到讀音": 0.5, "聲學比對分數很低": 0.35, "聲學比對分數很低1": 0.2, "聲學比對分數偏低": 0.1,
            "長音": 0.2, "轉音": 0.15, "合音重疊": 0.25, "主唱聲音很小": 0.45, "和前一字擠在一起": 0.5}
@@ -79,13 +79,14 @@ def model_file(models: Path) -> Path:
 def can_align(lines: list[str]) -> bool:
     """fork：韓文照字母拼音（_hangul）。
     fork：日文要有讀音字典（SudachiPy）才能用；沒有假名時「々」照舊算不認得的字。
-    fork：注音照 _BOPOMOFO 拼（台語歌詞常用「ㄟ」）。
+    fork：注音照 _BOPOMOFO 拼（台語歌詞常用「ㄟ」）；聲調和台語擴充注音（ㆠ～ㆿ）不拼，沒有自己的時間，但不能因此整首不對齊。
     fork：帶重音符號的拉丁字（canción）、西里爾字母等非中文、非 ASCII 的字母也走舊方法：UNIT_RE 會把一個詞從重音字母切開，
     或整句一個單位都沒有。"""
     ja = any(KANA.search(l) for l in lines)
     if ja and not (find_spec("sudachipy") and find_spec("sudachidict_small")):
         return False
     return not any(c.isalpha() and not c.isascii() and not CJK.match(c) and not HANGUL.match(c) and c not in _BOPOMOFO
+                   and not re.match("[ˊˇˋ\u31a0-\u31bf]", c)
                    and not (ja and (c == "々" or KANA.match(c))) for l in lines for c in l)
 
 
@@ -313,13 +314,19 @@ def mix_back(y: np.ndarray, b: np.ndarray, back_ranges) -> None:
     y[:n][mask] += b[:n][mask]
 
 
+def _silence_level(rms: np.ndarray) -> float:
+    """fork：低於這個音量算沒有人聲。整軌很小聲時照大聲處的比例降低。用第 99 百分位：人聲只佔 5% 的歌，第 95 會落在底噪上。"""
+    top = np.percentile(rms, 99) if len(rms) else 0.0
+    return float(np.clip(QUIET_RATIO * top, 1e-4, SILENT_RMS))   # 1e-4：整軌沒有人聲，只剩底噪
+
+
 def cost_in_silence(em: np.ndarray, y: np.ndarray, hop: int = 320) -> np.ndarray:
     """fork：沒有人聲的地方（前後各留 0.1 秒），每個字母多扣分（原地改）。
     模型在靜音裡給每個字母的分數反而比有人唱歌時高，對不準的句子會整句塞進結尾的靜音。
     實測 42 首：差 1 秒以上的 178 句 → 150 句，〈志明與春嬌〉結尾 7 句 → 1 句。"""
     n = len(em)
     rms = np.sqrt((np.pad(y, (0, n * hop - len(y))).reshape(n, hop) ** 2).mean(axis=1))
-    loud = rms >= np.clip(QUIET_RATIO * np.percentile(rms, 95), 1e-4, SILENT_RMS)   # 1e-4：整軌沒有人聲，只剩底噪
+    loud = rms >= _silence_level(rms)
     near = np.convolve(loud, np.ones(11))[5:5 + n] > 0
     em[~near, 1:-1] -= SILENT_COST   # 第一欄是空白、最後一欄是 star，靜音本來就該走這兩個
     return em
@@ -445,6 +452,7 @@ def refine(units: list[dict], d: Path, notes: list, back_ranges=None) -> None:
             if j > i:
                 lead[i:j] = np.hypot(lead[i:j], back[i:j])
                 back[i:j] = 0
+    faint = 4 * _silence_level(lead) if lead is not None else 0.0   # fork：一般的歌是 0.004；整軌很小聲的跟著降，不會每句都標
     for i, u in enumerate(units):
         nxt = units[i + 1] if i + 1 < len(units) else None
         if nxt is not None and nxt["line"] == u["line"]:
@@ -480,7 +488,7 @@ def refine(units: list[dict], d: Path, notes: list, back_ranges=None) -> None:
             be = float(back[k0:k1].mean()) if k1 <= len(back) and k1 > k0 else 0.0
             if be > 0.6 * le and be > 0.01:
                 rs.append("合音重疊"); score -= P_["合音重疊"]
-            if le < 0.004:
+            if le < faint:
                 rs.append("主唱聲音很小"); score -= P_["主唱聲音很小"]
         if i and units[i - 1]["line"] == u["line"] and u["start"] - units[i - 1]["start"] < 0.07:
             rs.append("和前一字擠在一起"); score -= P_["和前一字擠在一起"]

@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from leihu import lyrics_text as T
@@ -51,6 +54,24 @@ def test_srt_to_lrc_joins_lines_and_drops_tags():
 def test_clean_lrc_drops_credits_title_and_tags():
     raw = "[ti:歌]\n[00:01.00]作詞：某人\n[00:02.00]周杰倫 - 告白氣球\n\n[00:03.00]塞納河畔\n"
     assert T.clean_lrc(raw, "告白氣球", "周杰倫") == "[00:03.00]塞納河畔"
+
+
+CREDITS = ["詞曲：某", "作詞/作曲：某", "作詞、作曲：某", "作詞 作曲：某", "填詞: 某", "混音師：某", "母帶：某", "Written by: A", "OP/SP：A"]
+NOT_CREDITS = ["曲終人散：", "詞不達意", "作詞的人：你", "Written in the stars: a", "鼓聲：咚"]
+
+
+@pytest.mark.parametrize("line", [*CREDITS, *NOT_CREDITS])
+def test_credit_lines(line):
+    assert (T.clean_lrc(line) == "") is (line in CREDITS)
+
+
+def test_credit_words_are_the_same_in_the_front_end():
+    """畫面用同一份職稱判斷第一句唱的是哪句（lyrics.ts 的 isInfoLine）。"""
+    src = (Path(__file__).parents[1] / "frontend/src/practice/lyrics.ts").read_text("utf-8")
+    ts = re.search(r'CREDIT_ROLE = ([^;]+);', src)[1]
+    assert "".join(re.findall(r'"([^"]*)"', ts)) == T._CREDIT_ROLE
+    ts = re.search(r"CREDIT_RE = new RegExp\(`([^`]+)`", src)[1].replace("\\\\", "\\")
+    assert ts.replace("${CREDIT_ROLE}", T._CREDIT_ROLE) == T._CREDIT.pattern
 
 
 def test_strip_hallucinations_keeps_real_lines(P):
