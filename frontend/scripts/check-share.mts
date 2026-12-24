@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 await import("./stub-dom.mts");
 
-const param = () => ({ value: 0, setTargetAtTime() {} });
+const param = () => ({ value: 0, setTargetAtTime() {}, setValueAtTime() {}, linearRampToValueAtTime() {} });
 const node = () => ({ connect: (n?: unknown) => n, disconnect() {}, start() {}, stop() {}, buffer: null,
   gain: param(), threshold: param(), knee: param(), ratio: param(), attack: param(), release: param() });
 globalThis.AudioContext = class {

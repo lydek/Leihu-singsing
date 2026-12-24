@@ -21,7 +21,7 @@ import { overlayLeave, overlaySeek, overlaySync } from "./overlay";
 import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, resetMic, splitRecording, stopRecording } from "./mic";
 
 type Note = { s: number; e: number; m: number };
-type Node = { src: AudioBufferSourceNode; g: GainNode };
+type Node = Faded & { g: GainNode };
 
 export const S = shallowReactive({
   song: null as Song | null,
@@ -241,8 +241,34 @@ export function cur() {
   if (!S.playing) return S.t;
   return S.t + Math.max(0, ac().currentTime - S.startCtx) * S.speed;
 }
+/* 開始和停止各淡入淡出 5 ms，播放、跳轉、暫停、A-B 循環才不會「答」一聲。
+   淡化用另一個節點（f），和音量節點互不影響；分享試聽（share.ts）也用這兩個 */
+const FADE = 0.005;
+// 讀到的 currentTime 可能落後音訊執行緒一個輸出緩衝（約 10 ms）：停止排在稍後，淡出才不會排到過去、變成直接切掉
+const STOP_LEAD = 0.02;
+export type Faded = { src: AudioBufferSourceNode; f: GainNode; when: number; end: number };
+/** 從 pos 播 buf，when 開始出聲；呼叫端把回傳的 f 接下去 */
+export function startFaded(buf: AudioBuffer, when: number, pos: number): Faded {
+  const c = ac();
+  const src = c.createBufferSource(); src.buffer = buf; src.onended = () => src.disconnect();
+  const f = c.createGain(), end = when + (buf?.duration ?? 0) - pos;
+  f.gain.value = 0;   // 不能靠下一行：when 的浮點數比取樣點大一點時，第一個取樣會用預設的 1 播出
+  f.gain.setValueAtTime(0, when); f.gain.linearRampToValueAtTime(1, when + FADE);
+  // 自己播完也淡出：「我的錄音」常停在唱到一半的地方
+  f.gain.setValueAtTime(1, Math.max(when + FADE, end - FADE)); f.gain.linearRampToValueAtTime(0, Math.max(when + FADE, end));
+  src.connect(f); src.start(when, pos);
+  return { src, f, when, end };
+}
+export function fadeStop({ src, f, when, end }: Faded) {
+  const soon = ac().currentTime + STOP_LEAD;
+  if (when > soon) { try { src.stop(); } catch {} src.disconnect(); return; }   // 還沒出聲：直接拿掉，連按跳轉不會越疊越多
+  const t = Math.max(soon, when + FADE);   // 還在淡入的等它淡完再淡出
+  if (end < t + 2 * FADE) return;   // 本來就快播完了：照結尾那段淡出，這裡再排一次會把音量拉回去
+  f.gain.setValueAtTime(1, t); f.gain.linearRampToValueAtTime(0, t + FADE);
+  try { src.stop(t + FADE); } catch {}   // 停了以後由 onended 拆線
+}
 function stopNodes() {
-  for (const n of Object.values(S.nodes)) { try { n.src.stop(); } catch {} n.src.disconnect(); }
+  Object.values(S.nodes).forEach(fadeStop);
   S.nodes = {};
 }
 export function play() {
@@ -345,20 +371,25 @@ export function setNormVol(on: boolean) { S.normVol = on; store.set("normVol", o
 
 function startNode(k: string, buf: AudioBuffer, when: number, pos: number) {
   const c = ac();
-  const src = c.createBufferSource(); src.buffer = buf;
+  const n = startFaded(buf, when, pos);
   const g = c.createGain(); g.gain.value = S.vol[k] ?? 1;
-  src.connect(g);
+  n.f.connect(g);
   const bus = songBus();
   const mon = monActive() ? S.mon : null;
   if (S.leadPrivate && k === "lead") {                             // 原唱：只進自己聽的那一路
     if (mon) g.connect(mon.lead);
     else ensureMonitor();   // 自己聽的那一路還沒接好（剛開程式）：原唱先不出聲，絕不送到觀眾那邊
   }
-  else if (["lead", "back", "inst"].includes(k)) g.connect(bus);   // 觀眾聽的混音（自己那一路也會收到一份）
+  else if (["lead", "back", "inst"].includes(k)) g.connect(k === "lead" ? audienceLead() : bus);   // 觀眾聽的混音（自己那一路也會收到一份）
   else if (mon && k === "guide") g.connect(mon.dest);              // 導引音：只給自己
   else { g.connect(c.destination); if (mon) g.connect(mon.dest); }
-  src.start(when, pos);
-  S.nodes[k] = { src, g };
+  S.nodes[k] = { ...n, g };
+}
+// 原唱給觀眾的那一路另外經過這個節點：打開「原唱只給我聽」的當下整個拆掉，淡出中的、還在播的一起斷
+let leadOut: GainNode | null = null;
+function audienceLead() {
+  if (!leadOut) { leadOut = ac().createGain(); leadOut.connect(songBus()); }
+  return leadOut;
 }
 
 /* ------------------------------------------------------------ 原唱只給我聽
@@ -405,6 +436,7 @@ function ensureMonitor() {
 }
 export async function setLeadPrivate(on: boolean, quiet: boolean) {
   S.leadPrivate = on; store.set("leadPrivate", on);
+  if (on) { leadOut?.disconnect(); leadOut = null; }   // 不等下面接耳機：按下去觀眾那邊就沒有原唱
   let ok = false;
   // 接不上時照樣保持開著：原唱靜音、不送給觀眾（說明頁的承諾），要送給觀眾得自己按掉
   try { ok = await setupMonitor(); if (ok) monErr = { msg: "", at: 0 }; }
