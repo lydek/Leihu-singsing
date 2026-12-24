@@ -427,6 +427,8 @@ class VideoPainter:
         self.roll = (90, 360, W - 90, 1380)      # 卷軸範圍
         self.window = 6.0                         # 卷軸一次顯示幾秒（歌曲時間）
         self.bg = self._background()
+        self._canvas = self.bg.copy()      # 每一格畫在同一張上：重新配置整張比貼背景慢很多
+        self._now = self._next = (None,)   # 目前這句、下一句歌詞的圖層：換行才重畫
 
     def _background(self):
         img = self.Image.new("RGB", (W, H), _hex(self.BG)[:3])   # RGB 底圖，半透明的筆畫才會混色
@@ -472,9 +474,10 @@ class VideoPainter:
         return float(self.ref[i]) if 0 <= i < len(self.ref) else np.nan
 
     def frame(self, vt: float):
-        """vt：影片第幾秒。"""
+        """vt：影片第幾秒。回傳的影像下一次呼叫會被覆寫。"""
         now = self.t0 + vt * self.speed          # 歌曲時間
-        img = self.bg.copy()
+        img = self._canvas
+        img.paste(self.bg)
         dr = _Draw(self.ImageDraw.Draw(img, "RGBA"))
         x0, y0, x1, y1 = self.roll
         lo_t, hi_t = now - self.window * 0.35, now + self.window * 0.65
@@ -526,7 +529,10 @@ class VideoPainter:
             frac = min(1.0, max(0.0, (now - cur["t"]) / max(0.5, end - cur["t"]) * 1.15))
             self._lyric(img, cur["text"], 1560, frac)
         if nxt:
-            dr.text((W / 2, 1680), self._fit(nxt["text"], self.f_next), font=self.f_next, fill=_hex(self.MUTED), anchor="mm")
+            if self._next[0] != nxt["text"]:
+                self._next = (nxt["text"], *self._mask(self._fit(nxt["text"], self.f_next), self.f_next, 1680))
+            _, mask, at = self._next
+            img.paste(_hex(self.MUTED)[:3], at, mask)
         return img
 
     def _fit(self, text: str, font) -> str:
@@ -534,18 +540,25 @@ class VideoPainter:
             text = text[:-2] + "…"
         return text
 
+    def _mask(self, text: str, font, y: int):
+        """text 置中畫在高度 y 的遮罩和左上角。用它貼顏色和直接 dr.text 逐像素相同（Pillow 畫字就是依遮罩混色）。"""
+        full = self.Image.new("L", (W, H), 0)
+        _Draw(self.ImageDraw.Draw(full)).text((W / 2, y), text, font=font, fill=255, anchor="mm")
+        box = full.getbbox() or (0, 0, 1, 1)
+        return full.crop(box), box[:2]
+
     def _lyric(self, img, text: str, y: int, frac: float) -> None:
-        text = self._fit(text, self.f_now)
-        dr = _Draw(self.ImageDraw.Draw(img, "RGBA"))
-        dr.text((W / 2, y), text, font=self.f_now, fill=_hex(self.INK), anchor="mm")
-        if frac > 0:   # 唱過的部分換成琥珀色
-            tw = self.f_now.getlength(text)
-            x0 = int(W / 2 - tw / 2)
+        if self._now[0] != text:   # 同一句的每一格只差上色的寬度
+            fit = self._fit(text, self.f_now)
             layer = self.Image.new("RGBA", (W, 120), (0, 0, 0, 0))
-            _Draw(self.ImageDraw.Draw(layer)).text((W / 2, 60), text, font=self.f_now, fill=_hex(self.MEL), anchor="mm")
-            cut = x0 + int(tw * frac)
-            layer = layer.crop((0, 0, max(1, cut), 120))
-            img.paste(layer, (0, y - 60), layer)
+            _Draw(self.ImageDraw.Draw(layer)).text((W / 2, 60), fit, font=self.f_now, fill=_hex(self.MEL), anchor="mm")
+            self._now = (text, *self._mask(fit, self.f_now, y), layer, self.f_now.getlength(fit))
+        _, mask, at, layer, tw = self._now
+        img.paste(_hex(self.INK)[:3], at, mask)
+        if frac > 0:   # 唱過的部分換成琥珀色
+            cut = int(W / 2 - tw / 2) + int(tw * frac)
+            sung = layer.crop((0, 0, max(1, cut), 120))
+            img.paste(sung, (0, y - 60), sung)
 
 
 def export_video(d: Path, info: dict, timing: dict, title: str, audio: Path, out: Path, report) -> Path:
