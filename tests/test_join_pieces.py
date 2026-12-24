@@ -21,7 +21,7 @@ def _cut(P, ref, n, speed):
     pieces = []
     for a, b in bounds:
         sa, sb = max(0, a - P.SR), min(n, b + P.SR)
-        pieces.append((ref[:, int(round(sa / speed)):int(round(sb / speed))].copy(), sa))
+        pieces.append((ref[:, round(sa / speed):round(sb / speed)].copy(), sa))
     return pieces, bounds
 
 
@@ -37,7 +37,7 @@ def _rms(x):
 @pytest.mark.parametrize("speed", [0.5, 1.0, 1.5])
 def test_same_signal_unchanged(P, speed, level):
     n = SECS * P.SR + 123
-    ref = _noise(0, int(round(n / speed))) * np.float32(level)
+    ref = _noise(0, round(n / speed)) * np.float32(level)
     pieces, bounds = _cut(P, ref, n, speed)
     assert np.abs(P.join_pieces(pieces, bounds, n, P.SR, speed) - ref).max() <= 1e-6 * np.abs(ref).max()
 
@@ -58,7 +58,7 @@ def test_every_seam_is_realigned(P):
     ref = wide[:, 1000:1000 + n]
     bounds = P.shift_parts(n, P.SR)
     pieces = []
-    for (a, b), late in zip(bounds, (0, 150, -100, -80)):
+    for (a, b), late in zip(bounds, (0, 150, -100, -80), strict=True):
         sa, sb = max(0, a - P.SR), min(n, b + P.SR)
         pieces.append((wide[:, 1000 + sa + late:1000 + sb + late].copy(), sa))
     out = P.join_pieces(pieces, bounds, n, P.SR, 1.0)
@@ -88,7 +88,7 @@ def test_uncorrelated_pieces_keep_level_and_time(P):
     for a, _ in bounds[1:]:
         assert abs(20 * np.log10(_rms(out[:, a - half:a + half]) / 0.2)) < 1.0   # 線性淡化是 -2.8 dB
     reach = int(0.005 * P.SR)
-    for (seg, sa), (a, b) in zip(pieces, bounds):   # 每一段中間原封不動，位置最多差 5 ms（不累積）
+    for (seg, sa), (a, b) in zip(pieces, bounds, strict=True):   # 每一段中間原封不動，位置最多差 5 ms（不累積）
         mid = (a + b) // 2
         assert any(np.array_equal(out[:, mid:mid + 1000], seg[:, mid - sa + k:mid - sa + k + 1000])
                    for k in range(-reach, reach + 1))
@@ -102,7 +102,7 @@ def test_out_of_phase_piece_is_aligned(P):
     pieces[1] = (-pieces[1][0], pieces[1][1])
     out = P.join_pieces(pieces, bounds, n, P.SR, 1.0)
     seam = bounds[1][0]
-    cycle = int(round(P.SR / 220))
+    cycle = round(P.SR / 220)
     for at in range(seam - int(0.03 * P.SR), seam + int(0.03 * P.SR), cycle):
         assert abs(20 * np.log10(_rms(out[:, at:at + cycle]) / _rms(ref[:, at:at + cycle]))) < 0.5
 
