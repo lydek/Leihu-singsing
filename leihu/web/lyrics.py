@@ -153,7 +153,7 @@ def _ref_lines(body) -> list[str]:
     lines = [l.strip() for l in ref.splitlines() if l.strip()]
     if not lines:
         raise P.UserError("先貼上正確的歌詞")
-    if len(lines) > 400 or sum(map(len, lines)) > 6000:   # fork（2.4.2 同步）：逐字對齊的計算量是字數×辨識字數
+    if P.lyrics_too_long(lines):
         raise P.UserError("歌詞太長：最多 400 行、6000 字")
     return lines
 
