@@ -209,14 +209,18 @@ def remove_duet_leftovers() -> None:
             except OSError:
                 pass
     try:
-        dirs = [d for d in P.LIB.iterdir() if d.is_dir()]
+        dirs = [d for d in P.LIB.iterdir() if d.is_dir() and P._SONG_ID_RE.fullmatch(d.name.lower())]   # fork：使用者放的備份不碰
     except OSError:
         return
     for d in dirs:
         with P.library_writer():   # fork（69）：搬移中等搬完，再用新的位置
             d = P.LIB / d.name
             found = False
-            for f in [*d.glob("male.*"), *d.glob("female.*"), *d.glob("parts.json"), *d.glob("v*/male.*"), *d.glob("v*/female.*")]:
+            try:   # fork：只看程式自己的移調版本，使用者放的 v_keep、v2_backup 不碰
+                bases = [d, *P._variant_dirs(d)]
+            except OSError:   # 沒有權限的資料夾
+                continue
+            for f in [*d.glob("parts.json"), *(f for b in bases for n in ("male", "female") for f in b.glob(f"{n}.*"))]:
                 try:
                     f.unlink() if f.is_file() else shutil.rmtree(f, ignore_errors=True)
                     found = True

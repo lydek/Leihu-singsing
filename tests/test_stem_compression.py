@@ -185,7 +185,7 @@ def test_old_song_stays_lossless_when_rewritten(P, song, monkeypatch, ext):
 
 @pytest.mark.parametrize("old", ["PCM_24", "broken"])
 def test_rewrite_of_foreign_or_unreadable_stem_stays_lossless(P, song, old):
-    """現有的檔案是使用者自己換的 24 位元，或讀不到：不知道原本是不是有損，重寫時一律無損。"""
+    """現有的檔案是使用者自己換的 24 位元，或讀不到：不知道原本是不是有損，重寫時不另外降位元。"""
     if old == "broken":
         (song / "lead.flac").write_bytes(b"bad")
     else:
@@ -394,13 +394,14 @@ def test_compact_deletes_original_only_when_stems_are_complete(P, song, half):
     assert original.exists() is bool(half)
 
 
-@pytest.mark.parametrize("duration", [None, 0, -1, float("nan")])
-def test_compact_keeps_original_when_duration_is_unknown(P, song, duration):
-    """meta.json 修復過的歌沒有長度：分軌壞到只剩幾毫秒時，不能當成「長度和 0 秒一樣」而刪掉原始檔。"""
-    for n in ("mix", *P.STEMS):
-        P.write_wav(song / f"{n}.flac", _noise(0.2, 200))
+@pytest.mark.parametrize("n, duration, imported", [
+    (200, None, True), (200, 0, True), (200, -1, True), (200, float("nan"), True),   # 修復過的歌沒有長度：只剩幾毫秒的分軌不能算「和 0 秒一樣」
+    (44100, True, True), (44100, "1", True), pytest.param(44100, 10**400, True, id="huge"), (44100, 1.0, "false"), (44100, 1.0, 1)])   # 型別不對的不能相信
+def test_compact_keeps_original_when_meta_is_not_reliable(P, song, n, duration, imported):
+    for s in ("mix", *P.STEMS):
+        P.write_wav(song / f"{s}.flac", _noise(0.2, n))
     (song / "original.mp3").write_bytes(b"x" * 1000)
-    P.update_meta(song, duration=duration)
+    P.update_meta(song, duration=duration, steps={"import": imported})
     assert P.storage_report()["removable"] == 0
     P.compact_song(song)
     assert (song / "original.mp3").exists()
@@ -522,11 +523,57 @@ def test_compact_skips_busy_song_and_variant_being_made(P, song):
     shutil.copytree(song, v, ignore=lambda *a: ["meta.json", "mix.flac"])
     for base in (song, v):
         (base / "lead.tmp.flac").write_bytes(b"half")
+    assert P.storage_report()["convertible"] == sum((song / f"{n}.flac").stat().st_size for n in P.STEMS)   # 會跳過的不列入
     P.compact_song(song, lambda: True)
     assert [P.stem_mark(b / "lead.flac") for b in (song, v)] == ["", ""]
     P.compact_song(song)
     assert [P.stem_mark(b / "lead.flac") for b in (song, v)] == [P.STEM_REDUCED, ""]
     assert not (song / "lead.tmp.flac").exists() and (v / "lead.tmp.flac").read_bytes() == b"half"
+
+
+def test_files_that_cannot_be_deleted_are_not_counted_as_saved(P, song):
+    """舊的移調版本、原始檔正在用而刪不掉：只算真的刪掉的，並且要回報。"""
+    for n in P.STEMS:
+        P.write_wav(song / f"{n}.flac", _noise(0.2), mark=P.STEM_REDUCED)
+    P.update_meta(song, duration=round(N / P.SR, 3))
+    old = song / "v_k+2_s100"
+    old.mkdir()
+    files = [old / "a.wav", old / "b.wav", song / "original.mp3"]
+    for f, size in zip(files, (1000, 200, 30), strict=True):
+        f.write_bytes(b"x" * size)
+    failed = []
+    with open(files[0], "rb"), open(files[2], "rb"):
+        assert P.compact_song(song, on_fail=failed.append) == 200
+    assert len(failed) == 2 and [f.exists() for f in files] == [True, False, True]
+    assert P.compact_song(song) == 1030 and not old.exists() and not files[2].exists()
+
+
+def test_duet_cleanup_leaves_user_folders_alone(P, song, monkeypatch, tmp_path):
+    """啟動時清掉對唱殘檔：只清程式自己的移調版本；沒有權限的資料夾不能讓清理中斷。"""
+    from leihu.web import background
+
+    monkeypatch.setattr(P, "DATA", tmp_path)
+    monkeypatch.setattr(P, "MODELS", tmp_path / "models")
+    backup = P.LIB / "my backup"
+    mine, ours = [song / "v_keep" / "male.wav", song / "v2_backup" / "female.flac", backup / "male.wav"], song / "v2_k+2_s100" / "male.wav"
+    for f in (*mine, ours):
+        f.parent.mkdir()
+        f.write_bytes(b"x")
+    locked, real = P.LIB / "abcdef0123", P._variant_dirs
+    locked.mkdir()
+
+    def variant_dirs(d):
+        if d == locked:
+            raise PermissionError(13, "Access is denied", str(d))
+        return real(d)
+    monkeypatch.setattr(P, "_variant_dirs", variant_dirs)
+    try:
+        background.remove_duet_leftovers()
+        assert all(f.exists() for f in mine) and not ours.exists()
+        assert (tmp_path / ".duet_cleaned").exists()
+    finally:
+        locked.rmdir()
+        shutil.rmtree(backup)
 
 
 def test_compact_leaves_user_backup_folders_alone(P, song):

@@ -105,14 +105,19 @@ watch(() => DLG.settings, on => {
 
 /* 儲存空間 */
 const storageInfo = ref(""), compactShown = ref(false);
+let storageReq = 0;
 async function renderStorage() {
+  const req = ++storageReq;
+  compactShown.value = false; reset();   // 重新查好之前不能按：壓縮不能復原，不能拿舊的數字確認
   try {
     const r = await api("/api/storage");
+    if (req !== storageReq) return;
     storageInfo.value = `歌曲庫 ${r.songs} 首，佔用 ${gb(r.bytes)}。` + (r.saving > 0
       ? `有還沒壓縮的分軌或不需要的原始檔，壓縮後大約可以省下 ${gb(r.saving)}。音質有極小的損失，無法復原。` : "檔案都已經是節省空間的格式。");
     compactShown.value = r.saving > 0;
-  } catch { storageInfo.value = ""; }
+  } catch { if (req === storageReq) storageInfo.value = ""; }
 }
+watch(() => DLG.storage, on => { if (!on && DLG.settings) renderStorage(); });   // 可能改用了另一份歌曲庫
 async function compact() {
   if (!confirm2("compact")) return;
   try { await api("/api/storage/compact", { method: "POST", json: { reduce_stems: true } }); toast("已開始壓縮，進度顯示在歌曲庫上方；壓縮時可以照常練唱", 4000); compactShown.value = false; pollJobs(); }
