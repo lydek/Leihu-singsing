@@ -11,11 +11,16 @@ SR = 48000
 
 
 @pytest.fixture
-def SH(app_module):
-    pytest.importorskip("pedalboard")
+def share_module(app_module):
     import share
 
     return share
+
+
+@pytest.fixture
+def SH(share_module):
+    pytest.importorskip("pedalboard")   # 只有低切、殘響用得到；限幅器只用 scipy，不能跟著跳過
+    return share_module
 
 
 def _voice(seconds=2.0):
@@ -118,10 +123,10 @@ def test_suggest_balance_puts_voice_3_db_above_the_bed(SH, tmp_path, monkeypatch
     assert one_side[1] - one_side[0] == pytest.approx(3.0, abs=0.5)
 
 
-def test_limiter_only_releases_after_the_peak(SH):
+def test_limiter_only_releases_after_the_peak(share_module):
     x = np.full(2 * SR, 0.5, np.float32)
     x[SR] = 1.5
-    gain = SH.peak_limit(x, SR)[0] / x
+    gain = share_module.peak_limit(x, SR)[0] / x
     ceil = 10 ** (-1 / 20)
     assert np.abs(x * gain).max() <= ceil + 1e-6
     assert gain[:SR - int(0.01 * SR)].min() == pytest.approx(1.0, abs=1e-6)   # 峰值前 10 ms 以前完全不動
@@ -134,13 +139,13 @@ def test_limiter_only_releases_after_the_peak(SH):
 
 
 @pytest.mark.parametrize("gap", [0.05, 0.1, 0.145, 0.3])
-def test_limiter_later_peak_does_not_pull_the_release_down_early(SH, gap):
+def test_limiter_later_peak_does_not_pull_the_release_down_early(share_module, gap):
     one = np.full(2 * SR, 0.5, np.float32)
     one[SR] = 1.5
     two = one.copy()
     second = SR + int(gap * SR)
     two[second] = 2.0
-    a, b = SH.peak_limit(one, SR)[0] / one, SH.peak_limit(two, SR)[0] / two
+    a, b = share_module.peak_limit(one, SR)[0] / one, share_module.peak_limit(two, SR)[0] / two
     until = second - int(0.01 * SR)   # 第二峰進入 5 ms 前瞻之前，和只有一個峰值完全一樣
     assert np.abs(a[:until] - b[:until]).max() < 1e-6
     assert np.abs(np.diff(b)).max() < 0.01   # 沒有瞬間跳動
@@ -148,8 +153,8 @@ def test_limiter_later_peak_does_not_pull_the_release_down_early(SH, gap):
 
 @pytest.mark.parametrize("sr", [100, 700, 8000, SR])
 @pytest.mark.parametrize("amp", [1.5, 1e4, 1e8])
-def test_limiter_stays_finite_for_extreme_input(SH, sr, amp):
-    y = SH.peak_limit(np.full(40000, amp, np.float32), sr)
+def test_limiter_stays_finite_for_extreme_input(share_module, sr, amp):
+    y = share_module.peak_limit(np.full(40000, amp, np.float32), sr)
     assert y == pytest.approx(np.full_like(y, 10 ** (-1 / 20)), rel=1e-3)   # 整段超限：全部壓到上限，不是 NaN 或靜音
 
 
@@ -157,21 +162,21 @@ def test_pure_dc_stays_silent(SH):
     assert not SH.polish_vocal(np.full((1, 10 * SR), 0.1, np.float32), SR, "none").any()
 
 
-def test_limiter_release_is_the_same_across_chunk_boundaries(SH):
+def test_limiter_release_is_the_same_across_chunk_boundaries(share_module):
     chunk = int(20 * 0.03 * SR)   # share._release 的分段長度
     x = np.full(2 * SR, 0.5, np.float32)
     x[chunk - 100] = 1.5   # 峰值在分段交界前一點
     y = np.full(2 * SR, 0.5, np.float32)
     y[5000] = 1.5
-    g1, g2 = SH.peak_limit(x, SR)[0] / x, SH.peak_limit(y, SR)[0] / y
+    g1, g2 = share_module.peak_limit(x, SR)[0] / x, share_module.peak_limit(y, SR)[0] / y
     n = 6000
     assert np.abs(g1[chunk - 100:chunk - 100 + n] - g2[5000:5000 + n]).max() < 1e-5
 
 
-def test_limiter_keeps_ceiling_with_many_peaks(SH):
+def test_limiter_keeps_ceiling_with_many_peaks(share_module):
     rng = np.random.default_rng(1)
     x = (rng.standard_normal((2, 2 * SR)) * 0.4).astype(np.float32)
     x[:, ::7000] *= 4
-    y = SH.peak_limit(x, SR)
+    y = share_module.peak_limit(x, SR)
     assert np.abs(y).max() <= 10 ** (-1 / 20) + 1e-6
     assert np.all(np.abs(y) <= np.abs(x) + 1e-6)
