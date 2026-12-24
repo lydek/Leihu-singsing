@@ -1,0 +1,140 @@
+"""匯出人聲與限幅器：低切在對齊音量之前、立體聲殘響、殘響尾音、限幅器只在峰值後放開。"""
+
+from __future__ import annotations
+
+import json
+
+import numpy as np
+import pytest
+
+SR = 48000
+
+
+@pytest.fixture
+def SH(app_module):
+    pytest.importorskip("pedalboard")
+    import share
+
+    return share
+
+
+def _voice(seconds=2.0):
+    t = np.arange(int(SR * seconds)) / SR
+    return (0.1 * np.sin(2 * np.pi * 220 * t) * (1 + 0.8 * np.sin(2 * np.pi * 1.5 * t))).astype(np.float32)
+
+
+def _take(d, voc, start=0.0):
+    import soundfile as sf
+
+    (d / "takes").mkdir(exist_ok=True)
+    (d / "takes" / "t1.json").write_text(json.dumps({"status": "done", "acc": 1.0, "start": start}), "utf-8")
+    sf.write(str(d / "takes" / "t1.wav"), voc, SR, subtype="FLOAT")
+
+
+@pytest.mark.parametrize("junk", ["dc", "rumble"])
+def test_junk_below_the_highpass_barely_changes_the_compressed_voice(SH, junk):
+    voice = _voice()
+    add = 0.25 if junk == "dc" else (0.25 * np.sin(2 * np.pi * 5 * np.arange(len(voice)) / SR)).astype(np.float32)
+    levels = []
+    for x in (voice, voice + add):
+        out = SH.polish_vocal(x[None, :].astype(np.float32), SR, "none")[0]
+        levels.append(20 * np.log10(np.abs(np.fft.rfft(out))[440]))   # 2 秒：第 440 格是 220 Hz
+    assert levels[1] == pytest.approx(levels[0], abs=1.0)   # 先對齊音量的話，這裡差 7 dB 以上
+
+
+def test_reverb_is_stereo_with_the_same_wet_level(SH):
+    from pedalboard import Pedalboard, Reverb
+
+    voice = _voice()
+    wet = SH.polish_vocal(voice[None, :], SR, "medium")
+    assert wet.shape == (2, len(voice) + int(SH.REVERB_TAIL_S * SR))
+    assert np.abs(wet[0] - wet[1]).max() > 1e-3
+    assert SH.polish_vocal(voice[None, :], SR, "none").shape == (1, len(voice))
+
+    # 尾音（停唱之後）每聲道的音量要和單聲道殘響一樣，不能大 6 dB
+    dry = SH.polish_vocal(voice[None, :], SR, "none")
+    mono = Pedalboard([Reverb(room_size=0.45, damping=0.5, wet_level=0.22, dry_level=1.0, width=0.9)])(
+        np.pad(dry, ((0, 0), (0, int(SH.REVERB_TAIL_S * SR)))), SR)
+    def tail_db(x):
+        return 20 * np.log10(np.sqrt(np.mean(x[..., len(voice) + SR // 20:] ** 2)))
+
+    assert tail_db(wet) == pytest.approx(tail_db(mono), abs=1.0)
+
+
+def test_vocal_track_keeps_reverb_tail_and_clips_at_song_end(SH, tmp_path):
+    voc = _voice(1.0)
+    _take(tmp_path, voc, start=1.0)
+    out = SH.vocal_track(tmp_path, "t1", {"reverb": "hall"}, SR, 10 * SR)
+    assert out.shape == (2, 10 * SR)
+    assert np.abs(out[:, 2 * SR + SR // 10:int(2.5 * SR)]).max() > 1e-3   # 錄音 2 秒結束，尾音還在
+    assert not out[:, int((2 + SH.REVERB_TAIL_S) * SR):].any()
+    assert SH.vocal_track(tmp_path, "t1", {"reverb": "hall"}, SR, 2 * SR).shape == (2, 2 * SR)   # 歌曲到此結束
+    for opts in ({"reverb": "none"}, {"polish": False, "reverb": "hall"}):   # 沒有殘響：單聲道、錄音結束就停
+        dry = SH.vocal_track(tmp_path, "t1", opts, SR, 10 * SR)
+        assert dry.shape == (10 * SR,) and not dry[2 * SR:].any()
+
+
+def test_mix_take_range_take_entirely_before_the_song(SH, tmp_path, monkeypatch):
+    import pipeline as P
+
+    _take(tmp_path, _voice(1.0), start=-4.0)
+    z = np.zeros((2, 10 * SR), np.float32)
+    monkeypatch.setattr(SH, "_stems", lambda d, info: (z, z, SR, 0, 1.0))
+    with pytest.raises(P.UserError, match="太短"):   # 不能把負的結尾當成從歌曲尾端倒數
+        SH.mix_take(tmp_path, "t1", {"range": "take"})
+
+
+@pytest.mark.parametrize("reverb, song_s, dur", [("light", 10, 2.5), ("light", 2, 1.0), ("none", 10, 1.0)])
+def test_mix_take_range_take_includes_tail(SH, tmp_path, monkeypatch, reverb, song_s, dur):
+    _take(tmp_path, _voice(1.0), start=1.0)
+    z = np.zeros((2, song_s * SR), np.float32)
+    monkeypatch.setattr(SH, "_stems", lambda d, info: (z, z, SR, 0, 1.0))
+    y, _, timing = SH.mix_take(tmp_path, "t1", {"range": "take", "reverb": reverb})
+    assert y.shape == (2, int(dur * SR)) and timing["dur"] == pytest.approx(dur)
+
+
+def test_limiter_only_releases_after_the_peak(SH):
+    x = np.full(2 * SR, 0.5, np.float32)
+    x[SR] = 1.5
+    gain = SH.peak_limit(x, SR)[0] / x
+    ceil = 10 ** (-1 / 20)
+    assert np.abs(x * gain).max() <= ceil + 1e-6
+    assert gain[:SR - int(0.01 * SR)].min() == pytest.approx(1.0, abs=1e-6)   # 峰值前 10 ms 以前完全不動
+    assert gain[SR - int(0.002 * SR)] == pytest.approx(ceil / 1.5, abs=1e-3)   # 前瞻：峰值到之前已經壓好
+    assert gain[SR + int(0.025 * SR)] == pytest.approx(ceil / 1.5, abs=1e-3)   # 放開：先撐住
+    assert ceil / 1.5 < gain[SR + int(0.06 * SR)] < 1.0                        # 再慢慢回來
+    assert gain[SR + int(0.1 * SR)] > 0.95
+    assert np.diff(gain[SR + int(0.01 * SR):]).min() > -1e-6                   # 放開中不會又掉下去
+    assert gain[int(1.6 * SR):].min() == pytest.approx(1.0, abs=1e-6)
+
+
+@pytest.mark.parametrize("gap", [0.05, 0.1, 0.145, 0.3])
+def test_limiter_later_peak_does_not_pull_the_release_down_early(SH, gap):
+    one = np.full(2 * SR, 0.5, np.float32)
+    one[SR] = 1.5
+    two = one.copy()
+    second = SR + int(gap * SR)
+    two[second] = 2.0
+    a, b = SH.peak_limit(one, SR)[0] / one, SH.peak_limit(two, SR)[0] / two
+    until = second - int(0.01 * SR)   # 第二峰進入 5 ms 前瞻之前，和只有一個峰值完全一樣
+    assert np.abs(a[:until] - b[:until]).max() < 1e-6
+    assert np.abs(np.diff(b)).max() < 0.01   # 沒有瞬間跳動
+
+
+def test_limiter_release_is_the_same_across_chunk_boundaries(SH):
+    x = np.full(SR, 0.5, np.float32)
+    x[(1 << 14) - 100] = 1.5   # 峰值在分段交界前一點
+    y = np.full(SR, 0.5, np.float32)
+    y[5000] = 1.5
+    g1, g2 = SH.peak_limit(x, SR)[0] / x, SH.peak_limit(y, SR)[0] / y
+    n = 6000
+    assert np.abs(g1[(1 << 14) - 100:(1 << 14) - 100 + n] - g2[5000:5000 + n]).max() < 1e-5
+
+
+def test_limiter_keeps_ceiling_with_many_peaks(SH):
+    rng = np.random.default_rng(1)
+    x = (rng.standard_normal((2, 2 * SR)) * 0.4).astype(np.float32)
+    x[:, ::7000] *= 4
+    y = SH.peak_limit(x, SR)
+    assert np.abs(y).max() <= 10 ** (-1 / 20) + 1e-6
+    assert np.all(np.abs(y) <= np.abs(x) + 1e-6)
