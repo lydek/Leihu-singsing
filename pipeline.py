@@ -1149,13 +1149,6 @@ def _k_weight(sr: int):
     return sh, hp
 
 
-def _k_filter(y: np.ndarray, sr: int) -> np.ndarray:
-    from scipy.signal import lfilter
-    x = np.atleast_2d(np.asarray(y, dtype=np.float64))
-    (b1, a1), (b2, a2) = _k_weight(sr)
-    return lfilter(b2, a2, lfilter(b1, a1, x, axis=1), axis=1)
-
-
 def _block_cross(ys: list, sr: int) -> np.ndarray | None:
     """各軌 K 加權後，每個 400 ms 區塊兩兩的內積平均（區塊, 軌, 軌），左右聲道相加；對角線就是功率。
     fork（2.4.4）：分段濾波（每段 10 秒，濾波狀態接著用，數值和整首一次算相同）；整首三軌的 float64 一起放會多用約 1.5 GB。"""
@@ -1178,15 +1171,8 @@ def _block_cross(ys: list, sr: int) -> np.ndarray | None:
 
 def _block_power(y: np.ndarray, sr: int) -> np.ndarray | None:
     """K 加權後每個 400 ms 區塊（重疊 75%）的功率，左右聲道相加。"""
-    x = _k_filter(y, sr)
-    block, step = int(0.4 * sr), int(0.1 * sr)
-    if x.shape[1] < block:
-        return None
-    n = 1 + (x.shape[1] - block) // step
-    p2 = np.cumsum(np.concatenate([np.zeros((x.shape[0], 1)), x ** 2], axis=1), axis=1)
-    idx = np.arange(n) * step
-    z = (p2[:, idx + block] - p2[:, idx]) / block          # 每個區塊、每個聲道的均方值
-    return z.sum(axis=0)                                    # 左右聲道權重都是 1
+    z = _block_cross([np.atleast_2d(y)], sr)   # fork：分段濾波，整首的 float64 不會一起放在記憶體
+    return None if z is None else z[:, 0, 0]
 
 
 def integrated_loudness(y: np.ndarray, sr: int) -> float | None:
@@ -1350,7 +1336,8 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
             # 原唱：把「確定有聲音」的段落往前後延伸到中等把握的影格（氣音、咬字、尾音），減少旋律斷斷續續
             weak = per > 0.22
             for _ in range(25):   # 最多延伸 0.25 秒
-                grow = weak & ~voiced & (np.roll(voiced, 1) | np.roll(voiced, -1))
+                near = np.pad(voiced, 1)   # fork：頭尾補 False；np.roll 會把最後一格接到第一格
+                grow = weak & ~voiced & (near[:-2] | near[2:])
                 if not grow.any():
                     break
                 voiced = voiced | grow
@@ -2238,7 +2225,9 @@ def onset_offset(d: Path, y16: np.ndarray, start: float, speed: float,
     if not lp.exists():
         return None
     try:
-        ref = _onset_env(read_audio(lp, sr=PITCH_SR, mono=True), PITCH_SR // 100)
+        # fork：合唱模式和旋律分析用同一個來源（主唱＋合音），被分到合音軌的句子才對得到
+        y = analysis_vocal(d) if read_meta(d).get("vocal_mode") == "all" else read_audio(lp, sr=PITCH_SR, mono=True)
+        ref = _onset_env(y, PITCH_SR // 100)
     except Exception:
         return None
     mine = _onset_env(y16, PITCH_SR // 100)
