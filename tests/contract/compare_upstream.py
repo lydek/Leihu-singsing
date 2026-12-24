@@ -159,6 +159,17 @@ RULES: list[tuple[str, str, object]] = [
         lambda c, d: c in ("lyrics_apply", "lyrics_import", "lyrics_put")
         and re.match(r"\+ /files/DATA/\+library/songnew001/lyrics_history/lyrics_<ts>\.lrc(#\d+)?=", d) is not None,
     ),
+    (
+        "Q1",
+        "fork：匯出音質（低切移到對齊音量之前、殘響改立體聲並留尾音、限幅器只在峰值後放開）。試聽人聲變雙聲道、"
+        "快取標籤 v2 改 v3，混音試聽檔的雜湊和音量數值跟著變",
+        lambda c, d: (c == "take_mixprep" and (
+            re.fullmatch(r'~ /body/vocal: ".*/vocal/v2_1_light\?t=<t>" -> ".*/vocal/v3_1_light\?t=<t>"', d) is not None
+            or re.match(r"(\+ \S+\.vocal_v3_1_light|- \S+\.vocal_v2_1_light)\.wav=", d) is not None))
+        or (c in ("take_preview", "take_preview_file") and re.fullmatch(
+            r"~ (/files/DATA/\+library/songnew001/takes/20000101-000000-fix1\.preview\.wav)?"
+            r"/audio/(pcm_sha256|peak_db|rms_db|rms_db_16\[\d+\]): .*", d) is not None),
+    ),
 ]
 
 # 刻意不移植的上游名稱 → 原因（refactor 從 v2.3.2 開始，目前沒有）
