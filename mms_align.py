@@ -27,20 +27,21 @@ from pathlib import Path
 import numpy as np
 
 SR = 16000
-CJK = re.compile(r"[㐀-鿿豈-﫿\U00020000-\U0002ffff]")
+CJK = re.compile(r"[㐀-鿿\uf900-\ufaff\U00020000-\U0002ffff]")   # fork：相容漢字用碼位寫，直接打字會被正規化成 U+8C48，把韓文、彝文也算進來
 KANA = re.compile(r"[぀-ヺー-ヿ]")   # fork：不含「・」：中文歌詞也用它隔開人名
-HANGUL = re.compile(r"[가-힣]")   # fork：CJK 的範圍也包含韓文字，要先比這個
+HANGUL = re.compile(r"[가-힣]")
 HAN = re.compile(r"[㐀-鿿\U00020000-\U0002ffff]+")   # fork：連續的漢字，含台語常用的擴充字（𠢕、𨑨、𪜶）
 # fork：假名一個音拍一個單位，小字、促音、長音併到前一個假名（きゃ、っ、ー 沒有自己的開口）
 UNIT_RE = re.compile(r"[A-Za-z0-9']+|[ぁ-ゖァ-ヺ][ゃゅょぁぃぅぇぉゎっャュョァィゥェォヮッー]*|[^\sA-Za-z0-9']")
 MODEL_URL = "https://dl.fbaipublicfiles.com/mms/torchaudio/ctc_alignment_mling_uroman/model.pt"
 LOW = 0.6   # 把握度低於這個值的字所在的句子標成「需檢查」
 # fork：整首的平均比對分數低於這個值＝歌詞和歌聲對不上，自動對齊時不採用。
-# 實測 12 首（國語 7、台語 2、韓文 2、日文 1）：歌詞正確 0.22～0.36，拿別首的歌詞 0.07～0.11
+# 實測 24 首（台語、韓文各 6，國語、日文、英文各 4）：拿別首的歌詞最高 0.14；歌詞正確的 19 首過得了，5 首維持粗略的時間
 MIN_SCORE = 0.18
 # 2.4.4 放寬：原本照〈童話鎮〉調的標準（0.7）用在實際的歌上，七成以上的句子都被標，太多了。
 # 唱歌時聲學比對分數本來就偏低，單獨一個「分數很低」或「長音＋轉音」不再單獨標；兩個以上的原因疊在一起才標。
 SILENT_RMS, SILENT_COST = 0.001, 6.0   # fork：見 cost_in_silence；音量 0.001～0.004、扣 6～12 分效果都差不多
+QUIET_RATIO = 0.03   # fork：整軌很小聲時改用大聲處的這個比例；實測 64 首的大聲處 0.041～0.3，都還是用 SILENT_RMS
 BLANK_COST = 0.05   # fork：見 force_align；0.02～0.1 效果相同，0.2 以上會把長音句尾的字拉到前面
 PENALTY = {"查不到讀音": 0.5, "聲學比對分數很低": 0.35, "聲學比對分數很低1": 0.2, "聲學比對分數偏低": 0.1,
            "長音": 0.2, "轉音": 0.15, "合音重疊": 0.25, "主唱聲音很小": 0.45, "和前一字擠在一起": 0.5}
@@ -78,12 +79,13 @@ def model_file(models: Path) -> Path:
 def can_align(lines: list[str]) -> bool:
     """fork：韓文照字母拼音（_hangul）。
     fork：日文要有讀音字典（SudachiPy）才能用；沒有假名時「々」照舊算不認得的字。
+    fork：注音照 _BOPOMOFO 拼（台語歌詞常用「ㄟ」）。
     fork：帶重音符號的拉丁字（canción）、西里爾字母等非中文、非 ASCII 的字母也走舊方法：UNIT_RE 會把一個詞從重音字母切開，
     或整句一個單位都沒有。"""
     ja = any(KANA.search(l) for l in lines)
     if ja and not (find_spec("sudachipy") and find_spec("sudachidict_small")):
         return False
-    return not any(c.isalpha() and not c.isascii() and not CJK.match(c) and not HANGUL.match(c)
+    return not any(c.isalpha() and not c.isascii() and not CJK.match(c) and not HANGUL.match(c) and c not in _BOPOMOFO
                    and not (ja and (c == "々" or KANA.match(c))) for l in lines for c in l)
 
 
@@ -154,7 +156,7 @@ def line_units(line: str) -> list[tuple[int, str]]:
     out = []
     for m in UNIT_RE.finditer(line):
         s = m.group()
-        if CJK.match(s) or s == "々" or re.match(r"[A-Za-z0-9']+$", s) or re.match(r"[가-힯ぁ-ゖァ-ヺ]", s) and s[0] not in "っッ":
+        if CJK.match(s) or s == "々" or s in _BOPOMOFO or re.match(r"[A-Za-z0-9']+$", s) or re.match(r"[가-힯ぁ-ゖァ-ヺ]", s) and s[0] not in "っッ":
             out.append((m.start(), s))
     return out
 
@@ -166,6 +168,8 @@ _ROMA = dict(zip("あいうえおかきくけこさしすせそたちつてと�
                  "ya yu yo ra ri ru re ro wa i e o n ga gi gu ge go za ji zu ze zo da ji zu de do ba bi bu be bo pa pi pu pe po "
                  "vu ka ke a i u e o ya yu yo wa".split()))
 _PARTICLE = {"は": "wa", "へ": "e", "を": "o"}
+_BOPOMOFO = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ",
+                     "b p m f d t n l g k h j q x zh ch sh r z c s i u u a o e e ai e ao ou an en ang eng er".split()))
 
 # fork：韓文一個字＝初聲＋中聲＋終聲，照字碼拆開再拼（文化觀光部式；連音不處理，實測兩首句首誤差中位數約 0.09 秒）
 _HANGUL = [s.split(",") for s in (
@@ -271,6 +275,8 @@ def _romanize(units: list[tuple[int, str]]) -> list[str]:
             k += 1
         elif KANA.match(u):
             r = "".join(_moras(_hira(u)))
+        elif u in _BOPOMOFO:
+            r = _BOPOMOFO[u]
         else:
             r = u
         r = re.sub(r"[^a-z']", "", r.lower().replace("ü", "u").replace("ê", "e")) or "a"
@@ -312,7 +318,8 @@ def cost_in_silence(em: np.ndarray, y: np.ndarray, hop: int = 320) -> np.ndarray
     模型在靜音裡給每個字母的分數反而比有人唱歌時高，對不準的句子會整句塞進結尾的靜音。
     實測 42 首：差 1 秒以上的 178 句 → 150 句，〈志明與春嬌〉結尾 7 句 → 1 句。"""
     n = len(em)
-    loud = np.sqrt((np.pad(y, (0, n * hop - len(y))).reshape(n, hop) ** 2).mean(axis=1)) >= SILENT_RMS
+    rms = np.sqrt((np.pad(y, (0, n * hop - len(y))).reshape(n, hop) ** 2).mean(axis=1))
+    loud = rms >= np.clip(QUIET_RATIO * np.percentile(rms, 95), 1e-4, SILENT_RMS)   # 1e-4：整軌沒有人聲，只剩底噪
     near = np.convolve(loud, np.ones(11))[5:5 + n] > 0
     em[~near, 1:-1] -= SILENT_COST   # 第一欄是空白、最後一欄是 star，靜音本來就該走這兩個
     return em
@@ -346,7 +353,7 @@ def emissions(y: np.ndarray, models: Path, device: str, chunk_s: float = 20.0, c
             if len(take) < nf:
                 out[pos // hop + len(take): pos // hop + nf] = em[-1]
             pos += chunk
-    return cost_in_silence(out, y), n / SR / total
+    return out, n / SR / total
 
 
 # ───────────────────────── 對齊 ─────────────────────────
@@ -506,6 +513,7 @@ def align(d: Path, lines: list[str], models: Path, notes: list, back_ranges=None
         torch.cuda.empty_cache()
         device = "cpu"
         em, frame_s = emissions(y, models, device)
+    em = cost_in_silence(em, y)
     prog("強制對齊", 0.85)
     # fork：漢字的國語、日文（有假名）、台語讀音都對一次，留分數高的（聲音只算一次，多對一次不到 1 秒）。
     # 有假名不一定是日文歌：中文歌夾一句日文、台語歌詞用「の」；實測 7 首國語歌的國語分數都比台語高，2 首台語歌相反

@@ -607,7 +607,7 @@ SINGER_RE = re.compile(r"^\s*([^\s:：]{1,8})\s*[:：]")
 
 def _sung(lines: list[str], meta: dict) -> list[str]:
     """fork：不會唱的字換成空白再判斷語言、對齊（位置不變，寫回時還是原本的文字）：
-    [副歌]、[Chorus] 這類方括號裡的字，和合唱歌句首的「男：」「歌手名：」。
+    [副歌]、[Chorus] 這類方括號裡的字、「作詞：某某」整行，和合唱歌句首的「男：」「歌手名：」。
     只認固定的幾個字、這首的歌手（全名、姓、兩個字以上的簡稱）、或三句以上不同歌詞都用的開頭（「我說：」除外）：
     「腦子卻回覆說：」是歌詞，要唱。"""
     online = meta.get("lyrics_online")
@@ -620,6 +620,8 @@ def _sung(lines: list[str], meta: dict) -> list[str]:
             used.setdefault(_norm(m[1]), set()).add(_norm(l))
 
     def blank(l: str) -> str:
+        if _CREDIT.match(l):
+            return " " * len(l)
         m = SINGER_RE.match(l)
         who = _norm(m[1]) if m else ""
         if who and (who in ("男", "女", "合", "男女", "合唱", "all", "both")
@@ -706,16 +708,21 @@ def clear_check(d: Path) -> None:
         save_check(d, [], [])
 
 
+def lyrics_too_long(lines: list[str]) -> bool:
+    """fork（2.4.2 同步）：逐字對齊的計算量是字數×辨識字數。"""
+    return len(lines) > 400 or sum(map(len, lines)) > 6000
+
+
 ALIGN_SUBMIT = None   # fork：leihu.web.common 設定：把對齊工作排進處理佇列 (歌曲編號, 工作) -> 工作編號
 
 
 def auto_align(d: Path, lrc: str):
     """fork：剛套用的歌詞原本沒有時間（lrc 裡的只是粗略分配）時，回傳自動逐字對齊的工作。
-    不能用強制對齊的語言、模型還沒下載（1.2 GB，不自動下載）時回傳 None，留著粗略的時間。"""
+    不能用強制對齊的語言、太長（多半不是歌詞）、模型還沒下載（1.2 GB，不自動下載）時回傳 None，留著粗略的時間。"""
     import mms_align as M
     # 不用 parse_lrc：它會去掉方括號裡的字（[副歌]），寫回時就不見了
     lines = [l for l in (re.sub(r"^\[\d+:\d+(?:\.\d+)?\]|<\d+:\d+(?:\.\d+)?>", "", l).strip() for l in lrc.splitlines()) if l]
-    if not lines or not M.can_align(_sung(lines, read_meta(d))) or not M.model_file(MODELS).exists():
+    if not lines or lyrics_too_long(lines) or not M.can_align(_sung(lines, read_meta(d))) or not M.model_file(MODELS).exists():
         return None
     return local_align_job(d.name, lines, only_if=lrc)
 
@@ -774,6 +781,9 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
             nonlocal listed, saved
             if not m or (only_if is not None and _read_lyrics(d) != only_if):
                 return False
+            if only_if is not None and m.get("lyrics_source") == "online":
+                # 同 put_lyrics：線上歌詞那一份也換，切換來源再切回來才不會變回粗略的時間。先寫這份：寫不進去時目前的歌詞還沒動
+                atomic_write_text(d / "lyrics_online.lrc", lrc)
             atomic_write_text(d / "lyrics.lrc", lrc)
             saved = True
             if check is None:
@@ -786,8 +796,6 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
             if only_if is None:
                 m["lyrics_source"] = "aligned"
             else:   # fork：自動對齊：歌詞來源不變，只換時間；歌曲庫裡的說明跟著改
-                if m.get("lyrics_source") == "online":   # 同 put_lyrics：線上歌詞那一份也換，切換來源再切回來才不會變回粗略的時間
-                    atomic_write_text(d / "lyrics_online.lrc", lrc)
                 m["notes"] = [x.replace(ROUGH_HOW, "已自動逐字對齊") for x in m.get("notes", [])]
             m.update(fields)
             if not listed:   # 不回報清單裡找不到的句數

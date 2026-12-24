@@ -128,6 +128,23 @@ def test_can_align_japanese_needs_the_dictionary(_no_mms_align, monkeypatch):
     assert _no_mms_align(["時々ラーメン"]) is False and _no_mms_align(["愛"]) is True
 
 
+def test_bopomofo_is_read_instead_of_rejecting_the_song(_no_mms_align, monkeypatch):
+    """台語歌詞常用「ㄟ」：不能因為一個注音就整首不對齊。"""
+    import mms_align as M
+
+    line = "阮ㄟ心"
+    assert _no_mms_align([line]) is True and _no_mms_align(["阮ê心"]) is False
+    monkeypatch.setitem(sys.modules, "pypinyin", types.SimpleNamespace(
+        lazy_pinyin=lambda s, **k: ["ruan", "xin"], Style=types.SimpleNamespace(NORMAL=0)))
+    assert M._romanize(M.line_units(line)) == ["ruan", "e", "xin"]
+
+
+def test_compatibility_ideographs_do_not_swallow_other_scripts():
+    import mms_align as M
+
+    assert M.CJK.match("\uf900") and M.CJK.match("愛") and not any(M.CJK.match(c) for c in "사\ua000\ue000")
+
+
 def test_taiwanese_readings():
     """台語讀音要落在對的字上：連續漢字當詞查，ⁿ、o͘ 換成英文字母，字典沒有的字照國語拼音。"""
     import mms_align as M
@@ -172,7 +189,7 @@ def test_align_keeps_the_better_reading(monkeypatch, tmp_path, line, scores, wan
     import mms_align as M
 
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False)))
-    for name in ("ensure_pypinyin", "ensure_model", "load_vocal", "refine"):
+    for name in ("ensure_pypinyin", "ensure_model", "load_vocal", "refine", "cost_in_silence"):
         monkeypatch.setattr(M, name, lambda *a, **k: None)
     monkeypatch.setattr(M, "emissions", lambda *a, **k: (None, 0.02))
 
@@ -237,7 +254,25 @@ def test_auto_align_failure_keeps_the_rough_times(P, song, ready, monkeypatch):
     assert (song / "lyrics.lrc").read_text("utf-8") == LRC
 
 
-@pytest.mark.parametrize("why", ["model", "language", "empty"])
+def test_auto_align_leaves_the_lyrics_alone_when_the_online_copy_is_locked(P, song, ready, monkeypatch):
+    """線上歌詞那一份寫不進去：目前的歌詞也不能換，不然工作顯示失敗、歌詞卻變了。"""
+    for name in ("lyrics.lrc", "lyrics_online.lrc"):
+        (song / name).write_text(LRC, "utf-8")
+    P.update_meta(song, lyrics_source="online")
+    write = P.atomic_write_text
+
+    def locked(path, *a, **k):
+        if path.name == "lyrics_online.lrc":
+            raise PermissionError("locked")
+        return write(path, *a, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", locked)
+    with pytest.raises(PermissionError):
+        P.auto_align(song, LRC)(lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == LRC and "align_method" not in P.read_meta(song)
+
+
+@pytest.mark.parametrize("why", ["model", "language", "empty", "lines", "chars"])
 def test_auto_align_is_skipped_when_it_cannot_run(P, song, ready, monkeypatch, tmp_path, why):
     """模型要 1.2 GB：沒下載過就不自動下載。"""
     import mms_align as M
@@ -246,7 +281,7 @@ def test_auto_align_is_skipped_when_it_cannot_run(P, song, ready, monkeypatch, t
         monkeypatch.setattr(M, "model_file", lambda models: tmp_path / "none.pt")
     elif why == "language":
         monkeypatch.setattr(M, "can_align", lambda lines: False)
-    assert P.auto_align(song, "" if why == "empty" else LRC) is None
+    assert P.auto_align(song, {"empty": "", "lines": "字\n" * 401, "chars": "字" * 6001}.get(why, LRC)) is None
 
 
 @pytest.mark.parametrize(("path", "body", "auto"), [
@@ -299,7 +334,7 @@ def test_a_failed_second_reading_keeps_the_mandarin_alignment(monkeypatch, tmp_p
     import mms_align as M
 
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False)))
-    for name in ("ensure_pypinyin", "ensure_model", "load_vocal", "refine"):
+    for name in ("ensure_pypinyin", "ensure_model", "load_vocal", "refine", "cost_in_silence"):
         monkeypatch.setattr(M, name, lambda *a, **k: None)
     monkeypatch.setattr(M, "emissions", lambda *a, **k: (None, 0.02))
     monkeypatch.setattr(M, "_taiwanese", lambda: types.SimpleNamespace(get=lambda s: 1 / 0))
@@ -318,7 +353,7 @@ def test_a_failed_mandarin_reading_still_tries_the_others(monkeypatch, tmp_path)
     import mms_align as M
 
     monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False)))
-    for name in ("ensure_pypinyin", "ensure_model", "load_vocal", "refine"):
+    for name in ("ensure_pypinyin", "ensure_model", "load_vocal", "refine", "cost_in_silence"):
         monkeypatch.setattr(M, name, lambda *a, **k: None)
     monkeypatch.setattr(M, "emissions", lambda *a, **k: (None, 0.02))
     monkeypatch.setattr(M, "_taiwanese", lambda: "conv")
@@ -472,12 +507,31 @@ def test_import_survives_a_failed_alignment(P, song, ready, monkeypatch, error):
     assert queued == ([(SID, run)] if error == "deferred" else [])
 
 
+@pytest.mark.parametrize(("before", "after", "again"), [(None, "all", True), (None, None, False), ("all", "all", False)])
+def test_import_aligns_again_after_switching_to_chorus_mode(P, song, monkeypatch, before, after, again):
+    """只聽主唱對不上、接著自動改用合唱模式：加上合音再對一次。本來就是合唱模式的不用。"""
+    queued = []
+
+    def run(report):
+        raise P.JobSkipped("對不上")
+
+    fut = types.SimpleNamespace(done=lambda: True, result=lambda: ([], {}))
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda *a, **k: run)
+    monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda sid, r: queued.append((sid, r)))
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: P.update_meta(d, vocal_mode=after))
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    P.update_meta(song, vocal_mode=before)
+    assert P._apply_early_lyrics(song, {}, fut, lambda *a: None) is True
+    assert queued == ([(SID, run)] if again else [])
+
+
 # ---------------------------------------------------------------- 準確度
 
 @pytest.mark.parametrize(("lines", "meta", "want"), [
     (["男：我愛你", "女: 你愛我", "合：一起"], {}, ["  我愛你", "   你愛我", "  一起"]),
     (["汪：我", "By2：你"], {"artist": "汪蘇瀧／BY2"}, ["  我", "    你"]),
     (["汪苏泷：我"], {"lyrics_online": {"artist": "汪蘇瀧"}}, ["    我"]),   # 歌手名繁簡不同
+    (["作詞：某人", "Composer: A", "曲終人散"], {}, ["     ", "           ", "曲終人散"]),
     (["Yumi：一", "Yumi：二", "Yumi：三"], {}, ["     一", "     二", "     三"]),
     (["他說：走", "愛", "他說：走", "他說：走"], {}, ["他說：走", "愛", "他說：走", "他說：走"]),   # 副歌重複同一句：是歌詞
     (["我說：再見", "我說：晚安", "我說：別走"], {}, ["我說：再見", "我說：晚安", "我說：別走"]),
@@ -544,3 +598,39 @@ def test_letters_cost_more_where_nobody_sings():
     assert not em[sung].any() and not em[:, [0, -1]].any()
     assert (em[~sung, 1:-1] == -M.SILENT_COST).all()
     assert not M.cost_in_silence(np.zeros((3, 5), np.float32), np.ones(960, np.float32)).any()   # 比前後留的範圍還短
+
+
+def test_quiet_vocals_are_not_taken_for_silence():
+    """整軌小聲 40 dB 的歌，唱的地方照樣算有人聲；完全沒有人聲時全部算靜音。"""
+    import numpy as np
+
+    import mms_align as M
+
+    y = np.zeros(100 * 320, np.float32)
+    y[20 * 320:80 * 320] = 0.0009   # 低於 SILENT_RMS
+    em = M.cost_in_silence(np.zeros((100, 5), np.float32), y)
+    assert not em[15:85].any() and (em[:15, 1:-1] < 0).all() and (em[85:, 1:-1] < 0).all()
+    assert (M.cost_in_silence(np.zeros((100, 5), np.float32), y * 0.01)[:, 1:-1] < 0).all()
+
+
+def test_align_uses_the_silence_cost(monkeypatch, tmp_path):
+    import numpy as np
+
+    import mms_align as M
+
+    y = np.zeros(100 * 320, np.float32)
+    y[:50 * 320] = 0.1
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False)))
+    for name in ("ensure_pypinyin", "ensure_model", "refine"):
+        monkeypatch.setattr(M, name, lambda *a, **k: None)
+    monkeypatch.setattr(M, "load_vocal", lambda *a: y)
+    monkeypatch.setattr(M, "emissions", lambda *a, **k: (np.zeros((100, 5), np.float32), 0.02))
+    got = []
+
+    def fa(em, *a, **k):
+        got.append(em)
+        return [{"line": 0, "pos": 0, "text": "a", "start": 0.0, "end": 1.0, "ctc": 0.3, "conf": 1.0, "reasons": []}]
+
+    monkeypatch.setattr(M, "force_align", fa)
+    M.align(tmp_path, ["a"], tmp_path, [])
+    assert not got[0][:50].any() and (got[0][60:, 1:-1] == -M.SILENT_COST).all()
