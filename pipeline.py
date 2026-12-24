@@ -2050,11 +2050,18 @@ def shift_piece(y: np.ndarray, sr: int, semis: int, speed: float, a: int, b: int
 
 
 def join_pieces(pieces: list, bounds: list[tuple[int, int]], n: int, sr: int, speed: float) -> np.ndarray:
-    """把各段接回去：交界處用 40 ms 交叉淡化，聽不出接縫。"""
+    """把各段接回去：交界處用 40 ms 交叉淡化。
+
+    fork：各段是分開移調的，重疊處的相位對不上，直接線性淡化音量會凹下去。所以：
+    1. 下一段在原本時間點的前後 5 ms 內找和上一段尾巴最吻合的位置。位移每段都從原本的時間點算，
+       不會累積，伴奏和旋律線、歌詞不會越來越不同步。
+    2. 依兩邊的相關程度調整淡化音量：不相關時保持功率，完全同相時就是線性（不會凸起來）。"""
     total = int(round(n / speed))
     ch = pieces[0][0].shape[0]
     out = np.zeros((ch, total), dtype=np.float32)
     xf = int(0.04 * sr)
+    reach = int(0.005 * sr)
+    t = np.linspace(0, 1, xf, dtype=np.float32)
     for i, ((seg, sa), (a, b)) in enumerate(zip(pieces, bounds)):
         g0 = int(round(a / speed)) - (xf // 2 if i else 0)
         g1 = int(round(b / speed)) + (xf - xf // 2 if i < len(bounds) - 1 else 0)
@@ -2062,13 +2069,23 @@ def join_pieces(pieces: list, bounds: list[tuple[int, int]], n: int, sr: int, sp
         off = int(round(sa / speed))
         l0, l1 = g0 - off, g1 - off
         l1 = min(l1, seg.shape[1])
-        g1 = g0 + (l1 - l0)
-        w = np.ones(g1 - g0, dtype=np.float32)
-        if i:
-            w[:xf] = np.linspace(0, 1, xf, dtype=np.float32)
-        if i < len(bounds) - 1:
-            w[-xf:] = np.linspace(1, 0, xf, dtype=np.float32)
-        out[:, g0:g1] += seg[:, l0:l1] * w
+        if not i:
+            out[:, g0:g0 + l1 - l0] = seg[:, l0:l1]
+            continue
+        tail = out[:, g0:g0 + xf]   # 上一段的尾巴（還沒淡出），下面直接改 out
+        lo, hi = min(reach, l0), min(reach, seg.shape[1] - l1)
+        near = seg[:, l0 - lo:l0 + xf + hi].astype(np.float64)
+        match = sum(np.correlate(y, x, "valid") for y, x in zip(near, tail.astype(np.float64)))
+        power = np.cumsum(np.concatenate([[0.0], (near ** 2).sum(0)]))
+        score = match / np.sqrt(power[xf:] - power[:-xf] + 1e-12)
+        lag = int(np.argmax(score)) - lo if score.max() > 0 else 0   # 沒有正相關的位置（例如靜音）就不動
+        l0, l1 = l0 + lag, l1 + lag
+        head = seg[:, l0:l0 + xf]
+        rho = float(np.vdot(tail, head)) / math.sqrt(float(np.vdot(tail, tail)) * float(np.vdot(head, head)) + 1e-12)
+        gain = 1 / np.sqrt(t * t + (1 - t) ** 2 + 2 * max(rho, 0.0) * t * (1 - t))   # 負相關不再加大
+        tail *= (1 - t) * gain
+        tail += head * t * gain
+        out[:, g0 + xf:g0 + l1 - l0] = seg[:, l0 + xf:l1]
     return out
 
 
