@@ -292,6 +292,9 @@ function startNodes() {
   const c = ac();
   stopNodes();
   const now = c.currentTime + 0.06;
+  // 標準化的音量在舊的淡完（最晚 35 ms）、新的還沒開始的空檔換：直接改的話，還在播的那 25 ms 會跳一下
+  const gap = now - 0.01;
+  if (S.bus) { S.bus.gain.setValueAtTime(busGain(), gap); syncMonGain(gap); }
   const pos = S.t / S.speed;
   const srcs: Record<string, AudioBuffer | null> = { lead: S.bufs.lead, back: S.bufs.back, inst: S.bufs.inst, guide: S.guide };
   for (const [k, buf] of Object.entries(srcs)) {
@@ -335,7 +338,7 @@ export const togglePlay = () => (S.playing || S.wantPlay ? pause() : play());
 function songBus() {
   const c = ac();
   if (!S.bus) {
-    const g = c.createGain();
+    const g = c.createGain(); g.gain.value = busGain();
     const lim = c.createDynamicsCompressor();
     lim.threshold.value = -1; lim.knee.value = 0; lim.ratio.value = 20;
     lim.attack.value = 0.002; lim.release.value = 0.15;
@@ -343,8 +346,6 @@ function songBus() {
     g.connect(lim).connect(S.master).connect(c.destination);
     S.bus = g;
   }
-  S.bus.gain.value = Math.pow(10, normGain() / 20);
-  syncMonGain();
   return S.bus;
 }
 // 開著的音軌（音量 ≥ 50%）組合；「原唱只給我聽」時觀眾聽不到原唱，以沒有原唱的組合為準
@@ -358,14 +359,17 @@ function songNormDb() {
   const [lo, hi] = m.norm_range || [-15, 12];
   return Math.min(hi, Math.max(lo, m.norm_target - lufs));
 }
-const normGain = () => (S.normVol && S.song ? songNormDb() : 0);
+const busGain = () => Math.pow(10, (S.normVol && S.song ? songNormDb() : 0) / 20);
 export function normText() {
   const db = songNormDb();
   const lufs = S.song ? ((S.song.combo_lufs || {})[comboKey()] ?? S.song.lufs) : null;
   return lufs != null ? `這首 ${lufs.toFixed(1)} LUFS，${S.normVol ? (db >= 0 ? "+" : "") + db.toFixed(1) + " dB" : "未調整"}` : "";
 }
 export function syncNorm() {
-  if (S.bus) S.bus.gain.setTargetAtTime(Math.pow(10, normGain() / 20), S.bus.context.currentTime, 0.12);   // 平滑變化，不會突然跳
+  if (!S.bus) return;
+  const t = S.bus.context.currentTime;
+  S.bus.gain.cancelScheduledValues(t);   // 剛開始播放時排在空檔的舊目標作廢，不然等一下會蓋掉新的
+  S.bus.gain.setTargetAtTime(busGain(), t, 0.12);   // 平滑變化，不會突然跳
 }
 export function setNormVol(on: boolean) { S.normVol = on; store.set("normVol", on); syncNorm(); }
 
@@ -376,28 +380,31 @@ function startNode(k: string, buf: AudioBuffer, when: number, pos: number) {
   n.f.connect(g);
   const bus = songBus();
   const mon = monActive() ? S.mon : null;
-  if (S.leadPrivate && k === "lead") {                             // 原唱：只進自己聽的那一路
-    if (mon) g.connect(mon.lead);
-    else ensureMonitor();   // 自己聽的那一路還沒接好（剛開程式）：原唱先不出聲，絕不送到觀眾那邊
+  if (S.leadPrivate && (k === "lead" || k === "guide")) {          // 原唱、導引音：只進自己聽的那一路
+    if (mon) g.connect(k === "lead" ? mon.lead : mon.dest);
+    else ensureMonitor();   // 自己聽的那一路還沒接好（剛開程式）：先不出聲，絕不送到觀眾那邊
   }
-  else if (["lead", "back", "inst"].includes(k)) g.connect(k === "lead" ? audienceLead() : bus);   // 觀眾聽的混音（自己那一路也會收到一份）
-  else if (mon && k === "guide") g.connect(mon.dest);              // 導引音：只給自己
+  else if (k === "lead") g.connect(audienceOut(k, bus));
+  else if (k === "guide") g.connect(audienceOut(k, c.destination));
+  else if (k === "back" || k === "inst") g.connect(bus);           // 觀眾聽的混音（自己那一路也會收到一份）
   else { g.connect(c.destination); if (mon) g.connect(mon.dest); }
   S.nodes[k] = { ...n, g };
 }
-// 原唱給觀眾的那一路另外經過這個節點：打開「原唱只給我聽」的當下整個拆掉，淡出中的、還在播的一起斷
-let leadOut: GainNode | null = null;
-function audienceLead() {
-  if (!leadOut) { leadOut = ac().createGain(); leadOut.connect(songBus()); }
-  return leadOut;
+// 原唱、導引音給觀眾的那一路各另外經過一個節點：打開「原唱只給我聽」的當下整個拆掉，淡出中的、還在播的一起斷
+let audOut: Record<string, GainNode> = {};
+function audienceOut(k: string, to: AudioNode) {
+  if (!audOut[k]) { audOut[k] = ac().createGain(); audOut[k].connect(to); }
+  return audOut[k];
 }
 
 /* ------------------------------------------------------------ 原唱只給我聽
    觀眾：伴奏＋合音，走原本的「音樂輸出裝置」。自己：同一份混音再加上原唱和導引音，經由另一個輸出裝置（耳機）播出。
    兩路在耳機裡是同一條路徑，所以原唱和伴奏不會有時間差 */
 const monActive = () => !!(S.leadPrivate && S.mon && S.mon.ok);
-function syncMonGain() {
-  if (S.mon && S.bus) S.mon.lead.gain.value = S.bus.gain.value * (S.masterVol ?? 1);   // 原唱跟著音量標準化和音量拉桿
+function syncMonGain(at = 0) {   // 原唱跟著音量標準化和音量拉桿。at：什麼時候換，不給就是現在
+  if (!S.mon) return;
+  S.mon.lead.gain.cancelScheduledValues(at);
+  S.mon.lead.gain.setValueAtTime(busGain() * (S.masterVol ?? 1), at);
 }
 async function setupMonitor() {
   if (!S.leadPrivate) { if (S.mon) { S.mon.ok = false; S.mon.el.pause(); } return false; }
@@ -415,9 +422,9 @@ async function setupMonitor() {
   }
   if (typeof S.mon.el.setSinkId !== "function") throw new Error("這個視窗不支援指定第二個輸出裝置");
   await S.mon.el.setSinkId(d.deviceId);
+  if (!S.leadPrivate) return false;   // 等的時候關掉了
   await S.mon.el.play();
   S.mon.ok = true;
-  syncMonGain();
   return true;
 }
 let monPending = false, monErr = { msg: "", at: 0 };
@@ -425,22 +432,27 @@ let monPending = false, monErr = { msg: "", at: 0 };
 function monToast(msg: string) {
   if (msg === monErr.msg && Date.now() - monErr.at < 30000) return;
   monErr = { msg, at: Date.now() };
-  toast(msg + "。原唱目前靜音（沒有送給觀眾）", 7000);
+  toast(msg + "。原唱和導引音目前靜音（沒有送給觀眾）", 7000);
 }
 function ensureMonitor() {
   if (monPending) return;
   monPending = true;
-  setupMonitor().then(() => { monErr = { msg: "", at: 0 }; rewire(); })   // 接上了：之後再拔掉要再提示
-    .catch(e => monToast(e.message))
+  setupMonitor().then(ok => { if (ok) { monErr = { msg: "", at: 0 }; rewire(); } })   // 接上了：之後再拔掉要再提示
+    .catch(e => { if (S.leadPrivate) monToast(e.message); })
     .finally(() => { monPending = false; });
 }
+let privReq = 0;
 export async function setLeadPrivate(on: boolean, quiet: boolean) {
   S.leadPrivate = on; store.set("leadPrivate", on);
-  if (on) { leadOut?.disconnect(); leadOut = null; }   // 不等下面接耳機：按下去觀眾那邊就沒有原唱
+  const req = ++privReq;
+  if (on) { Object.values(audOut).forEach(o => o.disconnect()); audOut = {}; }   // 不等下面接耳機：按下去觀眾那邊就沒有原唱和導引音
   let ok = false;
   // 接不上時照樣保持開著：原唱靜音、不送給觀眾（說明頁的承諾），要送給觀眾得自己按掉
   try { ok = await setupMonitor(); if (ok) monErr = { msg: "", at: 0 }; }
-  catch (e: any) { if (S.mon) S.mon.ok = false; if (!quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
+  catch (e: any) {
+    if (req === privReq) { if (S.mon) S.mon.ok = false; if (!quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
+  }
+  if (req !== privReq) return;   // 等耳機接好的時候又按了一次：交給那一次
   syncNorm();
   rewire();
   if (!quiet && ok) toast(`原唱只從「${MON_LABEL}」播出，觀眾那邊只有伴奏和合音`, 4000);
