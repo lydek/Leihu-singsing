@@ -368,8 +368,12 @@ export function normText() {
 export function syncNorm() {
   if (!S.bus) return;
   const t = S.bus.context.currentTime;
-  S.bus.gain.cancelScheduledValues(t);   // 剛開始播放時排在空檔的舊目標作廢，不然等一下會蓋掉新的
-  S.bus.gain.setTargetAtTime(busGain(), t, 0.12);   // 平滑變化，不會突然跳
+  const glide = (p: AudioParam, v: number) => {
+    p.cancelScheduledValues(t);   // 剛開始播放時排在空檔的舊目標作廢，不然等一下會蓋掉新的
+    p.setTargetAtTime(v, t, 0.12);   // 平滑變化，不會突然跳
+  };
+  glide(S.bus.gain, busGain());
+  if (S.mon) glide(S.mon.lead.gain, monGain());   // 耳機裡的原唱一起跟上
 }
 export function setNormVol(on: boolean) { S.normVol = on; store.set("normVol", on); syncNorm(); }
 
@@ -401,10 +405,11 @@ function audienceOut(k: string, to: AudioNode) {
    觀眾：伴奏＋合音，走原本的「音樂輸出裝置」。自己：同一份混音再加上原唱和導引音，經由另一個輸出裝置（耳機）播出。
    兩路在耳機裡是同一條路徑，所以原唱和伴奏不會有時間差 */
 const monActive = () => !!(S.leadPrivate && S.mon && S.mon.ok);
-function syncMonGain(at = 0) {   // 原唱跟著音量標準化和音量拉桿。at：什麼時候換，不給就是現在
+const monGain = () => busGain() * (S.masterVol ?? 1);   // 原唱跟著音量標準化和音量拉桿
+function syncMonGain(at = 0) {   // at：什麼時候換，不給就是現在
   if (!S.mon) return;
   S.mon.lead.gain.cancelScheduledValues(at);
-  S.mon.lead.gain.setValueAtTime(busGain() * (S.masterVol ?? 1), at);
+  S.mon.lead.gain.setValueAtTime(monGain(), at);
 }
 async function setupMonitor() {
   if (!S.leadPrivate) { if (S.mon) { S.mon.ok = false; S.mon.el.pause(); } return false; }
