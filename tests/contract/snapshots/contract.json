@@ -3658,7 +3658,7 @@
    "master_db": -3.42,
    "speed": 1.0,
    "start": 0.0,
-   "vocal": "/api/songs/songnew001/takes/20000101-000000-fix1/vocal/v2_1_light?t=<t>"
+   "vocal": "/api/songs/songnew001/takes/20000101-000000-fix1/vocal/v3_1_light?t=<t>"
   },
   "content_type": "application/json",
   "files": {
@@ -3666,31 +3666,31 @@
     "bed_lufs": -13.58,
     "master_db": -3.42
    },
-   "DATA/+library/songnew001/takes/20000101-000000-fix1.vocal_v2_1_light.wav": {
+   "DATA/+library/songnew001/takes/20000101-000000-fix1.vocal_v3_1_light.wav": {
     "audio": {
-     "channels": 1,
+     "channels": 2,
      "format": "WAV",
      "frames": 88200,
-     "pcm_sha256": "d4687b41650d38d4",
+     "pcm_sha256": "bbbb7fc225595e98",
      "peak_db": -1.9,
-     "rms_db": -10.8,
+     "rms_db": -10.6,
      "rms_db_16": [
       -9.8,
-      -10.5,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -10.4,
-      -12.0,
-      -180.0
+      -10.3,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -10.2,
+      -11.8,
+      -38.3
      ],
      "samplerate": 44100,
      "subtype": "PCM_16"
@@ -3711,12 +3711,12 @@
      "channels": 2,
      "format": "WAV",
      "frames": 88200,
-     "pcm_sha256": "e3e0c66503063349",
-     "peak_db": -9.6,
+     "pcm_sha256": "d7b865959fe2be6e",
+     "peak_db": -9.8,
      "rms_db": -16.9,
      "rms_db_16": [
-      -17.2,
-      -16.1,
+      -17.3,
+      -16.0,
       -16.1,
       -16.0,
       -16.0,
@@ -3729,8 +3729,8 @@
       -16.0,
       -17.2,
       -20.1,
-      -24.9,
-      -38.0
+      -25.0,
+      -38.1
      ],
      "samplerate": 44100,
      "subtype": "PCM_16"
@@ -3745,12 +3745,12 @@
    "channels": 2,
    "format": "WAV",
    "frames": 88200,
-   "pcm_sha256": "e3e0c66503063349",
-   "peak_db": -9.6,
+   "pcm_sha256": "d7b865959fe2be6e",
+   "peak_db": -9.8,
    "rms_db": -16.9,
    "rms_db_16": [
-    -17.2,
-    -16.1,
+    -17.3,
+    -16.0,
     -16.1,
     -16.0,
     -16.0,
@@ -3763,8 +3763,8 @@
     -16.0,
     -17.2,
     -20.1,
-    -24.9,
-    -38.0
+    -25.0,
+    -38.1
    ],
    "samplerate": 44100,
    "subtype": "PCM_16"
