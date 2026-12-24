@@ -531,6 +531,18 @@ def test_compact_skips_busy_song_and_variant_being_made(P, song):
     assert not (song / "lead.tmp.flac").exists() and (v / "lead.tmp.flac").read_bytes() == b"half"
 
 
+def test_compact_library_says_which_songs_to_retry_later(P, song):
+    """正在轉換 KEY 的歌會跳過：要說明，不然按鈕還在、看不出原因。已經壓縮過的歌沒有東西要做，不提。"""
+    msgs, asked = [], []
+    P.compact_library(lambda m, p: msgs.append(m), lambda sid: asked.append(sid) or True)
+    assert asked[0] == SID and P.stem_mark(song / "lead.flac") == ""
+    assert "1 首正在轉換 KEY，請稍後再壓縮一次" in msgs[-1] and "沒有全部轉換" not in msgs[-1]
+    P.compact_library(lambda m, p: msgs.append(m))
+    assert P.stem_mark(song / "lead.flac") == P.STEM_REDUCED and "KEY" not in msgs[-1]
+    P.compact_library(lambda m, p: msgs.append(m), lambda sid: True)
+    assert "KEY" not in msgs[-1]
+
+
 def test_files_that_cannot_be_deleted_are_not_counted_as_saved(P, song):
     """舊的移調版本、原始檔正在用而刪不掉：只算真的刪掉的，並且要回報。"""
     for n in P.STEMS:
