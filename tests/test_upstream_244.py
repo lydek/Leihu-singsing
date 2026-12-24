@@ -396,6 +396,49 @@ def test_combo_loudness_matches_the_real_mix(song, P):
         assert v == pytest.approx(P.integrated_loudness(mix, P.SR), abs=0.011), key
 
 
+def _whole_song_block_power(P, y, sr):
+    """改成分段濾波前的算法：整首一次濾波、逐取樣累加。"""
+    import numpy as np
+    from scipy.signal import lfilter
+
+    x = np.atleast_2d(np.asarray(y, dtype=np.float64))
+    for b, a in P._k_weight(sr):
+        x = lfilter(b, a, x, axis=1)
+    block, step = int(0.4 * sr), int(0.1 * sr)
+    p2 = np.cumsum(np.concatenate([np.zeros((x.shape[0], 1)), x ** 2], axis=1), axis=1)
+    idx = np.arange(1 + (x.shape[1] - block) // step) * step
+    return ((p2[:, idx + block] - p2[:, idx]) / block).sum(axis=0)
+
+
+@pytest.mark.parametrize("sr", [44100, 48000])
+@pytest.mark.parametrize("channels", [1, 2])
+@pytest.mark.parametrize("seconds", [0.4, 10.0, 10.25, 23.37])   # 一段 10 秒：剛好一段、跨一段、跨兩段
+def test_loudness_same_as_filtering_the_whole_song(P, sr, channels, seconds):
+    import numpy as np
+
+    n = round(sr * seconds)
+    t = np.arange(n) / sr
+    y = np.random.default_rng(0).standard_normal((channels, n)) * 0.02
+    y += 0.2 * np.sin(2 * np.pi * 110 * t) * (1 + np.sin(2 * np.pi * 0.13 * t))   # 忽大忽小，段落交界也有聲音
+    y = (y if channels == 2 else y[0]).astype(np.float32)   # 單聲道是一維
+    want = _whole_song_block_power(P, y, sr)
+    got = P._block_power(y, sr)
+    assert got.shape == want.shape and np.allclose(got, want, rtol=1e-8, atol=0)
+    assert abs(P.integrated_loudness(y, sr) - P._loudness_of(want)) < 0.01
+
+
+@pytest.mark.parametrize("sr", [44100, 48000])
+@pytest.mark.parametrize("shape", [(), (2,)])
+def test_loudness_none_when_too_short_or_silent(P, sr, shape):
+    import numpy as np
+
+    short = int(0.4 * sr) - 1
+    assert P._block_power(np.ones((*shape, short), dtype=np.float32), sr) is None
+    assert P.integrated_loudness(np.ones((*shape, short), dtype=np.float32), sr) is None
+    assert P.integrated_loudness(np.zeros((*shape, 0), dtype=np.float32), sr) is None
+    assert P.integrated_loudness(np.zeros((*shape, sr * 12), dtype=np.float32), sr) is None
+
+
 def test_opening_a_song_refreshes_stale_loudness_in_background(song, client, monkeypatch, P):
     from leihu.web import library
 

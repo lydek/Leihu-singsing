@@ -168,3 +168,81 @@ def test_suggest_key_thresholds(app_module):
     assert P.suggest_key(few, 0) == {"shift": 0, "share": 0.28, "suggest": 0}   # 差 3 個半音的不到 3 成
     both = np.r_[np.full(100, -6.0), np.full(100, 6.0)]
     assert P.suggest_key(both, 0) == {"shift": 6, "share": 1.0, "suggest": -6}   # -6 和 +6 是同一個音
+
+
+# ---------------------------------------------------------------- onset_offset：用開口瞬間對齊
+
+
+def _voice(seed: int, gain: float = 0.3) -> np.ndarray:
+    """30 秒、16 kHz：在不規則的時間開口，每個字 0.15 秒。不同 seed 的開口時間不同。"""
+    r = np.random.default_rng(seed)
+    y = r.standard_normal(16000 * 30).astype(np.float32) * 1e-3
+    for t in np.cumsum(r.uniform(0.3, 0.9, 45)):
+        i = int(t * 16000)
+        y[i:i + 2400] += gain * np.sin(2 * np.pi * 220 * np.arange(len(y[i:i + 2400])) / 16000).astype(np.float32)
+    return y
+
+
+@pytest.fixture
+def duet(app_module):
+    """主唱和合音的開口時間完全不同的歌。"""
+    import soundfile as sf
+
+    import pipeline as P
+
+    d = P.LIB / "onsettest1"
+    d.mkdir(parents=True, exist_ok=True)
+    lead, back = _voice(1), _voice(3)
+    sf.write(str(d / "lead.flac"), lead, 16000)
+    sf.write(str(d / "back.flac"), back, 16000)
+
+    def run(voice, mode):
+        (d / "meta.json").write_text(json.dumps({"id": d.name, "title": "t", **({"vocal_mode": mode} if mode else {})}), "utf-8")
+        i = round((START + 0.2) * 16000)   # 從歌曲 5 秒開始錄、慢 0.2 秒
+        return P.onset_offset(d, voice[i:i + 16000 * 20], START, 1.0)
+
+    yield d, lead, back, run
+    shutil.rmtree(d, ignore_errors=True)
+
+
+def test_onset_offset_all_mode_uses_lead_and_back(duet):
+    """合唱模式：你唱的那幾句被分到合音軌，也要對得到。"""
+    d, lead, back, run = duet
+    assert abs(run(back, None) - 0.2) > 0.3   # 只看主唱軌會對到不相干的位置
+    assert run(back, "all") == pytest.approx(0.2, abs=0.011)
+    assert run(lead, "all") == pytest.approx(0.2, abs=0.011)
+    (d / "back.flac").unlink()       # 沒有合音軌：只用主唱
+    assert run(lead, "all") == pytest.approx(0.2, abs=0.011)
+
+
+def test_onset_offset_normal_song_ignores_back(duet):
+    d, lead, _, run = duet
+    got = run(lead, None)
+    assert got == pytest.approx(0.2, abs=0.011)
+    (d / "back.flac").write_bytes(b"broken")   # 一般的歌不讀合音軌
+    assert run(lead, None) == got
+
+
+def test_onset_offset_normal_song_still_reads_damaged_lead(duet):
+    """一般的歌照舊退回 ffmpeg：壞了一小段的 FLAC，soundfile 讀不了，還是對得到。"""
+    import soundfile as sf
+
+    import pipeline as P
+
+    d, lead, _, run = duet
+    p = d / "lead.flac"
+    raw = p.read_bytes()
+    mid = len(raw) // 2
+    p.write_bytes(raw[:mid] + bytes(2000) + raw[mid + 2000:])
+    with pytest.raises(sf.SoundFileRuntimeError):
+        P.analysis_vocal(d)
+    assert run(lead, None) == pytest.approx(0.2, abs=0.011)
+
+
+@pytest.mark.parametrize("mode", [None, "all"])
+def test_onset_offset_none_when_stem_missing_or_unreadable(duet, mode):
+    d, lead, _, run = duet
+    (d / "lead.flac").write_bytes(b"broken")
+    assert run(lead, mode) is None
+    (d / "lead.flac").unlink()
+    assert run(lead, mode) is None
