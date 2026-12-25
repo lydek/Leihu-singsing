@@ -1065,16 +1065,17 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
             if msg not in meta.get("notes", []):
                 meta["notes"] = meta.get("notes", []) + [msg]
                 write_meta(d, meta)
+    mix = decode_mix(d, tmp)
     try:
         try:
-            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
+            outs = _separate(vmodel, mix, tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
         except JobCancelled:
             raise
         except Exception as e:
             if not (vhq and autocast) or "out of memory" in str(e).lower() or "GpuStalled" in type(e).__name__ or _no_worker(e):
                 raise
             log_error("autocast vocal separation", e)
-            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, False, vlabel, report, 0.08, 0.26, cpu, lean)
+            outs = _separate(vmodel, mix, tmp, overlap, False, vlabel, report, 0.08, 0.26, cpu, lean)
             # fork（22）：一般精度重試成功才算混合精度的問題（兩種都失敗交給下面退回標準模型）；
             # 之後（含這首的第二段）都改用一般精度
             _AUTOCAST["bad"] = True
@@ -1100,7 +1101,8 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
         ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir()
-        outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
+        mix = decode_mix(d, tmp)   # 剛才的暫存檔一起清掉了
+        outs = _separate(vmodel, mix, tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
     vname = "bs_roformer" if vhq else "mdx"   # 之後可以找出還沒用新模型處理的歌（fork：三軌換好才寫進 meta）
     voc = tmp / "vocals_only.wav"
     _pick(outs, "vocals").replace(voc)
@@ -1152,7 +1154,7 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     lead_p = _pick(outs2, "vocals")
     back_p = _pick(outs2, "instrumental")
 
-    n = sf.info(str(stem_path(d, "mix"))).frames
+    n = sf.info(str(mix)).frames
     update_meta(d, back_ranges_done=[], back_ranges_v=None)   # fork：新的分軌還沒套用過合音段落（中斷了由背景掃描補做）
     # 三軌一起換：寫到一半失敗（磁碟滿、檔案被鎖）不會留下新主唱配舊伴奏
     _replace_stems(d, {name: fit_length(read_audio(p), n)
@@ -1186,7 +1188,7 @@ def separate_dsp(d: Path, report) -> None:
     from scipy.ndimage import uniform_filter1d
 
     report("以聲像位置分離（備援模式）", 0.1)
-    mix = read_audio(stem_path(d, "mix"))
+    mix = np.clip(read_audio(mix_path(d)), -1.0, 1.0)   # fork：保留的原檔解碼後可能超過滿刻度，mix.flac 存檔時會截斷
     n = mix.shape[1]
     N, H = 2048, 512
     L = librosa.stft(mix[0], n_fft=N, hop_length=H)
