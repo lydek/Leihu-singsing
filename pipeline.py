@@ -1135,8 +1135,21 @@ def _stems_complete(d: Path) -> bool:
     # 沒有長度時不能當成 0 秒去比：壞到只剩幾毫秒的分軌會通過。型別不對的（true、"false"、超大的整數）也不能相信
     if type(want) not in (int, float) or not 0 < want < 1e6 or (meta.get("steps") or {}).get("import") is not True:
         return False
-    stems = [_probe(stem_path(d, s)) for s in ("mix", *STEMS)]
+    # fork：保留的原檔（source.*）只看有沒有：m4a 要 ffmpeg 才讀得了，刪原始檔之前 compact_song 會整個解碼
+    kept = mix_path(d).name.startswith("source.")
+    stems = [_probe(stem_path(d, s)) for s in (STEMS if kept else ("mix", *STEMS))]
     return all(p and abs(p[3] / p[0] - want) < 0.01 for p in stems)
+
+
+def _mix_readable(d: Path) -> bool:
+    src = mix_path(d)
+    if not src.name.startswith("source."):
+        return _readable(src)
+    try:
+        read_mix(d)
+        return True
+    except UserError:
+        return False
 
 
 def storage_report() -> dict:
@@ -1278,13 +1291,13 @@ def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
             saved -= _tree_info(v)[0]
             fail(v.name, IOError("舊的移調版本沒有全部刪掉"))
     originals = list(d.glob("original.*")) if (meta.get("steps") or {}).get("import") else []
-    if originals and not (_stems_complete(d) and _readable(stem_path(d, "mix"))):   # 原始檔可能是唯一能重新分離的來源
+    if originals and not (_stems_complete(d) and _mix_readable(d)):   # 原始檔可能是唯一能重新分離的來源
         log_error(f"compact {d.name}", IOError("分軌不完整或 mix 讀不到，保留原始檔"))
     else:
         for f in originals:
             try:
                 size = f.stat().st_size
-                _flush_to_disk(stem_path(d, "mix"))
+                _flush_to_disk(mix_path(d))
                 f.unlink()
                 saved += size
             except OSError as e:
@@ -1603,6 +1616,9 @@ def step_import(d: Path, report) -> None:
         steps["import"] = True
         update_meta(d, duration=round(y.shape[1] / SR, 3), steps=steps,
                     lufs=lufs, peak_db=round(20 * np.log10(max(peak, 1e-6)), 2))
+        if meta.get("dl_state"):   # fork：預先下載好、還沒輪到就先處理：歌名不再標「排隊下載」，重開也不會再下載
+            update_meta(d, prefetched=False)
+            set_dl_state(d, None)
     # 記好「已匯入」才刪原始檔：中途失敗時原始檔還在，重做匯入讀得到（mix 已經是同一首歌，統一成 44.1 kHz）
     try:
         if mix:

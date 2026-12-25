@@ -245,8 +245,14 @@ def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autoca
         first.extend((vocals.copy(), inst.copy()))   # 寫檔時的壓音量會就地改陣列
         return vocals, inst
 
-    def mean(vocals, inst):
-        return (first[0] + vocals) / 2, (first[1] + inst) / 2
+    def mean(vocals, inst):   # 就地算、算完就放掉：5 分鐘的歌一份 212 MB，寫檔時不用再多留一份
+        v, i = first
+        first.clear()
+        v += vocals
+        v *= 0.5
+        i += inst
+        i *= 0.5
+        return v, i
     for p in _separate_one(P, progress, parts[0], inp, out, overlap, autocast, f"{label}（1／2）", start, span * 0.6, lean, keep):
         Path(p).unlink(missing_ok=True)   # 第一個模型寫出的分軌用不到，長歌一對好幾百 MB
     return _separate_one(P, progress, parts[1], inp, out, overlap, autocast, f"{label}（2／2）",
