@@ -447,7 +447,9 @@ class Jobs:
         return None, None, held and not self.paused
 
     def submit(self, kind: str, song_id: str, fn, label: str = "", on_cancel=None) -> str:
-        """on_cancel（fork）：還沒開始就被使用者停止時呼叫（例如搬移歌曲庫排隊時先暫停了佇列，要恢復）。"""
+        """on_cancel（fork）：還沒開始就被使用者停止時呼叫（例如搬移歌曲庫排隊時先暫停了佇列，要恢復）。
+        沒給時用工作自己帶的 fn.on_cancel（auto_align）。"""
+        on_cancel = on_cancel or getattr(fn, "on_cancel", None)
         jid = uuid.uuid4().hex[:10]
         with self.cv:
             if on_cancel:

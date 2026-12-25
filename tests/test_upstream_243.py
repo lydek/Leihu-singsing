@@ -241,6 +241,22 @@ def test_local_align_job_cancel_does_not_fall_back(song, monkeypatch):
     assert not (song / "lyrics.lrc").exists()
 
 
+def test_claude_align_keeps_its_times_when_forced_alignment_scores_low(song, client, monkeypatch):
+    """fork：強制對齊的分數太低（多半對錯地方）：留著 Claude 已經付費的結果。"""
+    import claude_api as C
+    import gpu_worker as G
+    import mms_align as M
+    import pipeline as P
+
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
+    monkeypatch.setattr(M, "can_align", lambda lines: True)
+    monkeypatch.setattr(G, "call", lambda *a, **k: [
+        {"line": i, "pos": 0, "start": 40.0 + i, "ctc": M.MIN_SCORE - 0.01, "conf": 1.0, "reasons": []} for i in (0, 1)])
+    r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert "[00:4" not in r.get_json()["lrc"] and P.read_meta(song)["align_method"] == "claude"
+
+
 def test_claude_align_uses_forced_alignment_for_sung_lines(song, client, monkeypatch):
     import claude_api as C
     import pipeline as P
@@ -303,9 +319,12 @@ def test_replacing_the_whole_lyrics_clears_the_check_list(song, client, how):
     assert not (song / P.CHECK_FILE).exists() and "align_check" not in P.read_meta(song)
 
 
-@pytest.mark.parametrize("meta", [{}, {"back_ranges": [[1, 2]]}, {"vocal_mode": "all", "back_ranges": [[1, 2]]}])
-def test_mms_align_always_hears_backing_vocals(song, monkeypatch, meta):
-    """fork：歌聲常被分到合音軌，不管哪一種模式，整首都聽主唱＋合音。"""
+@pytest.mark.parametrize(("meta", "want"), [
+    ({}, [[0, 1e9]]), ({"separation": "uvr", "back_ranges": [[1, 2]]}, [[0, 1e9]]),
+    ({"separation": "dsp"}, None), ({"separation": "dsp", "back_ranges": [[1, 2]]}, [[1, 2]]),
+    ({"separation": "dsp", "vocal_mode": "all"}, [[0, 1e9]])])
+def test_mms_align_hears_backing_vocals(song, monkeypatch, meta, want):
+    """fork：歌聲常被分到合音軌，整首都聽主唱＋合音；聲像分離的合音軌混著伴奏，只加使用者指定的段落。"""
     import gpu_worker as G
     import mms_align as M
     import pipeline as P
@@ -316,7 +335,7 @@ def test_mms_align_always_hears_backing_vocals(song, monkeypatch, meta):
     monkeypatch.setattr(G, "call", lambda name, d, lines, skip, ranges, *a, **k:
                         seen.append(ranges) or [{"line": 0, "pos": 0, "start": 1.0, "conf": 1.0, "reasons": []}])
     P.mms_align_lines(song, ["一"])
-    assert seen == [[[0, 1e9]]]
+    assert seen == [want]
 
 
 @pytest.mark.parametrize("how", ["use", "import", "undo"])

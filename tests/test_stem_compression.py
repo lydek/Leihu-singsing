@@ -22,8 +22,12 @@ def _noise(level, n=N, ch=2, seed=0):
 
 
 def _older(path):
-    """程式留下的舊 WAV 比 FLAC 舊；比較新的當成使用者自己放的，一律保留。"""
+    """程式留下的舊 WAV 比 FLAC 舊；比較新的當成使用者自己放的，一律保留。建立時間改不了，所以是 FLAC 換成比較新的。"""
     os.utime(path, (1, 1))
+    flac = path.with_suffix(".flac")
+    if flac.exists():
+        t = path.stat().st_ctime_ns + 10**9
+        os.utime(flac, ns=(t, t))
 
 
 def _snr(a, b):
@@ -466,13 +470,19 @@ def test_compact_deletes_wav_that_matches_flac(P, song):
     assert not (song / "mix.wav").exists() and (song / "mix.flac").exists()
 
 
-def test_compact_keeps_wav_that_the_user_put_next_to_the_flac(P, song):
+@pytest.mark.parametrize("copied", [False, True])   # True：複製進來的舊檔案，Windows 保留原本的修改時間，只有建立時間是新的
+def test_compact_keeps_wav_that_the_user_put_next_to_the_flac(P, song, copied):
     """使用者修好主唱另存成 lead.wav 放在旁邊：格式、長度都一樣，但比 FLAC 新，不能當成舊檔刪掉。"""
     for n in P.STEMS:
         P.write_wav(song / f"{n}.flac", _noise(0.2), mark="" if n == "lead" else P.STEM_REDUCED)
     P.write_wav(song / "lead.wav", _noise(0.1, seed=9))
-    t = (song / "lead.flac").stat().st_mtime_ns + 10**9
-    os.utime(song / "lead.wav", ns=(t, t))
+    if copied:
+        os.utime(song / "lead.wav", (1.4e9, 1.4e9))   # 2014 年
+        t = (song / "lead.wav").stat().st_ctime_ns - 10**9
+        os.utime(song / "lead.flac", ns=(t, t))
+    else:
+        t = (song / "lead.flac").stat().st_mtime_ns + 10**9
+        os.utime(song / "lead.wav", ns=(t, t))
     before = (song / "lead.wav").read_bytes(), (song / "lead.flac").read_bytes()
     assert P.storage_report()["saving"] == 0
     assert P.compact_song(song) == 0
@@ -743,8 +753,29 @@ def test_compact_library_lets_other_jobs_go_first(P, song, monkeypatch):
                 assert msgs[0] == "先做其他工作，之後接著做"
                 assert before["saved"] == sum(sizes)
         assert q.get(jid)["status"] == "done"   # 沒有別的工作在等：一次做完
-        assert len([s for s in sizes if s > 0]) == 2 and before["saved"] < sum(sizes)
+        assert len([s for s in sizes if s > 0]) == 2 and before["saved"] == sum(sizes)
         assert all(P.stem_mark(d / "lead.flac") == P.STEM_REDUCED for d in (song, other))
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+
+
+def test_compact_total_survives_a_pause(P, song, monkeypatch):
+    """按全部暫停、開始直播時也是從頭再跑：完成時的總數要包含暫停前省下的。"""
+    other = P.LIB / "stemcomp02"
+    shutil.copytree(song, other)
+    try:
+        sizes = {SID: 30_000_000, "stemcomp02": 40_000_000}
+        monkeypatch.setattr(P, "compact_song", lambda d, *a: sizes.pop(d.name, 0))
+        before, msgs = {}, []
+
+        def pause(m, p):
+            if len(sizes) == 1:
+                raise P.JobDeferred("paused")
+
+        with pytest.raises(P.JobDeferred):
+            P.compact_library(pause, before=before)
+        P.compact_library(lambda m, p: msgs.append(m), before=before)
+        assert msgs[-1] == "完成：省下 70 MB"
     finally:
         shutil.rmtree(other, ignore_errors=True)
 

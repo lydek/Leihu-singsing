@@ -7,7 +7,7 @@ import { libGen, reprocessMax, setVocalMode } from "../lib/library";
 import { app, practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { fmt } from "../lib/util";
-import { autoChars, cur, distributeChars, holdLyrHeight, lineIndexAt, lineLimit, pause, play, S, seek, setLineEnds, setLines } from "./engine";
+import { autoChars, cur, distributeChars, holdLyrHeight, lineIndexAt, lineLimit, pause, play, rollEditing, S, seek, setLineEnds, setLines } from "./engine";
 import { FT } from "./fineTune";
 import { KS, requestFuri } from "./kana";
 import { isPunct, lrcTime, parseLrc, toLrc, type Line } from "./lyrics";
@@ -417,6 +417,8 @@ export function renderTiming() {
   syncFirstLine();
   LP.rows = S.lines.map(l => ({ t: lrcTime(l.t), text: l.text }));
 }
+/* fork：逐句調整的時間打到一半（草稿在 LP.rows，離開輸入框才寫回） */
+const typingTime = () => !!document.activeElement?.closest(".trow") && LP.rows.some((r, i) => S.lines[i] && r.t !== lrcTime(S.lines[i].t));
 export function highlightTiming(t: number) {
   if (LP.tab !== "time") return;
   let k = -1; for (let i = 0; i < S.lines.length; i++) if (S.lines[i].t <= t + 0.05) k = i;
@@ -597,10 +599,11 @@ const alignMsg = (m: any) => m.align_method === "mms"
 const alignShown = new Set<string>();   // 已經換上（或不用換）的對齊工作
 const ownAlign = new Map<string, string>();   // 這個視窗套用、匯入時排的對齊 → 先套上的粗略歌詞
 /* fork：對齊做完，把伺服器上的結果換到畫面，不然留著舊的時間，之後一存就蓋掉對齊結果。
-   歌詞動過就不換；現在不能換（打點中、逐字微調或別的對齊還沒完、還沒存完、連線失敗）就等下一次輪詢（pollJobs 每次都會叫） */
+   歌詞動過就不換；現在不能換（打點中、正在拖字或改時間、逐字微調或別的對齊還沒完、還沒存完、連線失敗）就等下一次輪詢（pollJobs 每次都會叫） */
 export async function showAligned(job: string) {
   const sid = S.song!.id, gen = libGen, old = S.lrc;
-  const here = () => S.song?.id === sid && libGen === gen && S.lrc === old && !tap && !savePending && !LP.alignBusy && !FT.open;
+  const here = () => S.song?.id === sid && libGen === gen && S.lrc === old && !tap && !savePending && !LP.alignBusy && !FT.open
+    && !rollEditing() && !typingTime();
   if (alignShown.has(job) || !here() || old !== (ownAlign.get(job) ?? lyrState?.lrc)) return;
   alignShown.add(job);
   try {

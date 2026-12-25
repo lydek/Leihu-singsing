@@ -287,7 +287,7 @@ def _romanize(units: list[tuple[int, str]]) -> list[str]:
 
 # ───────────────────────── 聲音 ─────────────────────────
 def load_vocal(d: Path, back_ranges=None) -> np.ndarray:
-    """主唱人聲 16 kHz 單聲道。指定成合音的段落（例如男聲 RAP）把合音軌也加進來，那段的歌詞才對得到。"""
+    """主唱人聲 16 kHz 單聲道，back_ranges 的段落把合音軌也加進來（平常是整首，見 mms_align_lines），唱在合音軌的歌詞才對得到。"""
     import soundfile as sf
     import torch
     import torchaudio.functional as AF
@@ -447,7 +447,8 @@ def refine(units: list[dict], d: Path, notes: list, back_ranges=None) -> None:
             units[i]["start"] = units[i - 1]["start"] + 0.03
     lead, back = _rms(d, "lead"), _rms(d, "back")
     if lead is not None and back is not None:
-        for a, z in back_ranges or []:   # fork：這些段落對齊聽的是主唱＋合音，判斷也用兩軌合起來的音量
+        # fork：對齊聽的是主唱＋合音的段落，判斷也用兩軌合起來的音量。平常是整首，所以「合音重疊」只有聲像分離的歌還會出現
+        for a, z in back_ranges or []:
             i, j = max(0, int(float(a) * 100)), min(len(lead), len(back), int(float(z) * 100))
             if j > i:
                 lead[i:j] = np.hypot(lead[i:j], back[i:j])
