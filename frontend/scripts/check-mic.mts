@@ -32,7 +32,7 @@ globalThis.AudioContext = class {
 } as any;
 globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
 
-const { deleteTake, detect, nsdf, MIC, setMicDev, tkDelete, toggleMic, toggleRec, uploadTake } = await import("../src/practice/mic.ts");
+const { deleteTake, detect, nsdf, MIC, selectTake, setMicDev, tkDelete, toggleMic, toggleRec, uploadTake } = await import("../src/practice/mic.ts");
 const { S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const { bumpLibGen } = await import("../src/lib/library.ts");
 const { store } = await import("../src/lib/store.ts");
@@ -209,6 +209,23 @@ assert.equal(toasts.at(-1), "錄音沒有存到：錄音之後改用了別的歌
   assert.deepEqual([MIC.tkOn, [...MIC.picked]], [true, ["x"]]);
   MIC.tkOn = false; MIC.picked.clear(); S.take = null;
 }
+
+// ---- 舊版分析的錄音打開時自動重新評分一次，「沒有偵測到歌聲」的也要（新的分析可能聽得到）；新版的、還在評分的不動
+for (const [status, algo, want] of [["done", 5, 1], ["empty", 5, 1], ["done", 99, 0], ["empty", 99, 0], ["scoring", 5, 0]] as const) {
+  const id = status + algo, base = `/api/songs/s/takes/${id}`;
+  let n = 0;
+  globalThis.fetch = (async (url: string) => {
+    if (url === `${base}/rescore`) { n++; return json({ job: "j" }); }
+    if (url === "/api/jobs/j") return json({ status: "done" });
+    if (url === "/api/songs/s") return json({ takes: [] });
+    return url === base ? json({ id, status, algo }) : json({ error: "沒有" }, 404);   // 重新評分後版本還是舊的：也只做一次
+  }) as any;
+  S.song = { id: "s" } as any; S.take = null;
+  await selectTake(id);
+  for (let i = 0; i < 20; i++) await tick();
+  assert.deepEqual([n, (S.take as any)?.id], [want, id], id);
+}
+S.take = null;
 
 // ---- 按停止後還在收尾（約 0.6 秒）就算「還沒存到的錄音」：這段時間點「說明」、換歌曲庫也要擋（sub agent 審查）
 {

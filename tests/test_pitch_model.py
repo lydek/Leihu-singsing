@@ -6,6 +6,7 @@ import hashlib
 import importlib.util
 import re
 import sys
+import threading
 import types
 from pathlib import Path
 
@@ -24,20 +25,29 @@ def model(tmp_path, monkeypatch):
     """模型檔還沒下載；onnxruntime 當成裝了。"""
     monkeypatch.setattr(P, "MODELS", tmp_path)
     monkeypatch.setattr(P, "_VERIFIED", {})
-    monkeypatch.setattr(P, "_PITCH_DL", {"failed": False})
+    monkeypatch.setattr(P, "_PITCH_BAD", {"on": False})
     monkeypatch.setitem(P.MODEL_FILES, P.PITCH_ONNX, (len(GOOD), hashlib.sha256(GOOD).hexdigest(), ["https://example.invalid/m"]))
-    monkeypatch.setattr(P, "ensure_model_data", lambda: None)
+    # 旋律分析模型不需要分離模型的設定檔：那邊下載不到時不能受影響
+    monkeypatch.setattr(P, "ensure_model_data", lambda: pytest.fail("不該去抓分離模型的設定檔"))
     real = importlib.util.find_spec
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: object() if n == "onnxruntime" else real(n, *a))
-    calls = []
-    monkeypatch.setattr(P, "fetch_file", lambda urls, dst, *a, **k: (calls.append(dst.name), dst.write_bytes(GOOD)))
+    m = types.SimpleNamespace(path=tmp_path / "uvr" / P.PITCH_ONNX, calls=[], error=None, logged=[])
+
+    def fetch_file(urls, dst, size=None, sha256=None, progress=None, conns=4):
+        m.calls.append(dst.name)
+        if m.error:
+            raise m.error
+        progress(1, size, 1.0)   # 真的下載器每半秒呼叫一次；它丟出例外就中止
+        dst.write_bytes(GOOD)
+    monkeypatch.setattr(P, "fetch_file", fetch_file)
+    monkeypatch.setattr(P, "log_error", lambda what, e: m.logged.append(what))
     (tmp_path / "uvr").mkdir()
-    return types.SimpleNamespace(path=tmp_path / "uvr" / P.PITCH_ONNX, calls=calls)
+    return m
 
 
 @pytest.fixture
 def ort(model, monkeypatch):
-    """假的 onnxruntime：每一格回報「這一格的音高」，看得出分段有沒有接錯。"""
+    """假的 onnxruntime：每一格回報「這一格是第幾個取樣」，看得出分段有沒有接錯。"""
     model.path.write_bytes(GOOD)
     seen = types.SimpleNamespace(lengths=[], providers=None, threads=None)
 
@@ -49,13 +59,28 @@ def ort(model, monkeypatch):
             y = feed["audio"][0]
             seen.lengths.append(len(y))
             assert len(y) >= 1024
-            out = np.zeros((1, 1 + len(y) // PT.HOP, 360), np.float32)
-            n = np.arange(out.shape[1]) * PT.HOP
-            out[0, :, 0] = np.append(y, 0)[np.minimum(n, len(y))]   # 音訊本身就是「第幾個取樣」
-            return [out]
+            return [y[np.minimum(np.arange(1 + len(y) // PT.HOP) * PT.HOP, len(y) - 1)][None]]   # 音訊本身就是「第幾個取樣」
     monkeypatch.setitem(sys.modules, "onnxruntime",
                         types.SimpleNamespace(InferenceSession=Session, SessionOptions=types.SimpleNamespace))
+    monkeypatch.setattr(P, "decode_salience", lambda s: (s, s + 0.5))
     return seen
+
+
+@pytest.fixture
+def worker(monkeypatch):
+    """假的處理程式：記下交過去的工作；fail 是用 urktv 時丟出的例外。"""
+    w = types.SimpleNamespace(calls=[], fail=None)
+
+    def call(name, y, cfg, strict, cpu=False):
+        onnx = bool(cfg.get("_onnx"))
+        w.calls.append(("urktv" if onnx else "crepe", strict, cpu))
+        if onnx and w.fail:
+            raise w.fail
+        return np.full(1 + len(y) // PT.HOP, 60.0, np.float32)
+    monkeypatch.setitem(sys.modules, "gpu_worker", types.SimpleNamespace(call=call, _GPU_GATE=threading.Lock()))
+    monkeypatch.setattr(P, "live_status", lambda cfg=None: {"hold": False})
+    monkeypatch.setattr(P, "module_status", lambda: {"crepe": True})
+    return w
 
 
 # ---------------------------------------------------------------- decode_salience、grow_voiced（fork：urktv 的輸出）
@@ -94,6 +119,15 @@ def test_decode_salience_out_of_range_and_tiny_input():
         assert len(f0) == len(conf) == n and np.isfinite(f0).all() and (conf == 0).all()
 
 
+@pytest.mark.parametrize(("outside", "inside"), [(59, 61), (309, 307)])
+def test_decode_salience_ignores_peak_just_outside_range(outside, inside):
+    """範圍（65–1100 Hz）外一格的大峰值，不能把音高拉出去，也不能讓把握度變高。"""
+    s = np.zeros((10, 360), np.float32)
+    s[:, outside], s[:, inside] = 0.9, 0.02
+    f0, conf = PT.decode_salience(s)
+    assert ((f0 > 65) & (f0 < 1100)).all() and (conf < 0.05).all()
+
+
 def test_grow_voiced_extends_only_next_to_sure_frames():
     c = np.zeros(200, np.float32)
     c[100:110] = 0.5
@@ -110,53 +144,79 @@ def test_grow_voiced_does_not_wrap_around():
     assert np.flatnonzero(PT.grow_voiced(c, 0.1, 0.05)).tolist() == list(range(26))
 
 
-# ---------------------------------------------------------------- 用不用 urktv
+# ---------------------------------------------------------------- 下載、用不用 urktv
 
 
-def test_downloads_once_only_when_asked(model):
-    assert P._pitch_onnx_ready({}) is False and model.calls == []   # 錄音評分：不等下載
-    assert P._pitch_onnx_ready({}, fetch=True) is True
-    assert P._pitch_onnx_ready({"pitch_model": "auto"}, fetch=True) is True
-    assert model.calls == [P.PITCH_ONNX]
+def fetch(cfg=None, report=lambda *a: None):
+    P._fetch_pitch_model(cfg or {}, report)
+    return P._pitch_onnx_ready(cfg or {})
 
 
-def test_download_failure_is_not_retried_for_every_song(model, monkeypatch):
-    def fail(*a, **k):
-        model.calls.append("x")
-        raise OSError("連線失敗")
-    monkeypatch.setattr(P, "fetch_file", fail)
-    assert P._pitch_onnx_ready({}, fetch=True) is False
-    assert P._pitch_onnx_ready({}, fetch=True) is False
-    assert model.calls == ["x"]
+def test_downloads_once(model):
+    assert P._pitch_onnx_ready({}) is False and model.calls == []   # 只是問一下（錄音評分）不會下載
+    assert fetch() is True
+    assert fetch({"pitch_model": "auto"}) is True
+    assert model.calls == [P.PITCH_ONNX] and model.logged == []
+
+
+def test_download_failure_is_not_retried_for_every_song(model):
+    model.error = OSError("連線失敗")
+    assert fetch() is False and fetch() is False
+    assert model.calls == [P.PITCH_ONNX] and len(model.logged) == 1
+
+
+@pytest.mark.parametrize("stop", [P.JobCancelled(), P.JobDeferred("paused")])
+def test_stop_and_pause_work_while_downloading(model, stop):
+    """按停止、全部暫停：下載中止、往上傳，不算下載失敗（下次還會再下載）。"""
+    def report(*a):
+        raise stop
+    with pytest.raises(type(stop)):
+        P._fetch_pitch_model({}, report)
+    assert not model.path.exists() and model.logged == []
+    assert fetch() is True
+
+
+def test_download_does_not_hold_the_pitch_lock(model, monkeypatch, tmp_path):
+    """第一首在下載時，另一首不用等它。"""
+    held = []
+    P.write_meta(tmp_path, {"id": "x", "steps": {}})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
+    monkeypatch.setattr(P, "track_pitch", lambda y, cfg: np.full(11, 60.0, np.float32))
+    P.step_pitch(tmp_path, {}, lambda step, p: held.append((step, P._PITCH_LOCK.locked())))
+    assert [h for step, h in held if "下載旋律分析模型" in step] == [False]
 
 
 @pytest.mark.parametrize("choice", ["full", "tiny"])
 def test_setting_can_still_choose_crepe(model, choice):
     model.path.write_bytes(GOOD)
-    assert P._pitch_onnx_ready({"pitch_model": choice}, fetch=True) is False
+    assert fetch({"pitch_model": choice}) is False
+    model.path.unlink()
+    assert fetch({"pitch_model": choice}) is False and model.calls == []
 
 
 def test_wrong_file_is_not_used(model):
     model.path.write_bytes(b"\0" * len(GOOD))   # 大小一樣、內容不同
     assert P._pitch_onnx_ready({}) is False
+    assert fetch() is True and model.path.read_bytes() == GOOD
 
 
 def test_without_onnxruntime_nothing_is_downloaded(model, monkeypatch):
     monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None)
-    assert P._pitch_onnx_ready({}, fetch=True) is False and model.calls == []
+    assert fetch() is False and model.calls == []
 
 
 # ---------------------------------------------------------------- 分析
 
 
-@pytest.mark.parametrize("n", [0, 100, 1600, 30 * 16000, 30 * 16000 + 1, 61 * 16000 + 77, 90 * 16000])
+@pytest.mark.parametrize("n", [0, 100, 1600, 30 * 16000 - 1, 30 * 16000, 30 * 16000 + 1, 61 * 16000 + 77, 90 * 16000])
 def test_chunks_join_without_gap_or_shift(ort, monkeypatch, n):
     monkeypatch.setenv("OMP_NUM_THREADS", "3")
-    out = P._pitch_onnx(np.arange(n, dtype=np.float32))
-    assert out.shape == (1 + n // PT.HOP, 360)
-    whole = np.arange(n // PT.HOP) * PT.HOP
-    assert np.array_equal(out[: len(whole), 0], whole)   # 第 i 格就是第 i×160 個取樣，段落交界也一樣
-    assert max(ort.lengths, default=0) <= 32 * PT.PITCH_SR   # 一次最多 30 秒加前後各 1 秒
+    f0, conf = P._pitch_onnx(np.arange(n, dtype=np.float32))
+    assert len(f0) == len(conf) == 1 + n // PT.HOP   # 最後一格也要有
+    at = np.arange(len(f0)) * PT.HOP
+    real = at < n   # 剛好整除時，最後一格的中心在音訊結尾
+    assert np.array_equal(f0[real], at[real]) and np.array_equal(conf[real], at[real] + 0.5)   # 段落交界也一樣
+    assert max(ort.lengths) <= 32 * PT.PITCH_SR   # 一次最多 30 秒加前後各 1 秒
     assert ort.providers == ["CPUExecutionProvider"] and ort.threads == 3
 
 
@@ -168,15 +228,32 @@ def test_uses_at_most_four_threads(ort, monkeypatch, env, want):
     assert ort.threads == want
 
 
-def test_song_goes_to_cpu_worker(model, monkeypatch):
+def test_song_and_take_go_to_cpu_worker(model, worker, monkeypatch):
     model.path.write_bytes(GOOD)
-    got = []
-    monkeypatch.setitem(sys.modules, "gpu_worker", types.SimpleNamespace(
-        call=lambda name, y, cfg, strict, cpu=False: got.append((name, strict, cpu))))
     monkeypatch.setattr(P, "module_status", lambda: {"crepe": False})   # 沒裝 torchcrepe 也能用
     P.track_pitch(np.zeros(1600, np.float32), {})
     P.track_pitch(np.zeros(1600, np.float32), {}, strict=True)
-    assert got == [("pitch", False, True), ("pitch", True, True)]
+    assert worker.calls == [("urktv", False, True), ("urktv", True, True)]
+
+
+@pytest.mark.parametrize("error", [RuntimeError("CPU 處理程式意外結束"), P.UserError("CPU 處理程式無法啟動")])
+def test_model_failure_uses_crepe_for_the_rest_of_the_run(model, worker, error):
+    """模型在這台電腦跑不起來：改用原本的 CREPE 流程（有顯示卡就用顯示卡），之後的歌不再每首都試一次。"""
+    model.path.write_bytes(GOOD)
+    worker.fail = error
+    for _ in range(2):
+        assert np.isfinite(P.track_pitch(np.zeros(1600, np.float32), {})).all()
+    assert worker.calls == [("urktv", False, True), ("crepe", False, False), ("crepe", False, False)]
+    assert len(model.logged) == 1 and "CREPE" in model.logged[0]
+
+
+@pytest.mark.parametrize("stop", [P.JobCancelled(), P.JobDeferred()])
+def test_stop_while_analysing_is_not_a_failure(model, worker, stop):
+    model.path.write_bytes(GOOD)
+    worker.fail = stop
+    with pytest.raises(type(stop)):
+        P.track_pitch(np.zeros(1600, np.float32), {})
+    assert len(worker.calls) == 1 and P._pitch_onnx_ready({})
 
 
 def sung(midi: float, seconds: float = 2.0) -> np.ndarray:
@@ -186,27 +263,19 @@ def sung(midi: float, seconds: float = 2.0) -> np.ndarray:
 
 
 @pytest.mark.parametrize("strict", [False, True])
-def test_model_failure_falls_back(model, monkeypatch, strict):
-    """模型在這台電腦跑不起來：照舊用 CREPE；CREPE 也沒有就用 pYIN。都要分析得出來。"""
-    model.path.write_bytes(GOOD)
-    logged = []
-    monkeypatch.setattr(P, "log_error", lambda what, e: logged.append(what))
+def test_pyin_still_works_without_either_model(monkeypatch, strict):
     monkeypatch.setattr(P, "module_status", lambda: {"crepe": False})
-    monkeypatch.setattr(P, "_pitch_onnx", lambda y: (_ for _ in ()).throw(RuntimeError("不支援的指令")))
     midi = P._track_pitch_local(sung(60), {}, strict=strict)
-    assert len(logged) == 1 and "CREPE" in logged[0]
     assert abs(np.nanmedian(midi) - 60) < 0.3
 
 
 @pytest.mark.parametrize(("conf", "song", "take"), [(0.15, True, False), (0.3, True, True), (0.05, False, False)])
-def test_confidence_threshold_is_stricter_for_recordings(model, monkeypatch, conf, song, take):
-    model.path.write_bytes(GOOD)
+def test_confidence_threshold_is_stricter_for_recordings(monkeypatch, conf, song, take):
     y = sung(60)
     n = 1 + len(y) // PT.HOP
-    monkeypatch.setattr(P, "_pitch_onnx", lambda y: None)
-    monkeypatch.setattr(P, "decode_salience", lambda s: (np.full(n, 261.63), np.full(n, conf)))
+    monkeypatch.setattr(P, "_pitch_onnx", lambda y: (np.full(n, 261.63), np.full(n, conf)))
     for strict, want in ((False, song), (True, take)):
-        midi = P._track_pitch_local(y, {}, strict=strict)
+        midi = P._track_pitch_local(y, {"_onnx": True}, strict=strict)
         assert bool(np.isfinite(midi).any()) is want
         assert not want or abs(np.nanmedian(midi) - 60) < 0.01
 
@@ -214,15 +283,23 @@ def test_confidence_threshold_is_stricter_for_recordings(model, monkeypatch, con
 # ---------------------------------------------------------------- 版本
 
 
-@pytest.mark.parametrize(("cfg", "ready", "algo"), [({}, True, P.PITCH_ALGO), ({}, False, 2), ({"pitch_model": "full"}, False, P.PITCH_ALGO)])
-def test_song_analysed_without_the_model_can_be_updated_later(tmp_path, monkeypatch, cfg, ready, algo):
-    """下載失敗、先用 CREPE 分析的歌要記成舊版，歌曲庫才會繼續提示可以更新。"""
+@pytest.mark.parametrize(("cfg", "case", "algo"), [
+    ({}, "ok", P.PITCH_ALGO),
+    ({"pitch_model": "full"}, "ok", P.PITCH_ALGO),   # 使用者自己選 CREPE：不用一直提示
+    ({}, "offline", 2),
+    ({}, "broken", 2),   # 模型檔在、但跑不起來，實際用的是 CREPE
+])
+def test_song_analysed_without_the_model_can_be_updated_later(model, worker, tmp_path, monkeypatch, cfg, case, algo):
+    """實際用 CREPE 分析的歌要記成舊版，歌曲庫才會繼續提示可以更新。"""
+    if case == "offline":
+        model.error = OSError("連線失敗")
+    if case == "broken":
+        worker.fail = RuntimeError("不支援的指令")
     P.write_meta(tmp_path, {"id": "x", "steps": {}})
     monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
-    monkeypatch.setattr(P, "track_pitch", lambda y, cfg: np.full(11, 60.0, np.float32))
-    monkeypatch.setattr(P, "_pitch_onnx_ready", lambda cfg, fetch=False: ready)
     P.step_pitch(tmp_path, cfg, lambda *a: None)
     assert P.read_meta(tmp_path)["pitch_algo"] == algo
+    assert worker.calls[-1][0] == ("urktv" if case == "ok" and not cfg else "crepe")
 
 
 def test_frontend_asks_for_the_current_version():

@@ -419,7 +419,8 @@ def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
 
 def ensure_model(name: str, progress=None) -> None:
     """確認分離模型已經完整下載；沒有或不完整就從最快的來源下載。"""
-    ensure_model_data()
+    if name != PITCH_ONNX:   # 旋律分析模型用不到分離模型的設定檔：那邊下載不到時不受影響
+        ensure_model_data()
     spec = MODEL_FILES.get(name)
     if not spec:
         return                             # 不認得的模型：交給 audio-separator 自己下載
