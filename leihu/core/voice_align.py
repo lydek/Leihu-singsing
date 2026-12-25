@@ -724,13 +724,13 @@ ALIGN_SUBMIT = None   # fork：leihu.web.common 設定：把對齊工作排進�
 def auto_align(d: Path, lrc: str):
     """fork：剛套用的歌詞原本沒有時間（lrc 裡的只是粗略分配）時，回傳自動逐字對齊的工作。
     不能用強制對齊的語言、太長（多半不是歌詞）、模型還沒下載（1.2 GB，不自動下載）時回傳 None，留著粗略的時間。
-    align_wait 記下還沒對齊的是哪一份歌詞：做完、不用做、使用者按停止才清掉，中途關掉程式的重開後由背景掃描補排。"""
+    align_wait 記下還沒對齊的是哪一份歌詞：做完、不用做、使用者按停止才清掉，中途關掉程式、對齊程式當掉的由背景掃描補排。"""
     import mms_align as M
     # 不用 parse_lrc：它會去掉方括號裡的字（[副歌]），寫回時就不見了
     lines = [l for l in (re.sub(r"^\[\d+:\d+(?:\.\d+)?\]|<\d+:\d+(?:\.\d+)?>", "", l).strip() for l in lrc.splitlines()) if l]
     if not lines or lyrics_too_long(lines) or not M.can_align(_sung(lines, read_meta(d))) or not M.model_file(MODELS).exists():
         return None
-    align, stamp = local_align_job(d.name, lines, only_if=lrc), lyrics_crc(lrc)
+    align, stamp, gen = local_align_job(d.name, lines, only_if=lrc), lyrics_crc(lrc), library_gen()
 
     def clear(m: dict):
         if m.get("align_wait") != stamp:   # 已經換成另一份歌詞的記號
@@ -738,6 +738,8 @@ def auto_align(d: Path, lrc: str):
         del m["align_wait"]
 
     def done() -> None:
+        if library_gen() != gen:   # 換了歌曲庫：同編號的是另一份，它的記號不能動
+            return
         with contextlib.suppress(UserError, OSError):   # 歌剛被刪掉；寫不進去時下次多對一次
             mutate_meta(song_dir(d.name), clear)
 
@@ -746,8 +748,9 @@ def auto_align(d: Path, lrc: str):
             align(report)
         except JobDeferred:   # 讓位：之後會重跑
             raise
-        except (JobCancelled, JobSkipped):
-            done()
+        except (JobCancelled, JobSkipped) as e:
+            if not getattr(e, "retry", False):
+                done()
             raise
         done()
     run.on_cancel = done   # 還在排隊就按停止
@@ -777,7 +780,7 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
         if only_if is not None and _read_lyrics(d) != only_if:   # 先看一次：已經換掉的歌詞不用再跑一次對齊
             raise changed
         cfg = load_config()
-        check, why = None, "對齊失敗"
+        check, why, crashed = None, "對齊失敗", False
         instead = "改用舊方法" if only_if is None else "維持原本的時間"
         try:
             report("逐字強制對齊", 0.03)
@@ -788,10 +791,13 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
             why = str(e)
             print(f"[lyrics] {d.name}：強制對齊不能用（{e}），{instead}", flush=True)
         except Exception as e:
+            crashed = True
             log_error("mms align", e)
             print(f"[lyrics] {d.name}：強制對齊失敗（{type(e).__name__}: {e}），{instead}", flush=True)
         if check is None and only_if is not None:
-            raise JobSkipped(why)
+            skipped = JobSkipped(why)
+            skipped.retry = crashed   # 不是歌詞的問題（記憶體不夠、處理程式被關掉）：auto_align 留著記號，之後再試
+            raise skipped
         if check is None:
             report("取得每個字的時間（舊歌要重新聽一次，約 1 分鐘）", 0.05)
             ensure_words(d, cfg, report)

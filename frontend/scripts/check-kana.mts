@@ -100,5 +100,13 @@ for (const mode of ["hira", "romaji"]) {
   (document as any).createElement = realCreate;
 }
 
+// 中文歌詞用「・」分隔：它在片假名那一區，但不是假名，不能當成日文去查讀音
+KANA.mode = "hira"; KS.lang = KS.langUser = null; S.song = { id: "s3" } as any;
+for (const [text, ja] of [["愛・恨・情・仇", false], ["愛の歌", true]] as const) {
+  S.lines = [{ text }] as any;
+  requestFuri();
+  assert.equal(KANA.on, ja, text);
+}
+
 console.log("讀音檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

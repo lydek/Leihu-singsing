@@ -427,8 +427,8 @@ async function setupMonitor() {
   }
   if (typeof S.mon.el.setSinkId !== "function") throw new Error("這個視窗不支援指定第二個輸出裝置");
   await S.mon.el.setSinkId(d.deviceId);
-  if (!S.leadPrivate) return false;   // 等的時候關掉了
-  await S.mon.el.play();
+  if (S.leadPrivate) await S.mon.el.play();
+  if (!S.leadPrivate) { S.mon.el.pause(); return false; }   // 等的時候關掉了
   S.mon.ok = true;
   return true;
 }
@@ -455,7 +455,8 @@ export async function setLeadPrivate(on: boolean, quiet: boolean) {
   // 接不上時照樣保持開著：原唱靜音、不送給觀眾（說明頁的承諾），要送給觀眾得自己按掉
   try { ok = await setupMonitor(); if (ok) monErr = { msg: "", at: 0 }; }
   catch (e: any) {
-    if (req === privReq) { if (S.mon) S.mon.ok = false; if (!quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
+    // 換成接不上的裝置：原本那個也停掉，不然伴奏會繼續從舊的耳機播出來
+    if (req === privReq) { if (S.mon) { S.mon.ok = false; S.mon.el.pause(); } if (!quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
   }
   if (req !== privReq) return;   // 等耳機接好的時候又按了一次：交給那一次
   syncNorm();

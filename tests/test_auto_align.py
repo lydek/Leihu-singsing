@@ -83,6 +83,9 @@ def test_japanese_readings_replace_mandarin_ones():
     toks = [{"p": [["今日", "きょう"]]}, {"p": [["は", ""]], "pt": 1}, {"p": [["花", "はな"]]}]
     assert M._readings_ja(line, units, ["jin", "ri", "ha", "hua"], lambda s: toks) == ["kyo", "u", "wa", "hana"]
     assert M._readings_ja(line, units, ["jin", "ri", "ha", "hua"], lambda s: None) == ["jin", "ri", "ha", "hua"]
+    # 音拍比字少：每個字都要分到字母，不然會被標成「查不到讀音」
+    got = M._readings_ja("百舌鳥", M.line_units("百舌鳥"), ["bai", "she", "niao"], lambda s: [{"p": [["百舌鳥", "もず"]]}])
+    assert all(got) and "".join(got) == "mozu"
 
 
 def test_korean_is_spelled_from_its_letters(monkeypatch):
@@ -485,6 +488,21 @@ def test_queued_auto_align_checks_again_before_running(P, song, ready, monkeypat
     with pytest.raises(P.JobSkipped):
         run(lambda *a: None)
     assert ready == [] and (song / "lyrics.lrc").read_text("utf-8") == LRC
+    assert ("align_wait" in P.read_meta(song)) is (why == "library")   # 新歌曲庫那一份的記號不是它的，不能清
+
+
+def test_adopting_a_backup_library_keeps_its_reminder(P, song, ready, monkeypatch, app_module, tmp_path):
+    """排隊中換成備份的歌曲庫（同一首、同一份歌詞）：取消排隊的工作時，不能清掉備份那一份的記號。"""
+    from leihu.web.common import jobs
+
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    jid = P.ALIGN_SUBMIT(SID, P.auto_align(song, LRC))
+    shutil.copytree(song, tmp_path / "library" / SID)
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", P.library_gen())   # 測試完還原
+    monkeypatch.setattr(P, "adopt_storage", lambda path: monkeypatch.setattr(P, "LIB", tmp_path / "library") or {"library": str(tmp_path / "library")})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert jobs.get(jid)["status"] == "cancelled"
+    assert "align_wait" in P.read_meta(tmp_path / "library" / SID)
 
 
 @pytest.mark.parametrize("error", ["write", "skipped", "deferred", "cancelled"])
@@ -550,6 +568,40 @@ def test_unfinished_alignment_is_remembered(P, song, ready, monkeypatch, error, 
     else:
         run(report)
     assert ("align_wait" in P.read_meta(song)) is left
+
+
+@pytest.mark.parametrize(("error", "left"), [(RuntimeError("out of memory"), True), ("mismatch", False)])
+def test_crashed_alignment_is_retried_later(P, song, ready, monkeypatch, error, left):
+    """記憶體不夠、處理程式被關掉：不是歌詞的問題，記號留著之後再試；歌詞和歌聲對不上的才不用再試。"""
+    exc = P.UserError("歌詞和歌聲對不上") if error == "mismatch" else error
+    monkeypatch.setattr(P, "mms_align_lines", lambda *a, **k: (_ for _ in ()).throw(exc))
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    with pytest.raises(P.JobSkipped):
+        P.auto_align(song, LRC)(lambda *a: None)
+    assert ("align_wait" in P.read_meta(song)) is left and (song / "lyrics.lrc").read_text("utf-8") == LRC
+
+
+@pytest.mark.parametrize("broken", [False, True])
+def test_unreadable_backing_track_falls_back_to_the_lead(song, monkeypatch, broken):
+    """合音軌壞掉、被別的程式鎖住：只聽主唱，不能整首對不了。"""
+    import numpy as np
+    import soundfile as sf
+
+    import mms_align as M
+
+    af = types.SimpleNamespace(resample=lambda y, a, b: types.SimpleNamespace(numpy=lambda: y.copy()))
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(from_numpy=lambda y: y))
+    monkeypatch.setitem(sys.modules, "torchaudio", types.SimpleNamespace(functional=af))
+    monkeypatch.setitem(sys.modules, "torchaudio.functional", af)
+    for name, level in (("lead", 0.25), ("back", 0.5)):
+        sf.write(str(song / f"{name}.wav"), np.full((M.SR, 2), level, np.float32), M.SR, subtype="FLOAT")
+    if broken:
+        (song / "back.wav").write_bytes(b"broken")
+    assert M.load_vocal(song, [[0, 1e9]]).max() == pytest.approx(0.25 if broken else 0.75)
+    assert (M._rms(song, "back") is None) is broken
+    units = [{"line": 0, "pos": 0, "text": "啦", "start": 0.1, "end": 0.5, "ctc": 0.9, "nlet": 2, "reasons": []}]
+    M.refine(units, song, [], [[0, 1e9]])
+    assert units[0]["conf"] == 1
 
 
 def test_newer_lyrics_keep_their_own_reminder(P, song, ready):

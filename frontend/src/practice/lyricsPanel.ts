@@ -417,8 +417,12 @@ export function renderTiming() {
   syncFirstLine();
   LP.rows = S.lines.map(l => ({ t: lrcTime(l.t), text: l.text }));
 }
-/* fork：逐句調整的時間打到一半（草稿在 LP.rows，離開輸入框才寫回） */
-const typingTime = () => !!document.activeElement?.closest(".trow") && LP.rows.some((r, i) => S.lines[i] && r.t !== lrcTime(S.lines[i].t));
+/* fork：逐句調整、第一句的時間打到一半（草稿在 LP.rows、LP.flTime，離開輸入框才寫回） */
+const typingTime = () => {
+  const el = document.activeElement;
+  if (el?.id === "fl-time") return !!S.lines.length && LP.flTime !== fmt(S.lines[0].t, 2);
+  return !!el?.closest(".trow") && LP.rows.some((r, i) => S.lines[i] && r.t !== lrcTime(S.lines[i].t));
+};
 export function highlightTiming(t: number) {
   if (LP.tab !== "time") return;
   let k = -1; for (let i = 0; i < S.lines.length; i++) if (S.lines[i].t <= t + 0.05) k = i;
@@ -602,7 +606,7 @@ const ownAlign = new Map<string, string>();   // 這個視窗套用、匯入時�
    歌詞動過就不換；現在不能換（打點中、正在拖字或改時間、逐字微調或別的對齊還沒完、還沒存完、連線失敗）就等下一次輪詢（pollJobs 每次都會叫） */
 export async function showAligned(job: string) {
   const sid = S.song!.id, gen = libGen, old = S.lrc;
-  const here = () => S.song?.id === sid && libGen === gen && S.lrc === old && !tap && !savePending && !LP.alignBusy && !FT.open
+  const here = () => S.song?.id === sid && libGen === gen && S.lrc === old && !tap && !savePending && !LYR_SAVING.has(sid) && !LP.alignBusy && !FT.open
     && !rollEditing() && !typingTime();
   if (alignShown.has(job) || !here() || old !== (ownAlign.get(job) ?? lyrState?.lrc)) return;
   alignShown.add(job);
@@ -613,19 +617,26 @@ export async function showAligned(job: string) {
     if (LP.ref === refFromLrc(old)) LP.ref = refFromLrc(lyr.lrc);   // 「貼上正確歌詞」還是開歌時帶入的：跟著換；自己貼的不動
     S.autoLrc = lyr.auto; applyLyrState(lyr);
     afterAlign(lyr.lrc, alignMsg(m), false);
+    LP.flTime = fmt(S.lines[0]?.t ?? 0, 2);   // 游標停在第一句時間（沒有在改）時 syncFirstLine 不會更新
     if (!ownAlign.has(job)) clearUndo();   // 別處排的，同 useLyrics：復原點可能是另一份歌詞，退回去會蓋掉線上歌詞那一份
   } catch (e) { alignShown.delete(job); console.error(e); }
 }
 /* fork：套用沒有時間的歌詞後，伺服器自動逐字對齊（lrc 是先套上的粗略時間）：面板顯示進度，做完換上。
    伺服器也會比對，歌詞改過或歌詞和歌聲對不上時不寫入 */
+let following = "";   // 最近排的那一個：同一份歌詞再套用一次時，舊的不再顯示
 async function followAutoAlign(job: string, lrc: string) {
   const sid = S.song!.id, gen = libGen;
-  const here = () => S.song?.id === sid && libGen === gen && S.lrc === lrc && !tap && !LP.alignBusy;   // 使用者自己又按了對齊：狀態列讓給那一個
+  const same = () => following === job && S.song?.id === sid && libGen === gen && S.lrc === lrc;
+  const here = () => same() && !tap && !LP.alignBusy;   // 使用者自己又按了對齊：狀態列讓給那一個
   let shown = "";
   ownAlign.set(job, lrc);
+  following = job;
   try {
     pollJobs();
-    const j = await waitJob(job, j => { if (here()) LP.alignState = shown = j.step || "自動對齊中…"; });
+    const j = await waitJob(job, j => {
+      if (!same()) throw new Error("不用再等");   // 換了歌、改過歌詞：不再一直問；之後又對得上時由 pollJobs 換上
+      if (here()) LP.alignState = shown = j.step || "自動對齊中…";
+    });
     if (j.skipped) { if (here()) LP.alignState = `沒有換上自動對齊的時間：${j.step}`; }
     else if (S.song?.id === sid && libGen === gen) await showAligned(job);
   } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消自動對齊，時間只是粗略分配" : e.message; }

@@ -2,7 +2,7 @@
 // 移植自 tests/test_frontend_live.py 的 api、loadSongs 測試
 import assert from "node:assert/strict";
 await import("./stub-dom.mts");
-const { api } = await import("../src/lib/api.ts");
+const { api, toastState } = await import("../src/lib/api.ts");
 const { LIB, loadSongs } = await import("../src/lib/library.ts");
 
 const settle = () => new Promise(r => setImmediate(r));
@@ -43,6 +43,15 @@ s2.r(json({ jobs: [], version: "新" })); await p2;
 s1.r(json({ jobs: [], version: "舊" })); await p1;
 assert.equal(JOBS.st!.version, "新");
 assert.equal(timers.size, 1);
+
+/* 壓縮分軌做完：做完的工作不會列在畫面上，結果（哪幾首要再壓縮一次）要跳出來。沒開歌時，沒有歌曲編號的工作不能出錯 */
+for (const j of [{ status: "running", step: "壓縮分軌 1/2" }, { status: "done", step: "完成：省下 52 MB，1 首正在轉換 KEY，請稍後再壓縮一次" }]) {
+  globalThis.fetch = (async (url: string) => json(url.startsWith("/api/status")
+    ? { jobs: [{ id: "n", kind: "process", label: "align", status: "done" }, { id: "c", kind: "process", label: "compact", song: "", progress: 1, ...j }] } : [])) as any;
+  assert.doesNotMatch(toastState.msg, /省下/);
+  await pollJobs(); await settle();
+}
+assert.match(toastState.msg, /省下 52 MB，1 首正在轉換 KEY/);
 
 /* 檔案大小：空的歌曲庫是 0，不是 0.1 */
 const { gb } = await import("../src/lib/storage.ts");

@@ -1057,8 +1057,9 @@ def _probe(path: Path) -> tuple[int, int, str, int] | None:
 def _wav_ok(base: Path, name: str) -> bool:
     """舊 WAV 可以轉成 FLAC，或已經有同名的 FLAC、可以刪掉。估算和壓縮都用它，保留下來的檔案才不會一直列為可壓縮。
     不是 16 位元的（程式沒有寫過，是使用者自己換的）轉了會失真；有 FLAC 時，格式要相同才能比長度。
-    WAV 比 FLAC 新也是使用者自己放的：程式留下的舊 WAV 一定比較舊，壓縮後刪不掉的則是修改時間相同。
-    複製檔案會保留原本的修改時間，所以建立時間（Windows 的 st_ctime）也要看；整個歌曲庫複製過的，舊 WAV 可能留著不刪，只佔空間。"""
+    WAV 比 FLAC 新也是使用者自己放的：程式留下的舊 WAV 一定比較舊，壓縮後刪不掉的則是修改時間相同、比 FLAC 早建立。
+    複製檔案會保留原本的修改時間，所以建立時間（Windows 的 st_ctime）也要看：壓縮前備份的 WAV 放回來，修改時間也和 FLAC 相同。
+    整個歌曲庫複製過的，舊 WAV 可能留著不刪，只佔空間。"""
     src, out = base / f"{name}.wav", base / f"{name}.flac"
     wav = _probe(src)
     if not wav or wav[2] != "PCM_16":
@@ -1067,7 +1068,8 @@ def _wav_ok(base: Path, name: str) -> bool:
         return True
     try:
         w, f = src.stat(), out.stat()
-        if w.st_mtime_ns != f.st_mtime_ns and max(w.st_mtime_ns, w.st_ctime_ns) > f.st_mtime_ns:
+        made = max(f.st_mtime_ns, f.st_ctime_ns) if w.st_mtime_ns == f.st_mtime_ns else f.st_mtime_ns
+        if max(w.st_mtime_ns, w.st_ctime_ns) > made:
             return False
     except OSError:   # 剛好被刪掉
         return False
@@ -1252,6 +1254,7 @@ def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
 
 
 COMPACTING: set[str] = set()   # fork：正在壓縮的歌：KEY 轉換要等，不然讀到一半檔案會從 WAV 換成 FLAC
+COMPACT_LOCK = threading.Lock()   # fork：壓縮一首、清理一首不同時做：壓縮的暫存檔沿用舊的修改時間，會被清理當成過期的刪掉
 
 
 def compact_library(report, busy_song=lambda sid: False, before: dict | None = None) -> None:
@@ -1276,7 +1279,8 @@ def compact_library(report, busy_song=lambda sid: False, before: dict | None = N
             return waiting[-1]
         COMPACTING.add(d.name.lower())   # 要在第一次問 busy 之前：之後才來的 KEY 轉換會看到它
         try:
-            got = compact_song(d, busy, failed.append)
+            with COMPACT_LOCK:
+                got = compact_song(d, busy, failed.append)
             before["saved"] = saved = saved + got   # 每首都記：全部暫停、開播也會從頭再跑
             later += any(waiting) and any(_compactable(f) for b in _compact_bases(d) for f in b.iterdir())
         except Exception as e:

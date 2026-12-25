@@ -412,7 +412,8 @@ def _clean_library() -> int:
             if jobs.stems_busy(""):   # fork：正在壓縮分軌（沒有登記歌曲編號）；它的暫存檔沿用原檔的修改時間，會被當成過期
                 break
             try:
-                got = P.clean_song(d, lambda sid=sid: _VARIANT_USED.get(sid, 0.0), idle)
+                with P.COMPACT_LOCK:   # fork：上面檢查完才開始的壓縮
+                    got = P.clean_song(d, lambda sid=sid: _VARIANT_USED.get(sid, 0.0), idle)
             except Exception as e:
                 P.log_error(f"clean {d.name}", e)
                 continue
