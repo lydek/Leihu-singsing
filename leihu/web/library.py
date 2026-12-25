@@ -579,7 +579,8 @@ def upgrade_separation():
     unfinished = 0
     # fork（Codex r5-4）：只算排隊中、執行中的；active() 也包含最近 10 分鐘做完、失敗的，剛失敗的歌原本會被跳過
     busy = {j.get("song") for j in jobs.active()
-            if j.get("kind") == "process" and j.get("status") in ("queued", "running")}
+            if j.get("kind") == "process" and j.get("status") in ("queued", "running")
+            and j.get("label") != "align"}   # fork：歌詞自動對齊不動分軌，不算正在處理
     for s in songs:
         stp = s.get("steps") or {}
         if s["id"] in busy:

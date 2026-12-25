@@ -33,12 +33,18 @@ export const LP = reactive({
 });
 
 /* ------------------------------------------------------------ 儲存 */
-/* 把畫面上的歌詞（含逐字時間）寫回文字框；沒有時間的句子保留在最後 */
+/* 把畫面上的歌詞（含逐字時間）寫回文字框；沒有時間的句子跟在原本的前一句後面 */
 export function commitLines(save: boolean, undo = true, ft?: FtStep) {
   if (undo) pushUndo(false, ft);   // 這時 S.lrc 還是改動前的內容（S.lines 已經改了）
-  const untimed = parseLrc(S.lrc).filter(l => l.t == null);
+  const all = parseLrc(S.lrc), timed = all.filter(l => l.t != null && l.text).sort((a, b) => a.t! - b.t!);   // 同 setLines：第幾句和 S.lines 一樣
   S.lines.sort((a, b) => a.t - b.t);
-  editLrc(toLrc([...S.lines, ...untimed]));
+  const head: typeof all = [], groups = S.lines.map(l => [l] as typeof all);
+  let at = head;
+  for (const l of all) {
+    if (l.t == null) at.push(l);
+    else if (l.text) at = groups[timed.indexOf(l)] ?? at;
+  }
+  editLrc(toLrc([head, ...groups].flat()));
   renderTiming(); S.dirty = true;
   if (save) saveLyricsSoon();
 }
@@ -178,7 +184,7 @@ export async function useLyrics(which: "auto" | "online") {
     const r = await api(`/api/songs/${sid}/lyrics/use`, { json: { which } });
     if (S.song?.id !== sid) return;
     dropTap(); clearUndo();   // 復原點是另一份歌詞的：退回去會存進現在這一份，蓋掉調好的時間
-    S.lrc = r.lrc; setLines(r.lrc); clearAlignResult();
+    editLrc(r.lrc); setLines(r.lrc); clearAlignResult();
     await reloadLyrState();
     toast(which === "online" ? "已改用線上歌詞" : "已改用辨識結果", 2000);
   } catch (e: any) { toast(e.message); }
@@ -408,10 +414,11 @@ export const nudgeFirst = (d: number) => S.lines.length && shiftAllLyrics(S.line
 export async function autoShift() {
   if (!S.song || S.lines.length < 3) return toast("含時間的歌詞太少，沒辦法自動校正");
   LP.flAutoBusy = true;
-  const sid = S.song.id;
+  const sid = S.song.id, old = S.lrc;
   try {
     const r = await api(`/api/songs/${sid}/lyrics/autoshift`, { json: { times: S.lines.map(l => l.t) } });
     if (S.song?.id !== sid) return;   // 位移是照原來那首算的
+    if (S.lrc !== old) return toast("等待期間歌詞改過了，沒有套用自動校正", 3000);   // fork：例如自動對齊剛好做完，舊的位移會把對準的時間弄歪
     if (r.scale === 1 && !r.offset) return toast("歌詞時間和歌聲已經對得上，不需要調整", 3000);
     if (S.lines.length && S.lines[0].t * r.scale + r.offset < -0.3) return toast("自動校正會把開頭幾句移到 0 秒以前，已略過；請改用「對準目前位置」", 5000);
     const f = (t: number) => Math.max(0, Math.round((t * r.scale + r.offset) * 100) / 100);
@@ -478,7 +485,7 @@ export async function applyCandidate(it: Cand) {
     S.lrc = r.lrc; setLines(r.lrc); clearAlignResult();
     LP.candOpen = false;
     reloadLyrState().catch(() => {});
-    LP.ref = r.job ? refFromLrc(r.lrc) : (it.plain || "").split(/\r?\n/).map((x: string) => x.trim()).filter(Boolean).join("\n");
+    LP.ref = refFromLrc(r.lrc);
     toast(r.job ? `已套用「${it.track}」，正在自動逐字對齊`
       : `已套用「${it.track}」，${r.how}。時間不準可以用${app.live ? "「逐句調整視窗」" : "歌詞面板的「對時間」"}`, 5000);
     if (r.job) followAutoAlign(r.job, r.lrc);
@@ -570,7 +577,7 @@ function rollNotice(text: string, ms = 3000) {
   clearNotice(); LP.notice = text;
   noticeT = [window.setTimeout(() => (LP.noticeFade = true), ms), window.setTimeout(clearNotice, ms + 400)];
 }
-function afterAlign(lrc: string, msg: string, save = true) {
+function afterAlign(lrc: string, msg: string, save = true, sent = "") {   // sent：送去對齊的文字
   dropTap(); pushUndo(true);
   S.lrc = lrc; setLines(lrc);
   if (save) {   // fork：自動對齊的不再存一次：伺服器已經存好，晚一點才送出的存檔會蓋掉別的視窗剛改的
@@ -579,6 +586,7 @@ function afterAlign(lrc: string, msg: string, save = true) {
     });
     setLineEnds(); commitLines(true, false);   // 復原點在最上面已經記過（對齊前的歌詞），這裡再記會多一步對齊後的內容
   }
+  if (sent && LP.ref.trim() === sent) LP.ref = refFromLrc(S.lrc);   // fork：對齊後空白、方括號會不一樣：換成同一份，之後改字框裡才會跟著改
   LP.alignDone = true;   // 面板在結果旁邊放「逐字微調」按鈕
   LP.alignState = msg;   // 顯示方式維持使用者原本的設定（上游 384a4f5：不再自動改成「字在旋律上」）
   rollNotice("自動對齊完成");
@@ -598,7 +606,7 @@ export async function align() {
     const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
     if (libGen !== gen) { LP.alignState = ""; return toast("對齊結果沒有套用：等待期間改用了別的歌曲庫"); }
     if (S.song?.id !== sid) { LP.alignState = ""; return toast(`「${title}」對齊完成，已儲存`); }   // 伺服器已存進原來那首，不要套到新歌
-    afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。${r.note ? r.note + " " : ""}可以打開「調整歌詞」微調`);
+    afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。${r.note ? r.note + " " : ""}可以打開「調整歌詞」微調`, true, text);
     LP.alignCost = usageLine(r.usage); pollJobs();
   } catch (e: any) {
     if (S.song?.id === sid && libGen === gen) LP.alignState = e.message;
@@ -673,7 +681,7 @@ export async function alignLocal() {
     const m = await api(`/api/songs/${sid}`);
     if (!here()) return;
     alignShown.add(job);
-    afterAlign(lyr.lrc || S.lrc, alignMsg(m));
+    afterAlign(lyr.lrc || S.lrc, alignMsg(m), true, text);
     LP.alignCost = "";
   } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消" : e.message; }
   finally { LP.alignBusy = false; }

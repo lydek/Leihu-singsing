@@ -667,7 +667,9 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: boo
             low = [u for u in us if u.get("conf", 1) < M.LOW]
             if low:
                 rs = sorted({r for u in low for r in u.get("reasons") or []})
-                check.append({"line": li, "reasons": rs, "low": [u["pos"] for u in low]})
+                check.append({"line": li, "reasons": rs,
+                              # fork：前端的位置用 UTF-16 算，罕用字（𠢕、𨑨）佔兩格
+                              "low": [len(line[:u["pos"]].encode("utf-16-le")) // 2 for u in low]})
         else:
             out.append({"t": None, "text": line, "chars": []})
     # 沒有時間的句子：放在前後句之間
@@ -858,7 +860,7 @@ UNTIMED = "歌詞檔沒有時間"   # fork：import_lyrics 的說明以這句開
 
 def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[str, str]:
     """匯入歌詞檔（LRC、SRT 或純文字）。純文字依辨識結果的時間自動對上每一句。回傳 (lrc, 說明)。"""
-    text = (text or "").replace("\ufeff", "").strip()
+    text = lrc_times((text or "").replace("\ufeff", "").strip())
     if not text:
         raise UserError("歌詞檔是空的")
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
@@ -867,7 +869,9 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
     elif re.search(r"\[\d+:\d+(?:\.\d+)?\]", text):
         lrc, how = clean_lrc(text) + "\n", "使用歌詞檔裡的時間"
     else:
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        # fork：[ti:歌名] 和認不得的時間不是歌詞：留著會佔掉一句的時間、寫進歌詞檔
+        lines = [re.sub(r"\[\d+:[\d:.]*\]", "", l).strip() for l in text.splitlines() if not LRC_HEAD.match(l.strip())]
+        lines = [l for l in lines if l]
         auto = d / "lyrics_auto.lrc"
         if auto.exists() and recognition_reliable(read_meta(d)):
             lrc = to_lrc(align_to_recognized(lines, d))

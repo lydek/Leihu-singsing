@@ -6,7 +6,7 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, applyLyrState, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, onLrcInput, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, applyLyrState, autoShift, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, onLrcInput, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlayLeave, overlaySync } = await import("../src/practice/overlay.ts");
@@ -273,6 +273,39 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   }
   const want = ["第一句\n改過的", "第一句\n再改", "第一句\n第二句", "舊的", "自己貼的"];
   assert.deepEqual(sent, [...want, ...want]);
+  // 對齊過之後（空白收成一個半形、方括號不見）再改字：一樣要送改過的字
+  S.lrc = "[00:01.00]粗略"; setLines(S.lrc); clearUndo(); LP.ref = "[副歌]\n我說　你想\n錯字";
+  sent.length = 0;
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (url.endsWith("/align/local")) { sent.push(JSON.parse(o.body as string).text); return json({ job: "k" }); }
+    if (url.endsWith("/jobs/k")) return json({ status: "done" });
+    return json(url.endsWith("/lyrics") && !o.method ? { lrc: "[00:01.00]<00:01.00>我<00:01.20>說 <00:02.00>你<00:02.20>想\n[00:03.00]<00:03.00>錯<00:03.50>字" } : { jobs: [] });
+  }) as any;
+  await alignLocal();
+  onLrcInput(S.lrc.replace("錯", "改"));
+  await alignLocal();
+  assert.deepEqual(sent, ["[副歌]\n我說　你想\n錯字", "我說 你想\n改字"]);
+  await flushLyrics();
+  // 切換歌詞來源：框裡跟著換；自己貼的不動
+  globalThis.fetch = (async (url: string) => json(url.endsWith("/lyrics/use") ? { lrc: "[00:01.00]線上" } : { jobs: [] })) as any;
+  for (const [ref, want] of [["辨識", "線上"], ["自己貼的", "自己貼的"]]) {
+    S.lrc = "[00:01.00]辨識"; setLines(S.lrc); LP.ref = ref;
+    await useLyrics("online");
+    assert.equal(LP.ref, want);
+  }
+  // 套用有時間的歌詞：框裡是實際套用的，不是網站另外給的純文字；復原也跟著回來
+  globalThis.fetch = (async (url: string) => json(url.endsWith("/lyrics/apply") ? { lrc: "[00:01.00]第一句", how: "x" } : { jobs: [] })) as any;
+  S.lrc = "[00:01.00]舊的"; setLines(S.lrc); clearUndo(); LP.ref = "舊的";
+  await applyCandidate({ track: "A", plain: "製作統籌：某\n[Chorus]\n第一句", synced: "[00:01.00]第一句" } as any);
+  assert.equal(LP.ref, "第一句");
+  undoLyrics();
+  assert.equal(LP.ref, "舊的");
+  await flushLyrics();
+  // 中間有沒時間的句子：調時間之後順序不變
+  S.lrc = "開頭\n[00:01.00]一\n二\n二之二\n[00:03.00]三"; setLines(S.lrc); LP.ref = "開頭\n一\n二\n二之二\n三";
+  S.lines[1].t += 0.1; commitLines(false);
+  assert.equal(S.lrc, "開頭\n[00:01.00]一\n二\n二之二\n[00:03.10]三\n");
+  assert.equal(LP.ref, "開頭\n一\n二\n二之二\n三");
   // 自己貼的正確歌詞拿去對齊、再復原：貼的還在，可以再對齊一次
   S.lrc = "[00:01.00]粗略"; setLines(S.lrc); clearUndo(); LP.ref = "正確";
   globalThis.fetch = (async (url: string) => json(url.endsWith("/claude/align") ? { lrc: "[00:01.00]正確", usage: {} } : { jobs: [] })) as any;
@@ -280,6 +313,26 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   undoLyrics();
   assert.deepEqual([S.lrc, LP.ref], ["[00:01.00]粗略", "正確"]);
   await flushLyrics();
+}
+
+// ---- fork：自動校正等待期間歌詞換過了（自動對齊剛好做完）：舊的位移不能套上去
+{
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", aligned = old.replaceAll("[00:0", "[00:1"), puts: string[] = [];
+  let answer!: (r: Response) => void;
+  globalThis.fetch = ((url: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") puts.push(url);
+    return url.endsWith("/autoshift") ? new Promise<Response>(r => (answer = r)) : Promise.resolve(json({}));
+  }) as any;
+  for (const [now, want] of [[aligned, aligned], [old, "[00:06.00]一\n[00:07.00]二\n[00:08.00]三\n"]]) {
+    S.song = { id: "shift" } as any; S.lrc = old; setLines(old);
+    const p = autoShift();
+    for (let i = 0; i < 5; i++) await tick();
+    if (now !== old) { S.lrc = now; setLines(now); }
+    answer(json({ offset: 5, scale: 1 }));
+    await p; await flushLyrics();
+    assert.equal(S.lrc, want);
+    assert.equal(puts.length, now === old ? 1 : 0);
+  }
 }
 
 // ---- 線上歌詞連選兩版：前一版還在套用時不送第二版，不然慢回來的舊版會蓋掉後選的（全專案 Codex 審查）

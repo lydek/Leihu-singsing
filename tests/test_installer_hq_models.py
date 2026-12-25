@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import re
 import shutil
 import sys
@@ -24,21 +26,28 @@ def installer(tmp_path, monkeypatch):
     spec.loader.exec_module(mod)
     # 假的 pipeline：真的執行 probe 收到的程式碼，記下要下載的檔名；清單用真的 pipeline 的（漏設定檔就抓得到）
     fetched: list[str] = []
-    fake = types.SimpleNamespace(HQ_FILES=P.HQ_FILES, HQV_FILES=P.HQV_FILES, ensure_model=fetched.append)
-    mod.state = {"fetched": fetched, "ok": True, "progress": [], "gpu": (True, "ok"), "watch": []}
+    fake = types.SimpleNamespace(HQ_FILES=P.HQ_FILES, HQV_SETS=P.HQV_SETS, MODEL_FILES=P.MODEL_FILES, HQ_MIN_VRAM=P.HQ_MIN_VRAM,
+                                 hq_vocal=P.hq_vocal, load_config=lambda: mod.state["cfg"], ensure_model=fetched.append)
+    cuda = types.SimpleNamespace(is_available=lambda: True, get_device_properties=lambda i: types.SimpleNamespace(total_memory=8e9))
+    mod.state = {"fetched": fetched, "ok": True, "progress": [], "gpu": None, "watch": [], "expect": [], "cfg": {}}
+
+    def run(code):
+        monkeypatch.setitem(sys.modules, "pipeline", fake)
+        monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=cuda))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            exec(code, {"sys": sys})  # noqa: S102  installer.py 自己的程式碼，不是外部輸入
+        return out.getvalue().strip()
 
     def probe(code, *a, **k):
         if "total_memory" in code:   # 顯示卡記憶體檢查
-            return mod.state["gpu"]
-        if "ensure_model" in code and "HQ" in code:
-            monkeypatch.setitem(sys.modules, "pipeline", fake)
-            exec(code, {"sys": sys})  # noqa: S102  installer.py 自己的程式碼，不是外部輸入
-            return mod.state["ok"], "ok" if mod.state["ok"] else "連線失敗"
+            return mod.state["gpu"] or (True, run(code))
+        if "ensure_model" in code and "roformer" in code:
+            return mod.state["ok"], run(code) if mod.state["ok"] else "連線失敗"
         return True, "ok"
     monkeypatch.setattr(mod, "probe", probe)
     monkeypatch.setattr(mod, "progress", lambda f, *a, **k: mod.state["progress"].append(f))
     monkeypatch.setattr(mod, "say", lambda *a, **k: None)
-    monkeypatch.setattr(mod, "_watch", lambda d, expect, label, part: (mod.state["watch"].append(part), lambda: None)[1])
+    monkeypatch.setattr(mod, "_watch", lambda d, expect, label, part: (mod.state["watch"].append(part), mod.state["expect"].append(expect), lambda: None)[-1])
     monkeypatch.setattr(mod, "model_ok", lambda p: True)   # 標準模型已經在：只看歌詞辨識和高品質模型
     monkeypatch.setattr(mod, "models_root", lambda: tmp_path / "models")
     yield mod
@@ -72,9 +81,20 @@ def test_skip_hq_models_when_app_would_not_use_them(installer, monkeypatch, gpu)
     assert installer.state["progress"][-1] == 1
 
 
-def test_hq_models_size_matches_model_files(installer):
-    total = sum(P.MODEL_FILES[m][0] for m in (*P.HQ_FILES, *P.HQV_FILES))
-    assert abs(installer.HQ_MODELS_SIZE - total) < 5e6   # 換模型時記得改：進度條用它估算
+@pytest.mark.parametrize("choice", list(P.HQ_VOCALS))
+def test_downloads_the_vocal_model_chosen_in_settings(installer, monkeypatch, choice):
+    """選了 anvuew 的人更新時，不要再下載用不到的 ep317；進度照要下載的檔案算，不算另一個模型和已經有的部分。"""
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py", "--hq-models"])
+    installer.state["cfg"] = {"hq_vocal_model": choice}
+    want = {**P.HQV_SETS[P.HQ_VOCALS[choice]], **P.HQ_FILES}
+    uvr = installer.models_root() / "uvr"
+    uvr.mkdir(parents=True)
+    other = next(m for k, m in P.HQ_VOCALS.items() if k != choice)
+    (uvr / other).write_bytes(b"x" * 5000)
+    (uvr / (P.HQ_VOCALS[choice] + ".part")).write_bytes(b"x" * 700)
+    installer.prefetch_models("cu128")
+    assert set(installer.state["fetched"]) == set(want)
+    assert installer.state["expect"][-1] == sum(P.MODEL_FILES[m][0] or 0 for m in want) - 700
 
 
 def test_hq_download_failure_does_not_fail_install(installer, monkeypatch):
