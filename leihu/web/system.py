@@ -207,7 +207,7 @@ def _streaming_apps(v) -> list:
 def set_config():
     body = json_body()
     cfg = P.load_config()
-    hq_vocal = P.hq_vocal(cfg)
+    hq_vocal, pitch_model = P.hq_vocal(cfg), cfg.get("pitch_model")
     for k in P.DEFAULT_CONFIG:
         if k not in body:
             continue
@@ -243,8 +243,12 @@ def set_config():
                 raise P.UserError(f"設定的值不正確：{k}") from None
             cfg[k] = body[k]
     P.save_config(cfg)
-    if P.hq_vocal(cfg) != hq_vocal and P._uses_hq(cfg, "vocal_quality") and not P.live_status(cfg)["hold"]:
-        P.start_hqv_download()   # 換了模型：馬上開始下載；直播中等下一首歌或下次開程式
+    if cfg.get("pitch_model") != pitch_model:
+        P._PITCH_BAD["on"] = False   # 重新選了旋律分析模型：之前失敗過的再試一次
+    if P.hq_vocal(cfg) != hq_vocal:
+        P._HQ_FAIL["vocal"] = 0   # 換了模型：前一個連續失敗而停用的不算
+        if P._uses_hq(cfg, "vocal_quality") and not P.live_status(cfg)["hold"]:
+            P.start_hqv_download()   # 馬上開始下載；直播中等下一首歌或下次開程式
     return get_config()
 
 

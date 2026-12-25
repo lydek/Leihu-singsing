@@ -474,10 +474,15 @@ def start_hq_download() -> None:
 def start_hqv_download() -> None:
     """在背景下載設定選的高品質人聲／伴奏分離模型。"""
     files = HQV_SETS[hq_vocal(load_config())]
-    _start_download(files, HQV_DL, lambda: _files_ready(files))
+    _start_download(files, HQV_DL, lambda: _files_ready(files), _hqv_downloaded)
 
 
-def _start_download(files: dict, tracker: dict, ready) -> None:
+def _hqv_downloaded() -> None:
+    _HQ_FAIL["vocal"] = 0   # 剛下載好的還沒試過：前一個模型失敗的次數不算它的
+    start_hqv_download()   # 下載期間改選了另一個：接著下載；沒有改就已經備妥，不做事
+
+
+def _start_download(files: dict, tracker: dict, ready, finished=None) -> None:
     if NO_BACKGROUND:
         return
     with _hq_lock:
@@ -493,6 +498,8 @@ def _start_download(files: dict, tracker: dict, ready) -> None:
             for name in files:
                 ensure_model(name, lambda got, total, spd: tracker.update(got=got))
             tracker.update(state="done", got=tracker["total"])
+            if finished:
+                finished()
         except Exception as e:
             tracker.update(state="error", error=f"{type(e).__name__}: {e}")
     threading.Thread(target=run, daemon=True).start()
@@ -506,6 +513,8 @@ def hq_status() -> dict:
 
 def hqv_status() -> dict:
     if HQV_DL["state"] in ("idle", "done") and hqv_ready():
+        return {"state": "ready"}
+    if HQV_DL["state"] == "error" and _files_ready(HQV_SETS[hq_vocal(load_config())]):   # fork：下載失敗後換回已經有的模型
         return {"state": "ready"}
     return dict(HQV_DL)
 

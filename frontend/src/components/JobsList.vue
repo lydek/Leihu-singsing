@@ -51,7 +51,7 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
   .filter(([dl]) => dl && (dl.state === "downloading" || dl.state === "error"))
   .map(([dl, name]) => ({
     name, error: dl.state === "error" ? dl.error : "", p: dl.total ? dl.got / dl.total : 0,
-    label: dl.state === "error" ? `${name}下載失敗，下次處理歌曲時會再試` : `背景下載${name} ${mb(dl.got)} / ${mb(dl.total)} MB（期間的歌會先用標準模型）`,
+    label: dl.state === "error" ? `${name}下載失敗，下次處理歌曲時會再試` : `背景下載${name} ${mb(dl.got)} / ${mb(dl.total)} MB（下載好之前先用現有的模型）`,
   })));
 </script>
 

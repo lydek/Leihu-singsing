@@ -570,10 +570,12 @@ def test_unfinished_alignment_is_remembered(P, song, ready, monkeypatch, error, 
     assert ("align_wait" in P.read_meta(song)) is left
 
 
-@pytest.mark.parametrize(("error", "left"), [(RuntimeError("out of memory"), True), ("mismatch", False)])
+@pytest.mark.parametrize(("error", "left"), [(RuntimeError("out of memory"), True), ("mismatch", False), ("no worker", True)])
 def test_crashed_alignment_is_retried_later(P, song, ready, monkeypatch, error, left):
     """記憶體不夠、處理程式被關掉：不是歌詞的問題，記號留著之後再試；歌詞和歌聲對不上的才不用再試。"""
-    exc = P.UserError("歌詞和歌聲對不上") if error == "mismatch" else error
+    import gpu_worker as G
+
+    exc = {"mismatch": P.UserError("歌詞和歌聲對不上"), "no worker": G._unavailable("處理程式無法啟動")}.get(error, error)
     monkeypatch.setattr(P, "mms_align_lines", lambda *a, **k: (_ for _ in ()).throw(exc))
     (song / "lyrics.lrc").write_text(LRC, "utf-8")
     with pytest.raises(P.JobSkipped):
@@ -629,6 +631,36 @@ def test_stopping_a_queued_alignment_forgets_it(P, song, ready, monkeypatch):
     finally:
         jobs.freeze(False)
     assert "align_wait" not in P.read_meta(song) and ready == []
+
+
+@pytest.mark.parametrize("when", ["後來", "同時", "沒有停止"])
+@pytest.mark.parametrize("why", ["paused", "oom"])
+def test_stopping_an_alignment_that_went_back_to_the_queue_forgets_it(P, song, monkeypatch, why, when):
+    """做到一半讓位、記憶體不夠排回佇列，之後（或同時）按停止：背景掃描不能又排一次；沒按停止的要留著記號。"""
+    q = P.Jobs()
+    P.update_meta(song, align_wait=1)
+
+    def run(report):
+        if when == "同時":
+            q.cancel(jid)
+        raise P.JobDeferred("paused") if why == "paused" else RuntimeError("CUDA out of memory")
+
+    def forget():
+        assert q.lock.acquire(timeout=1)   # 要在佇列的鎖外面呼叫：收尾會拿歌曲資料的鎖
+        q.lock.release()
+        P.mutate_meta(song, lambda m: m.pop("align_wait"))
+    run.on_cancel = forget
+    monkeypatch.setattr(q, "_overlapping", lambda jid: True)
+    q.freeze(True)   # 不要真的開始做：這裡自己呼叫 _work
+    jid = q.submit("process", SID, run, label="align")
+    q._on_cancel.pop(jid)   # 同 _next：取出來開始做
+    q.pending.clear()
+    q.state[jid]["status"] = "running"
+    q._work(jid, run)
+    if when == "後來":
+        assert q.get(jid)["status"] == "queued" and q.cancel(jid)
+    assert q.get(jid)["status"] == ("queued" if when == "沒有停止" else "cancelled")
+    assert ("align_wait" in P.read_meta(song)) is (when == "沒有停止")
 
 
 @pytest.mark.parametrize("case", ["same", "edited", "busy"])
@@ -754,6 +786,9 @@ def test_pauses_inside_a_line_cost_a_little(monkeypatch, tmp_path):
         M.force_align(em, 0.02, ["愛"], tmp_path, "cpu")
     assert 0.02 <= M.BLANK_COST <= 0.1   # 實測有效的範圍
     assert np.allclose(got["em"][:, 0], -M.BLANK_COST) and not got["em"][:, 1:].any() and not em.any()
+    import pipeline as P
+    with pytest.raises(P.UserError, match="歌詞太長"):   # 再試也一樣：要當成歌詞的問題，不是當掉
+        M.force_align(em[:5], 0.02, ["愛"], tmp_path, "cpu")
 
 
 def test_letters_cost_more_where_nobody_sings():

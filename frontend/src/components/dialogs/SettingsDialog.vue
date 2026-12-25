@@ -311,7 +311,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           <select id="cfg-vq" v-model="cfg.vq" hidden aria-hidden="true"><option value="auto">自動</option></select>
           <select id="cfg-kq" v-model="cfg.kq" hidden aria-hidden="true"><option value="auto">自動</option></select></div>
         <label class="field"><span>高品質人聲分離模型</span>
-          <select id="cfg-hqv" v-model="cfg.hqv" :disabled="st.modules && !st.modules.cuda">
+          <select id="cfg-hqv" v-model="cfg.hqv" :disabled="!st.hqv">
             <option value="ep317">ep317（預設，約 640 MB）</option>
             <option value="anvuew">anvuew（結果差不多，快約三成，約 200 MB）</option>
           </select></label>

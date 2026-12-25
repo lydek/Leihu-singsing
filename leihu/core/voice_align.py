@@ -788,7 +788,7 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
         except JobCancelled:   # fork：按了停止（或讓位重排）不能當成強制對齊失敗、改跑舊方法
             raise
         except UserError as e:
-            why = str(e)
+            why, crashed = str(e), _no_worker(e)   # 處理程式開不起來：下次還可能成功
             print(f"[lyrics] {d.name}：強制對齊不能用（{e}），{instead}", flush=True)
         except Exception as e:
             crashed = True

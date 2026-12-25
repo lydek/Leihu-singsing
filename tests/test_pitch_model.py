@@ -298,17 +298,33 @@ def test_song_analysed_without_the_model_can_be_updated_later(model, worker, tmp
         model.error = OSError("連線失敗")
     if case == "broken":
         worker.fail = RuntimeError("不支援的指令")
-    P.write_meta(tmp_path, {"id": "x", "steps": {}})
+    P.write_meta(tmp_path, {"id": "x", "steps": {}, "notes": ["別的提醒", P.PITCH_NOTE + "（上次的）"]})
     monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
     P.step_pitch(tmp_path, cfg, lambda *a: None)
     assert P.read_meta(tmp_path)["pitch_algo"] == algo
+    why = {"offline": "（下載失敗）", "broken": "（在這台電腦跑不起來）"}.get(case)   # 要說明，不然「更新旋律分析」按幾次都還在
+    first, *notes = P.read_meta(tmp_path)["notes"]
+    assert first == "別的提醒" and [P.PITCH_NOTE + why in n for n in notes] == ([True] if why else [])
     assert worker.calls[-1][0] == ("urktv" if case == "ok" and cfg else "crepe")
 
 
-@pytest.mark.parametrize(("cfg", "algo"), [({}, 2), (P.DEFAULT_CONFIG, 2), ({"pitch_model": "tiny"}, 2), (URKTV, 3)])
+@pytest.mark.parametrize(("cfg", "algo"), [({}, 2), (P.DEFAULT_CONFIG, 2), ({"pitch_model": "tiny"}, 2), (URKTV, P.PITCH_ALGO_ONNX)])
 def test_old_songs_are_marked_only_after_choosing_urktv(model, cfg, algo):
     """歌曲庫拿這個版本決定要不要標「更新旋律分析」：預設的模型沒換，2.4.4.1 分析的歌（2）不能全部被標。"""
     assert P.pitch_algo(cfg) == algo
+
+
+@pytest.mark.parametrize(("before", "after", "again"), [("auto", "urktv", True), ("urktv", "urktv", False)])
+def test_choosing_urktv_again_retries_a_failed_model(model, app_module, before, after, again):
+    P.save_config({**P.DEFAULT_CONFIG, "pitch_model": before})
+    P._PITCH_BAD["on"] = True
+    assert app_module.app.test_client().post("/api/config", json={"pitch_model": after}).status_code == 200
+    assert P._PITCH_BAD["on"] is not again
+
+
+def test_urktv_version_leaves_room_for_upstream():
+    """上游之後的旋律版本是 3、4…：不能和 urktv 的撞在一起。"""
+    assert P.PITCH_ALGO < 50 <= P.PITCH_ALGO_ONNX
 
 
 def test_take_scoring_downloads_and_uses_the_chosen_model(model, monkeypatch, tmp_path):

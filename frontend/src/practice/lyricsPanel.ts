@@ -640,7 +640,12 @@ async function followAutoAlign(job: string, lrc: string) {
     if (j.skipped) { if (here()) LP.alignState = `沒有換上自動對齊的時間：${j.step}`; }
     else if (S.song?.id === sid && libGen === gen) await showAligned(job);
   } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消自動對齊，時間只是粗略分配" : e.message; }
-  finally { if (shown && LP.alignState === shown) LP.alignState = ""; }   // 等待期間改過歌詞、換了歌：不留著「對齊中」
+  finally {
+    if (shown && LP.alignState === shown) {   // 等待期間改過歌詞、換了歌：不留著「對齊中」
+      const edited = following === job && S.song?.id === sid && libGen === gen && S.lrc !== lrc && !alignShown.has(job);
+      LP.alignState = edited ? "歌詞改過了，不會換上自動對齊的時間；需要時按「本機對齊」" : "";
+    }
+  }
 }
 export async function alignLocal() {
   const text = LP.ref.trim();

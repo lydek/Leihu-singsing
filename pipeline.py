@@ -1556,7 +1556,8 @@ _load_part("separation")
 
 # ---------------------------------------------------------------- 音高
 
-_PITCH_BAD = {"on": False}   # 這次執行 urktv 下載失敗或跑不起來：先用 CREPE，不要每首歌都再試一次（重開練唱台再試）
+PITCH_NOTE = "旋律分析模型 urktv 無法使用"
+_PITCH_BAD = {"on": False, "why": ""}   # 這次執行 urktv 下載失敗或跑不起來：先用 CREPE，不要每首歌都再試一次（重開練唱台再試）
 
 
 def _pitch_onnx_wanted(cfg: dict) -> bool:
@@ -1579,7 +1580,7 @@ def _fetch_pitch_model(cfg: dict, report) -> None:
     except JobCancelled:   # 停止、暫停、開播延後：不是下載失敗
         raise
     except Exception as e:
-        _PITCH_BAD["on"] = True
+        _PITCH_BAD.update(on=True, why="下載失敗")
         log_error("下載旋律分析模型失敗，改用 CREPE", e)
 
 
@@ -1611,7 +1612,7 @@ def track_pitch(y16: np.ndarray, cfg: dict | None = None, strict: bool = False) 
         try:
             return G.call("pitch", np.ascontiguousarray(y16, dtype=np.float32), {**cfg, "_onnx": True}, strict, cpu=True)
         except (RuntimeError, UserError) as e:   # 模型在這台電腦跑不起來、CPU 處理程式開不起來：照舊用 CREPE
-            _PITCH_BAD["on"] = True
+            _PITCH_BAD.update(on=True, why="在這台電腦跑不起來")
             log_error("urktv 旋律分析失敗，改用 CREPE", e)
     if not IN_WORKER and module_status()["crepe"]:
         import gpu_worker as G
@@ -1674,7 +1675,7 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
 
 
 PITCH_ALGO = 2   # 1.4.2：旋律分析改良（補斷點、修八度）；舊的歌可以重新分析旋律
-PITCH_ALGO_ONNX = 3   # fork：用 urktv 分析的
+PITCH_ALGO_ONNX = 100   # fork：用 urktv 分析的。從 100 開始，上游之後的 3、4… 才不會和它混在一起（寫進 meta.json 後不好改）
 
 
 def pitch_algo(cfg: dict) -> int:
@@ -1716,6 +1717,11 @@ def step_pitch(d: Path, cfg: dict, report) -> None:
         meta["steps"]["pitch"] = True
         # 該用 urktv 卻用了 CREPE（下載失敗、跑不起來）：記成舊版，之後仍會提示可以重新分析
         meta["pitch_algo"] = PITCH_ALGO_ONNX if _pitch_onnx_ready(cfg) else PITCH_ALGO
+        notes = [x for x in meta.get("notes", []) if not x.startswith(PITCH_NOTE)]
+        if meta["pitch_algo"] < pitch_algo(cfg):   # fork：選了 urktv 卻用不了：不說的話「更新旋律分析」按幾次都還在
+            notes.append(f"{PITCH_NOTE}（{_PITCH_BAD['why']}），這首先用 CREPE 分析。重開練唱台後，按「更新旋律分析」會再試一次")
+        if notes != meta.get("notes", []):
+            meta["notes"] = notes
         meta.pop("pitch_stale", None)   # fork（69、70）：分軌改過之後的旋律已經重新分析
         meta.pop("group_auto_pending", None)   # fork（2.4.0 審查 A）：旋律寫好才清，分析失敗時下次仍用合唱模式重做
         write_meta(d, meta)

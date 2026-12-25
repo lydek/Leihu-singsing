@@ -401,7 +401,8 @@ def force_align(em, frame_s: float, lines: list[str], models: Path, device: str,
     if not units:
         return []
     if len(targets) * 2 > em.shape[0]:
-        raise RuntimeError("歌詞太長、音檔太短，無法對齊")
+        import pipeline as P
+        raise P.UserError("歌詞太長、音檔太短，無法對齊")   # fork：不是當掉：顯示原因，auto_align 不用每次開程式再試
     # fork：句子中間的停頓每格扣一點分（句和句之間走 star，不扣）。不扣的話停頓不用代價，句首的字會飄到前面一兩秒的雜音上。
     # 實測 21 首 735 句：句首差 0.3 秒以上的 87 句 → 69 句，重複副歌的逐字間隔也更一致
     em = em.copy()
