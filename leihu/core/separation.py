@@ -43,7 +43,7 @@ _HQ_VOCAL_YAML = "model_bs_roformer_ep_317_sdr_12.9755.yaml"
 HQ_VOCAL_ANVUEW = "bs_roformer_ft1_anvuew_sdr_12.55.ckpt"
 _HQ_VOCAL_ANVUEW_YAML = "bs_roformer_ft1_anvuew_sdr_12.55.yaml"
 # 兩個都跑、結果平均（gpu_worker.t_separate）：同樣 24 首人聲比 ep317 多 0.36 dB（24 首都較高），整首分離多花約四成時間，
-# 顯示卡記憶體不變（依序跑）。HQ_VOCAL_AVG 只是代號，不是檔案
+# 顯示卡記憶體峰值幾乎不變（依序跑，保留量多 0.1 GB）。HQ_VOCAL_AVG 只是代號，不是檔案
 HQ_VOCAL_AVG = "average"
 HQV_PARTS = {HQ_VOCAL_AVG: (HQ_VOCAL, HQ_VOCAL_ANVUEW)}
 HQ_VOCALS = {"ep317": HQ_VOCAL, "anvuew": HQ_VOCAL_ANVUEW, "average": HQ_VOCAL_AVG}   # 設定值 → 模型

@@ -247,7 +247,8 @@ def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autoca
 
     def mean(vocals, inst):
         return (first[0] + vocals) / 2, (first[1] + inst) / 2
-    _separate_one(P, progress, parts[0], inp, out, overlap, autocast, f"{label}（1／2）", start, span * 0.6, lean, keep)
+    for p in _separate_one(P, progress, parts[0], inp, out, overlap, autocast, f"{label}（1／2）", start, span * 0.6, lean, keep):
+        Path(p).unlink(missing_ok=True)   # 第一個模型寫出的分軌用不到，長歌一對好幾百 MB
     return _separate_one(P, progress, parts[1], inp, out, overlap, autocast, f"{label}（2／2）",
                          start + span * 0.6, span * 0.4, lean, mean)
 
@@ -305,6 +306,8 @@ def _separate_one(P, progress, model: str, inp: str, out: str, overlap: int, aut
         # 確實刪掉模型與 ONNX session（ONNX Runtime 的顯示卡記憶體池要 session 被刪掉才會還）
         mi = getattr(sep, "model_instance", None)
         if mi is not None:
+            if tap:
+                vars(mi).pop("demix", None)   # _tap_demix 掛上的函式指回 mi，不拿掉要等 gc 才放掉
             for a in ("model_run", "model", "model_instance"):
                 try:
                     setattr(mi, a, None)
