@@ -1650,16 +1650,8 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
             p = torchcrepe.filter.median(p, 3)
         f0 = f[0].cpu().numpy()
         per = p[0].cpu().numpy()
-        voiced = per > (0.6 if strict else 0.45)
-        if not strict:
-            # 原唱：把「確定有聲音」的段落往前後延伸到中等把握的影格（氣音、咬字、尾音），減少旋律斷斷續續
-            weak = per > 0.22
-            for _ in range(25):   # 最多延伸 0.25 秒
-                near = np.pad(voiced, 1)   # fork：頭尾補 False；np.roll 會把最後一格接到第一格
-                grow = weak & ~voiced & (near[:-2] | near[2:])
-                if not grow.any():
-                    break
-                voiced = voiced | grow
+        # 原唱：把「確定有聲音」的段落往前後延伸到中等把握的影格（氣音、咬字、尾音），減少旋律斷斷續續
+        voiced = per > 0.6 if strict else grow_voiced(per, 0.45, 0.22)
     else:
         f0, voiced, _ = librosa.pyin(y16, fmin=65, fmax=1100, sr=PITCH_SR,
                                      frame_length=1024, hop_length=HOP)
