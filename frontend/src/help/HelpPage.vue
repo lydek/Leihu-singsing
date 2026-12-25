@@ -608,6 +608,7 @@ const VERSION = VERSION_RAW.trim();
       <li>介面使用 Vue（Evan You，MIT License），授權全文在安裝資料夾的 static\v2\vue-LICENSE.txt。</li>
       <li>高品質人聲分離可以選用 bs_roformer_ft1_anvuew_sdr_12.55（anvuew，huggingface.co/anvuew/BS-RoFormer，GPL-3.0）：選了才從作者的頁面下載，不含在安裝檔裡。</li>
       <li>旋律分析可以選用 urktv-pitch-fast-v2（URKTV，huggingface.co/urktv/urktv-pitch，微調自 CN_ChiTu 的 FCPE，MIT License）。</li>
+      <li>歌詞「本機對齊」使用 Meta 的 MMS 強制對齊模型（論文 Scaling Speech Technology to 1,000+ Languages 的作者，github.com/facebookresearch/fairseq，CC BY-NC 4.0，只能非商業使用）：第一次使用時從 Meta 下載，不含在安裝檔裡。</li>
       <li>日文假名標音使用 SudachiPy 與 Sudachi 字典（Works Applications，Apache License 2.0）。</li>
       <li>台語歌詞對齊的讀音使用 taibun（Andrei Harbachov，MIT License），字典資料來自 ChhoeTaigi 整理的「台文華文線頂辭典」與「iTaigi 華台對照典」（CC BY-SA 4.0）。</li>
       <li>內建字體「jf open 粉圓」由 justfont 以 SIL Open Font License 1.1 開源釋出，字體本身不受上面的禁止販售條款限制，依其授權使用；授權全文在安裝資料夾的 static\fonts\jf-openhuninn-LICENSE.txt。</li>
