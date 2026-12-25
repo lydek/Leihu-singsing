@@ -150,8 +150,7 @@ def test_step_variant_same_files_as_join_all_at_end(song, monkeypatch, tmp_path)
         y = np.ascontiguousarray(y.T)
         parts = P.shift_parts(y.shape[1], sr)
         want = tmp_path / f"{stem}{P.STEM_EXT}"
-        P.write_wav(want, P.join_pieces([_fake_piece(y, sr, 2, 1.0, a, b) for a, b in parts], parts, y.shape[1], sr, 1.0), sr,
-                    P.STEM_REDUCED)
+        P.write_wav(want, P.join_pieces([_fake_piece(y, sr, 2, 1.0, a, b) for a, b in parts], parts, y.shape[1], sr, 1.0), sr)
         assert P.stem_path(vd, stem).read_bytes() == want.read_bytes(), stem
 
 

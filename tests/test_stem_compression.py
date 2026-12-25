@@ -59,7 +59,7 @@ def song(P):
 def setting(P):
     """改 compress_stems，結束時還原（整個測試共用同一份設定檔）。"""
     yield lambda on: P.save_config(dict(P.load_config(), compress_stems=on))
-    P.save_config(dict(P.load_config(), compress_stems=True))
+    P.save_config(dict(P.load_config(), compress_stems=P.DEFAULT_CONFIG["compress_stems"]))
 
 
 def _pcm(P, d, name):
@@ -172,8 +172,9 @@ def test_new_stems_follow_setting_and_mix_stays_lossless(P, song, setting, on):
 
 
 @pytest.mark.parametrize("ext", [".flac", ".wav"])
-def test_old_song_stays_lossless_when_rewritten(P, song, monkeypatch, ext):
+def test_old_song_stays_lossless_when_rewritten(P, song, setting, monkeypatch, ext):
     """背景的主唱修正、合音段落會重寫舊歌的分軌：使用者沒有按壓縮，不能變成有損。"""
+    setting(True)
     if ext == ".wav":
         for name in ("lead", "back"):
             P.write_wav(song / f"{name}.wav", _noise(0.2, seed=P.STEMS.index(name) + 1))
@@ -194,8 +195,9 @@ def test_old_song_stays_lossless_when_rewritten(P, song, monkeypatch, ext):
 
 
 @pytest.mark.parametrize("old", ["PCM_24", "broken"])
-def test_rewrite_of_foreign_or_unreadable_stem_stays_lossless(P, song, old):
+def test_rewrite_of_foreign_or_unreadable_stem_stays_lossless(P, song, setting, old):
     """現有的檔案是使用者自己換的 24 位元，或讀不到：不知道原本是不是有損，重寫時不另外降位元。"""
+    setting(True)
     if old == "broken":
         (song / "lead.flac").write_bytes(b"bad")
     else:
@@ -206,6 +208,7 @@ def test_rewrite_of_foreign_or_unreadable_stem_stays_lossless(P, song, old):
 
 
 def test_rewrite_keeps_samples_format_until_setting_is_off(P, song, setting):
+    setting(True)
     P.write_wav(song / "lead.flac", _noise(0.2), P.SR, P.STEM_REDUCED)
     P.write_wav(song / "back.flac", _noise(0.2), P.SR, P.STEM_LOSSLESS)
     y = _noise(0.25, seed=5)
@@ -907,9 +910,9 @@ def test_compact_progress_shows_small_sizes(P, song, monkeypatch):
         assert msgs[-1] == text
 
 
-def test_setting_default_on_and_saved(app_module, P, setting):
-    assert P.DEFAULT_CONFIG["compress_stems"] is True
+def test_setting_default_off_and_saved(app_module, P, setting):
+    assert P.DEFAULT_CONFIG["compress_stems"] is False
     c = app_module.app.test_client()
-    assert c.get("/api/config").get_json()["compress_stems"] is True
-    assert c.post("/api/config", json={"compress_stems": False}).get_json()["compress_stems"] is False
-    assert P.load_config()["compress_stems"] is False
+    assert c.get("/api/config").get_json()["compress_stems"] is False
+    assert c.post("/api/config", json={"compress_stems": True}).get_json()["compress_stems"] is True
+    assert P.load_config()["compress_stems"] is True

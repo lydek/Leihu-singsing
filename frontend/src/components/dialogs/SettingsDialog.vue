@@ -35,7 +35,7 @@ function tabKey(e: KeyboardEvent) {
 
 const cfg = reactive({
   key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, hotkeys: true, font: "huninn",
-  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", hqv: "ep317", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: true, pitch: "", balance: "",
+  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", hqv: "ep317", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: false, pitch: "", balance: "",
 });
 const st = ref<Record<string, any>>({});
 const shown = ref(false);
@@ -85,7 +85,7 @@ async function openSettings(focusUsage: boolean) {
   cfg.kov = String(c.karaoke_overlap === 4 ? 4 : 2);
   cfg.autofine = c.auto_fine !== false;
   cfg.lowmem = !!c.low_memory;   // fork：省記憶體模式
-  cfg.compress = c.compress_stems !== false;   // fork：新歌的分軌降位元
+  cfg.compress = !!c.compress_stems;   // fork：新歌的分軌降位元
   cfg.pitch = c.pitch_model;
   cfg.hqv = c.hq_vocal_model;   // fork：高品質人聲分離用哪個模型
   shown.value = true;
