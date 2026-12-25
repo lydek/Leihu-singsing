@@ -1121,7 +1121,7 @@ def storage_report() -> dict:
         songs += 1
         try:
             bases = _compact_bases(d)
-            old = [v for v in _variant_dirs(d) if v.name.startswith("v_k")] if bases else []
+            old = [v for v in _variant_dirs(d) if v.name.startswith("v_k") and _own_dir(v)] if bases else []
         except OSError:   # 沒有權限的資料夾：只跳過它，其他歌照樣估算
             bases = old = []
         # os.walk：列到一半被背景清理刪掉的資料夾會自己略過（rglob 會丟 FileNotFoundError）
@@ -1242,7 +1242,7 @@ def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
                 saved += _compact_stem(base, name)
             except Exception as e:
                 fail(f"{base.name}/{name}", e)
-    for v in [v for v in _variant_dirs(d) if v.name.startswith("v_k")]:   # 1.3 以前的移調版本，已經用不到
+    for v in [v for v in _variant_dirs(d) if v.name.startswith("v_k") and _own_dir(v)]:   # 1.3 以前的移調版本，已經用不到
         saved += _tree_info(v)[0]
         shutil.rmtree(v, ignore_errors=True)
         if v.exists():   # 有檔案正在用：只算真的刪掉的

@@ -640,3 +640,10 @@ def test_lrclib_drops_unusable_times(P, monkeypatch, synced, plain, want):
     monkeypatch.setattr(P, "_http_json", lambda *a, **k: [{"id": 1, "syncedLyrics": synced, "plainLyrics": plain}])
     [got] = P.search_lrclib("歌")
     assert (bool(got["synced"]), got["plain"]) == want
+
+def test_search_skips_songs_without_any_lyrics(P, monkeypatch):
+    """清掉製作資訊後沒有歌詞的：列出來也不能套用，自動套用會寫入空的歌詞。"""
+    rows = [{"id": 1, "syncedLyrics": "[00:00.00]作詞：A", "plainLyrics": ""}, {"id": 2, "syncedLyrics": "", "plainLyrics": "一"}]
+    monkeypatch.setattr(P, "_http_json", lambda url, *a, **k: rows if "lrclib" in url else {})
+    _, found = P.fetch_candidates({"title": "歌"})
+    assert list(found) == ["lrclib:2"]

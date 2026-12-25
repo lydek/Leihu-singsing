@@ -32,7 +32,7 @@ def lrc_times(text: str) -> str:
     """fork：[分:秒:百分秒] 是常見的寫法，換成認得的 [分:秒.百分秒]。
     換完每句平均不到 0.5 秒的，其實是 [時:分:秒]：不換，當成沒有時間；只有一個時間的分不出來，也不換。"""
     # 時間裡的全形數字換成半形：Python 的 \d 認得，前端的不認得，會變成沒有時間
-    text = re.sub(r"\[\d+:[\d:.]*\]", lambda m: unicodedata.normalize("NFKC", m[0]), text)
+    text = re.sub(r"[\[<]\d+:[\d:.]*[\]>]", lambda m: unicodedata.normalize("NFKC", m[0]), text)
     fixed = re.sub(r"\[(\d+):([0-5]?\d):(\d{2,3})\]", r"[\1:\2.\3]", text)
     if fixed == text:
         return text

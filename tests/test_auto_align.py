@@ -721,14 +721,15 @@ def test_alignment_lost_at_shutdown_is_queued_again(P, song, ready, monkeypatch,
     monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda sid, run: queued.append((sid, run)))
     monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(song)])
     monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
-    monkeypatch.setattr(P, "lead_fix_needed", lambda m: False)
+    looked = []
+    monkeypatch.setattr(P, "lead_fix_needed", lambda m: looked.append(1))
     monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外
     monkeypatch.setattr(B, "_busy", lambda sid: busy[0])
     monkeypatch.setattr(B.jobs, "song_queued_or_running", lambda sid, kind=None, skip_cancelling=False: stopping[0] and not skip_cancelling)
     monkeypatch.setattr(B, "_LEAD_TRIED", set())
     B._lead_fix_scan()
     if case in ("busy", "stopping"):
-        assert queued == []
+        assert queued == looked == []   # 歌詞還是粗略的時間：也不能先逐句檢查主唱
         busy[0] = stopping[0] = False
         B._lead_fix_scan()
     B._lead_fix_scan()
