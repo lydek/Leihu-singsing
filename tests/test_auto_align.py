@@ -510,10 +510,10 @@ def test_import_survives_a_failed_alignment(P, song, ready, monkeypatch, error):
 
 
 @pytest.mark.parametrize("fits", [False, True])   # 第一次對齊的分數有沒有過門檻
-@pytest.mark.parametrize(("before", "after", "moved", "again"), [
-    (None, "all", 0.0, True), (None, None, 0.0, False), ("all", "all", 0.0, False), (None, None, 4.0, True), ("all", "all", 4.0, True)])
-def test_import_aligns_again_when_the_first_time_heard_an_incomplete_lead(P, song, ready, monkeypatch, fits, before, after, moved, again):
-    """對齊完才把句子從合音搬回主唱、或自動改用合唱模式：用現在的分軌再對一次。第一次就對上的也要，歌詞這時已經換過。"""
+@pytest.mark.parametrize(("before", "after", "moved"), [
+    (None, "all", 0.0), (None, None, 0.0), ("all", "all", 0.0), (None, None, 4.0), ("all", "all", 4.0)])
+def test_import_aligns_once_even_if_vocals_move_between_stems(P, song, ready, monkeypatch, fits, before, after, moved):
+    """對齊聽的是主唱＋合音加起來：之後把句子從合音搬回主唱、或自動改用合唱模式，結果都一樣，不用再對一次。"""
     queued = []
 
     def run(report):
@@ -532,11 +532,7 @@ def test_import_aligns_again_when_the_first_time_heard_an_incomplete_lead(P, son
     (song / "lyrics.lrc").write_text(LRC, "utf-8")
     P.update_meta(song, vocal_mode=before)
     assert P._apply_early_lyrics(song, {}, fut, lambda *a: None) is True
-    assert [sid for sid, _ in queued] == ([SID] if again else [])
-    if again:
-        queued[0][1](lambda *a: None)
-        assert ready == [(["第一句", "第二句"], True)]
-        assert (song / "lyrics.lrc").read_text("utf-8").startswith("[00:01.00]")   # 真的寫入，不會以為使用者改過而跳過
+    assert queued == []
 
 
 def test_import_does_not_align_lyrics_that_came_with_times(P, song, ready, monkeypatch):

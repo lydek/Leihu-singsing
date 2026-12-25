@@ -141,17 +141,10 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
         meta.setdefault("lyrics_recognized", False)
         write_meta(d, meta)
     if (d / "lyrics.lrc").exists():
-        moved = 0.0
         try:
-            moved = fix_lead_gaps(d)   # 有歌詞了：逐句檢查一次（分離時只看得到整段的）
+            fix_lead_gaps(d)   # 有歌詞了：逐句檢查一次（分離時只看得到整段的）；對齊聽的是兩軌加起來，搬完不用重對
         except Exception as e:
             log_error("fix_lead_gaps(early)", e)
-        # fork：剛把句子從合音搬回主唱，或自動改用合唱模式：前面對齊時聽到的主唱不完整（不管有沒有對上），再對一次。
-        # 歌詞可能已經換成對齊過的，舊的 run 會以為使用者改過，要用現在的歌詞重做一個
-        if run and ALIGN_SUBMIT and (moved or meta.get("vocal_mode") != "all" and read_meta(d).get("vocal_mode") == "all"):
-            again = auto_align(d, _read_lyrics(d))
-            if again:
-                ALIGN_SUBMIT(d.name, again)
     return True
 
 

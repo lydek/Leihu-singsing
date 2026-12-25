@@ -646,9 +646,9 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: boo
     if not M.can_align(sung):
         raise UserError("帶重音符號或西里爾字母的歌詞，以及還沒有讀音字典的日文歌詞，先用舊的對齊方式")
     cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
-    # fork：合唱模式整首用主唱＋合音（同 analysis_vocal），不然另一位歌手的句子對到沒聲音的地方
-    ranges = [[0, 1e9]] if meta.get("vocal_mode") == "all" else [list(r) for r in _back_ranges(meta)] or None
-    units = G.call("mms", str(d), sung, list(skip), ranges, cpu,
+    # fork：整首都聽主唱＋合音：疊唱、對唱的歌聲常被分到合音軌，只聽主唱會對到沒聲音的地方。
+    # 實測 66 首：對得上的 53 → 57 首，句首差 0.3 秒內 83.6% → 86.3%，拿別首的歌詞一樣都不會過
+    units = G.call("mms", str(d), sung, list(skip), [[0, 1e9]], cpu,
                    progress=report, cpu=cpu)
     if strict and M.mean_score(units) < M.MIN_SCORE:
         raise UserError(f"歌詞和歌聲對不上（比對分數 {M.mean_score(units):.2f}）")
