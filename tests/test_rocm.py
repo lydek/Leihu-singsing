@@ -662,6 +662,22 @@ def test_child_det_without_leihu_rocm(tmp_path):
     assert [x[0] for x in out["order"]] == ["torchcrepe", "ctranslate2", "seed"]
 
 
+@pytest.mark.parametrize("onnx", [True, False])
+def test_child_hook_loads_only_the_pitch_model_in_use(monkeypatch, onnx):
+    """urktv 不載 torchcrepe（會連 torch 一起載入，算進基準的時間和記憶體）；CREPE 不需要 onnxruntime。"""
+    import runpy
+
+    tasks = {"pitch": lambda P, progress, y16, cfg, strict: (y16, cfg, strict)}
+    monkeypatch.setitem(sys.modules, "gpu_worker", types.SimpleNamespace(TASKS=tasks))
+    ort, crepe = types.SimpleNamespace(InferenceSession=object), types.SimpleNamespace(predict=None)
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort if onnx else None)
+    monkeypatch.setitem(sys.modules, "torchcrepe", None if onnx else crepe)   # None：import 就失敗
+    runpy.run_path(str(ROOT / "tests" / "numeric" / "child_hook.py"))
+    cfg = {"_onnx": True} if onnx else {}
+    assert tasks["pitch"](types.SimpleNamespace(__file__="p"), None, "y", cfg, True) == ("y", cfg, True)
+    assert (ort if onnx else crepe)._leihu_hooked
+
+
 # ---------------------------------------------------------------- 安裝程式
 
 

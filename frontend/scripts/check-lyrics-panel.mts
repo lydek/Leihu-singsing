@@ -301,6 +301,30 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   undoLyrics();
   assert.equal(LP.ref, "舊的");
   await flushLyrics();
+  // 自己貼的字被匯入、套用的換掉：復原後要回來，不能留著放棄的那一份
+  globalThis.fetch = (async (url: string) => json(/\/lyrics\/(apply|import)$/.test(url) ? { lrc: "[00:01.00]別版", how: "x" } : { jobs: [] })) as any;
+  for (const load of [() => importLrcFile(new File(["別版"], "a.txt")), () => applyCandidate({ track: "A" } as any)]) {
+    S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); LP.ref = "自己貼的";
+    await load();
+    assert.equal(LP.ref, "別版");
+    undoLyrics();
+    assert.deepEqual([S.lrc, LP.ref], ["[00:01.00]原本", "自己貼的"]);
+    await flushLyrics();
+  }
+  // 自動對齊把全形空白收成半形：復原後再改字，框裡照樣跟著改
+  {
+    const old = "[00:01.00]我說　你想", got = "[00:01.00]<00:01.00>我<00:01.20>說 <00:02.00>你<00:02.20>想";
+    globalThis.fetch = (async (url: string) => json(url.endsWith("/jobs/auto") ? { status: "done" } : url.endsWith("/lyrics/apply") ? { lrc: old, job: "auto" }
+      : url.endsWith("/lyrics") ? { lrc: got } : { jobs: [] })) as any;
+    S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); LP.ref = "原本";
+    await applyCandidate({ track: "A" } as any);
+    for (let i = 0; i < 100 && S.lrc !== got; i++) await sleep(10);
+    assert.deepEqual([S.lrc, LP.ref], [got, "我說 你想"]);
+    undoLyrics();
+    assert.deepEqual([S.lrc, LP.ref], [old, "我說　你想"]);
+    onLrcInput("[00:01.00]改過"); assert.equal(LP.ref, "改過");
+    await flushLyrics();
+  }
   // 中間有沒時間的句子：調時間之後順序不變
   S.lrc = "開頭\n[00:01.00]一\n二\n二之二\n[00:03.00]三"; setLines(S.lrc); LP.ref = "開頭\n一\n二\n二之二\n三";
   S.lines[1].t += 0.1; commitLines(false);

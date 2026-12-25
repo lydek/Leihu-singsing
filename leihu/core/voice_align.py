@@ -866,11 +866,12 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
     if ext == "srt" or re.search(r"\d+:\d+:\d+[,.]\d+\s*-->", text):
         lrc, how = srt_to_lrc(text), "已從 SRT 字幕轉成 LRC，使用字幕的時間"
-    elif re.search(r"\[\d+:\d+(?:\.\d+)?\]", text):
-        lrc, how = clean_lrc(text) + "\n", "使用歌詞檔裡的時間"
+    elif re.search(r"\[\d+:\d+(?:\.\d+)?\]", text) and timed_lines(text := clean_lrc(text)):
+        lrc, how = text + "\n", "使用歌詞檔裡的時間"
     else:
-        # fork：[ti:歌名] 和認不得的時間不是歌詞：留著會佔掉一句的時間、寫進歌詞檔
-        lines = [re.sub(r"\[\d+:[\d:.]*\]", "", l).strip() for l in text.splitlines() if not LRC_HEAD.match(l.strip())]
+        # fork：只有製作資訊或少數幾句有時間的，也當成沒有時間（同線上歌詞）。
+        # [ti:歌名] 和時間標記不是歌詞：留著會佔掉一句的時間、寫進歌詞檔
+        lines = [re.sub(r"\[\d+:[\d:.]*\]|<\d+:[\d:.]*>", "", l).strip() for l in text.splitlines() if not LRC_HEAD.match(l.strip())]
         lines = [l for l in lines if l]
         auto = d / "lyrics_auto.lrc"
         if auto.exists() and recognition_reliable(read_meta(d)):
@@ -911,7 +912,7 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
     dur = meta.get("duration")
     synced = cand.get("synced") or ""
     timed = timed_lines(synced)
-    plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()] or [l["text"] for l in parse_lrc(synced)]
+    plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()] or plain_text(synced).splitlines()
     diff = abs(cand["duration"] - dur) if (cand.get("duration") and dur) else None
     reliable = recognition_reliable(meta) and (d / "lyrics_auto.lrc").exists()
     if timed and (diff is None or diff <= 3):

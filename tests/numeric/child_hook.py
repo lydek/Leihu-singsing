@@ -91,10 +91,12 @@ def _separate(orig):
 
 
 def _pitch(orig):
-    def run(P, progress, *a, **k):
+    def run(P, progress, y16, cfg, *a, **k):
         TASK["name"] = "pitch"
         _source(P)
-        _hook_onnx()  # 旋律分析用 urktv（ONNX）：記成 pitch onnx
+        if cfg.get("_onnx"):  # urktv（ONNX）：記成 pitch onnx；不載 torchcrepe（會連 torch 一起載入，算進時間和記憶體）
+            _hook_onnx()
+            return orig(P, progress, y16, cfg, *a, **k)
         import torchcrepe
 
         if not getattr(torchcrepe, "_leihu_hooked", False):
@@ -107,7 +109,7 @@ def _pitch(orig):
 
             torchcrepe.predict = hooked
             torchcrepe._leihu_hooked = True
-        return orig(P, progress, *a, **k)
+        return orig(P, progress, y16, cfg, *a, **k)
 
     return run
 

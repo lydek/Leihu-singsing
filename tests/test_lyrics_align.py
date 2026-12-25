@@ -629,3 +629,14 @@ def test_resolve_lines_caps_at_batch_max(P, batch, monkeypatch):
                                      ("'abc", "'abc"), ("'", "'"), ("=a", "=a"), ("", "")])
 def test_unescape_formula_only_strips_guard_before_formula_chars(P, s, want):
     assert P._unescape_formula(s) == want
+
+
+@pytest.mark.parametrize(("synced", "plain", "want"), [
+    ("[00:01.00]一\n[00:02.00]二", "", (True, "一\n二")),
+    ("一\n[00:10.00]二\n三\n四", "", (False, "一\n二\n三\n四")),   # 只有少數幾句有時間：不算有時間軸，不加分
+    ("[00:00:12]一\n[00:00:15]二", "網站的", (False, "網站的")),
+])
+def test_lrclib_drops_unusable_times(P, monkeypatch, synced, plain, want):
+    monkeypatch.setattr(P, "_http_json", lambda *a, **k: [{"id": 1, "syncedLyrics": synced, "plainLyrics": plain}])
+    [got] = P.search_lrclib("歌")
+    assert (bool(got["synced"]), got["plain"]) == want
