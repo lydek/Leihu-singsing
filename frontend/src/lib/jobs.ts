@@ -22,6 +22,7 @@ export const JOBS = reactive({
 
 const jobSeen: Record<string, string> = {};
 let jobTimer: number | undefined;
+let polled = false;   // 第一次輪詢就已經做完的是開視窗以前的事，不提示
 let pollSeq = 0;   // 同時有兩次輪詢時只認最後一次：舊的回應不倒蓋狀態，也不多排一條輪詢
 let liveHoldWas: boolean | null = null, gpuFbWas = false, gpuErrWas = false, ytPauseOn = false, updErr = "";
 let hqWas: string | null | undefined, hqvWas: string | null = null;
@@ -51,7 +52,7 @@ export async function pollJobs() {
   let busy = false, finished = false;
   for (const j of st.jobs as Job[]) {
     if (j.status === "queued" || j.status === "running") busy = true;
-    if (j.status === "done" && jobSeen[j.id] && jobSeen[j.id] !== "done") {
+    if (j.status === "done" && polled && jobSeen[j.id] !== "done") {   // 第一次看到就是做完的也算：很快的工作兩次輪詢之間就做完了
       finished = true;
       if (j.kind === "take" && S.song && j.song === S.song.id) refreshTakes(j.label);
       if (j.label === "compact") toast(j.step!, 8000);   // fork：省下多少、哪幾首要再壓縮一次；做完的工作不會列在畫面上
@@ -65,6 +66,7 @@ export async function pollJobs() {
       if (j.status === "error") toast("搬移失敗：" + (j.error || ""), 8000);
     }
   }
+  polled = true;
   // 高品質模型在背景下載時算忙碌，進度每秒更新
   for (const dl of [st.hq, st.hqv]) if (dl && (dl.state === "downloading" || dl.state === "error")) busy = true;
   app.hq = st.hq; app.hqModel = st.hq_model;

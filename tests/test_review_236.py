@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import types
 from pathlib import Path
 
 import numpy as np
@@ -191,6 +192,40 @@ def test_6_installer_checks_soxr():
 
     body = next(c for c in installer.CHECKS if c[0] == "程式本體")
     assert "soxr" in body[1] and "soxr" in body[2]
+
+
+# ---------------------------------------------------------------- 顯示卡一次做幾個工作
+
+
+@pytest.mark.parametrize(("big", "most"), [(False, 1), (True, 2)])
+def test_small_cards_run_one_gpu_task_at_a_time(app_module, monkeypatch, big, most):
+    """第一首分離完就讓下一首開始（gpu_done），接著才對齊歌詞：記憶體不到 10 GB、AMD 的顯示卡上，
+    下一首的分離要等對齊做完，兩個不能同時用顯示卡。"""
+    import time
+
+    import gpu_worker as G
+    import pipeline as P
+
+    lock, now, peak = threading.Lock(), [], []
+
+    def call(name, *a, **k):
+        with lock:
+            now.append(name)
+            peak.append(len(now))
+        time.sleep(0.2)
+        with lock:
+            now.remove(name)
+
+    monkeypatch.setattr(P, "parallel_ok", lambda: big)
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    monkeypatch.setitem(G._BROKEN, "until", 0.0)
+    monkeypatch.setattr(G, "POOL", types.SimpleNamespace(call=call))
+    ts = [threading.Thread(target=G.call, args=(n,)) for n in ("mms", "separate")]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    assert len(peak) == 2 and max(peak) == most
 
 
 # ---------------------------------------------------------------- 7、8：背景掃描
