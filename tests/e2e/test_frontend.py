@@ -1177,7 +1177,7 @@ def test_compact_button_shows_for_small_saving_and_asks_twice(page):
     page.click("#set-tab-storage")
     button = page.locator("#storage-compact")
     expect(button).to_have_text("壓縮分軌節省空間")
-    expect(page.locator("#cfg-compress")).to_be_checked()
+    expect(page.locator("#cfg-compress")).not_to_be_checked()
     posts = []
     page.route("**/api/storage/compact", lambda r: (posts.append(r.request.post_data_json), r.fulfill(json={"job": "x"})))   # 不真的排進佇列
     button.click()

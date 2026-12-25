@@ -145,7 +145,7 @@ DEFAULT_CONFIG = {
     "pause_while_streaming": True,   # 偵測到直播軟體（OBS、VTube Studio…）或直播模式開著時，暫停背景的分離、辨識
     "parallel_separation": False,
     "low_memory": False,   # fork：省記憶體模式：分離時 ONNX Runtime 不留記憶體池；沒有 NVIDIA 時歌詞辨識用 int8
-    "compress_stems": True,   # fork：新歌的主唱、合音、伴奏降位元再存 FLAC（檔案約小四成，有損）；舊歌不受影響（_new_mark）
+    "compress_stems": False,   # fork：新歌的主唱、合音、伴奏降位元再存 FLAC（檔案約小四成，有損）；舊歌不受影響（_new_mark）
     "yt_enabled": False,     # 2.3.1：YouTube 下載與歌單批次匯入預設隱藏；點左上標題五下開啟後一直保持開啟（更新也不會關）
     "queue_paused": False,   # 2.1.1：使用者按了「全部暫停」（重開程式後仍維持暫停）   # 2.1.1：沒在直播時兩首同時分離（顯示卡記憶體 10 GB 以上建議）
     "streaming_apps": ["obs64.exe", "obs32.exe", "VTube Studio.exe", "Streamlabs OBS.exe", "XSplit.Core.exe", "vMix64.exe"],

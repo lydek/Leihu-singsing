@@ -136,8 +136,8 @@ RULES: list[tuple[str, str, object]] = [
     ),
     (
         "分軌壓縮",
-        "fork：新歌的分軌降位元（compress_stems，預設開，docs/stem-compression-plan.md）：設定多這一個鍵",
-        lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/compress_stems=true", d) is not None,
+        "fork：新歌的分軌降位元（compress_stems，預設關，docs/stem-compression-plan.md）：設定多這一個鍵",
+        lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/compress_stems=false", d) is not None,
     ),
     (
         "模型選擇",
