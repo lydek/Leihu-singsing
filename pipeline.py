@@ -141,7 +141,7 @@ STEMS = ("lead", "back", "inst")
 
 DEFAULT_CONFIG = {
     "separation_model": "UVR-MDX-NET-Inst_HQ_3.onnx",
-    "hq_vocal_model": "ep317",   # fork：高品質人聲分離用哪個模型：ep317（BS-Roformer）；anvuew（較小、較快），見 leihu/core/separation.py 的 HQ_VOCALS
+    "hq_vocal_model": "ep317",   # fork：高品質人聲分離用哪個模型：ep317（BS-Roformer）；anvuew（較小、較快）；average（兩個平均，較乾淨較慢），見 leihu/core/separation.py 的 HQ_VOCALS
     "vocal_quality": "auto",   # 人聲／伴奏分離：auto：有顯示卡用高品質（BS-Roformer，乾淨很多但慢一倍）；standard；high
     "pause_while_streaming": True,   # 偵測到直播軟體（OBS、VTube Studio…）或直播模式開著時，暫停背景的分離、辨識
     "parallel_separation": False,

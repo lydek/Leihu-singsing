@@ -217,8 +217,43 @@ def _no_ort_arena(on: bool):
         ort.InferenceSession = orig   # 子程式還會處理別的工作：只影響這次載入的模型
 
 
+def _tap_demix(mi, tap) -> None:
+    """fork（兩模型平均）：寫檔前經手模型算出的（人聲, 伴奏）。audio-separator 寫檔時才把每一軌各自壓到峰值 0.9，
+    在這裡平均，音量處理就和單一模型完全一樣。"""
+    if mi.primary_stem_name.lower() != "vocals":
+        raise RuntimeError(f"分離模型的主要分軌不是人聲：{mi.primary_stem_name}")
+    demix = mi.demix
+
+    def tapped(*a, **kw):
+        d = demix(*a, **kw)
+        v, i = mi.primary_stem_name, mi.secondary_stem_name
+        d[v], d[i] = tap(d[v], d[i])
+        return d
+    mi.demix = tapped
+
+
 def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autocast: bool,
                label: str, start: float, span: float, lean: bool = False) -> list[str]:
+    parts = getattr(P, "HQV_PARTS", {}).get(model)
+    if not parts:
+        return _separate_one(P, progress, model, inp, out, overlap, autocast, label, start, span, lean)
+    # fork：兩個模型依序各分一次（前一個放掉才載入下一個，顯示卡記憶體峰值不變），第二個寫出兩者平均。
+    # 進度分配照實測時間（ep317 約六成）
+    first: list = []
+
+    def keep(vocals, inst):
+        first.extend((vocals.copy(), inst.copy()))   # 寫檔時的壓音量會就地改陣列
+        return vocals, inst
+
+    def mean(vocals, inst):
+        return (first[0] + vocals) / 2, (first[1] + inst) / 2
+    _separate_one(P, progress, parts[0], inp, out, overlap, autocast, f"{label}（1／2）", start, span * 0.6, lean, keep)
+    return _separate_one(P, progress, parts[1], inp, out, overlap, autocast, f"{label}（2／2）",
+                         start + span * 0.6, span * 0.4, lean, mean)
+
+
+def _separate_one(P, progress, model: str, inp: str, out: str, overlap: int, autocast: bool,
+                  label: str, start: float, span: float, lean: bool = False, tap=None) -> list[str]:
     try:
         import torch  # noqa: F401  先載入 PyTorch 的 CUDA 函式庫，ONNX 會沿用同一份
     except Exception:
@@ -252,6 +287,8 @@ def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autoca
         except SystemExit:
             why = next((e for e in errs if e.startswith("Error:") or "Failed" in e), errs[0] if errs else "")
             raise RuntimeError(f"模型載入失敗（{model}）：{why[:300] or '原因不明'}") from None
+        if tap:
+            _tap_demix(sep.model_instance, tap)
         with P._sep_progress(label, progress, start, span):
             outs = sep.separate(inp)
         return [str(p) for p in P._outputs(outs, Path(out))]

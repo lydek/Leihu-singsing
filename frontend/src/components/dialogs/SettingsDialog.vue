@@ -314,6 +314,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           <select id="cfg-hqv" v-model="cfg.hqv" :disabled="!st.hqv">
             <option value="ep317">ep317（預設，約 640 MB）</option>
             <option value="anvuew">anvuew（結果差不多，快約三成，約 200 MB）</option>
+            <option value="average">兩個模型平均（稍乾淨，分離慢約四成，約 840 MB）</option>
           </select></label>
         <label class="field"><span>旋律分析模型</span>
           <select id="cfg-pitch" v-model="cfg.pitch">

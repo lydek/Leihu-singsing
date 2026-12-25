@@ -42,7 +42,11 @@ _HQ_VOCAL_YAML = "model_bs_roformer_ep_317_sdr_12.9755.yaml"
 # 分離快 35%。GPL-3.0：只從作者頁面下載，不放進安裝檔。audio-separator 的名單裡沒有它，見 gpu_worker.t_separate
 HQ_VOCAL_ANVUEW = "bs_roformer_ft1_anvuew_sdr_12.55.ckpt"
 _HQ_VOCAL_ANVUEW_YAML = "bs_roformer_ft1_anvuew_sdr_12.55.yaml"
-HQ_VOCALS = {"ep317": HQ_VOCAL, "anvuew": HQ_VOCAL_ANVUEW}   # 設定值 → 模型
+# 兩個都跑、結果平均（gpu_worker.t_separate）：同樣 24 首人聲比 ep317 多 0.36 dB（24 首都較高），整首分離多花約四成時間，
+# 顯示卡記憶體不變（依序跑）。HQ_VOCAL_AVG 只是代號，不是檔案
+HQ_VOCAL_AVG = "average"
+HQV_PARTS = {HQ_VOCAL_AVG: (HQ_VOCAL, HQ_VOCAL_ANVUEW)}
+HQ_VOCALS = {"ep317": HQ_VOCAL, "anvuew": HQ_VOCAL_ANVUEW, "average": HQ_VOCAL_AVG}   # 設定值 → 模型
 
 
 # 模型下載來源：Hugging Face 的鏡像在台灣比 GitHub 快很多，放第一個；失敗或太慢再換 GitHub。
@@ -93,6 +97,7 @@ HQ_DL = {"state": "idle", "got": 0, "total": HQ_FILES[HQ_KARAOKE][0], "error": "
 _hq_lock = threading.Lock()
 HQV_FILES = {k: MODEL_FILES[k] for k in (HQ_VOCAL, _HQ_VOCAL_YAML)}
 HQV_SETS = {HQ_VOCAL: HQV_FILES, HQ_VOCAL_ANVUEW: {k: MODEL_FILES[k] for k in (HQ_VOCAL_ANVUEW, _HQ_VOCAL_ANVUEW_YAML)}}   # 模型 → 要下載的檔案
+HQV_SETS[HQ_VOCAL_AVG] = {**HQV_SETS[HQ_VOCAL], **HQV_SETS[HQ_VOCAL_ANVUEW]}   # 放最後：單一模型能用時不靠它退回
 HQV_DL = {"state": "idle", "got": 0, "total": HQV_FILES[HQ_VOCAL][0], "error": ""}
 
 
@@ -118,6 +123,10 @@ _MODEL_CHECKED: set = set()
 
 def _check_model_file(name: str) -> None:
     """模型載入失敗時核對檔案（大小、SHA-256），不對就刪掉讓下次重新下載。每個模型一次執行只核對一次。"""
+    if name in HQV_PARTS:
+        for part in HQV_PARTS[name]:
+            _check_model_file(part)
+        return
     spec = MODEL_FILES.get(name)
     p = MODELS / "uvr" / name
     if not spec or not p.exists() or name in _MODEL_CHECKED:
@@ -434,6 +443,10 @@ def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
 
 def ensure_model(name: str, progress=None) -> None:
     """確認分離模型已經完整下載；沒有或不完整就從最快的來源下載。"""
+    if name in HQV_PARTS:
+        for part in HQV_PARTS[name]:
+            ensure_model(part, progress)
+        return
     if name != PITCH_ONNX:   # 旋律分析模型用不到分離模型的設定檔：那邊下載不到時不受影響
         ensure_model_data()
     spec = MODEL_FILES.get(name)
@@ -455,6 +468,8 @@ def ensure_model(name: str, progress=None) -> None:
 def _hq_model_ok(name: str) -> bool:
     """fork（S2，Codex 再審）：高品質模型在這首用之前核對 SHA-256（hq_ready 只看大小）。大小對但內容不符：刪掉、
     在背景重新下載，這首先用標準模型；不在歌曲工作裡重抓約 900 MB（離線時這首也不會因此失敗）。"""
+    if name in HQV_PARTS:
+        return all([_hq_model_ok(part) for part in HQV_PARTS[name]])   # 串列：壞掉的每個都刪掉重抓
     size, sha, _ = MODEL_FILES[name]
     p = MODELS / "uvr" / name
     with _model_locks.setdefault(name, threading.Lock()):
@@ -494,12 +509,14 @@ def _start_download(files: dict, tracker: dict, ready, finished=None) -> None:
         with _LIB_CV:   # fork（70）：搬移中不開始（下載完的檔案會留在舊位置）；和 set_moving 同一把鎖，搬移開始後一定看得到這次的「下載中」
             if STORAGE["moving"]:
                 return
-            tracker.update(state="downloading", error="", got=0, total=max(size for size, _, _ in files.values()))
+            tracker.update(state="downloading", error="", got=0, total=sum(size for size, _, _ in files.values()))
 
     def run():
         try:
+            done = 0   # 兩模型平均有兩個大檔：進度累加，不要下到第二個時倒退
             for name in files:
-                ensure_model(name, lambda got, total, spd: tracker.update(got=got))
+                ensure_model(name, lambda got, total, spd, done=done: tracker.update(got=done + got))
+                done += files[name][0]
             tracker.update(state="done", got=tracker["total"])
             ok = True
         except Exception as e:

@@ -138,13 +138,16 @@ class _Hook:
     ("ep317", {"anvuew"}, "HQ_VOCAL_ANVUEW", 1),
     ("anvuew", set(), "STD_VOCAL", 1),
     ("亂寫的", {"ep317"}, "HQ_VOCAL", 0),
+    ("average", {"ep317", "anvuew"}, "HQ_VOCAL_AVG", 0),
+    ("average", {"ep317"}, "HQ_VOCAL", 1),   # 另一個還沒下載好：先用手上的
+    ("average", set(), "STD_VOCAL", 1),
 ])
 def test_vocal_model_follows_the_setting(app_module, monkeypatch, choice, files, want, downloads):
     import pipeline as P
 
     started = []
-    have = [P.HQV_SETS[P.HQ_VOCALS[f]] for f in files]
-    monkeypatch.setattr(P, "_files_ready", lambda f: f in have)
+    have = set().union(*(P.HQV_SETS[P.HQ_VOCALS[f]] for f in files))
+    monkeypatch.setattr(P, "_files_ready", lambda f: set(f) <= have)
     monkeypatch.setattr(P, "start_hqv_download", lambda: started.append(1))
     monkeypatch.setattr(P, "_uses_hq", lambda cfg, key: True)
     monkeypatch.setitem(P._HQ_FAIL, "vocal", 0)
@@ -154,7 +157,7 @@ def test_vocal_model_follows_the_setting(app_module, monkeypatch, choice, files,
     assert len(started) == downloads
 
 
-@pytest.mark.parametrize(("choice", "other"), [("ep317", "anvuew"), ("anvuew", "ep317")])
+@pytest.mark.parametrize(("choice", "other"), [("ep317", "anvuew"), ("anvuew", "ep317"), ("average", "ep317")])
 def test_download_gets_the_chosen_model_even_with_the_other_one_there(app_module, monkeypatch, choice, other):
     """有另一個模型時 hqv_ready() 是 True，背景下載不能因此以為選的模型已經好了。"""
     import pipeline as P
@@ -186,6 +189,17 @@ def test_changing_the_setting_starts_the_download(app_module, monkeypatch, body,
     assert len(started) == downloads
 
 
+def test_average_stands_for_both_model_files(app_module, monkeypatch):
+    """average 不是檔案：下載、核對、載入失敗時的檢查都要落在兩個模型上。"""
+    import pipeline as P
+
+    seen = []
+    monkeypatch.setattr(P, "_model_file_ok", lambda p, size, sha: seen.append(p.name) or True)
+    assert P._hq_model_ok(P.HQ_VOCAL_AVG) is True
+    assert seen == [P.HQ_VOCAL, P.HQ_VOCAL_ANVUEW]
+    assert set(P.HQV_SETS[P.HQ_VOCAL_AVG]) == set(P.HQV_SETS[P.HQ_VOCAL]) | set(P.HQV_SETS[P.HQ_VOCAL_ANVUEW])
+
+
 def test_waiting_message_shows_the_size_of_the_chosen_model(hq, monkeypatch):
     import pipeline as P
     from leihu.web import common as C
@@ -203,6 +217,8 @@ def test_vocal_model_config_is_checked_with_the_model(app_module):
     import pipeline as P
 
     for model, files in P.HQV_SETS.items():
+        if model in P.HQV_PARTS:
+            continue
         ckpt, yaml = files
         assert ckpt == model and yaml.endswith(".yaml") and ckpt.removesuffix(".ckpt") in yaml
 
@@ -224,7 +240,7 @@ def downloads(app_module, monkeypatch):
     import pipeline as P
 
     s = types.SimpleNamespace(have={"ep317"}, got=[], choice="ep317", error=None, during=lambda: None)
-    names = {files[0]: k for k, files in ((k, list(P.HQV_SETS[m])) for k, m in P.HQ_VOCALS.items())}
+    names = {next(iter(P.HQV_SETS[m])): k for k, m in P.HQ_VOCALS.items() if m not in P.HQV_PARTS}
 
     def ensure_model(name, progress=None):
         if name in names:
@@ -313,3 +329,20 @@ def test_another_model_gets_its_own_tries(downloads, new):
         downloads.choose("anvuew")
         want = P.HQ_VOCAL_ANVUEW
     assert P.vocal_model(P.load_config()) == want
+
+
+def test_downloading_both_models_reports_cumulative_progress(downloads, monkeypatch):
+    """兩個大檔依序下載：進度累加，下到第二個時不倒退。"""
+    import pipeline as P
+
+    seen = []
+
+    def ensure_model(name, progress=None):
+        size = P.MODEL_FILES[name][0]
+        progress(size, size, 0)
+        seen.append(P.HQV_DL["got"])
+
+    monkeypatch.setattr(P, "ensure_model", ensure_model)
+    downloads.choose("average")
+    total = sum(size for size, _, _ in P.HQV_SETS[P.HQ_VOCAL_AVG].values())
+    assert seen == sorted(seen) and seen[-1] == total == P.HQV_DL["total"] == P.HQV_DL["got"]

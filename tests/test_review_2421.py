@@ -494,7 +494,7 @@ def test_step_import_without_original_is_user_error(P, tmp_path):
 @pytest.mark.parametrize("body, status", [
     ({"pitch_model": "huge"}, 400), ({"karaoke_overlap": True}, 400), ({"karaoke_overlap": 3}, 400),
     ({"separation_model": ["x"]}, 400), ({"pitch_model": "tiny"}, 200), ({"karaoke_overlap": 4}, 200),
-    ({"pitch_model": "urktv"}, 200), ({"hq_vocal_model": "anvuew"}, 200), ({"hq_vocal_model": "other"}, 400),
+    ({"pitch_model": "urktv"}, 200), ({"hq_vocal_model": "anvuew"}, 200), ({"hq_vocal_model": "average"}, 200), ({"hq_vocal_model": "other"}, 400),
 ])
 def test_set_config_choices(P, client, body, status):
     assert client.post("/api/config", json=body).status_code == status
