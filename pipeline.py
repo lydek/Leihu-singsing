@@ -138,6 +138,7 @@ STEMS = ("lead", "back", "inst")
 
 DEFAULT_CONFIG = {
     "separation_model": "UVR-MDX-NET-Inst_HQ_3.onnx",
+    "hq_vocal_model": "ep317",   # fork：高品質人聲分離用哪個模型：ep317（BS-Roformer）；anvuew（較小、較快），見 leihu/core/separation.py 的 HQ_VOCALS
     "vocal_quality": "auto",   # 人聲／伴奏分離：auto：有顯示卡用高品質（BS-Roformer，乾淨很多但慢一倍）；standard；high
     "pause_while_streaming": True,   # 偵測到直播軟體（OBS、VTube Studio…）或直播模式開著時，暫停背景的分離、辨識
     "parallel_separation": False,
@@ -158,7 +159,7 @@ DEFAULT_CONFIG = {
     "audio_out": "",   # 音樂輸出裝置名稱；空字串＝系統預設
     "monitor_out": "",   # 「原唱只給我聽」時，自己聽的裝置（耳機）名稱
     "font": "huninn",   # 介面與歌詞字體：huninn（內建 jf open 粉圓）／kai（楷書）／sans（黑體）
-    "pitch_model": "auto",
+    "pitch_model": "auto",   # 旋律分析：auto：CREPE（有顯示卡用 full，沒有用 tiny）；full；tiny；urktv（fork）：ONNX，只用 CPU
     "claude_model": "claude-sonnet-5-5",
     "anthropic_api_key": "",
     "balance_usd": None,
@@ -1559,9 +1560,9 @@ _PITCH_BAD = {"on": False}   # 這次執行 urktv 下載失敗或跑不起來：
 
 
 def _pitch_onnx_wanted(cfg: dict) -> bool:
-    """fork：旋律分析該不該用 urktv（ONNX，只用 CPU，一首約 3 秒）。設定指定 CREPE（full／tiny）或沒有 onnxruntime 時不用。"""
+    """fork：旋律分析該不該用 urktv（ONNX，只用 CPU，一首約 3 秒）。設定選了、而且有 onnxruntime 才用。"""
     import importlib.util
-    return cfg.get("pitch_model") not in ("full", "tiny") and importlib.util.find_spec("onnxruntime") is not None
+    return cfg.get("pitch_model") == "urktv" and importlib.util.find_spec("onnxruntime") is not None
 
 
 def _pitch_onnx_ready(cfg: dict) -> bool:
@@ -1672,7 +1673,13 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
     return fix_octaves(bridge_gaps(clean_pitch(midi)), rms, y16)
 
 
-PITCH_ALGO = 3   # 舊的歌可以重新分析旋律。2（1.4.2）：補斷點、修八度；3（fork）：換成 urktv，連貫解碼
+PITCH_ALGO = 2   # 1.4.2：旋律分析改良（補斷點、修八度）；舊的歌可以重新分析旋律
+PITCH_ALGO_ONNX = 3   # fork：用 urktv 分析的
+
+
+def pitch_algo(cfg: dict) -> int:
+    """照目前的設定，歌的旋律該是第幾版；比它舊的歌會提示可以重新分析。"""
+    return PITCH_ALGO_ONNX if _pitch_onnx_wanted(cfg) else PITCH_ALGO
 
 
 def analysis_vocal(d: Path) -> np.ndarray:
@@ -1708,7 +1715,7 @@ def step_pitch(d: Path, cfg: dict, report) -> None:
         meta = read_meta(d)
         meta["steps"]["pitch"] = True
         # 該用 urktv 卻用了 CREPE（下載失敗、跑不起來）：記成舊版，之後仍會提示可以重新分析
-        meta["pitch_algo"] = PITCH_ALGO if cfg.get("pitch_model") in ("full", "tiny") or _pitch_onnx_ready(cfg) else 2
+        meta["pitch_algo"] = PITCH_ALGO_ONNX if _pitch_onnx_ready(cfg) else PITCH_ALGO
         meta.pop("pitch_stale", None)   # fork（69、70）：分軌改過之後的旋律已經重新分析
         meta.pop("group_auto_pending", None)   # fork（2.4.0 審查 A）：旋律寫好才清，分析失敗時下次仍用合唱模式重做
         write_meta(d, meta)
@@ -2551,7 +2558,7 @@ def suggest_key(dd: np.ndarray, key: int) -> dict | None:
     return {"shift": shift, "share": round(share, 2), "suggest": (key + shift + 6) % 12 - 6}   # 保持在 ±6
 
 
-TAKE_ALGO = 6   # 錄音分析方式的版本；舊版分析的錄音會自動重新評分（5：用開口瞬間對齊時間；6（fork）：音高改用 urktv）
+TAKE_ALGO = 5   # 錄音分析方式的版本；舊版分析的錄音會自動重新評分（5：用開口瞬間對齊時間）
 
 
 def _onset_env(y: np.ndarray, H: int) -> np.ndarray:
@@ -2668,7 +2675,9 @@ def score_take(d: Path, take_id: str, report) -> None:
     info = json.loads((td / f"{take_id}.json").read_text("utf-8"))
     report("分析你的錄音", 0.2)
     y16 = read_audio(td / f"{take_id}.wav", sr=PITCH_SR, mono=True)
-    mine = track_pitch(y16, strict=True)
+    cfg = load_config()
+    _fetch_pitch_model(cfg, report)
+    mine = track_pitch(y16, cfg, strict=True)
     ref, _ = load_pitch(d)
     key = int(info.get("key", 0))
     speed = float(info.get("speed", 1.0))

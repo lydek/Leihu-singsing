@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import subprocess
 import sys
 from pathlib import Path
@@ -61,9 +62,38 @@ def _run_separate(monkeypatch, tmp_path, **errors):
     monkeypatch.setitem(sys.modules, "audio_separator.separator", mod)
     (tmp_path / "uvr").mkdir()
     (tmp_path / "uvr" / "m.ckpt").write_bytes(b"x" * 10)
-    P = types.SimpleNamespace(MODELS=tmp_path, SR=44100, MODEL_FILES={"m.ckpt": (99, "sha", "url")},
+    P = types.SimpleNamespace(MODELS=tmp_path, SR=44100, MODEL_FILES={"m.ckpt": (99, "sha", "url")}, HQ_VOCAL_ANVUEW="hq.ckpt",
                               _sep_progress=lambda *a: contextlib.nullcontext(), _outputs=lambda o, d: o)
     return G.t_separate(P, lambda *a: None, "m.ckpt", "in.wav", str(tmp_path), 2, True, "分離", 0.0, 1.0)
+
+
+def test_vocal_model_outside_the_library_list_gets_its_files_directly(monkeypatch, tmp_path):
+    """anvuew 不在 audio-separator 的名單裡，查名單會失敗：直接給模型和設定檔；其他模型照舊查名單。"""
+    import types
+
+    import gpu_worker as G
+
+    got = {}
+
+    class Sep(_FakeSeparator):
+        def download_model_files(self, name):
+            return "名單"
+
+        def load_model(self, model_filename):
+            got[model_filename] = self.download_model_files(model_filename)
+
+        def separate(self, inp):
+            return []
+
+    mod = types.ModuleType("audio_separator.separator")
+    mod.Separator = Sep
+    monkeypatch.setitem(sys.modules, "audio_separator", types.ModuleType("audio_separator"))
+    monkeypatch.setitem(sys.modules, "audio_separator.separator", mod)
+    P = types.SimpleNamespace(MODELS=tmp_path, SR=44100, MODEL_FILES={}, HQ_VOCAL_ANVUEW="hq.ckpt", _HQ_VOCAL_ANVUEW_YAML="hq.yaml",
+                              _sep_progress=lambda *a: contextlib.nullcontext(), _outputs=lambda o, d: o)
+    for m in ("hq.ckpt", "ep317.ckpt"):
+        G.t_separate(P, lambda *a: None, m, "in.wav", str(tmp_path), 2, True, "分離", 0.0, 1.0)
+    assert got == {"hq.ckpt": ("hq.ckpt", "MDXC", "hq.ckpt", str(tmp_path / "uvr" / "hq.ckpt"), "hq.yaml"), "ep317.ckpt": "名單"}
 
 
 def test_separate_failure_prints_diagnosis(monkeypatch, tmp_path, capsys):

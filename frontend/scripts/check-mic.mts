@@ -210,8 +210,8 @@ assert.equal(toasts.at(-1), "錄音沒有存到：錄音之後改用了別的歌
   MIC.tkOn = false; MIC.picked.clear(); S.take = null;
 }
 
-// ---- 舊版分析的錄音打開時自動重新評分一次，「沒有偵測到歌聲」的也要（新的分析可能聽得到）；新版的、還在評分的不動
-for (const [status, algo, want] of [["done", 5, 1], ["empty", 5, 1], ["done", 99, 0], ["empty", 99, 0], ["scoring", 5, 0]] as const) {
+// ---- 舊版分析的錄音打開時自動重新評分一次；新版的、沒有歌聲的、還在評分的不動
+for (const [status, algo, want] of [["done", 4, 1], ["done", 5, 0], ["empty", 4, 0], ["scoring", 4, 0]] as const) {
   const id = status + algo, base = `/api/songs/s/takes/${id}`;
   let n = 0;
   globalThis.fetch = (async (url: string) => {

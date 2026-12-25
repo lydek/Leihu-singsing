@@ -11,6 +11,7 @@ export const app = reactive({
   ytOn: store.get("ytOn", false),     // 2.3.1：YouTube 下載預設隱藏
   hq: null as null | { state: string },
   hqModel: "",
+  pitchAlgo: 2,
   live: store.get("liveMode", false),  // 直播模式：歌曲清單和練唱畫面一起顯示
 });
 // 練唱畫面看得到的時候（直播模式下除了「關於開發者」都看得到）

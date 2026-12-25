@@ -125,3 +125,92 @@ def test_timing_window_opens_beside_main_window(monkeypatch):
 class _Hook:
     def __iadd__(self, f):
         return self
+
+
+# ---------------------------------------------------------------- 可以選的高品質人聲模型（hq_vocal_model）
+
+
+@pytest.mark.parametrize(("choice", "files", "want", "downloads"), [
+    (None, {"ep317"}, "HQ_VOCAL", 0),
+    ("ep317", {"ep317", "anvuew"}, "HQ_VOCAL", 0),
+    ("anvuew", {"ep317", "anvuew"}, "HQ_VOCAL_ANVUEW", 0),
+    ("anvuew", {"ep317"}, "HQ_VOCAL", 1),   # 剛換、還沒下載好：先用手上的，不退回標準模型
+    ("ep317", {"anvuew"}, "HQ_VOCAL_ANVUEW", 1),
+    ("anvuew", set(), "STD_VOCAL", 1),
+    ("亂寫的", {"ep317"}, "HQ_VOCAL", 0),
+])
+def test_vocal_model_follows_the_setting(app_module, monkeypatch, choice, files, want, downloads):
+    import pipeline as P
+
+    started = []
+    have = [P.HQV_SETS[P.HQ_VOCALS[f]] for f in files]
+    monkeypatch.setattr(P, "_files_ready", lambda f: f in have)
+    monkeypatch.setattr(P, "start_hqv_download", lambda: started.append(1))
+    monkeypatch.setattr(P, "_uses_hq", lambda cfg, key: True)
+    monkeypatch.setitem(P._HQ_FAIL, "vocal", 0)
+    cfg = {"separation_model": P.STD_VOCAL, **({"hq_vocal_model": choice} if choice else {})}
+    assert P.vocal_model(cfg) == getattr(P, want)
+    assert P.hqv_ready() is bool(files)
+    assert len(started) == downloads
+
+
+@pytest.mark.parametrize(("choice", "other"), [("ep317", "anvuew"), ("anvuew", "ep317")])
+def test_download_gets_the_chosen_model_even_with_the_other_one_there(app_module, monkeypatch, choice, other):
+    """有另一個模型時 hqv_ready() 是 True，背景下載不能因此以為選的模型已經好了。"""
+    import pipeline as P
+
+    got = []
+    monkeypatch.setattr(P, "load_config", lambda: {"hq_vocal_model": choice})
+    monkeypatch.setattr(P, "_files_ready", lambda f: f is P.HQV_SETS[P.HQ_VOCALS[other]])
+    monkeypatch.setattr(P, "_start_download", lambda files, tracker, ready: got.append((files, ready())))
+    P.start_hqv_download()
+    assert got == [(P.HQV_SETS[P.HQ_VOCALS[choice]], False)]
+
+
+@pytest.mark.parametrize(("body", "gpu", "live", "downloads"), [
+    ({"hq_vocal_model": "anvuew"}, True, False, 1),
+    ({"hq_vocal_model": "ep317"}, True, False, 0),   # 沒有換
+    ({"font": "kai"}, True, False, 0),
+    ({"hq_vocal_model": "anvuew"}, False, False, 0),
+    ({"hq_vocal_model": "anvuew"}, True, True, 0),   # 直播中不搶網路
+])
+def test_changing_the_setting_starts_the_download(app_module, monkeypatch, body, gpu, live, downloads):
+    import pipeline as P
+
+    started = []
+    P.save_config(dict(P.DEFAULT_CONFIG))
+    monkeypatch.setattr(P, "_uses_hq", lambda cfg, key: gpu)
+    monkeypatch.setattr(P, "live_status", lambda cfg=None: {"hold": live})
+    monkeypatch.setattr(P, "start_hqv_download", lambda: started.append(1))
+    assert app_module.app.test_client().post("/api/config", json=body).status_code == 200
+    assert len(started) == downloads
+
+
+def test_waiting_message_shows_the_size_of_the_chosen_model(hq, monkeypatch):
+    import pipeline as P
+    from leihu.web import common as C
+
+    monkeypatch.setattr(P, "load_config", lambda: {"vocal_quality": "auto", "karaoke_quality": "auto", "hq_vocal_model": "anvuew"})
+    with pytest.raises(P.UserError, match=r"約 1\.1 GB"):
+        C.queue_max("anysong")
+    hq["ready"] = {"kara"}
+    with pytest.raises(P.UserError, match="約 200 MB"):
+        C.queue_max("anysong")
+
+
+def test_vocal_model_config_is_checked_with_the_model(app_module):
+    """_check_model_file 用檔名對應設定檔：模型載入失敗時，壞掉的設定檔也要一起刪掉重抓。"""
+    import pipeline as P
+
+    for model, files in P.HQV_SETS.items():
+        ckpt, yaml = files
+        assert ckpt == model and yaml.endswith(".yaml") and ckpt.removesuffix(".ckpt") in yaml
+
+
+def test_accompaniment_named_instrument_is_found(app_module, tmp_path):
+    """anvuew 的設定檔把伴奏叫 instrument，不是 instrumental。"""
+    import pipeline as P
+
+    vocals, inst = (tmp_path / f"mix_({k})_bs_roformer_ft1_anvuew_sdr_12.wav" for k in ("vocals", "instrument"))
+    assert P._pick([vocals, inst], "instrumental") == inst
+    assert P._pick([vocals, inst], "vocals") == vocals

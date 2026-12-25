@@ -140,6 +140,11 @@ RULES: list[tuple[str, str, object]] = [
         lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/compress_stems=true", d) is not None,
     ),
     (
+        "模型選擇",
+        "fork：高品質人聲分離可以選模型（hq_vocal_model，預設和上游相同）：設定多這一個鍵；/api/status 多目前的旋律版本",
+        lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/hq_vocal_model=\"ep317\"|\+ /body/pitch_algo=2", d) is not None,
+    ),
+    (
         "分軌壓縮-空間",
         "fork：可以省的空間改成「壓縮分軌」後的估計：沒標記的三軌 FLAC 也算；1.3 以前的移調版本（v_k）整個刪掉，"
         "裡面的 WAV 從 convertible 改算 removable",

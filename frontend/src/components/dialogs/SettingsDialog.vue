@@ -35,7 +35,7 @@ function tabKey(e: KeyboardEvent) {
 
 const cfg = reactive({
   key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, hotkeys: true, font: "huninn",
-  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: true, pitch: "", balance: "",
+  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", hqv: "ep317", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: true, pitch: "", balance: "",
 });
 const st = ref<Record<string, any>>({});
 const shown = ref(false);
@@ -55,7 +55,7 @@ async function fillOutDevices(saved: string, savedMon: string) {
   outOpts.value = build(saved, "系統預設"); monOpts.value = build(savedMon, "（未設定）");
 }
 
-const MODS = [["uvr", "AI 人聲分離"], ["crepe", "音高分析"], ["whisper", "Whisper 歌詞辨識"], ["pedalboard", "高品質移調"], ["opencc", "台灣繁體轉換"], ["anthropic", "Claude 連線"], ["kana", "日文假名標音"], ["cuda", "顯示卡加速"]];
+const MODS = [["uvr", "AI 人聲分離"], ["crepe", "CREPE 音高"], ["whisper", "Whisper 歌詞辨識"], ["pedalboard", "高品質移調"], ["opencc", "台灣繁體轉換"], ["anthropic", "Claude 連線"], ["kana", "日文假名標音"], ["cuda", "顯示卡加速"]];
 const parallelNote = () => st.value.parallel_ok === false
   ? (st.value.vram ? `這台電腦的顯示卡記憶體是 ${(st.value.vram / 1073741824).toFixed(0)} GB，不到 10 GB，同時分離反而比較慢，所以不啟用。` : "需要 10 GB 以上記憶體的顯示卡才能啟用。") : "";
 
@@ -87,6 +87,7 @@ async function openSettings(focusUsage: boolean) {
   cfg.lowmem = !!c.low_memory;   // fork：省記憶體模式
   cfg.compress = c.compress_stems !== false;   // fork：新歌的分軌降位元
   cfg.pitch = c.pitch_model;
+  cfg.hqv = c.hq_vocal_model;   // fork：高品質人聲分離用哪個模型
   shown.value = true;
   snap = JSON.stringify(cfg);
   loadStorage();
@@ -217,6 +218,7 @@ async function saveSettings(extra: Record<string, any> = {}) {
       whisper_model: cfg.whisper, lyrics_language: cfg.lang,
       convert_to_taiwan: cfg.tw, auto_recognize_lyrics: cfg.autorec, global_hotkeys: cfg.hotkeys, font: cfg.font, audio_out: cfg.out, monitor_out: cfg.mon, separation_model: cfg.sep.trim(),
       karaoke_model: cfg.kara.trim(), karaoke_quality: cfg.kq, vocal_quality: cfg.vq, pause_while_streaming: cfg.pauseLive, parallel_separation: cfg.parallel, karaoke_overlap: +cfg.kov, auto_fine: cfg.autofine, pitch_model: cfg.pitch,
+      hq_vocal_model: cfg.hqv,
       low_memory: cfg.lowmem,   // fork：省記憶體模式
       compress_stems: cfg.compress,   // fork：新歌的分軌降位元
       balance_usd: cfg.balance.trim().replace(/^US\$|^\$/, ""), ...extra,
@@ -308,6 +310,17 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
             : "有 NVIDIA 或支援的 AMD 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱模式」。" }}</span></div>
           <select id="cfg-vq" v-model="cfg.vq" hidden aria-hidden="true"><option value="auto">自動</option></select>
           <select id="cfg-kq" v-model="cfg.kq" hidden aria-hidden="true"><option value="auto">自動</option></select></div>
+        <label class="field"><span>高品質人聲分離模型</span>
+          <select id="cfg-hqv" v-model="cfg.hqv" :disabled="st.modules && !st.modules.cuda">
+            <option value="ep317">ep317（預設，約 640 MB）</option>
+            <option value="anvuew">anvuew（結果差不多，快約三成，約 200 MB）</option>
+          </select></label>
+        <label class="field"><span>旋律分析模型</span>
+          <select id="cfg-pitch" v-model="cfg.pitch">
+            <option value="auto">CREPE（預設）</option>
+            <option value="urktv">urktv（較準，只用 CPU，約 50 MB）</option>
+            <option v-if="cfg.pitch === 'full' || cfg.pitch === 'tiny'" :value="cfg.pitch">CREPE {{ cfg.pitch }}</option>
+          </select></label>
         <label class="field"><span>匯入和升級時的分離速度（大量匯入時建議「快速」）</span>
           <select id="cfg-kov" v-model="cfg.kov"><option value="2">快速（建議，結果幾乎相同）</option><option value="4">最精細（約慢一倍）</option></select></label>
         <label class="row"><input id="cfg-autofine" v-model="cfg.autofine" type="checkbox"> 合音多的歌自動再做一次精細分離（排在佇列最後，不影響其他歌的處理）</label>
@@ -316,8 +329,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <div class="field"><span>已經處理過的歌</span>
           <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">全部歌曲升級高品質分離</button></div>
           <span class="hint">把還沒用新模型處理的歌排進佇列，重新分離人聲與伴奏、重新分析旋律；歌詞、錄音、KEY 設定都保留。排在最後、直播中會暫停，可以放著慢慢跑（有顯示卡一首約 1～2 分鐘）。</span></div>
-        <!-- 2.4.0：音高模型、標準品質的模型名稱不再顯示，值照舊保存 -->
-        <select id="cfg-pitch" v-model="cfg.pitch" hidden aria-hidden="true"><option value="auto">自動</option><option value="full">full</option><option value="tiny">tiny</option></select>
+        <!-- 2.4.0：標準品質的模型名稱不再顯示，值照舊保存 -->
         <input id="cfg-sep" v-model="cfg.sep" type="text" hidden aria-hidden="true">
         <input id="cfg-kara" v-model="cfg.kara" type="text" hidden aria-hidden="true">
       </div>

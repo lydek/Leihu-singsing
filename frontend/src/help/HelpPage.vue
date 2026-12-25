@@ -460,6 +460,8 @@ const VERSION = VERSION_RAW.trim();
     <tr><td>匯入和升級時的分離速度</td><td>「快速」（預設）每段音訊算 2 次再平均，和「最精細」（算 4 次）幾乎聽不出差別，時間約省一半；RTX 20 系列以後的顯示卡還會自動用混合精度再加快。只在意極致品質、不趕時間時可以選「最精細」。單首歌的「高品質分離」和「精細分離」固定用「最精細」</td></tr>
     <tr><td>自動精細分離</td><td>預設開啟。合音達到主唱一半以上的歌比較難分乾淨，歌曲庫會標「建議精細分離」；開啟時會自動再用最精細的方式分一次並重新分析旋律，排在佇列最後。歌詞和錄音不受影響</td></tr>
     <tr><td>閒置時兩首同時分離</td><td>實驗性，預設關閉。沒在直播時兩首歌同時分離，大量匯入或升級高品質分離可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上才會啟用（8 GB 的顯示卡實測反而比較慢）</td></tr>
+    <tr><td>高品質人聲分離模型</td><td>預設是 ep317。anvuew 的分離結果差不多，分離快約三成；選了會在背景下載，下載好之前先用原本的模型</td></tr>
+    <tr><td>旋律分析模型</td><td>預設是 CREPE。urktv 的旋律比較準，音高忽然跳八度的情況比較少，只用 CPU；很小聲、氣音很重的地方可能少畫一點。換成 urktv 後，以前的歌會標「更新旋律分析」，按下去才重新分析</td></tr>
     <tr><td>省記憶體模式</td><td>電腦記憶體不夠時打開：分離稍慢；沒有顯示卡加速時歌詞辨識比較快，但難唱的歌可能漏幾句</td></tr>
     <tr><td>全部歌曲升級高品質分離</td><td>把還沒用新模型處理的歌排進佇列重做分離與旋律，歌詞、錄音、KEY 保留</td></tr>
     <tr><th colspan="2" class="tab">儲存空間</th></tr>
@@ -499,12 +501,12 @@ const VERSION = VERSION_RAW.trim();
     <li><b>背景工作先停</b>：全部歌曲升級高品質分離、高品質分離、精細分離、壓縮這類會吃滿顯示卡、又不急的工作會停住（做到一半的會讓出顯示卡，下播後重做），歌曲庫上方會顯示「直播中，背景工作已暫停」；直播軟體關掉後自動繼續。</li>
     <li><b>顯示卡被其他程式佔滿時也一樣</b>：就算沒有開直播軟體，只要顯示卡記憶體剩不到 3.5 GB、或已經被其他程式用得很滿（遊戲、錄影、NVIDIA 即時重播等），也會跟直播中一樣先暫停背景工作、新的分離改用 CPU，顯示卡空出來後自動恢復。</li>
     <li><b>直播中匯入照常</b>：觀眾點歌、臨時加歌、按「優先處理」或歌曲列「升級高品質分離」的歌照常處理，但改用<b>輕量模型</b>（標準分離），而且<b>只用 CPU、不碰顯示卡</b>：直播軟體和 VTube Studio 佔著顯示卡時，顯示卡運算會被擠到幾乎停住，改用 CPU 才不會卡在 2%。下播後練唱台會自動用顯示卡＋高品質模型重新分離一次（歌詞、錄音不動）。</li>
-    <li>KEY 轉換、錄音評分照常（錄音評分本來就只用 CPU），直播中換歌照常。</li>
+    <li>KEY 轉換、錄音評分照常（錄音評分的音高分析直播中也改用 CPU），直播中換歌照常。</li>
   </ul>
   <p>真的要在直播中做背景工作，按「直播中也照常處理」可以暫停偵測一小時。</p>
   </details>
   <details class="qa"><summary><h4>練唱台閒著的時候會不會佔顯示卡記憶體？</h4></summary>
-  <p>不會。人聲分離、歌詞辨識這些要用顯示卡的工作，改在另外的「顯示卡處理程式」裡做，練唱台本身（介面、播放、KEY 轉換）完全不載入顯示卡的運算環境。處理完 30 秒沒有新工作，處理程式就會自己結束，顯示卡記憶體全部還給系統；在工作管理員裡會看到「專用 GPU 記憶體」回到開練唱台之前的水準。按「停止」或「全部暫停」時，處理程式會立刻結束。直播中處理程式會用較低的優先順序執行，KEY 轉換也只用一半的 CPU 核心。旋律分析和錄音評分不用顯示卡，用較低的優先順序在 CPU 上做，一首歌通常不到 10 秒。</p>
+  <p>不會。人聲分離、旋律分析、歌詞辨識這些要用顯示卡的工作，改在另外的「顯示卡處理程式」裡做，練唱台本身（介面、播放、KEY 轉換）完全不載入顯示卡的運算環境。處理完 30 秒沒有新工作，處理程式就會自己結束，顯示卡記憶體全部還給系統；在工作管理員裡會看到「專用 GPU 記憶體」回到開練唱台之前的水準。按「停止」或「全部暫停」時，處理程式會立刻結束。直播中處理程式會用較低的優先順序執行，KEY 轉換也只用一半的 CPU 核心。旋律分析和錄音評分不用顯示卡，用較低的優先順序在 CPU 上做，一首歌通常不到 10 秒。</p>
   </details>
   <details class="qa" id="move"><summary><h4>硬碟空間不夠、或要換電腦？</h4></summary>
   <p>設定裡的「<b>儲存位置</b>」可以把歌曲庫（和可選的 AI 模型）搬到別的磁碟：</p>
@@ -580,7 +582,7 @@ const VERSION = VERSION_RAW.trim();
   <p>可以，所有功能都一樣。支援的 AMD 顯示卡會用顯示卡加速（見下一題）；沒有顯示卡加速時分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>
   </details>
   <details class="qa"><summary><h4>有 AMD 顯示卡可以用嗎</h4></summary>
-  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantaiFork\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantaiFork\installer.py" --repair --gpu=cpu</code>（練唱台裝在別的資料夾時，兩處都換成那個資料夾）；要改用（或再試一次）AMD 顯示卡加速版，從開始選單執行「雷虎練唱台 Fork 版 修復（強制使用 AMD 顯示卡加速）」；電腦裡沒有支援的 AMD 顯示卡時會改裝 CPU 版（NVIDIA 顯示卡也會變成不加速），這時執行「雷虎練唱台 Fork 版 修復與更新」就會裝回來。</p>
+  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\LeihuLiantaiFork\python\python.exe" "$env:LOCALAPPDATA\LeihuLiantaiFork\installer.py" --repair --gpu=cpu</code>（練唱台裝在別的資料夾時，兩處都換成那個資料夾）；要改用（或再試一次）AMD 顯示卡加速版，從開始選單執行「雷虎練唱台 Fork 版 修復（強制使用 AMD 顯示卡加速）」；電腦裡沒有支援的 AMD 顯示卡時會改裝 CPU 版（NVIDIA 顯示卡也會變成不加速），這時執行「雷虎練唱台 Fork 版 修復與更新」就會裝回來。</p>
   </details>
   <details class="qa"><summary><h4>歌曲存在哪裡？怎麼備份</h4></summary>
   <p>設定的「<b>儲存位置</b>」會顯示目前的資料夾，可以貼到檔案總管的網址列開啟。預設是 <code>%LOCALAPPDATA%\LeihuLiantaiFork\library</code>；早期的 Fork 版（2.4.3 系列和更早）更新來的，是 <code>%LOCALAPPDATA%\LeihuLiantai\library</code>。備份這個資料夾即可。</p>
@@ -604,7 +606,8 @@ const VERSION = VERSION_RAW.trim();
       <li>匯入的歌曲與歌詞，版權屬於原權利人；直播時播放音樂，仍須遵守平台與著作權規定。</li>
       <li>本工具使用的開源套件與 AI 模型，各依其授權條款使用。本工具的完整授權條款在安裝資料夾的 LICENSE.md。</li>
       <li>介面使用 Vue（Evan You，MIT License），授權全文在安裝資料夾的 static\v2\vue-LICENSE.txt。</li>
-      <li>旋律分析使用 urktv-pitch-fast-v2（URKTV，huggingface.co/urktv/urktv-pitch，微調自 CN_ChiTu 的 FCPE，MIT License）。</li>
+      <li>高品質人聲分離可以選用 bs_roformer_ft1_anvuew_sdr_12.55（anvuew，huggingface.co/anvuew/BS-RoFormer，GPL-3.0）：選了才從作者的頁面下載，不含在安裝檔裡。</li>
+      <li>旋律分析可以選用 urktv-pitch-fast-v2（URKTV，huggingface.co/urktv/urktv-pitch，微調自 CN_ChiTu 的 FCPE，MIT License）。</li>
       <li>日文假名標音使用 SudachiPy 與 Sudachi 字典（Works Applications，Apache License 2.0）。</li>
       <li>台語歌詞對齊的讀音使用 taibun（Andrei Harbachov，MIT License），字典資料來自 ChhoeTaigi 整理的「台文華文線頂辭典」與「iTaigi 華台對照典」（CC BY-SA 4.0）。</li>
       <li>內建字體「jf open 粉圓」由 justfont 以 SIL Open Font License 1.1 開源釋出，字體本身不受上面的禁止販售條款限制，依其授權使用；授權全文在安裝資料夾的 static\fonts\jf-openhuninn-LICENSE.txt。</li>
