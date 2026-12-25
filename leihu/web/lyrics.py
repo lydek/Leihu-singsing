@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import json
-import re
 
 from flask import Blueprint, jsonify, request
 
@@ -261,7 +260,8 @@ def claude_align(sid):
     # 2.5.0：Claude 判斷哪些句子這版有唱，實際時間用強制對齊（最準）；沒唱的句子放在前後句之間
     method, check = "claude", None
     try:
-        mout, check = P.mms_align_lines(d, ref_lines, skip=[i - 1 for i in unsung])
+        # fork：strict：分數太低（多半對錯地方）時留著 Claude 的時間，不能換掉已經付費的結果
+        mout, check = P.mms_align_lines(d, ref_lines, skip=[i - 1 for i in unsung], strict=True)
         out = mout   # fork：沒唱的句子也用 mout 內插的時間；混用前面推算的時間，句子順序會亂掉
         method = "claude+mms"
     except P.UserError:
@@ -444,7 +444,7 @@ def lyrics_import(sid):
     body = json_body()
     text = body_field(body, "text", str, "")
     lrc, how = P.import_lyrics(d, text, P.load_config(), body_field(body, "name", str, ""))
-    return jsonify(lrc=lrc, how=how, **({} if re.search(r"\[\d+:\d+|-->", text) else _auto_align(d, lrc)))
+    return jsonify(lrc=lrc, how=how, **(_auto_align(d, lrc) if how.startswith(P.UNTIMED) else {}))
 
 
 @bp.post("/api/songs/<sid>/lyrics/keep")

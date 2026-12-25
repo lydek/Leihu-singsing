@@ -1057,7 +1057,8 @@ def _probe(path: Path) -> tuple[int, int, str, int] | None:
 def _wav_ok(base: Path, name: str) -> bool:
     """舊 WAV 可以轉成 FLAC，或已經有同名的 FLAC、可以刪掉。估算和壓縮都用它，保留下來的檔案才不會一直列為可壓縮。
     不是 16 位元的（程式沒有寫過，是使用者自己換的）轉了會失真；有 FLAC 時，格式要相同才能比長度。
-    WAV 比 FLAC 新也是使用者自己放的：程式留下的舊 WAV 一定比較舊，壓縮後刪不掉的則是時間相同。"""
+    WAV 比 FLAC 新也是使用者自己放的：程式留下的舊 WAV 一定比較舊，壓縮後刪不掉的則是修改時間相同。
+    複製檔案會保留原本的修改時間，所以建立時間（Windows 的 st_ctime）也要看；整個歌曲庫複製過的，舊 WAV 可能留著不刪，只佔空間。"""
     src, out = base / f"{name}.wav", base / f"{name}.flac"
     wav = _probe(src)
     if not wav or wav[2] != "PCM_16":
@@ -1065,7 +1066,8 @@ def _wav_ok(base: Path, name: str) -> bool:
     if not out.exists():
         return True
     try:
-        if src.stat().st_mtime_ns > out.stat().st_mtime_ns:
+        w, f = src.stat(), out.stat()
+        if w.st_mtime_ns != f.st_mtime_ns and max(w.st_mtime_ns, w.st_ctime_ns) > f.st_mtime_ns:
             return False
     except OSError:   # 剛好被刪掉
         return False
@@ -1275,7 +1277,7 @@ def compact_library(report, busy_song=lambda sid: False, before: dict | None = N
         COMPACTING.add(d.name.lower())   # 要在第一次問 busy 之前：之後才來的 KEY 轉換會看到它
         try:
             got = compact_song(d, busy, failed.append)
-            saved += got
+            before["saved"] = saved = saved + got   # 每首都記：全部暫停、開播也會從頭再跑
             later += any(waiting) and any(_compactable(f) for b in _compact_bases(d) for f in b.iterdir())
         except Exception as e:
             failed.append(e)
@@ -1284,7 +1286,6 @@ def compact_library(report, busy_song=lambda sid: False, before: dict | None = N
             COMPACTING.discard(d.name.lower())
         errors += bool(failed)
         if got > 0 and getattr(report, "others_waiting", bool)():   # 有進展才讓位，不會一直重來
-            before["saved"] = saved
             raise JobDeferred("waiting")
     report(f"完成：省下 {size()}" + (f"，{later} 首正在轉換 KEY，請稍後再壓縮一次" if later else "") + (f"，{errors} 首沒有全部轉換（詳見紀錄）" if errors else ""), 1.0)
 

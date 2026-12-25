@@ -61,6 +61,22 @@ def test_lead_fix_invalidates_key_versions(song, monkeypatch):
     assert P.read_meta(song).get("pitch_stale") is True
 
 
+def test_lead_fix_does_not_change_what_alignment_hears(song, monkeypatch):
+    """逐字對齊聽的是主唱＋合音加起來：搬移只是換到另一軌，總和不變，所以搬完不用重新對齊。"""
+    import mms_align as M
+    import pipeline as P
+
+    def heard():
+        lead, back = (P.read_audio(P.stem_path(song, n)).mean(axis=0) for n in ("lead", "back"))
+        M.mix_back(lead, back, [[0, 1e9]])
+        return lead
+
+    _fake_gap(monkeypatch, P)
+    before, lead = heard(), _level(P, song, "lead")
+    assert P.fix_lead_gaps(song) > 0 and _level(P, song, "lead") != lead
+    assert np.abs(heard() - before).max() < 1e-4   # 16 位元存檔的捨入
+
+
 def test_undeletable_key_version_is_marked_stale(song, monkeypatch, app_module):
     """Windows 上檔案正在被讀時資料夾刪不掉：留記號，variant_ready、音訊路由不把它當成有效版本，step_variant 整份重做。"""
     import pipeline as P
@@ -454,6 +470,8 @@ def test_compact_keeps_newer_flac_over_leftover_wav(song):
     P.save_stem(song, "lead", np.full((2, N), 0.6, np.float32))
     P.write_wav(song / "lead.wav", np.full((2, N), 0.1, np.float32))  # save_stem 刪掉了，再放回去當作刪不掉的舊檔
     os.utime(song / "lead.wav", (1, 1))   # 舊檔的時間比新分軌早；比較新的是使用者自己放的，會保留
+    t = (song / "lead.wav").stat().st_ctime_ns + 10**9   # 真正的舊檔，建立時間也比新分軌早
+    os.utime(song / "lead.flac", ns=(t, t))
     P.compact_song(song)
     assert _level(P, song, "lead") == 0.6
     assert not (song / "lead.wav").exists()

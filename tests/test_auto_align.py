@@ -509,30 +509,127 @@ def test_import_survives_a_failed_alignment(P, song, ready, monkeypatch, error):
     assert queued == ([(SID, run)] if error == "deferred" else [])
 
 
-@pytest.mark.parametrize("fits", [False, True])   # 第一次對齊的分數有沒有過門檻
-@pytest.mark.parametrize(("before", "after", "moved"), [
-    (None, "all", 0.0), (None, None, 0.0), ("all", "all", 0.0), (None, None, 4.0), ("all", "all", 4.0)])
-def test_import_aligns_once_even_if_vocals_move_between_stems(P, song, ready, monkeypatch, fits, before, after, moved):
-    """對齊聽的是主唱＋合音加起來：之後把句子從合音搬回主唱、或自動改用合唱模式，結果都一樣，不用再對一次。"""
+def test_import_aligns_once_even_if_vocals_move_between_stems(P, song, ready, monkeypatch):
+    """對齊聽的是主唱＋合音加起來：之後把句子從合音搬回主唱、自動改用合唱模式，結果都一樣
+    （test_stems.py::test_lead_fix_does_not_change_what_alignment_hears），不用再對一次。"""
     queued = []
 
     def run(report):
-        if not fits:
-            raise P.JobSkipped("對不上")
         (song / "lyrics.lrc").write_text("[00:09.00]<00:09.00>第一句\n[00:09.50]<00:09.50>第二句\n", "utf-8")
 
     def fix(d):
-        P.update_meta(d, vocal_mode=after)
-        return moved
+        P.update_meta(d, vocal_mode="all")
+        return 4.0
 
     fut = types.SimpleNamespace(done=lambda: True, result=lambda: ([], {}))
     monkeypatch.setattr(P, "find_and_store_candidates", lambda *a, **k: run)
     monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda sid, r: queued.append((sid, r)))
     monkeypatch.setattr(P, "fix_lead_gaps", fix)
     (song / "lyrics.lrc").write_text(LRC, "utf-8")
-    P.update_meta(song, vocal_mode=before)
     assert P._apply_early_lyrics(song, {}, fut, lambda *a: None) is True
     assert queued == []
+
+
+@pytest.mark.parametrize(("error", "left"), [
+    (None, False), ("skipped", False), ("cancelled", False), ("deferred", True), ("write", True)])
+def test_unfinished_alignment_is_remembered(P, song, ready, monkeypatch, error, left):
+    """中途關掉程式的，重開後要補做：做完、對不上、使用者按停止才清掉記號；讓位、寫檔失敗的留著。"""
+    exc = {"write": PermissionError("locked"), "skipped": P.JobSkipped("對不上"), "deferred": P.JobDeferred("paused"),
+           "cancelled": P.JobCancelled(), None: None}[error]
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    run = P.auto_align(song, LRC)
+    assert P.read_meta(song)["align_wait"] == P.lyrics_crc(LRC)
+
+    def report(step, p):
+        if exc and step == "寫入歌詞":
+            raise exc
+
+    if exc:
+        with pytest.raises(type(exc)):
+            run(report)
+    else:
+        run(report)
+    assert ("align_wait" in P.read_meta(song)) is left
+
+
+def test_newer_lyrics_keep_their_own_reminder(P, song, ready):
+    """對齊期間又換了一份歌詞：舊的工作結束時，不能清掉新那份的記號。"""
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    old = P.auto_align(song, LRC)
+    new = LRC.replace("第一句", "另一句")
+    (song / "lyrics.lrc").write_text(new, "utf-8")
+    P.auto_align(song, new)
+    with pytest.raises(P.JobSkipped):
+        old(lambda *a: None)
+    assert P.read_meta(song)["align_wait"] == P.lyrics_crc(new)
+
+
+def test_stopping_a_queued_alignment_forgets_it(P, song, ready, monkeypatch):
+    """還在排隊就按停止：重開後不能又排一次。"""
+    from leihu.web.common import jobs
+
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    run = P.auto_align(song, LRC)
+    jobs.freeze(True)
+    try:
+        jid = P.ALIGN_SUBMIT(SID, run)
+        assert "align_wait" in P.read_meta(song) and jobs.cancel(jid)
+    finally:
+        jobs.freeze(False)
+    assert "align_wait" not in P.read_meta(song) and ready == []
+
+
+@pytest.mark.parametrize("case", ["same", "edited", "busy"])
+def test_alignment_lost_at_shutdown_is_queued_again(P, song, ready, monkeypatch, case):
+    """重開後補排一次；歌詞改過的不能動；這首還在處理（匯入重跑）時先不排，下一輪再看。"""
+    from leihu.web import background as B
+
+    queued, busy = [], [case == "busy"]
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    P.auto_align(song, LRC)
+    if case == "edited":
+        (song / "lyrics.lrc").write_text(LRC.replace("第一句", "我改的"), "utf-8")
+    monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda sid, run: queued.append((sid, run)))
+    monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(song)])
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    monkeypatch.setattr(P, "lead_fix_needed", lambda m: False)
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外
+    monkeypatch.setattr(B, "_busy", lambda sid: busy[0])
+    monkeypatch.setattr(B, "_LEAD_TRIED", set())
+    B._lead_fix_scan()
+    if case == "busy":
+        assert queued == []
+        busy[0] = False
+        B._lead_fix_scan()
+    B._lead_fix_scan()
+    assert [sid for sid, _ in queued] == ([] if case == "edited" else [SID])
+    if queued:
+        queued[0][1](lambda *a: None)
+        assert (song / "lyrics.lrc").read_text("utf-8").startswith("[00:01.00]") and "align_wait" not in P.read_meta(song)
+
+
+def test_rerun_import_keeps_the_applied_lyrics_note(P, song, monkeypatch):
+    """讓位、重開後重跑匯入：線上歌詞上次已經套用，不用再搜尋，「已自動套用…」的說明也要留著。"""
+    note = "已自動套用線上歌詞（歌／人）。"
+    (song / f"mix{P.STEM_EXT}").write_bytes(b"x")
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    (song / "lyrics_candidates.json").write_text("[]", "utf-8")
+    P.update_meta(song, steps={"import": True, "lyrics": True}, lyrics_source="online", notes=[note])
+    for name in ("step_separate", "step_pitch", "measure_stem_loudness"):
+        monkeypatch.setattr(P, name, lambda *a: None)
+    monkeypatch.setattr(P, "live_light_cfg", lambda cfg: None)
+    monkeypatch.setattr(P, "search_lyrics_later", lambda *a, **k: pytest.fail("不用再搜尋"))
+    P.process_song(SID, ["import", "separate", "pitch", "lyrics"])(lambda *a: None)
+    assert P.read_meta(song)["notes"] == [note]
+
+
+@pytest.mark.parametrize(("text", "job"), [
+    ("第一句\n第二句", True), ("[00:12:34]第一句\n[00:15:00]第二句", True), ("第一句 --> 第二句", True),   # 不是認得的時間格式：每句間隔 3.5 秒
+    ("[00:01.00]第一句", False), ("1\n00:00:01,000 --> 00:00:02,000\n第一句", False)])
+def test_imported_file_without_usable_times_is_aligned(app_module, P, song, ready, monkeypatch, text, job):
+    monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda sid, run: "job1")
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/lyrics/import", json={"text": text, "name": "a.txt"}).get_json()
+    assert r.get("job") == ("job1" if job else None), r
 
 
 def test_import_does_not_align_lyrics_that_came_with_times(P, song, ready, monkeypatch):

@@ -1167,6 +1167,8 @@ export function frame() {   // export：給 scripts/check-engine.mts
 /* 卷軸操作：一般模式點一下跳到該時間；調整模式可拖曳句子標記與每個字 */
 type Drag = { kind: "seek"; left: number; t: number | null } | { kind: "line" | "char"; line: Line; i?: number; startX: number; t0: number; moved: boolean; G: Geom; grab: number; lastX: number };
 let drag: Drag | null = null;
+/* fork：正在旋律上拖句子或字、改字的輸入框開著：改的是 S.lines 裡的物件，還沒寫回 S.lrc，這時不能換掉整份歌詞 */
+export const rollEditing = () => (!!drag && drag.kind !== "seek") || (!!E && !E.charEdit.hidden);
 type Hit = { kind: "line"; line: Line } | { kind: "char"; line: Line; i: number };
 function hitTest(x: number, y: number): Hit | null {
   if (!S.editLyr) return null;
@@ -1270,7 +1272,7 @@ export function rollDblClick(e: MouseEvent) {
   inp.style.left = Math.max(44, box.x0 - 10) + "px"; inp.style.top = Math.max(24, box.y0 - 6) + "px";
   inp.hidden = false; inp.focus(); inp.select();
   const done = (ok: boolean) => {
-    inp.hidden = true; inp.onkeydown = inp.onblur = null;
+    inp.onkeydown = inp.onblur = null; inp.hidden = true;   // fork：先拆掉：一藏起來就會觸發 blur，按 Esc 反而存進去
     const v = inp.value.trim();
     if (!ok || !v || v === chars[hit.i].c) return;
     const us = splitUnits(v);

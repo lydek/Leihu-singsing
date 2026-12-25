@@ -49,7 +49,10 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
                 check_lyrics_after_reseparate(d, fit_before)
             except Exception as e:
                 log_error("check_lyrics_after_reseparate", e)
-        if early:
+        # fork：讓位、重開後從頭重跑時，上次已經套用好線上歌詞：再搜尋一次只會把「已自動套用…」的說明清掉
+        applied = ("import" in steps and not cfg.get("auto_recognize_lyrics", False) and (d / "lyrics_candidates.json").exists()
+                   and read_meta(d).get("lyrics_source") == "online")
+        if early or applied:
             pass   # 歌詞已經在分離後套用（或確定找不到），不用再排背景搜尋
         elif "lyrics" in steps and "import" in steps and not cfg.get("auto_recognize_lyrics", False):
             # 1.6.5：匯入時預設不自動辨識（準度不穩、又佔顯示卡），直接套用線上搜尋到的第一個版本

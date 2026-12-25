@@ -765,6 +765,47 @@ def test_untimed_lyrics_are_aligned_after_applying(page, case):
         expect(page.locator("#align-state")).not_to_contain_text("逐字強制對齊")
 
 
+@pytest.mark.parametrize("keep", [False, True])
+@pytest.mark.parametrize("case", ["char", "time"])
+def test_alignment_waits_for_an_edit_in_progress(page, case, keep):
+    """對齊完時正在旋律上改字、或逐句時間打到一半：不能換掉，改的才不會不見。改完存使用者的；取消才換上對齊結果。"""
+    expect = _expect()
+    state = _apply_untimed(page)
+    if case == "char":
+        page.click("#lyr-edit")
+        page.wait_for_function(OPEN_CHAR_EDIT)
+        box, text, old = page.locator("#char-edit"), "改", None
+    else:
+        page.click("#lyr-tab-time")
+        box, text, old = page.locator("#timing .trow input").first, "0:00.7", "00:00.50"
+    box.fill(text)
+    state["job"] = "done"
+    page.wait_for_timeout(2000)
+    expect(page.locator("#lrc")).to_have_value(ROUGH)
+    expect(box).to_have_value(text)
+    if keep:
+        box.press("Enter")
+        expect(page.locator("#lrc")).to_have_value(re.compile("改" if case == "char" else r"^\[00:00\.70\]"))
+        page.wait_for_timeout(1500)
+        assert len(state["puts"]) == 1 and "<00:00.80>新" not in page.locator("#lrc").input_value()
+        return
+    if old:
+        box.fill(old)
+    else:
+        box.press("Escape")
+    _expect_aligned(page, state)
+
+
+# 雙擊旋律上的字：字畫在哪裡要看旋律，從左上往右下找到第一個打得開輸入框的位置
+OPEN_CHAR_EDIT = """() => {
+  const c = document.getElementById("roll"), b = c.getBoundingClientRect(), box = document.getElementById("char-edit");
+  for (let y = 4; y < b.height && box.hidden; y += 6)
+    for (let x = 4; x < b.width && box.hidden; x += 6)
+      c.dispatchEvent(new MouseEvent("dblclick", { clientX: b.left + x, clientY: b.top + y, bubbles: true }));
+  return !box.hidden;
+}"""
+
+
 @pytest.mark.parametrize("case", ["tapping", "fine-tune", "offline"])
 def test_alignment_that_cannot_be_shown_yet_is_shown_later(page, case):
     """對齊完的那一刻不能換（打點中、逐字微調開著、連線斷了一下）：之後要補換，不然一存就蓋掉對齊結果。"""

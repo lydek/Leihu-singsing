@@ -647,8 +647,11 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: boo
         raise UserError("帶重音符號或西里爾字母的歌詞，以及還沒有讀音字典的日文歌詞，先用舊的對齊方式")
     cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
     # fork：整首都聽主唱＋合音：疊唱、對唱的歌聲常被分到合音軌，只聽主唱會對到沒聲音的地方。
-    # 實測 66 首：對得上的 53 → 57 首，句首差 0.3 秒內 83.6% → 86.3%，拿別首的歌詞一樣都不會過
-    units = G.call("mms", str(d), sung, list(skip), [[0, 1e9]], cpu,
+    # 實測 66 首：對得上的 53 → 57 首，句首差 0.3 秒內 83.6% → 86.3%，拿別首的歌詞一樣都不會過。
+    # 聲像分離（沒有 AI 模型）的合音軌混著伴奏：只加使用者指定的段落；合唱模式照樣整首
+    ranges = [[0, 1e9]] if meta.get("separation") != "dsp" or meta.get("vocal_mode") == "all" \
+        else [list(r) for r in _back_ranges(meta)] or None
+    units = G.call("mms", str(d), sung, list(skip), ranges, cpu,
                    progress=report, cpu=cpu)
     if strict and M.mean_score(units) < M.MIN_SCORE:
         raise UserError(f"歌詞和歌聲對不上（比對分數 {M.mean_score(units):.2f}）")
@@ -720,13 +723,41 @@ ALIGN_SUBMIT = None   # fork：leihu.web.common 設定：把對齊工作排進�
 
 def auto_align(d: Path, lrc: str):
     """fork：剛套用的歌詞原本沒有時間（lrc 裡的只是粗略分配）時，回傳自動逐字對齊的工作。
-    不能用強制對齊的語言、太長（多半不是歌詞）、模型還沒下載（1.2 GB，不自動下載）時回傳 None，留著粗略的時間。"""
+    不能用強制對齊的語言、太長（多半不是歌詞）、模型還沒下載（1.2 GB，不自動下載）時回傳 None，留著粗略的時間。
+    align_wait 記下還沒對齊的是哪一份歌詞：做完、不用做、使用者按停止才清掉，中途關掉程式的重開後由背景掃描補排。"""
     import mms_align as M
     # 不用 parse_lrc：它會去掉方括號裡的字（[副歌]），寫回時就不見了
     lines = [l for l in (re.sub(r"^\[\d+:\d+(?:\.\d+)?\]|<\d+:\d+(?:\.\d+)?>", "", l).strip() for l in lrc.splitlines()) if l]
     if not lines or lyrics_too_long(lines) or not M.can_align(_sung(lines, read_meta(d))) or not M.model_file(MODELS).exists():
         return None
-    return local_align_job(d.name, lines, only_if=lrc)
+    align, stamp = local_align_job(d.name, lines, only_if=lrc), lyrics_crc(lrc)
+
+    def clear(m: dict):
+        if m.get("align_wait") != stamp:   # 已經換成另一份歌詞的記號
+            return False
+        del m["align_wait"]
+
+    def done() -> None:
+        with contextlib.suppress(UserError, OSError):   # 歌剛被刪掉；寫不進去時下次多對一次
+            mutate_meta(song_dir(d.name), clear)
+
+    def run(report):
+        try:
+            align(report)
+        except JobDeferred:   # 讓位：之後會重跑
+            raise
+        except (JobCancelled, JobSkipped):
+            done()
+            raise
+        done()
+    run.on_cancel = done   # 還在排隊就按停止
+    update_meta(d, align_wait=stamp)
+    return run
+
+
+def lyrics_crc(lrc: str) -> int:
+    import zlib
+    return zlib.crc32(lrc.encode())
 
 
 def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
@@ -816,6 +847,9 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
     return run
 
 
+UNTIMED = "歌詞檔沒有時間"   # fork：import_lyrics 的說明以這句開頭時，/lyrics/import 接著自動逐字對齊
+
+
 def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[str, str]:
     """匯入歌詞檔（LRC、SRT 或純文字）。純文字依辨識結果的時間自動對上每一句。回傳 (lrc, 說明)。"""
     text = (text or "").replace("\ufeff", "").strip()
@@ -831,13 +865,13 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
         auto = d / "lyrics_auto.lrc"
         if auto.exists() and recognition_reliable(read_meta(d)):
             lrc = to_lrc(align_to_recognized(lines, d))
-            how = "歌詞檔沒有時間，已依辨識結果自動對上每一句"
+            how = UNTIMED + "，已依辨識結果自動對上每一句"
         elif (d / "pitch.json").exists():
             lrc = to_lrc(align_by_voice(lines, d))
-            how = "歌詞檔沒有時間，已依主唱有聲音的段落分配每一句，可以用「對準目前位置」和逐句調整微調"
+            how = UNTIMED + "，已依主唱有聲音的段落分配每一句，可以用「對準目前位置」和逐句調整微調"
         else:
             lrc = to_lrc(align_to_recognized(lines, d))
-            how = "歌詞檔沒有時間，暫時每句間隔 3.5 秒，可以用「跟拍打點」或 Claude 對齊調整"
+            how = UNTIMED + "，暫時每句間隔 3.5 秒，可以用「跟拍打點」或 Claude 對齊調整"
     if not lrc.strip():
         raise UserError("讀不到歌詞內容，請確認檔案格式（LRC、SRT 或 TXT）")
     if cfg.get("convert_to_taiwan", True) and re.search(r"[\u4e00-\u9fff]", lrc):
