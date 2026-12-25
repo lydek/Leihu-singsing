@@ -1,0 +1,217 @@
+"""新歌保留匯入的原檔 source.*，不另存 mix.flac（docs/stem-compression-plan.md 第 5 節）。
+
+哪些檔案會保留、中斷後重跑、重新分離時解碼、清理和空間報告不會刪掉它。
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+
+import numpy as np
+import pytest
+import soundfile as sf
+
+SID = "keepsrc001"
+SEC = 3
+
+
+def _tone(sr=48000, ch=2):
+    t = np.arange(SEC * sr) / sr
+    y = 0.3 * np.sin(2 * np.pi * 440 * t) + 0.1 * np.sin(2 * np.pi * 1230 * t)
+    return np.stack([y] * ch, axis=1).astype(np.float32)
+
+
+def _encode(path, fmt):
+    """不看副檔名：使用者的檔案可能叫 .tmp。"""
+    fmt, sub, sr = {"opus": ("OGG", "OPUS", 48000), "mp3": ("MP3", "MPEG_LAYER_III", 44100)}[fmt]
+    sf.write(str(path), _tone(sr), sr, format=fmt, subtype=sub)
+    return path
+
+
+@pytest.fixture
+def P(app_module):
+    import pipeline
+
+    return pipeline
+
+
+@pytest.fixture
+def song(P):
+    """剛加進歌曲庫、還沒匯入，沒有原始檔。"""
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {}, "notes": []}), "utf-8")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def kept(P, song):
+    """已經匯入、保留了 Opus 原檔的歌。"""
+    _encode(song / "original.opus", "opus")
+    P.step_import(song, _quiet)
+    return song
+
+
+def _quiet(*a):
+    pass
+
+
+def _names(d):
+    return sorted(f.name for f in d.iterdir() if f.stem in ("original", "source", "mix") or f.name.startswith(("original.", "source.")))
+
+
+# ---------------------------------------------------------------- 匯入
+
+
+@pytest.mark.parametrize("fmt", ["opus", "mp3"])
+def test_import_keeps_compressed_file(P, song, fmt):
+    raw = _encode(song / f"original.{fmt}", fmt).read_bytes()
+    P.step_import(song, _quiet)
+    assert _names(song) == [f"source.{fmt}"]
+    assert (song / f"source.{fmt}").read_bytes() == raw
+    meta = P.read_meta(song)
+    assert meta["steps"]["import"] is True and meta["lufs"] is not None and abs(meta["duration"] - SEC) < 0.1
+
+
+def test_import_of_large_or_wav_file_still_makes_mix(P, song):
+    """無損檔照舊轉成 mix.flac；16 kHz 單聲道的 WAV 只有 18%，但它沒有壓縮過。"""
+    noise = np.random.default_rng(0).standard_normal((SEC * P.SR, 2)).astype(np.float32) * 0.2
+    for name, y, sr in (("original.flac", noise, P.SR), ("original.wav", _tone(16000, 1), 16000)):
+        sf.write(str(song / name), y, sr)
+        P.step_import(song, _quiet)
+        assert _names(song) == ["mix.flac"], name
+
+
+def test_decoded_source_is_what_mix_would_have_been(P, kept, tmp_path):
+    """重新分離用的內容，和以前匯入時另存的 mix.flac 逐一相同。"""
+    want = P.save_stem(tmp_path, "mix", P.read_audio(kept / "source.opus"))
+    out = tmp_path / "sep"
+    out.mkdir()
+    got = P.decode_mix(kept, out)
+    assert got.parent == out and got.read_bytes() == want.read_bytes()
+
+
+def test_users_file_may_be_called_tmp(P, song):
+    _encode(song / "original.tmp", "opus")
+    P.step_import(song, _quiet)
+    src = song / "source.tmp"
+    assert _names(song) == ["source.tmp"]
+    os.utime(src, (1, 1))
+    P.clean_song(song)
+    assert src.exists()
+
+
+def test_new_original_replaces_the_old_mix(P, song):
+    P.save_stem(song, "mix", np.zeros((2, 4410), np.float32))
+    _encode(song / "original.mp3", "mp3")
+    P.step_import(song, _quiet)
+    assert _names(song) == ["source.mp3"] and P.mix_path(song).name == "source.mp3"
+
+
+def test_closed_before_import_is_recorded(P, song, monkeypatch):
+    """改名後、記下「已匯入」之前程式關閉：重跑要完成匯入，唯一的原檔還在。"""
+    raw = _encode(song / "original.opus", "opus").read_bytes()
+    with monkeypatch.context() as m:
+        m.setattr(P, "update_meta", lambda *a, **k: (_ for _ in ()).throw(RuntimeError("closed")))
+        with pytest.raises(RuntimeError):
+            P.step_import(song, _quiet)
+    assert not P.read_meta(song)["steps"].get("import")
+    P.step_import(song, _quiet)
+    assert P.read_meta(song)["steps"]["import"] is True
+    assert _names(song) == ["source.opus"] and (song / "source.opus").read_bytes() == raw
+
+
+def test_rename_failure_falls_back_to_mix(P, song, monkeypatch):
+    _encode(song / "original.opus", "opus")
+    real = P._replace_retry
+
+    def locked(src, dst):
+        if dst.name.startswith("source."):
+            raise PermissionError("in use")
+        real(src, dst)
+
+    monkeypatch.setattr(P, "_replace_retry", locked)
+    P.step_import(song, _quiet)
+    assert _names(song) == ["mix.flac"] and P.read_meta(song)["steps"]["import"] is True
+
+
+def test_rerun_after_yield_does_not_reimport(P, kept, monkeypatch):
+    monkeypatch.setattr(P, "step_import", lambda *a: pytest.fail("又匯入了一次"))
+    monkeypatch.setattr(P, "step_separate", lambda *a: False)
+    monkeypatch.setattr(P, "measure_stem_loudness", lambda d: None)
+    P.process_song(SID, ["import", "separate"])(_quiet)
+
+
+# ---------------------------------------------------------------- 重新分離
+
+
+def test_separation_and_its_fallback_get_decoded_audio(P, kept, monkeypatch):
+    """高品質失敗、改用標準模型時會清空暫存資料夾：要重新解碼，不然標準模型也找不到檔案。"""
+    seen = []
+
+    def _separate(model, inp, tmp, *a, **k):
+        seen.append((inp.suffix, sf.info(str(inp)).frames))
+        if model == P.HQ_VOCAL:
+            raise RuntimeError("bad model")
+        out = []
+        for kind in ("Vocals", "Instrumental"):
+            out.append(tmp / f"{model}_{len(seen)}_({kind}).wav")
+            sf.write(str(out[-1]), np.full((SEC * P.SR, 2), 0.1, np.float32), P.SR)
+        return out
+
+    monkeypatch.setattr(P, "_separate", _separate)
+    monkeypatch.setattr(P, "ensure_model", lambda name, progress=None: None)
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: P.HQ_VOCAL)
+    monkeypatch.setattr(P, "karaoke_model", lambda cfg: cfg["karaoke_model"])
+    monkeypatch.setattr(P, "_autocast_ok", lambda: False)
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: 0.0)
+    monkeypatch.setattr(P, "harmony_ratio", lambda d: None)
+    monkeypatch.setattr(P, "_HQ_FAIL", {"vocal": 0, "kara": 0})
+    monkeypatch.setattr(P, "_check_model_file", lambda name: None)
+    monkeypatch.setattr(P, "_model_file_ok", lambda path, size, sha: True)
+    P.separate_uvr(kept, {"separation_model": "std_vocal.onnx", "karaoke_model": "std_kara.onnx"}, _quiet)
+    n = P.read_audio(kept / "source.opus").shape[1]
+    assert seen[:2] == [(".flac", n), (".flac", n)] and len(seen) == 3
+    assert all(sf.info(str(P.stem_path(kept, s))).frames == n for s in P.STEMS)
+    assert _names(kept) == ["source.opus"] and not (kept / "_sep").exists()
+
+
+def test_other_readers_use_the_source(P, app_module, kept):
+    P.separate_dsp(kept, _quiet)
+    assert all(P.stem_path(kept, s).exists() for s in P.STEMS)
+    sig = P._stems_sig(kept)
+    assert sig.count("|") == 3
+    os.utime(kept / "source.opus", (1, 1))
+    assert P._stems_sig(kept) != sig
+
+    lufs = P.read_meta(kept)["lufs"]
+    P.update_meta(kept, lufs=None)
+    assert abs(P.measure_loudness(kept)["lufs"] - lufs) < 0.05
+
+    (kept / "meta.json").write_text('{"id": broken', "utf-8")
+    assert P.read_meta(kept)["steps"]["import"] is True
+
+    assert app_module.app.test_client().get(f"/api/songs/{SID}/audio/mix").status_code == 404
+
+
+def test_storage_never_counts_or_deletes_the_source(P, kept):
+    P.separate_dsp(kept, _quiet)
+    assert P.storage_report()["removable"] == 0
+    P.compact_song(kept)
+    os.utime(kept / "source.opus", (1, 1))
+    P.clean_song(kept)
+    assert _names(kept) == ["source.opus"]
+
+
+# ---------------------------------------------------------------- YouTube
+
+
+def test_partial_downloads_are_not_the_original(P, song):
+    for name in ("original.webm.part", "original.webm.ytdl", "original.temp.m4a", "original.webm.part-Frag3"):
+        (song / name).write_bytes(b"x")
+    assert P._find_original(song) is None
+    (song / "original.opus").write_bytes(b"x")
+    assert P._find_original(song).name == "original.opus"

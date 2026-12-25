@@ -86,6 +86,11 @@ def _kill_tree(p) -> None:
         p.kill()
 
 
+def _find_original(d: Path) -> Path | None:
+    """fork：下載好的原始檔。下載、轉檔到一半的暫存檔（original.webm.part、original.temp.m4a）不算。"""
+    return next((f for f in d.glob("original.*") if f.name.count(".") == 1), None)
+
+
 def step_youtube(d: Path, url: str, report) -> None:
     import importlib.util
     import subprocess
@@ -98,8 +103,12 @@ def step_youtube(d: Path, url: str, report) -> None:
         raise UserError("找不到 ffmpeg，無法轉換 YouTube 音訊")
 
     def attempt() -> tuple[int, str, str]:
+        for f in d.glob("original.*"):   # fork：上次中斷留下的，不能當成這次下載好的
+            with contextlib.suppress(OSError):
+                f.unlink()
         args = [sys.executable, "-m", "yt_dlp", "--no-playlist", "-f", "bestaudio/best",
-                "-x", "--audio-format", "wav", "--ffmpeg-location", str(Path(ff).parent),
+                # fork：保留 YouTube 原本的編碼（Opus、AAC），不重新壓縮；兩種都不是的才會轉成 MP3，用最高音質
+                "-x", "--audio-format", "best", "--audio-quality", "0", "--ffmpeg-location", str(Path(ff).parent),
                 # 路徑裡的 % 要寫成 %%，不然 yt-dlp 會當成輸出範本（例如歌曲庫在 D:\100%歌）
                 "-o", str(d).replace("%", "%%") + os.sep + "original.%(ext)s", "--force-overwrites", "--no-simulate",
                 "--newline", "--progress", "--progress-template", "download:PROG %(progress._percent_str)s",
@@ -178,11 +187,8 @@ def step_youtube(d: Path, url: str, report) -> None:
             raise YouTubeRateLimited(err.strip()[-200:])
         if code:
             raise UserError(f"YouTube 下載失敗：{err.strip()[-240:]}")
-    for f in d.glob("original.*"):
-        if f.suffix.lower() != ".wav":
-            f.unlink(missing_ok=True)
-    if not (d / "original.wav").exists():
-        raise UserError("YouTube 下載完成，但找不到轉換後的音訊檔")
+    if not _find_original(d):
+        raise UserError("YouTube 下載完成，但找不到音訊檔")
     meta = read_meta(d)
     yt = (title or "YouTube 歌曲")[:120]
     if meta.get("title_locked"):   # 從表單匯入：曲名、歌手用表單的寫法
@@ -278,16 +284,16 @@ def youtube_job(song_id: str, url: str, after=None):
                     report("等預先下載完成", 0.02)
                     locked = lock.acquire(timeout=0.5)
                 meta = read_meta(d)
-                # 重跑時：下載好的原始檔還沒匯入，或已經匯入成 mix（原始檔已刪）
-                if downloaded and ((d / "original.wav").exists()
-                                   or (meta.get("steps", {}).get("import") and stem_path(d, "mix").exists())):
+                # 重跑時：下載好的原始檔還沒匯入，或已經匯入（原始檔已刪掉或改名）
+                if downloaded and (_find_original(d)
+                                   or (meta.get("steps", {}).get("import") and mix_path(d).exists())):
                     report("已下載完成", 0.06)
                     if meta.get("dl_state"):   # fork（Codex 審查）：上一次重跑在這裡讓位時標回了排隊下載
                         # 判斷和清除在同一把鎖：剛按了停止（旗標已設、路由可能已寫「已取消」）就不清，不蓋掉已取消
                         with _META_LOCK:
                             if not _cancel_requested() and not read_meta(d).get("dl_cancelled"):
                                 set_dl_state(d, None)
-                elif meta.get("prefetched") and any(d.glob("original.*")):
+                elif meta.get("prefetched") and _find_original(d):
                     report("已預先下載完成", 0.06)
                     update_meta(d, prefetched=False)
                     set_dl_state(d, None)
