@@ -803,6 +803,17 @@ def test_alignment_waits_for_an_edit_in_progress(page, case, keep):
         expect(box).to_have_value("0:00.80")   # 游標還在框裡，也要換成新的時間
 
 
+def test_editing_lyrics_while_waiting_says_alignment_is_dropped(page):
+    """還在對齊時改了歌詞：不會換上對齊結果，要說一聲，不能只是進度消失。"""
+    expect = _expect()
+    _apply_untimed(page)
+    page.click("#lyr-tab-time")
+    page.fill("#fl-time", "0:00.7")
+    page.press("#fl-time", "Enter")
+    expect(page.locator("#lrc")).to_have_value(re.compile(r"^\[00:00\.70\]"))
+    expect(page.locator("#align-state")).to_contain_text("歌詞改過了")
+
+
 # 雙擊旋律上的字：字畫在哪裡要看旋律，從左上往右下找到第一個打得開輸入框的位置
 OPEN_CHAR_EDIT = """() => {
   const c = document.getElementById("roll"), b = c.getBoundingClientRect(), box = document.getElementById("char-edit");
@@ -1258,12 +1269,12 @@ def test_settings_tabs_arrow_keys(page):
 def test_choosing_models_in_settings(page):
     """設定可以選人聲分離、旋律分析的模型；預設不變，選了 urktv 之後舊歌才標「更新旋律分析」。"""
     expect = _expect()
-    algo = {"n": 2}
+    algo: dict = {"n": 2, "hqv": {"state": "ready"}}
 
     def status(route):   # 測試的伺服器沒有顯示卡、不一定有 onnxruntime
         r = route.fetch()
         st = r.json()
-        st["pitch_algo"], st["modules"]["cuda"] = algo["n"], True
+        st["pitch_algo"], st["hqv"] = algo["n"], algo["hqv"]
         route.fulfill(response=r, json=st)
 
     def songs(route):
@@ -1290,6 +1301,11 @@ def test_choosing_models_in_settings(page):
         expect(page.locator("#settings")).to_be_hidden()
         expect(marks).to_have_count(len(SONGS))
         shown("anvuew", "urktv")
+        page.click("#cfg-close")
+        algo["hqv"] = None   # 沒有顯示卡、顯示卡記憶體不夠：用不到，不給選
+        page.click("#btn-settings")
+        expect(page.locator("#cfg-hqv")).to_be_disabled()
+        expect(page.locator("#cfg-pitch")).to_be_enabled()
     finally:
         page.request.post("/api/config", data={"hq_vocal_model": "ep317", "pitch_model": "auto"})
 

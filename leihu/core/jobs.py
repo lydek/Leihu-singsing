@@ -623,12 +623,27 @@ class Jobs:
                 j["step"] = "停止中…"
             else:
                 return False
-        if cb:   # 鎖外呼叫：收尾可能要再操作佇列（例如恢復暫停狀態）
+        self._closed(cb)
+        return True
+
+    @staticmethod
+    def _closed(cb) -> None:
+        """呼叫被停止的工作的收尾。鎖外呼叫：收尾可能要再操作佇列（例如恢復暫停狀態）。"""
+        if cb:
             try:
                 cb()
             except Exception as e:
                 log_error("on_cancel", e)
-        return True
+
+    def _stopped(self, jid: str, on_cancel) -> bool:
+        """fork：做到一半的工作要排回佇列（讓位、記憶體不夠）前呼叫，要拿著 self.lock。同時按了停止就改成已取消、回 True，
+        放開鎖之後由呼叫端收尾；要排回去的，把開始時拿掉的收尾登記回去，之後在排隊時按停止才會呼叫。"""
+        if self.state[jid].get("cancel"):
+            self.state[jid].update(status="cancelled", step="已取消", finished=time.time())
+            return True
+        if on_cancel:
+            self._on_cancel[jid] = on_cancel
+        return False
 
     def freeze(self, on: bool) -> None:
         """fork（69）：搬移歌曲庫時不開始新的工作（已經在跑的照常做完）。"""
@@ -741,20 +756,21 @@ class Jobs:
         except JobDeferred as e:
             why = e.args[0] if e.args else ""
             paused = why == "paused"
+            on_cancel = getattr(fn, "on_cancel", None)   # 只有工作自己帶的（auto_align）；submit 另外給的，工作結束時自己會做
             with self.cv:
                 self.state[jid].pop("pause", None)
-                if self.state[jid].get("cancel"):   # fork：讓位的同時按了停止，照停止處理，不排回佇列
-                    self.state[jid].update(status="cancelled", step="已取消", finished=time.time())
-                    free_gpu()
-                    return
-                self.state[jid].update(status="queued", progress=0.0,
-                                       step={"paused": "已全部暫停，繼續後重新開始這首", "waiting": "先做其他工作，之後接著做"}
-                                       .get(why, "直播中暫停，結束後重新開始"))
-                if paused:
-                    self.pending.insert(0, (jid, fn))   # 繼續處理時先做這首
-                else:
-                    self.pending.append((jid, fn))
+                stopped = self._stopped(jid, on_cancel)   # fork：讓位的同時按了停止，不排回佇列
+                if not stopped:
+                    self.state[jid].update(status="queued", progress=0.0,
+                                           step={"paused": "已全部暫停，繼續後重新開始這首", "waiting": "先做其他工作，之後接著做"}
+                                           .get(why, "直播中暫停，結束後重新開始"))
+                    if paused:
+                        self.pending.insert(0, (jid, fn))   # 繼續處理時先做這首
+                    else:
+                        self.pending.append((jid, fn))
             free_gpu()
+            if stopped:
+                self._closed(on_cancel)
         except JobCancelled:
             self.update(jid, status="cancelled", step="已取消")
         except JobSkipped as e:
@@ -770,13 +786,15 @@ class Jobs:
                 # 兩首同時處理時顯示卡記憶體不夠：接下來十分鐘只處理一首，這首排回最前面重做
                 self.oom_until = time.time() + 600
                 free_gpu()
+                on_cancel = getattr(fn, "on_cancel", None)
                 with self.cv:
-                    if self.state[jid].get("cancel"):   # fork：同時按了停止，不排回佇列重做
-                        self.state[jid].update(status="cancelled", step="已取消", finished=time.time())
-                    else:
+                    stopped = self._stopped(jid, on_cancel)   # fork：同時按了停止，不排回佇列重做
+                    if not stopped:
                         self.state[jid].update(status="queued", step="顯示卡記憶體不夠，稍後重新處理", progress=0.0,
                                                oom_retry=True)
                         self.pending.insert(0, (jid, fn))
+                if stopped:
+                    self._closed(on_cancel)
                 log_error("parallel separation OOM", e)
             else:
                 self.update(jid, status="error", error=f"{type(e).__name__}: {e}")

@@ -162,7 +162,7 @@ def test_download_gets_the_chosen_model_even_with_the_other_one_there(app_module
     got = []
     monkeypatch.setattr(P, "load_config", lambda: {"hq_vocal_model": choice})
     monkeypatch.setattr(P, "_files_ready", lambda f: f is P.HQV_SETS[P.HQ_VOCALS[other]])
-    monkeypatch.setattr(P, "_start_download", lambda files, tracker, ready: got.append((files, ready())))
+    monkeypatch.setattr(P, "_start_download", lambda files, tracker, ready, finished: got.append((files, ready())))
     P.start_hqv_download()
     assert got == [(P.HQV_SETS[P.HQ_VOCALS[choice]], False)]
 
@@ -214,3 +214,73 @@ def test_accompaniment_named_instrument_is_found(app_module, tmp_path):
     vocals, inst = (tmp_path / f"mix_({k})_bs_roformer_ft1_anvuew_sdr_12.wav" for k in ("vocals", "instrument"))
     assert P._pick([vocals, inst], "instrumental") == inst
     assert P._pick([vocals, inst], "vocals") == vocals
+
+
+@pytest.fixture
+def downloads(app_module, monkeypatch):
+    """真的跑 _start_download，只有下載檔案是假的（馬上在同一個執行緒做完）。have：備妥的模型。"""
+    import types
+
+    import pipeline as P
+
+    s = types.SimpleNamespace(have={"ep317"}, got=[], choice="ep317", error=None, during=lambda: None)
+    names = {files[0]: k for k, files in ((k, list(P.HQV_SETS[m])) for k, m in P.HQ_VOCALS.items())}
+
+    def ensure_model(name, progress=None):
+        if name in names:
+            s.during()
+            if s.error:
+                raise s.error
+            s.got.append(names[name])
+            s.have.add(names[name])
+
+    monkeypatch.setattr(P, "NO_BACKGROUND", False)
+    monkeypatch.setattr(P, "HQV_DL", {"state": "idle", "got": 0, "total": 1, "error": ""})
+    monkeypatch.setattr(P, "_HQ_FAIL", {"vocal": 0, "kara": 0})
+    monkeypatch.setattr(P, "load_config", lambda: {**P.DEFAULT_CONFIG, "hq_vocal_model": s.choice})
+    monkeypatch.setattr(P, "save_config", lambda cfg: setattr(s, "choice", cfg["hq_vocal_model"]))
+    monkeypatch.setattr(P, "_files_ready", lambda f: any(f is P.HQV_SETS[P.HQ_VOCALS[k]] for k in s.have))
+    monkeypatch.setattr(P, "ensure_model", ensure_model)
+    monkeypatch.setattr(P, "_uses_hq", lambda cfg, key: True)
+    monkeypatch.setattr(P, "live_status", lambda cfg=None: {"hold": False})
+    monkeypatch.setattr(P.threading, "Thread", lambda target, daemon: types.SimpleNamespace(start=target))
+    s.choose = lambda k: app_module.app.test_client().post("/api/config", json={"hq_vocal_model": k})
+    return s
+
+
+def test_failed_download_message_goes_away_after_choosing_a_model_that_is_there(downloads):
+    """anvuew 下載失敗後改回 ep317：不能一直顯示「下載失敗，下次處理歌曲時會再試」。"""
+    import pipeline as P
+
+    downloads.error = OSError("連線失敗")
+    downloads.choose("anvuew")
+    assert P.hqv_status()["state"] == "error"
+    downloads.choose("ep317")
+    assert P.hqv_status() == {"state": "ready"}
+
+
+def test_model_chosen_during_another_download_is_downloaded_next(downloads):
+    """ep317 還在下載時改選 anvuew：下載完接著下載 anvuew，不用等下一首歌。"""
+    import pipeline as P
+
+    downloads.have.clear()
+    downloads.during = lambda: downloads.choice == "ep317" and downloads.choose("anvuew")
+    P.start_hqv_download()
+    assert downloads.got == ["ep317", "anvuew"] and P.hqv_status() == {"state": "ready"}
+
+
+@pytest.mark.parametrize("new", ["換回有的", "下載期間又失敗"])
+def test_another_model_gets_its_own_tries(downloads, new):
+    """一個模型連續失敗兩次會停用高品質分離；換成另一個要重新算，不用重開程式。"""
+    import pipeline as P
+
+    P._HQ_FAIL["vocal"] = 2
+    if new == "換回有的":
+        downloads.have, downloads.choice = {"ep317", "anvuew"}, "anvuew"
+        downloads.choose("ep317")
+        want = P.HQ_VOCAL
+    else:   # anvuew 下載好之前還是用 ep317，又失敗
+        downloads.during = lambda: P._HQ_FAIL.update(vocal=2)
+        downloads.choose("anvuew")
+        want = P.HQ_VOCAL_ANVUEW
+    assert P.vocal_model(P.load_config()) == want
