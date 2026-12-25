@@ -286,7 +286,8 @@ def fetch_candidates(meta: dict, query: str = "", check=None, budget: float = 45
                         continue
                     try:
                         for c in f.result():
-                            found.setdefault(c["id"], c)
+                            if c["synced"] or c["plain"]:   # fork：清掉製作資訊後沒有歌詞的不要
+                                found.setdefault(c["id"], c)
                     except Exception as e:
                         errors.append(f"{fn.__name__}: {type(e).__name__}")
                         log_error(f"{fn.__name__}({qq})", e)

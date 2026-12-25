@@ -283,12 +283,13 @@ def _submit_auto_group(sid: str, lib0) -> bool:
 
 
 def _resume_align(sid: str, lib0) -> bool:
-    """fork：上次關掉程式時還沒做完的自動逐字對齊，補排一次。歌詞之後改過（和記號對不上）的不動。"""
+    """fork：上次關掉程式時還沒做完的自動逐字對齊，補排一次。歌詞之後改過（和記號對不上）的不動。
+    回傳 True：這首在等對齊，這一輪先不做別的檢查。"""
     with P.library_write_slot() as w:
         if not w or P.LIB.resolve() != lib0:
             return False
         if jobs.song_queued_or_running(sid, kind="process"):   # 按了停止、還在收尾的（_busy 不算）：記號等它做完才清
-            return False
+            return True
         _LEAD_TRIED.add(("align", sid))
         d = P.LIB / sid
         lrc = P._read_lyrics(d)

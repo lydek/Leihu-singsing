@@ -670,7 +670,7 @@ def test_compact_leaves_user_backup_folders_alone(P, song):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="junction 只有 Windows 有")
-def test_compact_does_not_follow_links(P, song, tmp_path):
+def test_compact_does_not_follow_links(P, song, tmp_path, monkeypatch):
     """歌曲、移調版本的資料夾連到別處（備份、原版的歌曲庫）：壓縮不能復原，不能改到那邊的檔案。"""
     import _winapi
 
@@ -678,15 +678,21 @@ def test_compact_does_not_follow_links(P, song, tmp_path):
     shutil.copytree(song, other)
     shutil.copytree(song, variant)
     _winapi.CreateJunction(str(other), str(linked))
-    _winapi.CreateJunction(str(variant), str(song / "v2_k+2_s100"))
+    names = ("v2_k+2_s100", "v_k+2_s100")   # 後面是 1.3 以前的，壓縮時會刪掉
+    for name in names:
+        _winapi.CreateJunction(str(variant), str(song / name))
+    errors = []
+    monkeypatch.setattr(P, "log_error", lambda what, e: errors.append((what, e)))
     try:
         P.compact_library(lambda *a: None)
+        assert errors == []
         assert P.stem_mark(song / "lead.flac") == P.STEM_REDUCED
         assert [P.stem_mark(d / "lead.flac") for d in (other, variant)] == ["", ""]
-        assert P.storage_report()["saving"] == 0
+        assert P.storage_report()["saving"] == P.storage_report()["removable"] == 0
     finally:
         linked.unlink()
-        (song / "v2_k+2_s100").unlink()
+        for name in names:
+            (song / name).unlink()
 
 
 def test_compact_skips_flac_that_is_not_16_bit(P, song):

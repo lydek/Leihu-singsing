@@ -108,7 +108,7 @@ export function pushUndo(align = false, ft?: FtStep) {
   if (!id) return;
   const ref = LP.ref;
   // 「這句沒問題」不改歌詞，內容和前後一步相同，也要自己算一步
-  if (last?.lrc === S.lrc && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.ft = ft; last.ref = ref; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
+  if (last?.lrc === S.lrc && last.ref === ref && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.ft = ft; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
   undoStack.push({ id, gen: libGen, lrc: S.lrc, align, ft, ref });
   if (undoStack.length > UNDO_MAX) undoStack.shift();
   UNDO.n = undoStack.length;

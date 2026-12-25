@@ -311,6 +311,14 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
     assert.deepEqual([S.lrc, LP.ref], ["[00:01.00]原本", "自己貼的"]);
     await flushLyrics();
   }
+  // 套用的和目前的歌詞一樣、接著又改字：自己貼的那份還是退得回來
+  globalThis.fetch = (async (url: string) => json(url.endsWith("/lyrics/apply") ? { lrc: "[00:01.00]原本", how: "x" } : { jobs: [] })) as any;
+  S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); LP.ref = "自己貼的";
+  await applyCandidate({ track: "A" } as any);
+  S.lines[0].text = "改過"; commitLines(true);
+  undoLyrics(); undoLyrics();
+  assert.deepEqual([S.lrc, LP.ref], ["[00:01.00]原本", "自己貼的"]);
+  await flushLyrics();
   // 自動對齊把全形空白收成半形：復原後再改字，框裡照樣跟著改
   {
     const old = "[00:01.00]我說　你想", got = "[00:01.00]<00:01.00>我<00:01.20>說 <00:02.00>你<00:02.20>想";
