@@ -87,7 +87,8 @@ def _kill_tree(p) -> None:
 
 
 def _find_original(d: Path) -> Path | None:
-    """fork：下載好的原始檔。下載、轉檔到一半的暫存檔（original.webm.part、original.temp.m4a）不算。"""
+    """fork：下載好的原始檔。檔名多一個點的是暫存檔（original.webm.part、original.temp.m4a），不算。
+    webm 轉到一半的 original.opus 從檔名看不出來：呼叫前要先確定下載已經完成（downloaded、prefetched、沒有 dl_state）。"""
     return next((f for f in d.glob("original.*") if f.name.count(".") == 1), None)
 
 

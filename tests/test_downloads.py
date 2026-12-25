@@ -20,7 +20,7 @@ import pytest
 
 FAKE_YTDLP = r'''
 import os, sys, time
-out = sys.argv[sys.argv.index("-o") + 1].replace("%(ext)s", "wav")
+out = sys.argv[sys.argv.index("-o") + 1].replace("%(ext)s", "opus")
 mode = os.environ["FAKE_YTDLP_MODE"]
 if mode == "flood":   # 錯誤訊息寫滿 stderr 的管線緩衝區，之後才在 stdout 印東西
     sys.stderr.write("x" * 300_000 + "\n"); sys.stderr.flush()
@@ -71,7 +71,7 @@ def test_s8_stderr_flood_does_not_deadlock(fake_ytdlp, monkeypatch):
     t.start()
     t.join(30)
     assert not t.is_alive(), "step_youtube 卡住了"
-    assert [f.name for f in fake_ytdlp.glob("original.*")] == ["original.wav"]
+    assert [f.name for f in fake_ytdlp.glob("original.*")] == ["original.opus"]
 
 
 def test_s8_cancel_kills_ytdlp(fake_ytdlp, monkeypatch):
