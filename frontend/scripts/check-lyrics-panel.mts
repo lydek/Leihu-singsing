@@ -6,7 +6,7 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyrics, saveLyricsSoon, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, applyLyrState, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlayLeave, overlaySync } = await import("../src/practice/overlay.ts");
@@ -407,6 +407,19 @@ for (const [meta, want] of [
   tapStart(); await mid.nudge(); endTap(); await flushLyrics();
   assert.equal(S.lrc, puts.at(-1));
   assert.notEqual(S.lrc, old);
+}
+
+// ---- 自動對齊做完時歌詞還在存（送出了、伺服器還沒回）：先不換，存完再換，不然讀回來的可能是存到一半的
+{
+  const old = "[00:01.00]第一句", gets: string[] = [];
+  globalThis.fetch = (async (url: string) => { gets.push(url); return json(url.endsWith("/lyrics") ? { lrc: "[00:02.00]第一句" } : {}); }) as any;
+  S.song = { id: "a" } as any; S.lrc = old; setLines(old); applyLyrState({ lrc: old });
+  LYR_SAVING.set("a", 1);
+  await showAligned("saving");
+  assert.deepEqual([gets, S.lrc], [[], old]);
+  LYR_SAVING.delete("a");
+  await showAligned("saving");
+  assert.equal(S.lrc, "[00:02.00]第一句");
 }
 
 console.log("歌詞面板檢查通過");

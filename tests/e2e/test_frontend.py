@@ -752,6 +752,11 @@ def test_untimed_lyrics_are_aligned_after_applying(page, case):
     if case == "edited":
         page.locator("#lrc-view").evaluate("e => { e.value = '[00:00.30]自己改的'; e.dispatchEvent(new Event('input')); }")
         expect(page.locator("#lrc")).to_have_value(re.compile("自己改的"))
+        page.wait_for_timeout(1000)   # 不用等了：不能在背景一直問到對齊做完
+        polls = []
+        page.on("request", lambda r: polls.append(r.url) if "/api/jobs/" in r.url else None)
+        page.wait_for_timeout(1500)
+        assert polls == []
     state["job"] = "done"   # 對不上、期間被別的視窗改過：伺服器回「沒有做」和原因
     if case == "aligned":
         _expect_aligned(page, state)
@@ -766,9 +771,9 @@ def test_untimed_lyrics_are_aligned_after_applying(page, case):
 
 
 @pytest.mark.parametrize("keep", [False, True])
-@pytest.mark.parametrize("case", ["char", "time"])
+@pytest.mark.parametrize("case", ["char", "time", "first"])
 def test_alignment_waits_for_an_edit_in_progress(page, case, keep):
-    """對齊完時正在旋律上改字、或逐句時間打到一半：不能換掉，改的才不會不見。改完存使用者的；取消才換上對齊結果。"""
+    """對齊完時正在旋律上改字、或時間（逐句、第一句）打到一半：不能換掉，改的才不會不見。改完存使用者的；取消才換上對齊結果。"""
     expect = _expect()
     state = _apply_untimed(page)
     if case == "char":
@@ -777,7 +782,7 @@ def test_alignment_waits_for_an_edit_in_progress(page, case, keep):
         box, text, old = page.locator("#char-edit"), "改", None
     else:
         page.click("#lyr-tab-time")
-        box, text, old = page.locator("#timing .trow input").first, "0:00.7", "00:00.50"
+        box, text, old = page.locator("#fl-time" if case == "first" else "#timing .trow input").first, "0:00.7", "0:00.50" if case == "first" else "00:00.50"
     box.fill(text)
     state["job"] = "done"
     page.wait_for_timeout(2000)
@@ -794,6 +799,8 @@ def test_alignment_waits_for_an_edit_in_progress(page, case, keep):
     else:
         box.press("Escape")
     _expect_aligned(page, state)
+    if case == "first":
+        expect(box).to_have_value("0:00.80")   # 游標還在框裡，也要換成新的時間
 
 
 # 雙擊旋律上的字：字畫在哪裡要看旋律，從左上往右下找到第一個打得開輸入框的位置

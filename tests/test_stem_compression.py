@@ -463,20 +463,24 @@ def test_compact_keeps_wav_that_does_not_match_flac(P, song, name, n, rate, ch):
 def test_compact_deletes_wav_that_matches_flac(P, song):
     before = P.storage_report()["saving"]
     P.write_wav(song / "mix.wav", _noise(0.2))
-    t = (song / "mix.flac").stat().st_mtime_ns
-    os.utime(song / "mix.wav", ns=(t, t))   # 壓縮後刪不掉的舊 WAV：FLAC 沿用它的時間
+    t = (song / "mix.wav").stat().st_mtime_ns
+    os.utime(song / "mix.flac", ns=(t, t))   # 壓縮後刪不掉的舊 WAV：FLAC 沿用它的時間
     assert P.storage_report()["saving"] == before + (song / "mix.wav").stat().st_size
     P.compact_song(song)
     assert not (song / "mix.wav").exists() and (song / "mix.flac").exists()
 
 
-@pytest.mark.parametrize("copied", [False, True])   # True：複製進來的舊檔案，Windows 保留原本的修改時間，只有建立時間是新的
-def test_compact_keeps_wav_that_the_user_put_next_to_the_flac(P, song, copied):
+# copied：複製進來的舊檔案，Windows 保留原本的修改時間，只有建立時間是新的；backup：壓縮前備份的 WAV 放回來，修改時間和 FLAC 相同
+@pytest.mark.parametrize("case", ["newer", "copied", "backup"])
+def test_compact_keeps_wav_that_the_user_put_next_to_the_flac(P, song, case):
     """使用者修好主唱另存成 lead.wav 放在旁邊：格式、長度都一樣，但比 FLAC 新，不能當成舊檔刪掉。"""
     for n in P.STEMS:
         P.write_wav(song / f"{n}.flac", _noise(0.2), mark="" if n == "lead" else P.STEM_REDUCED)
     P.write_wav(song / "lead.wav", _noise(0.1, seed=9))
-    if copied:
+    if case == "backup":
+        for ext in (".flac", ".wav"):
+            os.utime(song / f"lead{ext}", (1.4e9, 1.4e9))
+    elif case == "copied":
         os.utime(song / "lead.wav", (1.4e9, 1.4e9))   # 2014 年
         t = (song / "lead.wav").stat().st_ctime_ns - 10**9
         os.utime(song / "lead.flac", ns=(t, t))
@@ -654,8 +658,10 @@ def test_compact_api_needs_explicit_flag(app_module, monkeypatch):
 
     monkeypatch.setattr(storage.jobs, "submit", lambda *a, **k: "job1")
     c = app_module.app.test_client()
-    for body in ({}, {"reduce_stems": "true"}):
-        assert c.post("/api/storage/compact", json=body).status_code == 400
+    # data=None：舊頁面什麼都沒帶。要說明原因，不是「請求失敗（400）」
+    for body in ({"data": None}, {"data": "["}, {"json": []}, {"json": {}}, {"json": {"reduce_stems": "true"}}):
+        r = c.post("/api/storage/compact", **body)
+        assert r.status_code == 400 and "重新整理頁面" in r.get_json()["error"], body
     assert c.post("/api/storage/compact", json={"reduce_stems": True}).get_json() == {"job": "job1"}
 
 
@@ -681,6 +687,32 @@ def test_cleaner_waits_for_compact(app_module, P, song, monkeypatch):
     st["status"] = "queued"   # 還在排隊（例如直播中暫停）：清理照常，不然會整晚停著
     B._clean_library()
     assert not tmp.exists()
+
+
+def test_cleaner_and_compact_never_touch_a_song_together(app_module, P, song, monkeypatch):
+    """清理檢查完「沒有在壓縮」之後壓縮才開始：等這首壓縮完才清，不能刪掉正在寫的暫存檔。"""
+    import threading
+
+    from leihu.web import background as B
+
+    kept = []
+
+    def compact(d, *a):
+        tmp = d / "lead.tmp.flac"
+        tmp.write_bytes(b"x")
+        os.utime(tmp, (1, 1))
+        t = threading.Thread(target=B._clean_library, daemon=True)   # 這裡沒有登記壓縮工作，同「剛檢查完」
+        t.start()
+        t.join(0.5)
+        kept.append((tmp.exists(), t))
+        tmp.unlink(missing_ok=True)
+        return 0
+
+    monkeypatch.setattr(P, "compact_song", compact)
+    P.compact_library(lambda *a: None)
+    for _, t in kept:
+        t.join(10)
+    assert kept and all(there for there, _ in kept) and not any(t.is_alive() for _, t in kept)
 
 
 @pytest.mark.parametrize("case", ["convert", "duplicate", "original", "import"])
@@ -754,6 +786,7 @@ def test_compact_library_lets_other_jobs_go_first(P, song, monkeypatch):
                 assert before["saved"] == sum(sizes)
         assert q.get(jid)["status"] == "done"   # 沒有別的工作在等：一次做完
         assert len([s for s in sizes if s > 0]) == 2 and before["saved"] == sum(sizes)
+        assert q.get(jid)["step"].startswith("完成：省下") and q.get(take)["step"] == "完成"   # 結果不能被「完成」蓋掉
         assert all(P.stem_mark(d / "lead.flac") == P.STEM_REDUCED for d in (song, other))
     finally:
         shutil.rmtree(other, ignore_errors=True)

@@ -313,6 +313,12 @@ globalThis.fetch = realFetch;
   S.playing = false;
   await setLeadPrivate(true, true);   // 還沒選自己聽的裝置
   assert.equal(S.leadPrivate, true);
+  // 原本接得好好的，換成接不上的裝置：舊的那個要停掉，不然伴奏會繼續從那裡播出來
+  let stopped = 0;
+  S.mon = { ok: true, el: { pause: () => { stopped++; } }, lead: { gain: { cancelScheduledValues() {}, setValueAtTime() {} } } } as any;
+  await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, stopped], [false, 1]);
+  S.mon = null;
   await setLeadPrivate(false, true);
 }
 

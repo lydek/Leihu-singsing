@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 import pipeline as P
 
@@ -26,7 +26,8 @@ def storage():
 def storage_compact():
     """壓縮還沒壓縮過的分軌（三軌降位元，有損）、刪掉不需要的原始檔。排進處理佇列，和處理歌曲不會同時進行。
     以前同一個請求是無損轉換：要明確帶 reduce_stems，更新前就開著的舊頁面才不會沒有警告就變成有損。"""
-    if json_body().get("reduce_stems") is not True:
+    b = request.get_json(force=True, silent=True)   # 舊頁面不帶內容：也要看得到下面的說明，不是「請求失敗」
+    if not isinstance(b, dict) or b.get("reduce_stems") is not True:
         return jsonify(error="壓縮分軌無法復原，請重新整理頁面後再按一次"), 400
     j = jobs.find("process", "", "compact")
     if j:
@@ -150,6 +151,9 @@ def _adopt():
             out = P.adopt_storage(str(b.get("path") or ""))
             # 排隊中的工作開始時才取路徑：換了歌曲庫還留著，會覆寫新歌曲庫裡同編號的歌（例如備份的那一份）
             if Path(out.get("library") or "").resolve() != before:
+                # 換成另一個歌曲庫的次數：等搬移結束才寫的收尾（例如取消下載的記號）看到它變了就不寫（不是同一首歌）。
+                # 要在取消工作之前：取消時的收尾（自動對齊的記號）也看它
+                P.new_library_gen()
                 # fork（2.3.6 審查）：KEY 轉換（vjobs）和整個歌曲庫的工作（壓縮）也是開始時才取路徑，一起取消；
                 # 和歌曲庫無關的（例如安裝日文假名套件）照舊排著
                 for j in jobs.active():
@@ -159,8 +163,6 @@ def _adopt():
                 for j in vjobs.active():
                     if j["status"] == "queued":
                         vjobs.cancel(j["id"], queued_only=True)
-                # 換成另一個歌曲庫的次數：等搬移結束才寫的收尾（例如取消下載的記號）看到它變了就不寫（不是同一首歌）
-                P.new_library_gen()
                 save_queue()   # 不等背景那 3 秒：馬上關掉的話，舊工作會在新歌曲庫復活
         _restart_workers()   # 佇列還凍結時關：解凍後才關的話，剛開始的工作用的程式會被殺掉
     finally:

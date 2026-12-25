@@ -157,7 +157,7 @@ def line_units(line: str) -> list[tuple[int, str]]:
     out = []
     for m in UNIT_RE.finditer(line):
         s = m.group()
-        if CJK.match(s) or s == "々" or s in _BOPOMOFO or re.match(r"[A-Za-z0-9']+$", s) or re.match(r"[가-힯ぁ-ゖァ-ヺ]", s) and s[0] not in "っッ":
+        if CJK.match(s) or s == "々" or s in _BOPOMOFO or re.match(r"[A-Za-z0-9']+$", s) or (re.match(r"[가-힯ぁ-ゖァ-ヺ]", s) and s[0] not in "っッ"):
             out.append((m.start(), s))
     return out
 
@@ -167,10 +167,10 @@ _ROMA = dict(zip("あいうえおかきくけこさしすせそたちつてと�
                  "がぎぐげござじずぜぞだぢづでどばびぶべぼぱぴぷぺぽゔゕゖぁぃぅぇぉゃゅょゎ",
                  "a i u e o ka ki ku ke ko sa shi su se so ta chi tsu te to na ni nu ne no ha hi fu he ho ma mi mu me mo "
                  "ya yu yo ra ri ru re ro wa i e o n ga gi gu ge go za ji zu ze zo da ji zu de do ba bi bu be bo pa pi pu pe po "
-                 "vu ka ke a i u e o ya yu yo wa".split()))
+                 "vu ka ke a i u e o ya yu yo wa".split(), strict=True))
 _PARTICLE = {"は": "wa", "へ": "e", "を": "o"}
 _BOPOMOFO = dict(zip("ㄅㄆㄇㄈㄉㄊㄋㄌㄍㄎㄏㄐㄑㄒㄓㄔㄕㄖㄗㄘㄙㄧㄨㄩㄚㄛㄜㄝㄞㄟㄠㄡㄢㄣㄤㄥㄦ",
-                     "b p m f d t n l g k h j q x zh ch sh r z c s i u u a o e e ai e ao ou an en ang eng er".split()))
+                     "b p m f d t n l g k h j q x zh ch sh r z c s i u u a o e e ai e ao ou an en ang eng er".split(), strict=True))
 
 # fork：韓文一個字＝初聲＋中聲＋終聲，照字碼拆開再拼（文化觀光部式；連音不處理，實測兩首句首誤差中位數約 0.09 秒）
 _HANGUL = [s.split(",") for s in (
@@ -217,6 +217,8 @@ def _readings_ja(line: str, units: list[tuple[int, str]], base: list[str], furig
         for b, rd in tok["p"]:
             if rd:
                 ms = _moras(_hira(rd))
+                if len(ms) < len(b):   # 音拍比字少（百舌鳥＝もず）：改用字母分，才不會有字沒有讀音
+                    ms = "".join(ms)
                 for i in range(len(b)):
                     at[pos + i] = "".join(ms[len(ms) * i // len(b):len(ms) * (i + 1) // len(b)])
             pos += len(b)
@@ -301,7 +303,10 @@ def load_vocal(d: Path, back_ranges=None) -> np.ndarray:
     y = rd(lead)
     back = next((d / f"back{e}" for e in (".flac", ".wav") if (d / f"back{e}").exists()), None)
     if back_ranges and back is not None:
-        mix_back(y, rd(back), back_ranges)
+        try:
+            mix_back(y, rd(back), back_ranges)
+        except Exception as e:   # 合音軌壞掉、被別的程式鎖住：只聽主唱，不要整首對不了
+            print(f"[lyrics] 合音軌讀不了（{type(e).__name__}: {e}），只聽主唱", flush=True)
     return y
 
 
@@ -433,7 +438,10 @@ def _rms(d: Path, name: str):
     p = next((d / f"{name}{e}" for e in (".flac", ".wav") if (d / f"{name}{e}").exists()), None)
     if p is None:
         return None
-    y, sr = sf.read(str(p), dtype="float32", always_2d=True)
+    try:
+        y, sr = sf.read(str(p), dtype="float32", always_2d=True)
+    except (OSError, sf.SoundFileError):   # 同 load_vocal：讀不了就當作沒有這一軌
+        return None
     y = y.mean(axis=1)
     hop = int(sr * 0.01)
     n = len(y) // hop

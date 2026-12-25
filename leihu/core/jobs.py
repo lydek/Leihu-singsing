@@ -736,7 +736,8 @@ class Jobs:
         G.CURRENT.cpu_fallback = None   # fork（第 7 批）：gpu_worker 改用 CPU 處理程式時記下原因
         try:
             fn(report)
-            self.update(jid, status="done", step="完成", progress=1.0)
+            st = self.state.get(jid) or {}   # fork：工作自己回報到 100% 的那句是結果（省下多少、哪幾首要再壓縮一次），留著
+            self.update(jid, status="done", step=st.get("step") if st.get("progress") == 1 else "完成", progress=1.0)
         except JobDeferred as e:
             why = e.args[0] if e.args else ""
             paused = why == "paused"

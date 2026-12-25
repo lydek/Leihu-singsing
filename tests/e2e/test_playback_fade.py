@@ -252,6 +252,20 @@ def test_turning_private_off_while_waiting_for_the_phones(page, private, found):
     assert "原唱" not in page.locator("#toast").inner_text()
 
 
+def test_turning_private_off_while_the_phones_start(page):
+    """耳機正要開始播的那一刻關掉：不能當成接好了，又重新開始播放一次。"""
+    _open(page, ALL, phones="ok", private=True)
+    page.evaluate("() => { HTMLMediaElement.prototype.play = () => new Promise(ok => { window.started = ok; }); }")
+    page.evaluate("document.getElementById('play').click()")
+    page.wait_for_function("!!window.started")
+    page.evaluate("document.getElementById('lead-private').click()")
+    page.wait_for_timeout(100)
+    before = page.evaluate("window.sources.length")
+    page.evaluate("window.started()")
+    page.wait_for_timeout(200)
+    assert page.evaluate("window.sources.length") == before
+
+
 def test_share_preview_does_not_click(page):
     _open_share(page)
     out, live = _render(page, [[0, ["sh-play"]], [0.3, ["sh-to-me"]], [0.6, ["sh-play"]], [0.7, ["sh-play"]]])

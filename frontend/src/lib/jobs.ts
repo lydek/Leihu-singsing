@@ -54,9 +54,10 @@ export async function pollJobs() {
     if (j.status === "done" && jobSeen[j.id] && jobSeen[j.id] !== "done") {
       finished = true;
       if (j.kind === "take" && S.song && j.song === S.song.id) refreshTakes(j.label);
+      if (j.label === "compact") toast(j.step!, 8000);   // fork：省下多少、哪幾首要再壓縮一次；做完的工作不會列在畫面上
     }
     // 不看 jobSeen：兩次輪詢之間可能整個做完，做完時也可能正在打點、開歌，還不能換；換過的由 showAligned 自己記
-    if (j.status === "done" && j.label === "align" && !j.skipped && j.song === S.song?.id) showAligned(j.id);
+    if (j.status === "done" && j.label === "align" && !j.skipped && S.song && j.song === S.song.id) showAligned(j.id);
     jobSeen[j.id] = j.status;
     if (j.kind === "storage" && j.status !== "running" && jobSeen["_st" + j.id] !== j.status) {   // 搬移結束：通知、更新畫面
       jobSeen["_st" + j.id] = j.status;
