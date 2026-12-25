@@ -94,14 +94,12 @@ def test_decoded_source_is_what_mix_would_have_been(P, kept, tmp_path):
     assert got.parent == out and got.read_bytes() == want.read_bytes()
 
 
-def test_users_file_may_be_called_tmp(P, song):
-    _encode(song / "original.tmp", "opus")
+@pytest.mark.parametrize("ext", ["tmp", "part", "part-frag3"])
+def test_users_file_may_be_called_tmp(P, song, ext):
+    """搬移歌曲庫不搬這種名稱的檔案，定期清理會刪掉：不能留成唯一的原曲。"""
+    _encode(song / f"original.{ext}", "opus")
     P.step_import(song, _quiet)
-    src = song / "source.tmp"
-    assert _names(song) == ["source.tmp"]
-    os.utime(src, (1, 1))
-    P.clean_song(song)
-    assert src.exists()
+    assert _names(song) == ["mix.flac"]
 
 
 def test_new_original_replaces_the_old_mix(P, song):
@@ -124,6 +122,14 @@ def test_closed_before_import_is_recorded(P, song, monkeypatch):
     assert _names(song) == ["source.opus"] and (song / "source.opus").read_bytes() == raw
 
 
+def test_retry_never_drops_the_only_source(P, song, monkeypatch):
+    """重試時解碼變短，檔案相對變大、超過 25%：唯一的原檔照樣留著。"""
+    _encode(song / "source.opus", "opus")
+    monkeypatch.setattr(P, "read_audio", lambda *a, **k: np.zeros((2, 4410), np.float32))
+    P.step_import(song, _quiet)
+    assert _names(song) == ["source.opus"]
+
+
 def test_rename_failure_falls_back_to_mix(P, song, monkeypatch):
     _encode(song / "original.opus", "opus")
     real = P._replace_retry
@@ -138,11 +144,24 @@ def test_rename_failure_falls_back_to_mix(P, song, monkeypatch):
     assert _names(song) == ["mix.flac"] and P.read_meta(song)["steps"]["import"] is True
 
 
-def test_rerun_after_yield_does_not_reimport(P, kept, monkeypatch):
-    monkeypatch.setattr(P, "step_import", lambda *a: pytest.fail("又匯入了一次"))
-    monkeypatch.setattr(P, "step_separate", lambda *a: False)
+def test_rerun_after_yield_does_not_reimport(P, song, monkeypatch):
+    _encode(song / "original.opus", "opus")
+    imports, separations, real = [], [], P.step_import
+
+    def step_separate(*a):
+        separations.append(1)
+        if len(separations) == 1:
+            raise P.JobDeferred("paused")
+        return False
+
+    monkeypatch.setattr(P, "step_import", lambda *a: (imports.append(1), real(*a)))
+    monkeypatch.setattr(P, "step_separate", step_separate)
     monkeypatch.setattr(P, "measure_stem_loudness", lambda d: None)
-    P.process_song(SID, ["import", "separate"])(_quiet)
+    run = P.process_song(SID, ["import", "separate"])
+    with pytest.raises(P.JobDeferred):
+        run(_quiet)
+    run(_quiet)
+    assert (len(imports), len(separations)) == (1, 2) and _names(song) == ["source.opus"]
 
 
 # ---------------------------------------------------------------- 重新分離
@@ -177,6 +196,45 @@ def test_separation_and_its_fallback_get_decoded_audio(P, kept, monkeypatch):
     assert seen[:2] == [(".flac", n), (".flac", n)] and len(seen) == 3
     assert all(sf.info(str(P.stem_path(kept, s))).frames == n for s in P.STEMS)
     assert _names(kept) == ["source.opus"] and not (kept / "_sep").exists()
+
+
+def test_cut_off_decode_does_not_replace_the_stems(P, kept, tmp_path, monkeypatch):
+    """ffmpeg 解碼到一半失敗不會報錯，只會變短：重新分離（和聲像分離備援）要停下來，完整的分軌還在。"""
+    P.separate_dsp(kept, _quiet)
+    before = P._stems_sig(kept)
+    real = P.read_audio
+    monkeypatch.setattr(P, "read_audio", lambda p, *a, **k: real(p, *a, **k)[..., :P.SR])
+    with pytest.raises(P.UserError, match="只讀到 1 秒"):
+        P.decode_mix(kept, tmp_path)
+    with pytest.raises(P.UserError, match="只讀到 1 秒"):
+        P.separate_dsp(kept, _quiet)
+    assert P._stems_sig(kept) == before
+
+
+def _start_late(path, n):
+    """每一頁 Ogg 的時間往後移 n 個取樣，第一個取樣就不是從 0 開始：YouTube 的 webm 換成 .opus 後是這樣（n=24）。"""
+    raw, at = bytearray(path.read_bytes()), 0
+    while at < len(raw):
+        size = 27 + raw[at + 26] + sum(raw[at + 27:at + 27 + raw[at + 26]])
+        if pos := int.from_bytes(raw[at + 6:at + 14], "little"):   # 0 是檔頭頁
+            raw[at + 6:at + 14] = (pos + n).to_bytes(8, "little")
+            raw[at + 22:at + 26], crc = bytes(4), 0
+            for b in raw[at:at + size]:
+                crc ^= b << 24
+                for _ in range(8):
+                    crc = (crc << 1 ^ (0x04C11DB7 if crc & 0x80000000 else 0)) & 0xFFFFFFFF
+            raw[at + 22:at + 26] = crc.to_bytes(4, "little")
+        at += size
+    path.write_bytes(raw)
+
+
+def test_opus_starts_at_the_first_sample(P, song):
+    """libsndfile 開檔後直接讀這種 Opus 會偏移，新舊流程的分離結果就會不同。"""
+    f = _encode(song / "a.opus", "opus")
+    _start_late(f, 24)
+    want, _ = sf.read(str(f), dtype="float32", always_2d=True)   # sf.read 會先回到開頭
+    from leihu.audio_io import load_audio
+    assert np.array_equal(load_audio(f, 48000, False), want.T)
 
 
 def test_other_readers_use_the_source(P, app_module, kept):

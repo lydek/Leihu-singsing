@@ -184,6 +184,7 @@ def test_youtube_output_path_escapes_percent(P, monkeypatch, tmp_path):
     with pytest.raises(Stop):
         P.step_youtube(d, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", lambda *a: None)
     args = seen[0]
+    assert args[args.index("--audio-format") + 1] == "best"   # 保留 YouTube 原本的編碼，不轉成 WAV
     assert args[args.index("-o") + 1] == str(d).replace("%", "%%") + os.sep + "original.%(ext)s"
     assert "100%%歌" in args[args.index("-o") + 1]
 
