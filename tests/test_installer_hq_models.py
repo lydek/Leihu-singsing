@@ -89,9 +89,10 @@ def test_downloads_the_vocal_model_chosen_in_settings(installer, monkeypatch, ch
     want = {**P.HQV_SETS[P.HQ_VOCALS[choice]], **P.HQ_FILES}
     uvr = installer.models_root() / "uvr"
     uvr.mkdir(parents=True)
-    other = next(m for k, m in P.HQ_VOCALS.items() if k != choice)
-    (uvr / other).write_bytes(b"x" * 5000)
-    (uvr / (P.HQ_VOCALS[choice] + ".part")).write_bytes(b"x" * 700)
+    other = next((m for m in (P.HQ_VOCAL, P.HQ_VOCAL_ANVUEW) if m not in want), None)   # average 兩個都要，沒有「另一個」
+    if other:
+        (uvr / other).write_bytes(b"x" * 5000)
+    (uvr / (next(iter(want)) + ".part")).write_bytes(b"x" * 700)
     installer.prefetch_models("cu128")
     assert set(installer.state["fetched"]) == set(want)
     assert installer.state["expect"][-1] == sum(P.MODEL_FILES[m][0] or 0 for m in want) - 700

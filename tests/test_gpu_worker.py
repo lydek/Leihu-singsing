@@ -122,3 +122,44 @@ def test_load_model_systemexit_still_upstream_message(monkeypatch, tmp_path, cap
     with pytest.raises(RuntimeError, match=r"模型載入失敗（m\.ckpt）：Error: 載入失敗的原因"):
         _run_separate(monkeypatch, tmp_path, load_error=SystemExit(1))
     assert "分離失敗診斷" in capsys.readouterr().out
+
+
+def test_average_runs_both_models_and_writes_the_mean(monkeypatch, tmp_path):
+    """兩模型平均：兩個依序各分一次，第二個寫檔前和第一個平均。audio-separator 寫檔時會就地壓音量
+    （spec_utils.normalize），第一個的結果要在那之前複製。"""
+    import types
+
+    import numpy as np
+
+    import gpu_worker as G
+
+    written = {}
+
+    class Sep(_FakeSeparator):
+        def load_model(self, model_filename):
+            level = {"a.ckpt": 2.0, "b.ckpt": 4.0}[model_filename]
+            self.model_instance = types.SimpleNamespace(
+                primary_stem_name="vocals", secondary_stem_name="instrument",
+                demix=lambda: {"vocals": np.full(3, level), "instrument": np.full(3, -level)})
+            self.name = model_filename
+
+        def separate(self, inp):
+            d = self.model_instance.demix()
+            for v in d.values():
+                v *= 0.5   # 就地壓音量
+            written[self.name] = (d["vocals"].tolist(), d["instrument"].tolist())
+            return [self.name]
+
+    mod = types.ModuleType("audio_separator.separator")
+    mod.Separator = Sep
+    monkeypatch.setitem(sys.modules, "audio_separator", types.ModuleType("audio_separator"))
+    monkeypatch.setitem(sys.modules, "audio_separator.separator", mod)
+    spans = []
+    P = types.SimpleNamespace(MODELS=tmp_path, SR=44100, MODEL_FILES={}, HQ_VOCAL_ANVUEW="x",
+                              HQV_PARTS={"average": ("a.ckpt", "b.ckpt")},
+                              _sep_progress=lambda label, progress, start, span: spans.append((start, span)) or contextlib.nullcontext(),
+                              _outputs=lambda o, d: o)
+    out = G.t_separate(P, lambda *a: None, "average", "in.wav", str(tmp_path), 2, True, "分離", 0.1, 1.0)
+    assert out == ["b.ckpt"]
+    assert written["b.ckpt"] == ([1.5] * 3, [-1.5] * 3)   # (2 + 4) / 2，再壓 0.5
+    assert spans == [(0.1, 0.6), (pytest.approx(0.7), pytest.approx(0.4))]

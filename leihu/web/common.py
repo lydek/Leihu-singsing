@@ -130,6 +130,10 @@ def submit_steps(sid: str, steps: list[str]) -> str:
     return jobs.submit("process", sid, run, label=",".join(steps))
 
 
+# fork：缺高品質模型時訊息裡的下載量：（只缺人聲的 MB，人聲和主唱兩個都缺）
+_VOCAL_DL = {P.HQ_VOCAL: ("640", "約 1.5 GB"), P.HQ_VOCAL_ANVUEW: ("200", "約 1.1 GB"), P.HQ_VOCAL_AVG: ("840", "約 1.8 GB")}
+
+
 def require_hq_vocal() -> None:
     """現在會用高品質人聲分離模型才升級得了；不會用就丟 UserError 說明原因。按下按鈕和輪到這首時都檢查。"""
     # fork（2.4.0.1 審查）：先看顯示卡再下載；沒有顯示卡或記憶體不夠時 vocal_model 永遠不會選高品質，
@@ -139,7 +143,7 @@ def require_hq_vocal() -> None:
     if not why:
         if not P.hqv_ready():
             P.start_hqv_download()
-            size = "200" if P.hq_vocal(P.load_config()) == P.HQ_VOCAL_ANVUEW else "640"
+            size = _VOCAL_DL[P.hq_vocal(P.load_config())][0]
             raise P.UserError(f"高品質人聲分離模型（約 {size} MB）還在下載，下載完成後再按一次")
         if P.vocal_model(P.load_config()) not in P.HQV_SETS:
             # fork（2.4.0 審查）：模型已經下載好、顯示卡也夠，剩下的原因只有連續失敗先停用（vocal_model）
@@ -277,8 +281,8 @@ def queue_max(sid: str) -> str:
         P.start_hq_download()
         if vocal:
             P.start_hqv_download()
-        both, only = ("約 1.1 GB", "約 200 MB") if P.hq_vocal(P.load_config()) == P.HQ_VOCAL_ANVUEW else ("約 1.5 GB", "約 640 MB")
-        size = both if vocal and not P.hq_ready() and not P.hqv_ready() else only if P.hq_ready() else "約 900 MB"
+        only, both = _VOCAL_DL[P.hq_vocal(P.load_config())]
+        size = both if vocal and not P.hq_ready() and not P.hqv_ready() else f"約 {only} MB" if P.hq_ready() else "約 900 MB"
         raise P.UserError(f"高品質分離模型（{size}）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
     jid = jobs.find("process", sid, "max")
     if jid:

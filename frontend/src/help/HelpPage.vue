@@ -460,7 +460,7 @@ const VERSION = VERSION_RAW.trim();
     <tr><td>匯入和升級時的分離速度</td><td>「快速」（預設）每段音訊算 2 次再平均，和「最精細」（算 4 次）幾乎聽不出差別，時間約省一半；RTX 20 系列以後的顯示卡還會自動用混合精度再加快。只在意極致品質、不趕時間時可以選「最精細」。單首歌的「高品質分離」和「精細分離」固定用「最精細」</td></tr>
     <tr><td>自動精細分離</td><td>預設開啟。合音達到主唱一半以上的歌比較難分乾淨，歌曲庫會標「建議精細分離」；開啟時會自動再用最精細的方式分一次並重新分析旋律，排在佇列最後。歌詞和錄音不受影響</td></tr>
     <tr><td>閒置時兩首同時分離</td><td>實驗性，預設關閉。沒在直播時兩首歌同時分離，大量匯入或升級高品質分離可以再快約兩到四成；需要顯示卡記憶體 10 GB 以上才會啟用（8 GB 的顯示卡實測反而比較慢）</td></tr>
-    <tr><td>高品質人聲分離模型</td><td>預設是 ep317。anvuew 的分離結果差不多，分離快約三成；選了會在背景下載，下載好之前先用原本的模型</td></tr>
+    <tr><td>高品質人聲分離模型</td><td>預設是 ep317。anvuew 的分離結果差不多，分離快約三成；「兩個模型平均」兩個都跑再取平均，人聲和伴奏稍微乾淨一點，整首分離多花約四成時間。選了會在背景下載，下載好之前先用原本的模型</td></tr>
     <tr><td>旋律分析模型</td><td>預設是 CREPE。urktv 的旋律比較準，音高忽然跳八度的情況比較少，只用 CPU；很小聲、氣音很重的地方可能少畫一點。換模型後，用另一個模型分析的歌會標「更新旋律分析」，按下去才重新分析</td></tr>
     <tr><td>省記憶體模式</td><td>電腦記憶體不夠時打開：分離稍慢；沒有顯示卡加速時歌詞辨識比較快，但難唱的歌可能漏幾句</td></tr>
     <tr><td>全部歌曲升級高品質分離</td><td>把還沒用新模型處理的歌排進佇列重做分離與旋律，歌詞、錄音、KEY 保留</td></tr>
@@ -606,7 +606,7 @@ const VERSION = VERSION_RAW.trim();
       <li>匯入的歌曲與歌詞，版權屬於原權利人；直播時播放音樂，仍須遵守平台與著作權規定。</li>
       <li>本工具使用的開源套件與 AI 模型，各依其授權條款使用。本工具的完整授權條款在安裝資料夾的 LICENSE.md。</li>
       <li>介面使用 Vue（Evan You，MIT License），授權全文在安裝資料夾的 static\v2\vue-LICENSE.txt。</li>
-      <li>高品質人聲分離可以選用 bs_roformer_ft1_anvuew_sdr_12.55（anvuew，huggingface.co/anvuew/BS-RoFormer，GPL-3.0）：選了才從作者的頁面下載，不含在安裝檔裡。</li>
+      <li>高品質人聲分離可以選用 bs_roformer_ft1_anvuew_sdr_12.55（anvuew，huggingface.co/anvuew/BS-RoFormer，GPL-3.0）：選了 anvuew 或「兩個模型平均」才從作者的頁面下載，不含在安裝檔裡。</li>
       <li>旋律分析可以選用 urktv-pitch-fast-v2（URKTV，huggingface.co/urktv/urktv-pitch，微調自 CN_ChiTu 的 FCPE，MIT License）。</li>
       <li>歌詞「本機對齊」使用 Meta 的 MMS 強制對齊模型（論文 Scaling Speech Technology to 1,000+ Languages 的作者，github.com/facebookresearch/fairseq，CC BY-NC 4.0，只能非商業使用）：第一次使用時從 Meta 下載，不含在安裝檔裡。</li>
       <li>日文假名標音使用 SudachiPy 與 Sudachi 字典（Works Applications，Apache License 2.0）。</li>
