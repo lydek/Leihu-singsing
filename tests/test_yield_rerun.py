@@ -261,3 +261,25 @@ def test_youtube_imported_without_mix_still_downloads(yt, monkeypatch):
     P.youtube_job(SID, "https://www.youtube.com/watch?v=x")(lambda *a: None)
     assert len(downloads) == 1
     assert P.mix_path(d).exists()
+
+@pytest.mark.parametrize("separated", [True, False])
+def test_song_processed_before_its_download_turn(yt, monkeypatch, separated):
+    """預先下載好的歌，還沒輪到就先按了「重新分離」：輪到時不再下載；已經分好的不重做（可能是高品質的）。"""
+    import pipeline as P
+
+    d, downloads, step_youtube = yt
+    monkeypatch.setattr(P, "step_youtube", step_youtube)
+    calls = _defer_first_separate(monkeypatch, P, defer=False)
+    searched = []
+    monkeypatch.setattr(P, "search_lyrics_later", lambda *a, **k: searched.append(1))
+    run = P.youtube_job(SID, "https://www.youtube.com/watch?v=x")   # 先排進佇列
+    assert P.prefetch_youtube(SID) and len(downloads) == 1
+    P.process_song(SID, ["separate", "pitch"])(lambda *a: None)
+    assert len(calls) == 1
+    if separated:
+        P.update_meta(d, steps={**P.read_meta(d)["steps"], "separate": True, "pitch": True})
+    run(lambda *a: None)
+    assert len(downloads) == 1
+    assert len(calls) == (1 if separated else 2)
+    assert searched   # 歌詞還沒有：照樣補
+    assert not P.read_meta(d).get("dl_state")

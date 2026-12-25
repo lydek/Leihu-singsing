@@ -268,7 +268,8 @@ def _cancel_requested() -> bool:
 
 def youtube_job(song_id: str, url: str, after=None):
     """after(song_id)：整首處理完後要做的事（例如先把預設 KEY 的移調版本做好）。"""
-    process = process_song(song_id, ["import", "separate", "pitch", "lyrics"])
+    steps = ["import", "separate", "pitch", "lyrics"]
+    process = process_song(song_id, steps)
     downloaded = False   # fork：這個工作下載成功過；讓位後佇列重跑同一個 run 時不再下載
 
     def run(report):
@@ -284,9 +285,13 @@ def youtube_job(song_id: str, url: str, after=None):
                     report("等預先下載完成", 0.02)
                     locked = lock.acquire(timeout=0.5)
                 meta = read_meta(d)
+                imported = meta.get("steps", {}).get("import") and mix_path(d).exists()
+                # fork：預先下載好的歌，還沒輪到就先按了「重新分離」：不再下載，只補沒做完的步驟，不蓋掉已經分好的
+                if imported and not downloaded and not any(d.glob("original.*")):
+                    downloaded = True
+                    steps[:] = [s for s in steps if s == "import" or not meta["steps"].get(s)]   # process 用的是同一份
                 # 重跑時：下載好的原始檔還沒匯入，或已經匯入（原始檔已刪掉或改名）
-                if downloaded and (_find_original(d)
-                                   or (meta.get("steps", {}).get("import") and mix_path(d).exists())):
+                if downloaded and (_find_original(d) or imported):
                     report("已下載完成", 0.06)
                     if meta.get("dl_state"):   # fork（Codex 審查）：上一次重跑在這裡讓位時標回了排隊下載
                         # 判斷和清除在同一把鎖：剛按了停止（旗標已設、路由可能已寫「已取消」）就不清，不蓋掉已取消

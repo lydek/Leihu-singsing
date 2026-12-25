@@ -307,7 +307,7 @@ CPU 的音符數量和音高全部相同，但有 6 個音符的起訖時間差 
 | `pipeline.py` 1213、1216 行 `measure_loudness` | `mix_path` |
 | `pipeline.py` 1230 行 `_stems_sig` | `mix_path`。漏改的話找不到 `mix` 會回傳空字串，分軌換過也不會重算響度 |
 | `pipeline.py` 540 行（修復損壞的 `meta.json`） | 有 `source.*` 也算已匯入 |
-| `pipeline.py` 981、1022 行（清除剩下的 `original.*`） | 照舊要有完整的分軌和 `mix.*` 才清；只有 `source.*` 的歌，`step_import` 已經把 `original.*` 改名或刪掉了。`source.*` 不列入可清除 |
+| `pipeline.py` 981、1022 行（清除剩下的 `original.*`） | 照舊要有完整的分軌和能整個讀出來的原曲（`mix.*` 或 `source.*`）才清；`source.*` 不列入可清除 |
 | `process.py` 17 行、`youtube.py` 283 行 | 判斷 `mix_path` 存在 |
 | `clean_song`（`pipeline.py` 1969 行起） | 不用改：叫 `.tmp`、`.part*` 的不會改名成 `source.*`，所以不會被當成暫存檔刪掉 |
 | `leihu/web/library.py` 505 行 `/audio/mix` | 沒有 `mix.*` 時回傳 404。目前的畫面只載入三個分軌，沒有用到 |
