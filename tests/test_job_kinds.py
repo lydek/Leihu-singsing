@@ -115,6 +115,27 @@ def test_upgrade_remakes_the_preset_key_wherever_it_was_queued(env, app_module, 
     assert ran == ["separate,pitch", "prerender"]
 
 
+@pytest.mark.parametrize("status", ["queued", "running"])
+@pytest.mark.parametrize("submit", [_by_button, _by_prioritize])
+def test_waiting_alignment_does_not_block_the_upgrade(env, app_module, submit, status):
+    """歌詞自動對齊還在排隊、執行中：不算這首正在處理，升級照樣排進去。"""
+    _P, jobs, _ran, _meta = env
+    jid = jobs.submit("process", SID, lambda r: None, label="align")
+    jobs.update(jid, status=status)
+    submit(app_module, None)
+    assert sorted(jobs.state[j]["label"] for j, _ in jobs.pending) == ["align", "upgrade"]
+
+
+def test_prioritize_still_moves_a_waiting_alignment(env, app_module):
+    """分離、旋律都做完：只剩自動對齊在排，照舊移到最前面。"""
+    _P, jobs, _ran, meta = env
+    meta(vocal_model="bs_roformer")
+    jobs.submit("process", "other", lambda r: None, label="all")
+    jid = jobs.submit("process", SID, lambda r: None, label="align")
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/prioritize").get_json()
+    assert r["what"] == "moved" and jobs.pending[0][0] == r["job"] == jid
+
+
 def _hq_disabled(monkeypatch, P):
     """連續失敗 2 次，這次開程式先停用。"""
     monkeypatch.setattr(P, "hq_disabled", lambda cfg: True)

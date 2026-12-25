@@ -27,6 +27,16 @@ def parse_lrc(text: str) -> list[dict]:
     return timed + [l for l in lines if l["t"] is None]
 
 
+def lrc_times(text: str) -> str:
+    """fork：[分:秒:百分秒] 是常見的寫法，換成認得的 [分:秒.百分秒]。
+    換完每句平均不到 0.5 秒的，其實是 [時:分:秒]：不換，當成沒有時間。"""
+    fixed = re.sub(r"\[(\d+):([0-5]?\d):(\d{2,3})\]", r"[\1:\2.\3]", text)
+    if fixed == text:
+        return text
+    t = sorted(l["t"] for l in parse_lrc(fixed) if l["t"] is not None)
+    return fixed if t[-1] - t[0] >= 0.5 * (len(t) - 1) else text
+
+
 def to_lrc(lines: list[dict]) -> str:
     out = []
     for l in lines:
@@ -97,6 +107,9 @@ _CREDIT_ROLE = ("作词|作曲|编曲|作詞|編曲|词曲|詞曲|填词|填詞|
 _CREDIT = re.compile(rf"^\s*(?:{_CREDIT_ROLE})(?:[\s/／、&＆]+(?:{_CREDIT_ROLE}))*\s*[:：]", re.I)
 
 
+LRC_HEAD = re.compile(r"^\[(ti|ar|al|by|offset|length|re|id|hash|sign|qq|total):", re.I)
+
+
 def clean_lrc(text: str, track: str = "", artist: str = "") -> str:
     """去掉作詞作曲等資訊行、「歌手 - 歌名」標題行與空白行。"""
     out = []
@@ -113,10 +126,9 @@ def clean_lrc(text: str, track: str = "", artist: str = "") -> str:
         if len(sides) != 2:
             return False
         return any(q and ((T and (q in T or T in q)) or (A and (q in A or A in q))) for q in map(n, sides))
-    for line in (text or "").splitlines():
+    for line in lrc_times(text or "").splitlines():
         body = re.sub(r"\[[^\]]*\]", "", line).strip()
-        if not body or _CREDIT.match(body) or body in title_lines or title_line(body) or \
-                re.match(r"^\[(ti|ar|al|by|offset|length|re|id|hash|sign|qq|total):", line, re.I):
+        if not body or _CREDIT.match(body) or body in title_lines or title_line(body) or LRC_HEAD.match(line):
             continue
         out.append(line.strip())
     return "\n".join(out)

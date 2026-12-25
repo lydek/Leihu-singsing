@@ -70,7 +70,7 @@ export async function pollJobs() {
   // 高品質模型在背景下載時算忙碌，進度每秒更新
   for (const dl of [st.hq, st.hqv]) if (dl && (dl.state === "downloading" || dl.state === "error")) busy = true;
   app.hq = st.hq; app.hqModel = st.hq_model; app.pitchAlgo = st.pitch_algo;
-  if (hqvWas === "downloading" && st.hqv?.state === "ready") toast("高品質人聲分離模型下載完成，之後匯入的歌會自動使用；舊歌可以在設定裡升級高品質分離", 6000);
+  if (hqvWas === "downloading" && st.hqv?.state === "ready") toast("高品質人聲分離模型下載完成，之後匯入的歌會自動使用", 4000);
   hqvWas = st.hqv ? st.hqv.state : null;
   if (hqWas === "downloading" && st.hq?.state === "ready" && libShown()) {
     toast("高品質主唱分離模型下載完成，之後匯入的歌會自動使用", 4000); loadSongs();

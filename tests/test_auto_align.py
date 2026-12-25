@@ -12,7 +12,8 @@ import pytest
 
 SID = "autoalign1"
 LRC = "[00:00.00]第一句\n[00:03.50]第二句\n"
-BAD_TIMES = "[00:12:34]第一句\n[00:15:00]第二句"   # 認不得的時間格式：當成沒有時間
+BAD_TIMES = "[00:00:12]第一句\n[00:00:15]第二句"   # [時:分:秒]：當成沒有時間
+PARTLY = "[00:00.00]作词 : A\n[00:01.00]制作统筹 : B\n第一句\n第二句\n第三句"   # 只有製作資訊有時間
 PLAIN = {"plain": "第一句\n第二句", "synced": "", "source": "t", "track": "歌", "artist": "人"}
 
 
@@ -295,6 +296,9 @@ def test_auto_align_is_skipped_when_it_cannot_run(P, song, ready, monkeypatch, t
     ("apply", {"candidate": {**PLAIN, "synced": "[00:01.00]第一句\n[00:05.00]第二句"}}, False),
     ("apply", {"candidate": {**PLAIN, "synced": BAD_TIMES}}, True),
     ("apply", {"candidate": {**PLAIN, "synced": BAD_TIMES, "plain": ""}}, True),
+    ("apply", {"candidate": {**PLAIN, "synced": PARTLY}}, True),
+    ("apply", {"candidate": {**PLAIN, "synced": "[00:01:00]第一句\n[00:05:00]第二句"}}, False),
+    ("import", {"text": "[00:01:00]第一句\n[00:05:00]第二句", "name": "a.lrc"}, False),
     ("import", {"text": "第一句 3:00\n第二句", "name": "a.txt"}, True),
     ("import", {"text": "[00:01.00]第一句\n[00:05.00]第二句", "name": "a.lrc"}, False),
     ("import", {"text": "1\n00:00:01,000 --> 00:00:02,000\n第一句\n", "name": "a.srt"}, False),
@@ -711,7 +715,7 @@ def test_rerun_import_keeps_the_applied_lyrics_note(P, song, monkeypatch):
 
 
 @pytest.mark.parametrize(("text", "job"), [
-    ("第一句\n第二句", True), ("[00:12:34]第一句\n[00:15:00]第二句", True), ("第一句 --> 第二句", True),   # 不是認得的時間格式：每句間隔 3.5 秒
+    ("第一句\n第二句", True), (BAD_TIMES, True), ("第一句 --> 第二句", True),   # 不是認得的時間格式：每句間隔 3.5 秒
     ("[00:01.00]第一句", False), ("1\n00:00:01,000 --> 00:00:02,000\n第一句", False)])
 def test_imported_file_without_usable_times_is_aligned(app_module, P, song, ready, monkeypatch, text, job):
     monkeypatch.setattr(P, "ALIGN_SUBMIT", lambda sid, run: "job1")
@@ -871,3 +875,27 @@ def test_align_uses_the_silence_cost(monkeypatch, tmp_path):
     monkeypatch.setattr(M, "force_align", fa)
     M.align(tmp_path, ["a"], tmp_path, [])
     assert not got[0][:50].any() and (got[0][60:, 1:-1] == -M.SILENT_COST).all()
+
+
+def test_lyrics_without_usable_times_keep_every_line(app_module, P, song, monkeypatch):
+    """只有製作資訊有時間、時間格式認不得：歌詞一句都不能少，標頭和時間也不能混進歌詞。"""
+    monkeypatch.setattr(P, "auto_align", lambda *a: None)
+    c = app_module.app.test_client()
+    plain = "第一句\n第二句\n第三句"
+    for path, body in [("apply", {"candidate": {**PLAIN, "synced": PARTLY, "plain": plain}}),
+                       ("import", {"text": "[ti:歌名]\n[00:00:12]第一句\n[00:00:15]第二句\n第三句", "name": "a.lrc"})]:
+        assert c.post(f"/api/songs/{SID}/lyrics/{path}", json=body).status_code == 200
+        rows = P.parse_lrc((song / "lyrics.lrc").read_text("utf-8"))
+        assert [r["text"] for r in rows] == plain.split("\n") and rows[0]["t"] == 0, path
+
+
+def test_low_confidence_positions_match_the_front_end(P, song, monkeypatch):
+    """前端用 UTF-16 算位置：𠢕 佔兩格，後面的字要跟著往後一格。"""
+    import gpu_worker as G
+    import mms_align as M
+
+    monkeypatch.setattr(M, "can_align", lambda lines: True)
+    units = [{"line": 0, "pos": i, "start": 1.0 + i, "conf": 0.1, "reasons": []} for i in range(3)]
+    monkeypatch.setattr(G, "call", lambda *a, **k: units)
+    out, check = P.mms_align_lines(song, ["𠢕人愛"])
+    assert check[0]["low"] == [0, 2, 3] and [p for p, _ in out[0]["chars"]] == [0, 1, 2]   # 逐字時間照舊用 Python 的位置

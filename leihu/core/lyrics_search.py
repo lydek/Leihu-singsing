@@ -3,8 +3,11 @@
 
 
 def timed_lines(lrc: str) -> list[dict]:
-    """fork：有時間、有字的句子。時間寫成認不得的格式（例如 [00:12:34]）就沒有，要當成沒有時間的歌詞。"""
-    return [l for l in parse_lrc(lrc) if l["t"] is not None and l["text"]]
+    """fork：有時間、有字的句子。時間寫成認不得的格式，或只有不到一半的句子有時間（例如只有製作資訊有）：
+    回傳空的，當成沒有時間的歌詞，不然沒有時間的句子會全部不見。"""
+    rows = [r for r in map(parse_lrc, lrc_times(lrc).splitlines()) if r and r[0]["text"]]   # 一行可以有好幾個時間
+    timed = [r for r in rows if r[0]["t"] is not None]
+    return sorted((l for r in timed for l in r), key=lambda l: l["t"]) if 2 * len(timed) >= len(rows) else []
 
 
 def search_lrclib(query: str) -> list[dict]:

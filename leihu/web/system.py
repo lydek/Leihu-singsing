@@ -350,12 +350,17 @@ def _prioritize(sid):
     d = P.song_dir(sid)
     meta = P.read_meta(d)
     mine = [j for j in jobs.active() if j.get("song") == sid and j.get("kind") == "process"]
-    if any(j["status"] == "running" for j in mine):
-        raise P.UserError("這首正在處理中")
-    for j in mine:
-        moved = _to_front(sid, j) if j["status"] == "queued" else None
-        if moved:
-            return jsonify(job=moved[0], what=moved[1])
+
+    def moved_to_front(js):
+        if any(j["status"] == "running" for j in js):
+            raise P.UserError("這首正在處理中")
+        for j in js:
+            moved = _to_front(sid, j) if j["status"] == "queued" else None
+            if moved:
+                return jsonify(job=moved[0], what=moved[1])
+    # fork：歌詞自動對齊不算：分離、旋律、升級還沒排的照樣補排
+    if r := moved_to_front([j for j in mine if j.get("label") != "align"]):
+        return r
     st = meta.get("steps") or {}
     if not st.get("import"):
         url = meta.get("source_url")
@@ -375,6 +380,8 @@ def _prioritize(sid):
             and P.hqv_ready() and P.vocal_model(P.load_config()) in P.HQV_SETS:
         jid = submit_upgrade(sid)
         what = "upgrade"
+    elif r := moved_to_front(mine):
+        return r
     else:
         raise P.UserError("這首已經處理完成，不需要再處理")
     jobs.to_front(jid)

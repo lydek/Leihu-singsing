@@ -36,10 +36,12 @@ import soundfile as sf
 from leihu.lyrics_text import (  # noqa: F401
     _CREDIT,
     _NOISE,
+    LRC_HEAD,
     _norm,
     align_to_recognized,
     clean_lrc,
     fmt_lrc_time,
+    lrc_times,
     lyric_queries,
     parse_lrc,
     similarity,

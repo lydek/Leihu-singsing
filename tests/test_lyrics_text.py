@@ -56,6 +56,15 @@ def test_clean_lrc_drops_credits_title_and_tags():
     assert T.clean_lrc(raw, "告白氣球", "周杰倫") == "[00:03.00]塞納河畔"
 
 
+@pytest.mark.parametrize(("text", "want"), [
+    ("[00:12:34]一\n[01:02:345][02:00:00]二", "[00:12.34]一\n[01:02.345][02:00.00]二"),
+    ("\n".join(f"[00:{t // 60:02}:{t % 60:02}]第{t}句" for t in range(12, 240, 6)), None),   # [時:分:秒]：換了會全部擠在前幾秒
+    ("[00:12.34]一\n第二句 0:12:34", None), ("[00:75:00]一", None), ("", None),
+])
+def test_lrc_times(text, want):
+    assert T.lrc_times(text) == (want or text)
+
+
 CREDITS = ["詞曲：某", "作詞/作曲：某", "作詞、作曲：某", "作詞 作曲：某", "填詞: 某", "混音師：某", "母帶：某", "Written by: A", "OP/SP：A"]
 NOT_CREDITS = ["曲終人散：", "詞不達意", "作詞的人：你", "Written in the stars: a", "鼓聲：咚"]
 
