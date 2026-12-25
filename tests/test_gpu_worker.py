@@ -126,21 +126,31 @@ def test_load_model_systemexit_still_upstream_message(monkeypatch, tmp_path, cap
 
 def test_average_runs_both_models_and_writes_the_mean(monkeypatch, tmp_path):
     """兩模型平均：兩個依序各分一次，第二個寫檔前和第一個平均。audio-separator 寫檔時會就地壓音量
-    （spec_utils.normalize），第一個的結果要在那之前複製。"""
+    （spec_utils.normalize），第一個的結果要在那之前複製。第一個模型要在載入第二個之前放掉、它寫出的檔案刪掉。"""
+    import gc
     import types
+    import weakref
 
     import numpy as np
 
     import gpu_worker as G
 
-    written = {}
+    written, loaded = {}, []
+
+    class Model:   # 和 audio-separator 一樣：demix 是類別上的方法
+        primary_stem_name, secondary_stem_name = "vocals", "instrument"
+
+        def __init__(self, level):
+            self.level = level
+
+        def demix(self):
+            return {"vocals": np.full(3, self.level), "instrument": np.full(3, -self.level)}
 
     class Sep(_FakeSeparator):
         def load_model(self, model_filename):
-            level = {"a.ckpt": 2.0, "b.ckpt": 4.0}[model_filename]
-            self.model_instance = types.SimpleNamespace(
-                primary_stem_name="vocals", secondary_stem_name="instrument",
-                demix=lambda: {"vocals": np.full(3, level), "instrument": np.full(3, -level)})
+            assert all(ref() is None for ref in loaded), "上一個模型還沒放掉"
+            self.model_instance = Model({"a.ckpt": 2.0, "b.ckpt": 4.0}[model_filename])
+            loaded.append(weakref.ref(self.model_instance))
             self.name = model_filename
 
         def separate(self, inp):
@@ -148,7 +158,8 @@ def test_average_runs_both_models_and_writes_the_mean(monkeypatch, tmp_path):
             for v in d.values():
                 v *= 0.5   # 就地壓音量
             written[self.name] = (d["vocals"].tolist(), d["instrument"].tolist())
-            return [self.name]
+            (tmp_path / f"{self.name}.wav").write_bytes(b"x")
+            return [str(tmp_path / f"{self.name}.wav")]
 
     mod = types.ModuleType("audio_separator.separator")
     mod.Separator = Sep
@@ -159,7 +170,12 @@ def test_average_runs_both_models_and_writes_the_mean(monkeypatch, tmp_path):
                               HQV_PARTS={"average": ("a.ckpt", "b.ckpt")},
                               _sep_progress=lambda label, progress, start, span: spans.append((start, span)) or contextlib.nullcontext(),
                               _outputs=lambda o, d: o)
-    out = G.t_separate(P, lambda *a: None, "average", "in.wav", str(tmp_path), 2, True, "分離", 0.1, 1.0)
-    assert out == ["b.ckpt"]
+    gc.disable()   # 靠參照計數就要放得掉
+    try:
+        out = G.t_separate(P, lambda *a: None, "average", "in.wav", str(tmp_path), 2, True, "分離", 0.1, 1.0)
+    finally:
+        gc.enable()
+    assert out == [str(tmp_path / "b.ckpt.wav")]
+    assert [p.name for p in tmp_path.glob("*.wav")] == ["b.ckpt.wav"]
     assert written["b.ckpt"] == ([1.5] * 3, [-1.5] * 3)   # (2 + 4) / 2，再壓 0.5
     assert spans == [(0.1, 0.6), (pytest.approx(0.7), pytest.approx(0.4))]
