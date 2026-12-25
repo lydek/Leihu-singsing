@@ -10,7 +10,7 @@ import { fmt } from "../lib/util";
 import { autoChars, cur, distributeChars, holdLyrHeight, lineIndexAt, lineLimit, pause, play, rollEditing, S, seek, setLineEnds, setLines } from "./engine";
 import { FT } from "./fineTune";
 import { KS, requestFuri } from "./kana";
-import { isPunct, lrcTime, parseLrc, toLrc, type Line } from "./lyrics";
+import { isPunct, lrcTime, orderedLrc, parseLrc, toLrc, type Line } from "./lyrics";
 
 export type Cand = Record<string, any> & { track?: string; artist?: string; source?: string };
 
@@ -36,13 +36,13 @@ export const LP = reactive({
 /* 把畫面上的歌詞（含逐字時間）寫回文字框；沒有時間的句子跟在原本的前一句後面 */
 export function commitLines(save: boolean, undo = true, ft?: FtStep) {
   if (undo) pushUndo(false, ft);   // 這時 S.lrc 還是改動前的內容（S.lines 已經改了）
-  const all = parseLrc(S.lrc), timed = all.filter(l => l.t != null && l.text).sort((a, b) => a.t! - b.t!);   // 同 setLines：第幾句和 S.lines 一樣
+  const all = orderedLrc(S.lrc);
   S.lines.sort((a, b) => a.t - b.t);
   const head: typeof all = [], groups = S.lines.map(l => [l] as typeof all);
-  let at = head;
+  let k = -1;   // 同 setLines：第幾句有時間的和 S.lines 一樣
   for (const l of all) {
-    if (l.t == null) at.push(l);
-    else if (l.text) at = groups[timed.indexOf(l)] ?? at;
+    if (l.t != null) k++;
+    else (groups[Math.min(k, groups.length - 1)] ?? head).push(l);
   }
   editLrc(toLrc([head, ...groups].flat()));
   renderTiming(); S.dirty = true;
@@ -244,9 +244,7 @@ export async function importLrcFile(f: File) {
 // 2.4.3（上游 3e0edce）：「貼上正確歌詞」框換歌時自動帶入這首目前的歌詞（只有文字、每行一句），不會留著上一首貼的
 // fork：一行有好幾個時間（副歌重複）時展開成好幾句，照演唱順序排；沒有時間的句子跟在前一句後面
 function refFromLrc(lrc: string) {
-  let t = 0;
-  return parseLrc(String(lrc || "")).filter(l => l.text).map(l => ({ text: l.text, t: (t = l.t ?? t) }))
-    .sort((a, b) => a.t - b.t).map(l => l.text).join("\n");
+  return orderedLrc(String(lrc || "")).map(l => l.text).join("\n");
 }
 
 /* fork：歌詞改了字，框裡還是同一份就跟著改，不然按「本機對齊」會用改之前的字蓋掉；自己貼的不動 */

@@ -337,6 +337,14 @@ def test_partly_timed_lyrics_lose_no_lines(P, song):
         assert [x.split("]")[-1] for x in lrc.split()] == ["副歌", "第二句", "第三句", "副歌"]
 
 
+@pytest.mark.parametrize(("head", "keeps"), [("", True), ("歌名\n", True), ("歌名\n歌手\n", True), ("一\n二\n三\n四\n", False)])
+def test_title_above_translated_lyrics_does_not_drop_the_times(P, song, head, keeps):
+    """一行原文配一行沒有時間的翻譯，上面再多一行歌名：照用原本的時間。前面沒有時間的比較多就不是歌名。"""
+    text = head + "\n".join(f"[00:{t}.00]line {t}\n第{t}句" for t in (10, 20, 30))
+    lrc, how = P.import_lyrics(song, text, {}, "a.lrc")
+    assert ("[00:10.00]line 10\n第10句\n[00:20.00]line 20" in lrc) is keeps is not how.startswith(P.UNTIMED)
+
+
 @pytest.mark.parametrize("site", ["netease", "kugou"])
 def test_online_lyrics_with_few_times_drop_the_old_word_times(P, song, monkeypatch, site):
     """搜尋到的歌詞直接拿去套用：不能留著網站的逐字時間，和重新分配的句子時間互相矛盾。"""

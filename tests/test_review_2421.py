@@ -932,3 +932,12 @@ def test_read_sheet_encrypted_member_is_user_error(P):
         data[i] |= 0x1
     with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
         P.read_sheet(bytes(data), "a.xlsx")
+
+def test_txt_export_keeps_untimed_lines_in_place(P, client, song, monkeypatch, tmp_path):
+    """中間沒有時間的句子、空白的間奏都留在原本的位置，不排到最後。"""
+    monkeypatch.setattr(P, "downloads_dir", lambda: tmp_path)
+    lrc = "[00:10.00][00:40.00]副歌\n二\n[00:20.00]\n[00:30.00]三"
+    r = client.post("/api/songs/rv2421song/lyrics/export", json={"fmt": "txt", "lrc": lrc})
+    from pathlib import Path
+
+    assert Path(r.get_json()["path"]).read_text("utf-8-sig") == "副歌\n二\n\n三\n副歌\n"

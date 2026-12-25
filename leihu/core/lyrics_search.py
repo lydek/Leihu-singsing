@@ -18,9 +18,14 @@ def _in_order(rows: list[list[dict]]) -> list[dict]:
 
 def timed_lines(lrc: str) -> list[dict]:
     """fork：有時間的歌詞的每一句，沒有時間的句子也留著（t 是 None）。時間寫成認不得的格式，
-    或只有不到一半的行有時間（例如只有製作資訊有）：回傳空的，當成沒有時間的歌詞。"""
+    或只有不到一半的行有時間（例如只有製作資訊有）：回傳空的，當成沒有時間的歌詞。
+    最前面沒有時間的（歌名、歌手）不算在比例裡：一行原文配一行翻譯的剛好一半，多一行歌名就會不夠；
+    比有時間的行還多就不是歌名，照算。
+    shortcut: 一行原文配兩行沒有時間的（羅馬拼音＋翻譯）還是當成沒有時間，真的有人遇到再改看間隔。"""
     rows = _lrc_rows(lrc)
-    return _in_order(rows) if 2 * sum(r[0]["t"] is not None for r in rows) >= len(rows) else []
+    timed = [i for i, r in enumerate(rows) if r[0]["t"] is not None]
+    lead = timed[0] if timed else 0
+    return _in_order(rows) if 2 * len(timed) >= len(rows) - (lead if lead <= len(timed) else 0) else []
 
 
 def plain_text(lrc: str) -> str:
