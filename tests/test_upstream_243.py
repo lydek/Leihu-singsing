@@ -303,9 +303,9 @@ def test_replacing_the_whole_lyrics_clears_the_check_list(song, client, how):
     assert not (song / P.CHECK_FILE).exists() and "align_check" not in P.read_meta(song)
 
 
-@pytest.mark.parametrize(("meta", "want"), [({}, None), ({"back_ranges": [[1, 2]]}, [[1, 2]]),
-                                            ({"vocal_mode": "all", "back_ranges": [[1, 2]]}, [[0, 1e9]])])
-def test_mms_align_hears_backing_vocals_in_chorus_mode(song, monkeypatch, meta, want):
+@pytest.mark.parametrize("meta", [{}, {"back_ranges": [[1, 2]]}, {"vocal_mode": "all", "back_ranges": [[1, 2]]}])
+def test_mms_align_always_hears_backing_vocals(song, monkeypatch, meta):
+    """fork：歌聲常被分到合音軌，不管哪一種模式，整首都聽主唱＋合音。"""
     import gpu_worker as G
     import mms_align as M
     import pipeline as P
@@ -316,7 +316,7 @@ def test_mms_align_hears_backing_vocals_in_chorus_mode(song, monkeypatch, meta, 
     monkeypatch.setattr(G, "call", lambda name, d, lines, skip, ranges, *a, **k:
                         seen.append(ranges) or [{"line": 0, "pos": 0, "start": 1.0, "conf": 1.0, "reasons": []}])
     P.mms_align_lines(song, ["一"])
-    assert seen == [want]
+    assert seen == [[[0, 1e9]]]
 
 
 @pytest.mark.parametrize("how", ["use", "import", "undo"])
