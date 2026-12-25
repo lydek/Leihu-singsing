@@ -429,7 +429,7 @@ def lyrics_apply(sid):
     if not (cand.get("synced") or cand.get("plain")):
         raise P.UserError("這筆歌詞沒有內容")
     lrc, how = P.apply_candidate(d, cand)
-    return jsonify(lrc=lrc, how=how, **({} if cand.get("synced") else _auto_align(d, lrc)))
+    return jsonify(lrc=lrc, how=how, **({} if P.timed_lines(cand.get("synced") or "") else _auto_align(d, lrc)))
 
 
 def _auto_align(d, lrc: str) -> dict:

@@ -38,7 +38,7 @@ export function commitLines(save: boolean, undo = true, ft?: FtStep) {
   if (undo) pushUndo(false, ft);   // 這時 S.lrc 還是改動前的內容（S.lines 已經改了）
   const untimed = parseLrc(S.lrc).filter(l => l.t == null);
   S.lines.sort((a, b) => a.t - b.t);
-  S.lrc = toLrc([...S.lines, ...untimed]);
+  editLrc(toLrc([...S.lines, ...untimed]));
   renderTiming(); S.dirty = true;
   if (save) saveLyricsSoon();
 }
@@ -85,7 +85,7 @@ export function saveLyrics() {
   return flushLyrics();
 }
 // 文字框打字也自動儲存：停手 2 秒後存（每打一個字就存會一直跳「歌詞已儲存」）
-export function onLrcInput(v: string) { S.lrc = v; setLines(v); holdLyrHeight(); if (S.song) saveLyricsSoon(2000); }
+export function onLrcInput(v: string) { editLrc(v); setLines(v); holdLyrHeight(); if (S.song) saveLyricsSoon(2000); }
 
 /* ------------------------------------------------------------ 復原 */
 /* 歌詞改動前的內容（時間調整、對齊、套用線上歌詞、匯入、跟拍打點），Ctrl+Z 或「復原」一步一步退回；換歌就清空
@@ -95,14 +95,15 @@ const UNDO_MAX = 30;
 // ft：逐字微調視窗的改動：復原時回到那一句、那個字，這一步從「需檢查」拿掉的句子也放回去
 export type Check = { line: number; reasons?: string[]; low?: number[]; text?: string };   // text：清單存的那句原文
 type FtStep = { k: number; sel: { li: number; i: number } | null; checks: Check[] };
-let undoStack: { id: string; gen: number; lrc: string; align: boolean; ft?: FtStep }[] = [];
+let undoStack: { id: string; gen: number; lrc: string; align: boolean; ft?: FtStep; ref: boolean }[] = [];   // ref：那時「貼上正確歌詞」框和歌詞是同一份
 export const UNDO = reactive({ n: 0 });
 export function pushUndo(align = false, ft?: FtStep) {
   const id = S.song?.id, last = undoStack[undoStack.length - 1];
   if (!id) return;
+  const ref = refInSync();
   // 「這句沒問題」不改歌詞，內容和前後一步相同，也要自己算一步
-  if (last?.lrc === S.lrc && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.ft = ft; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
-  undoStack.push({ id, gen: libGen, lrc: S.lrc, align, ft });
+  if (last?.lrc === S.lrc && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.ft = ft; last.ref = ref; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
+  undoStack.push({ id, gen: libGen, lrc: S.lrc, align, ft, ref });
   if (undoStack.length > UNDO_MAX) undoStack.shift();
   UNDO.n = undoStack.length;
 }
@@ -113,7 +114,8 @@ export function undoLyrics() {
   if (!p || p.id !== S.song?.id || p.gen !== libGen) { clearUndo(); return void toast("沒有可以復原的歌詞修改"); }
   stopTap();
   const save = p.lrc !== S.lrc || p.align;   // 「這句沒問題」不改歌詞，復原也不用存：存了來源會變成「手動編輯」
-  S.lrc = p.lrc; setLines(p.lrc); renderTiming(); S.dirty = true;
+  if (p.ref) editLrc(p.lrc); else S.lrc = p.lrc;   // 對齊前自己貼的正確歌詞：復原歌詞時留著
+  setLines(p.lrc); renderTiming(); S.dirty = true;
   if (save) saveLyricsSoon(undefined, p.align);
   for (const c of p.ft?.checks || []) sendCheck(p.id, c, true);
   if (p.align) clearAlignResult();
@@ -224,6 +226,7 @@ export async function importLrcFile(f: File) {
     if (S.song?.id !== sid) return;
     dropTap(); pushUndo();
     S.lrc = r.lrc; setLines(r.lrc); S.dirty = true; clearAlignResult();
+    LP.ref = refFromLrc(r.lrc);
     LP.candOpen = false; reloadLyrState().catch(() => {});
     toast(`已匯入「${f.name}」：${r.job ? "正在自動逐字對齊" : r.how}`, 5000);
     if (r.job) followAutoAlign(r.job, r.lrc);
@@ -237,6 +240,13 @@ function refFromLrc(lrc: string) {
   let t = 0;
   return parseLrc(String(lrc || "")).filter(l => l.text).map(l => ({ text: l.text, t: (t = l.t ?? t) }))
     .sort((a, b) => a.t - b.t).map(l => l.text).join("\n");
+}
+
+/* fork：歌詞改了字，框裡還是同一份就跟著改，不然按「本機對齊」會用改之前的字蓋掉；自己貼的不動 */
+const refInSync = () => LP.ref === refFromLrc(S.lrc);
+function editLrc(lrc: string) {
+  if (refInSync()) LP.ref = refFromLrc(lrc);
+  S.lrc = lrc;
 }
 
 /* 開歌時重設面板（同原版 openSong 裡的歌詞面板部分） */
@@ -468,7 +478,7 @@ export async function applyCandidate(it: Cand) {
     S.lrc = r.lrc; setLines(r.lrc); clearAlignResult();
     LP.candOpen = false;
     reloadLyrState().catch(() => {});
-    LP.ref = (it.plain || "").split(/\r?\n/).map((x: string) => x.trim()).filter(Boolean).join("\n");
+    LP.ref = r.job ? refFromLrc(r.lrc) : (it.plain || "").split(/\r?\n/).map((x: string) => x.trim()).filter(Boolean).join("\n");
     toast(r.job ? `已套用「${it.track}」，正在自動逐字對齊`
       : `已套用「${it.track}」，${r.how}。時間不準可以用${app.live ? "「逐句調整視窗」" : "歌詞面板的「對時間」"}`, 5000);
     if (r.job) followAutoAlign(r.job, r.lrc);
@@ -614,7 +624,7 @@ export async function showAligned(job: string) {
     const m = await api(`/api/songs/${sid}`), lyr = await api(`/api/songs/${sid}/lyrics`);
     if (!here()) { alignShown.delete(job); return; }
     if (lyr.lrc === old) return;
-    if (LP.ref === refFromLrc(old)) LP.ref = refFromLrc(lyr.lrc);   // 「貼上正確歌詞」還是開歌時帶入的：跟著換；自己貼的不動
+    if (refInSync()) LP.ref = refFromLrc(lyr.lrc);   // 「貼上正確歌詞」還是開歌時帶入的：跟著換；自己貼的不動
     S.autoLrc = lyr.auto; applyLyrState(lyr);
     afterAlign(lyr.lrc, alignMsg(m), false);
     LP.flTime = fmt(S.lines[0]?.t ?? 0, 2);   // 游標停在第一句時間（沒有在改）時 syncFirstLine 不會更新

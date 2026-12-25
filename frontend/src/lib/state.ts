@@ -11,9 +11,11 @@ export const app = reactive({
   ytOn: store.get("ytOn", false),     // 2.3.1：YouTube 下載預設隱藏
   hq: null as null | { state: string },
   hqModel: "",
-  pitchAlgo: 2,
+  pitchAlgo: 0,   // 伺服器回報之前是 0：還不知道，先不標
   live: store.get("liveMode", false),  // 直播模式：歌曲清單和練唱畫面一起顯示
 });
+// 要不要標「更新旋律分析」：比目前的版本舊，或是用 urktv 分析的（版本從 100 起，見 pipeline.py 的 PITCH_ALGO_ONNX）、設定已經換回 CREPE
+export const pitchOutdated = (algo = 0) => app.pitchAlgo > 0 && (algo < app.pitchAlgo || (algo >= 100 && app.pitchAlgo < 100));
 // 練唱畫面看得到的時候（直播模式下除了「關於開發者」都看得到）
 // fork（B25 審查）：批次刪除中的歌；openSong 不開、也不套用這些歌（刪到一半打開會留下播放狀態）
 export const DELETING = new Set<string>();

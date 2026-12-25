@@ -1610,7 +1610,10 @@ def track_pitch(y16: np.ndarray, cfg: dict | None = None, strict: bool = False) 
     if not IN_WORKER and _pitch_onnx_ready(cfg):
         import gpu_worker as G
         try:
-            return G.call("pitch", np.ascontiguousarray(y16, dtype=np.float32), {**cfg, "_onnx": True}, strict, cpu=True)
+            midi = G.call("pitch", np.ascontiguousarray(y16, dtype=np.float32), {**cfg, "_onnx": True}, strict, cpu=True)
+            if "_used_onnx" in cfg:
+                cfg["_used_onnx"] = True
+            return midi
         except (RuntimeError, UserError) as e:   # 模型在這台電腦跑不起來、CPU 處理程式開不起來：照舊用 CREPE
             _PITCH_BAD.update(on=True, why="在這台電腦跑不起來")
             log_error("urktv 旋律分析失敗，改用 CREPE", e)
@@ -1702,6 +1705,7 @@ def step_pitch(d: Path, cfg: dict, report) -> None:
     report("分析主唱旋律" if read_meta(d).get("vocal_mode") != "all" else "分析旋律（合唱模式：主唱＋合音）", 0.55)
     y16 = analysis_vocal(d)
     _fetch_pitch_model(cfg, report)   # 在鎖外面：下載時不擋住另一首
+    cfg = {**cfg, "_used_onnx": False}   # track_pitch 真的用 urktv 分析出來才會改成 True
     with _PITCH_LOCK:   # 重疊處理時一次只分析一首的旋律（模型共用、也比較省顯示卡記憶體）
         midi = track_pitch(y16, cfg)
     notes = segment_notes(midi)
@@ -1716,7 +1720,7 @@ def step_pitch(d: Path, cfg: dict, report) -> None:
         meta = read_meta(d)
         meta["steps"]["pitch"] = True
         # 該用 urktv 卻用了 CREPE（下載失敗、跑不起來）：記成舊版，之後仍會提示可以重新分析
-        meta["pitch_algo"] = PITCH_ALGO_ONNX if _pitch_onnx_ready(cfg) else PITCH_ALGO
+        meta["pitch_algo"] = PITCH_ALGO_ONNX if cfg["_used_onnx"] else PITCH_ALGO
         notes = [x for x in meta.get("notes", []) if not x.startswith(PITCH_NOTE)]
         if meta["pitch_algo"] < pitch_algo(cfg):   # fork：選了 urktv 卻用不了：不說的話「更新旋律分析」按幾次都還在
             notes.append(f"{PITCH_NOTE}（{_PITCH_BAD['why']}），這首先用 CREPE 分析。重開練唱台後，按「更新旋律分析」會再試一次")

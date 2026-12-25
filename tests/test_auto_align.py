@@ -12,6 +12,7 @@ import pytest
 
 SID = "autoalign1"
 LRC = "[00:00.00]第一句\n[00:03.50]第二句\n"
+BAD_TIMES = "[00:12:34]第一句\n[00:15:00]第二句"   # 認不得的時間格式：當成沒有時間
 PLAIN = {"plain": "第一句\n第二句", "synced": "", "source": "t", "track": "歌", "artist": "人"}
 
 
@@ -292,6 +293,8 @@ def test_auto_align_is_skipped_when_it_cannot_run(P, song, ready, monkeypatch, t
 @pytest.mark.parametrize(("path", "body", "auto"), [
     ("apply", {"candidate": PLAIN}, True),
     ("apply", {"candidate": {**PLAIN, "synced": "[00:01.00]第一句\n[00:05.00]第二句"}}, False),
+    ("apply", {"candidate": {**PLAIN, "synced": BAD_TIMES}}, True),
+    ("apply", {"candidate": {**PLAIN, "synced": BAD_TIMES, "plain": ""}}, True),
     ("import", {"text": "第一句 3:00\n第二句", "name": "a.txt"}, True),
     ("import", {"text": "[00:01.00]第一句\n[00:05.00]第二句", "name": "a.lrc"}, False),
     ("import", {"text": "1\n00:00:01,000 --> 00:00:02,000\n第一句\n", "name": "a.srt"}, False),
@@ -307,7 +310,7 @@ def test_routes_queue_alignment_only_for_untimed_lyrics(P, app_module, song, rea
         assert (song / "lyrics.lrc").read_text("utf-8").startswith("[00:01.00]<")
 
 
-@pytest.mark.parametrize("synced", ["", "[00:01.00]第一句\n[00:05.00]第二句"])
+@pytest.mark.parametrize("synced", ["", BAD_TIMES, "[00:01.00]第一句\n[00:05.00]第二句"])
 def test_import_aligns_before_checking_the_lead_vocal(P, song, ready, monkeypatch, synced):
     """匯入時歌詞在旋律分析前套用，沒有時間的歌詞這時只有每句 3.5 秒的假時間：要先對齊，才逐句檢查主唱。"""
     from concurrent.futures import Future
@@ -318,7 +321,7 @@ def test_import_aligns_before_checking_the_lead_vocal(P, song, ready, monkeypatc
     monkeypatch.setattr(P, "fix_lead_gaps", lambda d: checked.append((d / "lyrics.lrc").read_text("utf-8")))
     steps = []
     assert P._apply_early_lyrics(song, {}, fut, lambda s, p: steps.append((s, p))) is True
-    assert len(checked) == 1 and ("<00:01.00>" in checked[0]) is not synced.startswith("[")
+    assert len(checked) == 1 and ("<00:01.00>" in checked[0]) is (synced in ("", BAD_TIMES))
     assert {p for _, p in steps} == {0.62}   # 對齊自己的進度不能讓匯入的進度跳來跳去
 
 

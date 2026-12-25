@@ -2,6 +2,11 @@
 # pipeline._load_part 把這個檔案載入 pipeline 的命名空間，等於這段程式寫在 pipeline.py 裡；不能單獨 import。
 
 
+def timed_lines(lrc: str) -> list[dict]:
+    """fork：有時間、有字的句子。時間寫成認不得的格式（例如 [00:12:34]）就沒有，要當成沒有時間的歌詞。"""
+    return [l for l in parse_lrc(lrc) if l["t"] is not None and l["text"]]
+
+
 def search_lrclib(query: str) -> list[dict]:
     import urllib.parse
     data = _http_json("https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": query}), timeout=12)
@@ -31,7 +36,7 @@ def search_netease(query: str, limit: int = 6) -> list[dict]:
         synced = clean_lrc(((lyr or {}).get("lrc") or {}).get("lyric") or "")
         if not synced or "纯音乐" in synced:
             continue
-        has_time = bool(re.search(r"\[\d+:\d+", synced))
+        has_time = bool(timed_lines(synced))
         plain = "\n".join(re.sub(r"\[[^\]]*\]", "", l).strip() for l in synced.splitlines()).strip()
         out.append({"source": "網易雲音樂", "id": f"netease:{song['id']}", "track": song.get("name") or "",
                     "artist": " / ".join(a.get("name", "") for a in song.get("artists") or []),
@@ -71,7 +76,7 @@ def search_kugou(query: str, limit: int = 5) -> list[dict]:
         plain = "\n".join(re.sub(r"\[[^\]]*\]", "", l).strip() for l in synced.splitlines()).strip()
         out.append({"source": "酷狗音樂", "id": f"kugou:{song.get('hash')}", "track": track, "artist": artist,
                     "album": song.get("album_name") or "", "duration": dur or None,
-                    "synced": synced if re.search(r"\[\d+:\d+", synced) else "", "plain": plain})
+                    "synced": synced if timed_lines(synced) else "", "plain": plain})
     return out
 
 
@@ -484,4 +489,4 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
         update_meta(d, language=lang)
     _lyrics_note(d, f"已自動套用線上歌詞（{c.get('track') or ''}／{c.get('artist') or ''}，{how}）。"
                     "不對的話可以在練唱畫面的「換歌詞」換其他版本。")
-    return None if c.get("synced") else auto_align(d, lrc_new)
+    return None if timed_lines(c.get("synced") or "") else auto_align(d, lrc_new)

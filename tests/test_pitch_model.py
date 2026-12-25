@@ -26,7 +26,7 @@ def model(tmp_path, monkeypatch):
     """模型檔還沒下載；onnxruntime 當成裝了。"""
     monkeypatch.setattr(P, "MODELS", tmp_path)
     monkeypatch.setattr(P, "_VERIFIED", {})
-    monkeypatch.setattr(P, "_PITCH_BAD", {"on": False})
+    monkeypatch.setattr(P, "_PITCH_BAD", {"on": False, "why": ""})
     monkeypatch.setitem(P.MODEL_FILES, P.PITCH_ONNX, (len(GOOD), hashlib.sha256(GOOD).hexdigest(), ["https://example.invalid/m"]))
     # 旋律分析模型不需要分離模型的設定檔：那邊下載不到時不能受影響
     monkeypatch.setattr(P, "ensure_model_data", lambda: pytest.fail("不該去抓分離模型的設定檔"))
@@ -308,6 +308,25 @@ def test_song_analysed_without_the_model_can_be_updated_later(model, worker, tmp
     assert worker.calls[-1][0] == ("urktv" if case == "ok" and cfg else "crepe")
 
 
+def test_version_follows_what_was_used_even_if_the_setting_is_saved_meanwhile(model, worker, tmp_path, monkeypatch):
+    """urktv 跑不起來、改用 CREPE 分析的途中又存了一次設定（失敗記號清掉）：這首仍是 CREPE 分析的。"""
+    model.path.write_bytes(GOOD)
+    worker.fail = RuntimeError("不支援的指令")
+    G = sys.modules["gpu_worker"]
+    call = G.call
+
+    def saved_meanwhile(*a, **k):
+        r = call(*a, **k)   # urktv 那次在這裡就失敗
+        P._PITCH_BAD["on"] = False
+        return r
+    monkeypatch.setattr(G, "call", saved_meanwhile)
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
+    P.write_meta(tmp_path, {"id": "x", "steps": {}})
+    P.step_pitch(tmp_path, URKTV, lambda *a: None)
+    meta = P.read_meta(tmp_path)
+    assert P._pitch_onnx_ready(URKTV) and meta["pitch_algo"] == P.PITCH_ALGO and P.PITCH_NOTE in meta["notes"][0]
+
+
 @pytest.mark.parametrize(("cfg", "algo"), [({}, 2), (P.DEFAULT_CONFIG, 2), ({"pitch_model": "tiny"}, 2), (URKTV, P.PITCH_ALGO_ONNX)])
 def test_old_songs_are_marked_only_after_choosing_urktv(model, cfg, algo):
     """歌曲庫拿這個版本決定要不要標「更新旋律分析」：預設的模型沒換，2.4.4.1 分析的歌（2）不能全部被標。"""
@@ -325,6 +344,8 @@ def test_choosing_urktv_again_retries_a_failed_model(model, app_module, before, 
 def test_urktv_version_leaves_room_for_upstream():
     """上游之後的旋律版本是 3、4…：不能和 urktv 的撞在一起。"""
     assert P.PITCH_ALGO < 50 <= P.PITCH_ALGO_ONNX
+    src = (ROOT / "frontend" / "src" / "lib" / "state.ts").read_text("utf-8")   # 前端靠這個數字認出 urktv 分析的歌
+    assert re.findall(r"algo >= (\d+) && app\.pitchAlgo < (\d+)", src) == [(str(P.PITCH_ALGO_ONNX),) * 2]
 
 
 def test_take_scoring_downloads_and_uses_the_chosen_model(model, monkeypatch, tmp_path):

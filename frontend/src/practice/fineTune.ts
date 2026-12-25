@@ -189,9 +189,10 @@ function ftShow(k: number) {
 // 2.4.3（上游 e27cbfa）：強制對齊沒把握的句子（lyrics_check.json）。用句子文字對回目前的歌詞，改過字的句子就不再標
 let flags = new Map<Line, Check>(), checkReq = 0;
 let checks: Check[] = [], checkTexts: string[] = [];   // fork：還沒處理的清單、對齊時每一句的文字：復原換掉整份歌詞時，不用等伺服器就能重新配對
+const BRACKETS = /\[[^\]]*\]/g;   // 同 parseLrc
 function ftMatchChecks() {
-  const norm = (s: string) => s.replace(/\s+/g, " ").trim();   // 逐字歌詞會把全形、連續空白收成一個半形
-  const at = (texts: string[], text: string) => texts.flatMap((s, i) => (norm(s) === norm(text) ? [i] : []));   // 這句文字出現在哪幾行
+  const norm = (s: string) => s.replace(BRACKETS, "").replace(/\s+/g, " ").trim();   // 逐字歌詞會把全形、連續空白收成一個半形，也不顯示方括號裡的字
+  const at = (texts: string[], text: string) => texts.flatMap((s, i) => (norm(s) && norm(s) === norm(text) ? [i] : []));   // 這句文字出現在哪幾行
   const now = S.lines.map(l => l.text), taken = new Set<number>();
   flags = new Map();
   for (const c of checks) {
@@ -237,7 +238,7 @@ export function ftOk() {   // fork：聽過沒問題、不用調整的句子
   if (done.length) pushUndo(false, { ...ftAt(), checks: done });
 }
 function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應需檢查清單裡沒把握的字；用清單存的原文算）
-  const text = flags.get(l)?.text ?? l.text;
+  const text = (flags.get(l)?.text ?? l.text).replace(BRACKETS, m => " ".repeat(m.length));   // 方括號裡的字不顯示：不能配到那裡，位置照原文
   let at = 0;
   return (l.chars || []).map(u => { const p = text.indexOf(u.c, at); if (p >= 0) at = p + u.c.length; return p; });
 }

@@ -156,7 +156,7 @@ assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
   const sent: [string, any][] = [];
   globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
     sent.push([url, o.body && JSON.parse(o.body as string)]);
-    const body = url.endsWith("/align/check") ? { lines: [{ line: 1, reasons: ["長音"], low: [2] }], texts: ["第一句", "月　色"] } : {};
+    const body = url.endsWith("/align/check") ? { lines: [{ line: 1, reasons: ["長音"], low: [5] }], texts: ["第一句", "[色]月　色"] } : {};
     return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
   }) as any;
   S.song = { id: "w", title: "t" } as any; S.t = 0;
@@ -165,7 +165,7 @@ assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
   for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));
   assert.equal(FT.checkN, 1);
   ftNextCheck();
-  // 沒把握的是「色」（原文第 2 個位置，中間隔一個全形空白）：只有它底下畫紅線，選到時說是這個字，選別的字說是這句
+  // 沒把握的是「色」（原文第 5 個位置，前面有方括號、中間隔一個全形空白）：只有它底下畫紅線，選到時說是這個字，選別的字說是這句
   const red: number[] = [], chips: [string, number][] = [];
   const g: any = new Proxy({ fillStyle: "", measureText: () => ({ width: 20 }),
     fillRect(x: number) { if (this.fillStyle === "#e05050") red.push(x); },
@@ -179,7 +179,7 @@ assert.deepEqual(S.lines[0].chars!.map(u => u.t), [3.2, 3.8]);
   FT.sel = { li: 1, i: 0 };
   ftMoveAcross(-1);
   assert.equal(FT.checkN, 0);
-  assert.deepEqual(sent.find(s => s[0].endsWith("/align/check/resolve"))?.[1], { text: "月　色", line: 1 });
+  assert.deepEqual(sent.find(s => s[0].endsWith("/align/check/resolve"))?.[1], { text: "[色]月　色", line: 1 });
   closeFineTune();
   await flushLyrics();
 }
@@ -190,6 +190,7 @@ for (const [name, lines, texts, now, want] of [
   ["前面插入、只有第二次有問題", [[2, "乙"]], ["副歌", "間奏詞", "副歌"], ["新一", "新二", "新三", "副歌", "間奏詞", "副歌"], [[5, "乙"]]],
   ["前面刪除", [[2, "甲"], [4, "乙"]], ["一", "二", "副歌", "三", "副歌"], ["副歌", "三", "副歌"], [[0, "甲"], [2, "乙"]]],
   ["次數變了：找最近的", [[4, "乙"]], ["副歌", "一", "二", "三", "副歌"], ["一", "二", "三", "副歌"], [[3, "乙"]]],
+  ["畫面不顯示方括號裡的字", [[0, "甲"], [1, "乙"]], ["[副歌]", "第一句[男]"], ["第一句[男]"], [[0, "乙"]]],
   ["改過字的不標", [[0, "甲"]], ["副歌", "一"], ["副哥", "一"], []],
 ] as [string, [number, string][], string[], string[], [number, string][]][]) {
   globalThis.fetch = (async (url: string) => {

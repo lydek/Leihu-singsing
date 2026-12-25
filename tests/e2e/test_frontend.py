@@ -1267,9 +1267,9 @@ def test_settings_tabs_arrow_keys(page):
 
 
 def test_choosing_models_in_settings(page):
-    """設定可以選人聲分離、旋律分析的模型；預設不變，選了 urktv 之後舊歌才標「更新旋律分析」。"""
+    """設定可以選人聲分離、旋律分析的模型；預設不變，換了模型，用另一個模型分析的歌才標「更新旋律分析」。"""
     expect = _expect()
-    algo: dict = {"n": 2, "hqv": {"state": "ready"}}
+    algo: dict = {"n": 2, "song": 2, "hqv": {"state": "ready"}}
 
     def status(route):   # 測試的伺服器沒有顯示卡、不一定有 onnxruntime
         r = route.fetch()
@@ -1279,7 +1279,7 @@ def test_choosing_models_in_settings(page):
 
     def songs(route):
         r = route.fetch()
-        route.fulfill(response=r, json=[dict(s, pitch_algo=2) for s in r.json()])
+        route.fulfill(response=r, json=[dict(s, pitch_algo=algo["song"]) for s in r.json()])
     page.route("**/api/status*", status)
     page.route("**/api/songs", songs)
     page.goto("/")
@@ -1296,12 +1296,18 @@ def test_choosing_models_in_settings(page):
         shown("ep317", "auto")
         page.select_option("#cfg-hqv", "anvuew")
         page.select_option("#cfg-pitch", "urktv")
-        algo["n"] = 3   # 存好之後伺服器回報的版本
+        algo["n"] = 100   # 存好之後伺服器回報的版本
         page.click("#cfg-save")
         expect(page.locator("#settings")).to_be_hidden()
         expect(marks).to_have_count(len(SONGS))
         shown("anvuew", "urktv")
         page.click("#cfg-close")
+        algo["song"] = 100   # 用 urktv 分析過，再換回 CREPE
+        for algo["n"], n in ((100, 0), (2, len(SONGS))):
+            with page.expect_response("**/api/status*"):
+                page.reload()
+            expect(page.locator(".song")).to_have_count(len(SONGS))
+            expect(marks).to_have_count(n)
         algo["hqv"] = None   # 沒有顯示卡、顯示卡記憶體不夠：用不到，不給選
         page.click("#btn-settings")
         expect(page.locator("#cfg-hqv")).to_be_disabled()
