@@ -207,6 +207,7 @@
    "font": "huninn",
    "global_hotkeys": true,
    "has_key": true,
+   "hq_vocal_model": "ep317",
    "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
    "karaoke_overlap": 2,
    "karaoke_quality": "auto",
@@ -249,6 +250,7 @@
    "font": "huninn",
    "global_hotkeys": true,
    "has_key": true,
+   "hq_vocal_model": "ep317",
    "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
    "karaoke_overlap": 2,
    "karaoke_quality": "auto",
@@ -286,6 +288,7 @@
     "convert_to_taiwan": true,
     "font": "huninn",
     "global_hotkeys": true,
+    "hq_vocal_model": "ep317",
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
     "karaoke_overlap": 2,
     "karaoke_quality": "auto",
@@ -327,6 +330,7 @@
    "font": "kai",
    "global_hotkeys": true,
    "has_key": true,
+   "hq_vocal_model": "ep317",
    "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
    "karaoke_overlap": 2,
    "karaoke_quality": "auto",
@@ -364,6 +368,7 @@
     "convert_to_taiwan": true,
     "font": "kai",
     "global_hotkeys": true,
+    "hq_vocal_model": "ep317",
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
     "karaoke_overlap": 2,
     "karaoke_quality": "auto",
@@ -405,6 +410,7 @@
    "font": "sans",
    "global_hotkeys": true,
    "has_key": true,
+   "hq_vocal_model": "ep317",
    "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
    "karaoke_overlap": 2,
    "karaoke_quality": "auto",
@@ -442,6 +448,7 @@
     "convert_to_taiwan": true,
     "font": "sans",
     "global_hotkeys": true,
+    "hq_vocal_model": "ep317",
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
     "karaoke_overlap": 2,
     "karaoke_quality": "auto",
@@ -741,6 +748,7 @@
      "plus": "Ctrl+Alt+Period",
      "prev-line": ""
     },
+    "hq_vocal_model": "ep317",
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
     "karaoke_overlap": 2,
     "karaoke_quality": "auto",
@@ -854,6 +862,7 @@
      "plus": "Ctrl+Alt+Period",
      "prev-line": ""
     },
+    "hq_vocal_model": "ep317",
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
     "karaoke_overlap": 2,
     "karaoke_quality": "auto",
@@ -913,6 +922,7 @@
      "plus": "Ctrl+Alt+Period",
      "prev-line": ""
     },
+    "hq_vocal_model": "ep317",
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
     "karaoke_overlap": 2,
     "karaoke_quality": "auto",
@@ -2837,6 +2847,7 @@
     "whisper": true
    },
    "parallel_ok": false,
+   "pitch_algo": 2,
    "queued_total": 0,
    "remote": {
     "id": null,
@@ -2983,6 +2994,7 @@
     "whisper": true
    },
    "parallel_ok": false,
+   "pitch_algo": 2,
    "queued_total": 3,
    "remote": {
     "id": "songnew001",
@@ -3129,6 +3141,7 @@
     "whisper": true
    },
    "parallel_ok": false,
+   "pitch_algo": 2,
    "queued_total": 3,
    "remote": {
     "id": "songnew001",
@@ -3276,6 +3289,7 @@
     "whisper": true
    },
    "parallel_ok": false,
+   "pitch_algo": 2,
    "queued_total": 3,
    "remote": {
     "id": "songnew001",
@@ -3423,6 +3437,7 @@
     "whisper": true
    },
    "parallel_ok": false,
+   "pitch_algo": 2,
    "queued_total": 3,
    "remote": {
     "id": "songnew001",
@@ -4199,6 +4214,7 @@
      "plus": "Ctrl+Alt+Period",
      "prev-line": ""
     },
+    "hq_vocal_model": "ep317",
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
     "karaoke_overlap": 2,
     "karaoke_quality": "auto",
