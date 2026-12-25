@@ -534,6 +534,7 @@ def align(d: Path, lines: list[str], models: Path, notes: list, back_ranges=None
     prog("強制對齊", 0.85)
     # fork：漢字的國語、日文（有假名）、台語讀音都對一次，留分數高的（聲音只算一次，多對一次不到 1 秒）。
     # 有假名不一定是日文歌：中文歌夾一句日文、台語歌詞用「の」；實測 7 首國語歌的國語分數都比台語高，2 首台語歌相反
+    # 粵語歌不必加粵拼：實測 12 首都過 MIN_SCORE，11 首的國語拼音分數比粵拼高（粵拼高的那首，每句開頭差不到 0.3 秒）
     readings, tries = [None], []
     if furigana and any(KANA.search(l) for l in lines):
         readings.append(lambda *a: _readings_ja(*a, furigana))
