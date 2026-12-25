@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 
 import numpy as np
 import pytest
@@ -666,6 +667,26 @@ def test_compact_leaves_user_backup_folders_alone(P, song):
     finally:
         shutil.rmtree(backup)
         shutil.rmtree(hidden)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 只有 Windows 有")
+def test_compact_does_not_follow_links(P, song, tmp_path):
+    """歌曲、移調版本的資料夾連到別處（備份、原版的歌曲庫）：壓縮不能復原，不能改到那邊的檔案。"""
+    import _winapi
+
+    other, variant, linked = tmp_path / "song", tmp_path / "variant", P.LIB / "linkedsong1"
+    shutil.copytree(song, other)
+    shutil.copytree(song, variant)
+    _winapi.CreateJunction(str(other), str(linked))
+    _winapi.CreateJunction(str(variant), str(song / "v2_k+2_s100"))
+    try:
+        P.compact_library(lambda *a: None)
+        assert P.stem_mark(song / "lead.flac") == P.STEM_REDUCED
+        assert [P.stem_mark(d / "lead.flac") for d in (other, variant)] == ["", ""]
+        assert P.storage_report()["saving"] == 0
+    finally:
+        linked.unlink()
+        (song / "v2_k+2_s100").unlink()
 
 
 def test_compact_skips_flac_that_is_not_16_bit(P, song):

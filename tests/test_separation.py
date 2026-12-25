@@ -95,6 +95,20 @@ def test_first_stage_hq_failure_falls_back_to_standard(song, fake_sep, monkeypat
     assert P._HQ_FAIL["vocal"] == 1
 
 
+@pytest.mark.parametrize("ready", [True, False])
+def test_old_model_failing_after_the_switch_does_not_count(song, fake_sep, monkeypatch, ready):
+    """處理途中改選另一個高品質模型：舊模型失敗不能讓新的被停用；新的還沒下載好時照用舊的，要算。"""
+    import pipeline as P
+
+    _, rules = fake_sep
+    rules["fail"] = lambda m, a: RuntimeError("模型載入失敗") if m == P.HQ_VOCAL else None
+    _overlapping(monkeypatch, False)
+    monkeypatch.setattr(P, "load_config", lambda: {**P.DEFAULT_CONFIG, "hq_vocal_model": "anvuew"})
+    monkeypatch.setattr(P, "_files_ready", lambda files: ready)
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert P._HQ_FAIL["vocal"] == (0 if ready else 1)
+
+
 def test_first_stage_autocast_failure_retries_full_precision(song, fake_sep, monkeypatch):
     """混合精度在這張顯示卡上出問題：之後都改用一般精度，這首用高品質重分一次。"""
     import pipeline as P

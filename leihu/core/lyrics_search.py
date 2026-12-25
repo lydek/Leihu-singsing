@@ -2,17 +2,30 @@
 # pipeline._load_part 把這個檔案載入 pipeline 的命名空間，等於這段程式寫在 pipeline.py 裡；不能單獨 import。
 
 
+def _lrc_rows(lrc: str) -> list[list[dict]]:
+    """fork：每一行有字的歌詞；一行可以有好幾個時間（副歌重複）。"""
+    return [r for r in map(parse_lrc, lrc_times(lrc).splitlines()) if r and r[0]["text"]]
+
+
+def _in_order(rows: list[list[dict]]) -> list[dict]:
+    """fork：照演唱順序排；沒有時間的句子跟在原本的前一句後面（parse_lrc 會把它們全部排到最後）。"""
+    out, prev = [], -1.0
+    for r in rows:
+        prev = prev if r[0]["t"] is None else r[0]["t"]
+        out += [(prev if l["t"] is None else l["t"], l) for l in r]
+    return [l for _, l in sorted(out, key=lambda x: x[0])]
+
+
 def timed_lines(lrc: str) -> list[dict]:
-    """fork：有時間、有字的句子。時間寫成認不得的格式，或只有不到一半的句子有時間（例如只有製作資訊有）：
-    回傳空的，當成沒有時間的歌詞，不然沒有時間的句子會全部不見。"""
-    rows = [r for r in map(parse_lrc, lrc_times(lrc).splitlines()) if r and r[0]["text"]]   # 一行可以有好幾個時間
-    timed = [r for r in rows if r[0]["t"] is not None]
-    return sorted((l for r in timed for l in r), key=lambda l: l["t"]) if 2 * len(timed) >= len(rows) else []
+    """fork：有時間的歌詞的每一句，沒有時間的句子也留著（t 是 None）。時間寫成認不得的格式，
+    或只有不到一半的行有時間（例如只有製作資訊有）：回傳空的，當成沒有時間的歌詞。"""
+    rows = _lrc_rows(lrc)
+    return _in_order(rows) if 2 * sum(r[0]["t"] is not None for r in rows) >= len(rows) else []
 
 
 def plain_text(lrc: str) -> str:
-    """fork：拿掉時間標記，每行一句，照原本的順序（parse_lrc 會把沒有時間的句子排到最後）。"""
-    return "\n".join(filter(None, (re.sub(r"\[[^\]]*\]|<\d+:[\d:.]*>", "", l).strip() for l in lrc.splitlines())))
+    """fork：拿掉時間標記，每行一句；重複的副歌每次都留一句。"""
+    return "\n".join(l["text"] for l in _in_order(_lrc_rows(lrc)))
 
 
 def search_lrclib(query: str) -> list[dict]:
@@ -46,7 +59,7 @@ def search_netease(query: str, limit: int = 6) -> list[dict]:
         if not synced or "纯音乐" in synced:
             continue
         has_time = bool(timed_lines(synced))
-        plain = "\n".join(re.sub(r"\[[^\]]*\]", "", l).strip() for l in synced.splitlines()).strip()
+        plain = plain_text(synced)
         out.append({"source": "網易雲音樂", "id": f"netease:{song['id']}", "track": song.get("name") or "",
                     "artist": " / ".join(a.get("name", "") for a in song.get("artists") or []),
                     "album": (song.get("album") or {}).get("name") or "",
@@ -82,7 +95,7 @@ def search_kugou(query: str, limit: int = 5) -> list[dict]:
         synced = clean_lrc(raw, track, artist)
         if not synced:
             continue
-        plain = "\n".join(re.sub(r"\[[^\]]*\]", "", l).strip() for l in synced.splitlines()).strip()
+        plain = plain_text(synced)
         out.append({"source": "酷狗音樂", "id": f"kugou:{song.get('hash')}", "track": track, "artist": artist,
                     "album": song.get("album_name") or "", "duration": dur or None,
                     "synced": synced if timed_lines(synced) else "", "plain": plain})
