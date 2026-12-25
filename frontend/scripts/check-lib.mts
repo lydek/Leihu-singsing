@@ -39,7 +39,7 @@ globalThis.fetch = ((url: string) => new Promise<Response>(r => pending.push({ u
 const p1 = pollJobs(), p2 = pollJobs();
 await settle();
 const [s1, s2] = pending;
-s2.r(json({ jobs: [], version: "新" })); await p2;
+s2.r(json({ jobs: [{ id: "old", kind: "process", label: "compact", status: "done", step: "完成：省下 1 MB" }], version: "新" })); await p2;   // 開視窗以前做完的：不提示
 s1.r(json({ jobs: [], version: "舊" })); await p1;
 assert.equal(JOBS.st!.version, "新");
 assert.equal(timers.size, 1);
@@ -52,6 +52,11 @@ for (const j of [{ status: "running", step: "壓縮分軌 1/2" }, { status: "don
   await pollJobs(); await settle();
 }
 assert.match(toastState.msg, /省下 52 MB，1 首正在轉換 KEY/);
+// 很快就做完，第一次輪詢看到時已經是 done：一樣要提示
+globalThis.fetch = (async (url: string) => json(url.startsWith("/api/status")
+  ? { jobs: [{ id: "c2", kind: "process", label: "compact", song: "", status: "done", step: "完成：省下 0 MB，1 首沒有全部轉換（詳見紀錄）" }] } : [])) as any;
+await pollJobs(); await settle();
+assert.match(toastState.msg, /1 首沒有全部轉換/);
 
 /* 檔案大小：空的歌曲庫是 0，不是 0.1 */
 const { gb } = await import("../src/lib/storage.ts");

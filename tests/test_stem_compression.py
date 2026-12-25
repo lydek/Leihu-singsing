@@ -460,6 +460,32 @@ def test_compact_keeps_wav_that_does_not_match_flac(P, song, name, n, rate, ch):
     assert ((song / f"{name}.wav").read_bytes(), (song / f"{name}.flac").read_bytes()) == before
 
 
+def test_compact_deletes_the_wav_it_could_not_delete_last_time(P, monkeypatch):
+    """轉成 FLAC 後舊 WAV 正在用、刪不掉：FLAC 沿用它的修改時間、比它晚建立，下次壓縮要刪掉，不能當成使用者放的。"""
+    d = P.LIB / "stemcomp03"   # 沒有過 FLAC 的歌：同名檔案刪掉馬上重建，Windows 會沿用原本的建立時間
+    d.mkdir()
+    try:
+        (d / "meta.json").write_text(json.dumps({"id": d.name}), "utf-8")
+        P.write_wav(d / "mix.wav", _noise(0.2))
+        os.utime(d / "mix.wav", (1.4e9, 1.4e9))
+        size = (d / "mix.wav").stat().st_size
+        with monkeypatch.context() as m:
+            real = type(d).unlink
+
+            def locked(self, *a, **k):
+                if self.name == "mix.wav":
+                    raise PermissionError("正在使用")
+                return real(self, *a, **k)
+            m.setattr(type(d), "unlink", locked)
+            P.compact_song(d)
+        w, f = (d / "mix.wav").stat(), (d / "mix.flac").stat()
+        assert w.st_mtime_ns == f.st_mtime_ns < w.st_ctime_ns < f.st_ctime_ns
+        assert P.storage_report()["saving"] == size and P.compact_song(d) == size
+        assert not (d / "mix.wav").exists() and (d / "mix.flac").exists()
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_compact_deletes_wav_that_matches_flac(P, song):
     before = P.storage_report()["saving"]
     P.write_wav(song / "mix.wav", _noise(0.2))
