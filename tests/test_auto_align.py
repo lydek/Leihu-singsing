@@ -300,6 +300,7 @@ def test_auto_align_is_skipped_when_it_cannot_run(P, song, ready, monkeypatch, t
     ("apply", {"candidate": {**PLAIN, "synced": "[00:01:00]第一句\n[00:05:00]第二句"}}, False),
     ("import", {"text": "[00:01:00]第一句\n[00:05:00]第二句", "name": "a.lrc"}, False),
     ("import", {"text": "第一句 3:00\n第二句", "name": "a.txt"}, True),
+    ("import", {"text": PARTLY, "name": "a.lrc"}, True),
     ("import", {"text": "[00:01.00]第一句\n[00:05.00]第二句", "name": "a.lrc"}, False),
     ("import", {"text": "1\n00:00:01,000 --> 00:00:02,000\n第一句\n", "name": "a.srt"}, False),
 ])  # fmt: skip
@@ -312,6 +313,18 @@ def test_routes_queue_alignment_only_for_untimed_lyrics(P, app_module, song, rea
     if auto:
         got[0][1](lambda *a: None)
         assert (song / "lyrics.lrc").read_text("utf-8").startswith("[00:01.00]<")
+
+
+def test_lyrics_with_few_times_keep_their_order(P, song):
+    """只有少數幾句有時間：當成沒有時間，順序照原本的，時間標記和製作資訊不能變成歌詞。"""
+    rows = ["第一句", "[00:10.00]<00:10.00>第二句", "第三句", "第四句"]
+    lrc, _ = P.apply_candidate(song, {**PLAIN, "plain": "", "synced": "\n".join(rows)})
+    assert [x.split("]")[-1] for x in lrc.split()] == ["第一句", "第二句", "第三句", "第四句"]
+    lrc, how = P.import_lyrics(song, "\n".join(["[00:00.00]作詞：A", *rows]), {}, "a.lrc")
+    assert [x.split("]")[-1] for x in lrc.split()] == ["第一句", "第二句", "第三句", "第四句"]
+    assert how.startswith(P.UNTIMED) and all(x.startswith("[") for x in lrc.split())
+    with pytest.raises(P.UserError):
+        P.import_lyrics(song, "[00:00.00]作詞：A", {}, "a.lrc")   # 清掉製作資訊後沒有歌詞
 
 
 @pytest.mark.parametrize("synced", ["", BAD_TIMES, "[00:01.00]第一句\n[00:05.00]第二句"])

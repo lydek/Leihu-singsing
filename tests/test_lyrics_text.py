@@ -60,6 +60,7 @@ def test_clean_lrc_drops_credits_title_and_tags():
     ("[00:12:34]一\n[01:02:345][02:00:00]二", "[00:12.34]一\n[01:02.345][02:00.00]二"),
     ("\n".join(f"[00:{t // 60:02}:{t % 60:02}]第{t}句" for t in range(12, 240, 6)), None),   # [時:分:秒]：換了會全部擠在前幾秒
     ("[00:12.34]一\n第二句 0:12:34", None), ("[00:75:00]一", None), ("", None),
+    ("[00:00:12]一", None),   # 只有一個時間：分不出是哪一種
 ])
 def test_lrc_times(text, want):
     assert T.lrc_times(text) == (want or text)

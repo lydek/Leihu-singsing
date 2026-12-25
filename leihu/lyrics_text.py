@@ -29,12 +29,12 @@ def parse_lrc(text: str) -> list[dict]:
 
 def lrc_times(text: str) -> str:
     """fork：[分:秒:百分秒] 是常見的寫法，換成認得的 [分:秒.百分秒]。
-    換完每句平均不到 0.5 秒的，其實是 [時:分:秒]：不換，當成沒有時間。"""
+    換完每句平均不到 0.5 秒的，其實是 [時:分:秒]：不換，當成沒有時間；只有一個時間的分不出來，也不換。"""
     fixed = re.sub(r"\[(\d+):([0-5]?\d):(\d{2,3})\]", r"[\1:\2.\3]", text)
     if fixed == text:
         return text
     t = sorted(l["t"] for l in parse_lrc(fixed) if l["t"] is not None)
-    return fixed if t[-1] - t[0] >= 0.5 * (len(t) - 1) else text
+    return fixed if len(t) > 1 and t[-1] - t[0] >= 0.5 * (len(t) - 1) else text
 
 
 def to_lrc(lines: list[dict]) -> str:

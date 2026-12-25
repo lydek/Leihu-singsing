@@ -101,12 +101,12 @@ const UNDO_MAX = 30;
 // ft：逐字微調視窗的改動：復原時回到那一句、那個字，這一步從「需檢查」拿掉的句子也放回去
 export type Check = { line: number; reasons?: string[]; low?: number[]; text?: string };   // text：清單存的那句原文
 type FtStep = { k: number; sel: { li: number; i: number } | null; checks: Check[] };
-let undoStack: { id: string; gen: number; lrc: string; align: boolean; ft?: FtStep; ref: boolean }[] = [];   // ref：那時「貼上正確歌詞」框和歌詞是同一份
+let undoStack: { id: string; gen: number; lrc: string; align: boolean; ft?: FtStep; ref: string }[] = [];   // ref：那時「貼上正確歌詞」框裡的字
 export const UNDO = reactive({ n: 0 });
 export function pushUndo(align = false, ft?: FtStep) {
   const id = S.song?.id, last = undoStack[undoStack.length - 1];
   if (!id) return;
-  const ref = refInSync();
+  const ref = LP.ref;
   // 「這句沒問題」不改歌詞，內容和前後一步相同，也要自己算一步
   if (last?.lrc === S.lrc && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.ft = ft; last.ref = ref; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
   undoStack.push({ id, gen: libGen, lrc: S.lrc, align, ft, ref });
@@ -120,7 +120,8 @@ export function undoLyrics() {
   if (!p || p.id !== S.song?.id || p.gen !== libGen) { clearUndo(); return void toast("沒有可以復原的歌詞修改"); }
   stopTap();
   const save = p.lrc !== S.lrc || p.align;   // 「這句沒問題」不改歌詞，復原也不用存：存了來源會變成「手動編輯」
-  if (p.ref) editLrc(p.lrc); else S.lrc = p.lrc;   // 對齊前自己貼的正確歌詞：復原歌詞時留著
+  if (refInSync()) LP.ref = p.ref;   // 框裡還是跟著歌詞的：回到那時的字（可能是自己貼的）；之後又貼過別的就留著
+  S.lrc = p.lrc;
   setLines(p.lrc); renderTiming(); S.dirty = true;
   if (save) saveLyricsSoon(undefined, p.align);
   for (const c of p.ft?.checks || []) sendCheck(p.id, c, true);
@@ -632,9 +633,10 @@ export async function showAligned(job: string) {
     const m = await api(`/api/songs/${sid}`), lyr = await api(`/api/songs/${sid}/lyrics`);
     if (!here()) { alignShown.delete(job); return; }
     if (lyr.lrc === old) return;
-    if (refInSync()) LP.ref = refFromLrc(lyr.lrc);   // 「貼上正確歌詞」還是開歌時帶入的：跟著換；自己貼的不動
+    const sync = refInSync();
     S.autoLrc = lyr.auto; applyLyrState(lyr);
     afterAlign(lyr.lrc, alignMsg(m), false);
+    if (sync) LP.ref = refFromLrc(lyr.lrc);   // 「貼上正確歌詞」還是開歌時帶入的：跟著換；自己貼的不動。要等 afterAlign 記完復原點
     LP.flTime = fmt(S.lines[0]?.t ?? 0, 2);   // 游標停在第一句時間（沒有在改）時 syncFirstLine 不會更新
     if (!ownAlign.has(job)) clearUndo();   // 別處排的，同 useLyrics：復原點可能是另一份歌詞，退回去會蓋掉線上歌詞那一份
   } catch (e) { alignShown.delete(job); console.error(e); }

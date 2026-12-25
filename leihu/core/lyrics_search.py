@@ -10,6 +10,11 @@ def timed_lines(lrc: str) -> list[dict]:
     return sorted((l for r in timed for l in r), key=lambda l: l["t"]) if 2 * len(timed) >= len(rows) else []
 
 
+def plain_text(lrc: str) -> str:
+    """fork：拿掉時間標記，每行一句，照原本的順序（parse_lrc 會把沒有時間的句子排到最後）。"""
+    return "\n".join(filter(None, (re.sub(r"\[[^\]]*\]|<\d+:[\d:.]*>", "", l).strip() for l in lrc.splitlines())))
+
+
 def search_lrclib(query: str) -> list[dict]:
     import urllib.parse
     data = _http_json("https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": query}), timeout=12)
@@ -17,10 +22,11 @@ def search_lrclib(query: str) -> list[dict]:
     for it in data if isinstance(data, list) else []:
         if it.get("instrumental") or not (it.get("plainLyrics") or it.get("syncedLyrics")):
             continue
+        synced = clean_lrc(it.get("syncedLyrics") or "")
         out.append({"source": "LRCLIB", "id": f"lrclib:{it.get('id')}",
                     "track": it.get("trackName") or it.get("name") or "", "artist": it.get("artistName") or "",
                     "album": it.get("albumName") or "", "duration": it.get("duration"),
-                    "synced": clean_lrc(it.get("syncedLyrics") or ""), "plain": it.get("plainLyrics") or ""})
+                    "synced": synced if timed_lines(synced) else "", "plain": it.get("plainLyrics") or plain_text(synced)})
     return out
 
 
