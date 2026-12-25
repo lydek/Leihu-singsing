@@ -4,7 +4,7 @@ import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
 import { waitJob } from "../lib/jobs";
 import { repitch } from "../lib/library";
-import { app } from "../lib/state";
+import { app, pitchOutdated } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt } from "../lib/util";
 import { popPick, popToggle } from "../lib/pops";
@@ -171,8 +171,8 @@ const reveal = () => mxPath.value && api("/api/reveal", { json: { path: mxPath.v
         <template v-if="S.song">
           <span class="chip" :class="S.song.separation === 'uvr' ? 'ok' : 'warn'">{{ S.song.separation === "uvr" ? "AI 分軌" : "聲像分軌" }}</span>
           <span v-if="S.song.acapella" class="chip acap">清唱／純人聲</span>
-          <button v-if="S.song.steps?.pitch && !(S.song.pitch_algo >= app.pitchAlgo)" id="p-repitch" class="chip warn chip-btn"
-            title="這首歌的旋律是舊版分析的，重新分析可以補上斷掉的旋律、修正句尾忽然跳高的音" @click="repitch(S.song.id)">更新旋律分析</button>
+          <button v-if="S.song.steps?.pitch && pitchOutdated(S.song.pitch_algo)" id="p-repitch" class="chip warn chip-btn"
+            title="用目前的分析方式重新分析旋律（不影響歌詞與錄音）" @click="repitch(S.song.id)">更新旋律分析</button>
         </template>
       </span>
     </div>

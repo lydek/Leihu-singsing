@@ -906,18 +906,17 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
     meta = read_meta(d)
     dur = meta.get("duration")
     synced = cand.get("synced") or ""
-    plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()]
+    timed = timed_lines(synced)
+    plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()] or [l["text"] for l in parse_lrc(synced)]
     diff = abs(cand["duration"] - dur) if (cand.get("duration") and dur) else None
     reliable = recognition_reliable(meta) and (d / "lyrics_auto.lrc").exists()
-    if synced and (diff is None or diff <= 3):
-        lines = [l for l in parse_lrc(synced) if l["t"] is not None and l["text"]]
+    if timed and (diff is None or diff <= 3):
         # 1.6.8：長度相同，前奏卻可能不同（MV 版、剪輯版），整體差好幾秒；依主唱開口位置檢查並校正
-        lines, how = align_synced_to_voice(lines, d, cand.get("duration"), dur)
+        lines, how = align_synced_to_voice(timed, d, cand.get("duration"), dur)
         how = how or "使用網站提供的時間軸"
-    elif synced:
+    elif timed:
         # 網站有時間軸、但版本長度不同：不靠辨識結果，改依主唱的聲音位置整體平移
-        lines = [l for l in parse_lrc(synced) if l["t"] is not None and l["text"]]
-        lines, how = align_synced_to_voice(lines, d, cand.get("duration"), dur)
+        lines, how = align_synced_to_voice(timed, d, cand.get("duration"), dur)
         how = how or "使用網站提供的時間軸（版本長度不同，可能需要用「對準目前位置」微調）"
     else:
         if reliable:

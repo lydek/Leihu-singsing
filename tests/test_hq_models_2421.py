@@ -269,6 +269,35 @@ def test_model_chosen_during_another_download_is_downloaded_next(downloads):
     assert downloads.got == ["ep317", "anvuew"] and P.hqv_status() == {"state": "ready"}
 
 
+@pytest.mark.parametrize(("case", "got", "state"), [
+    ("失敗", ["anvuew"], "ready"),       # ep317 下載失敗：接著下載改選的
+    ("兩個都失敗", [], "error"),          # 不會一直重試
+    ("直播", ["ep317"], "done"),          # 改選之後開始直播：不佔網路，等下一首歌
+    ("改用標準", ["ep317"], "done"),
+])
+def test_next_download_after_changing_the_model(downloads, monkeypatch, case, got, state):
+    import pipeline as P
+
+    tries = []
+
+    def during():
+        tries.append(1)
+        assert len(tries) <= 2
+        if len(tries) == 1:
+            downloads.error = OSError("連線失敗") if "失敗" in case else None
+            downloads.choose("anvuew")
+            if case == "直播":
+                monkeypatch.setattr(P, "live_status", lambda cfg=None: {"hold": True})
+            if case == "改用標準":
+                monkeypatch.setattr(P, "_uses_hq", lambda cfg, key: False)
+        elif case == "失敗":
+            downloads.error = None
+    downloads.have.clear()
+    downloads.during = during
+    P.start_hqv_download()
+    assert (downloads.got, P.HQV_DL["state"] if state != "ready" else P.hqv_status()["state"]) == (got, state)
+
+
 @pytest.mark.parametrize("new", ["換回有的", "下載期間又失敗"])
 def test_another_model_gets_its_own_tries(downloads, new):
     """一個模型連續失敗兩次會停用高品質分離；換成另一個要重新算，不用重開程式。"""

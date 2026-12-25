@@ -271,6 +271,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     # 第 7 批 7b-1：伺服器讀音訊直接用 soxr，寫進依賴清單（batch7b-plan.md 3.2）
     ("requirements.txt", r"\+soxr", 1),
     ("requirements.txt", r"[-+]torch(>=2\.6)?", 2),   # 2.6 以前 weights_only=True 也擋不住惡意模型檔（CVE-2025-32434）
+    ("requirements.txt", r"[-+]audio-separator\[cpu\]>=0\.(30|47\.0)", 2),   # anvuew 要用；和 requirements-win.txt 釘的版本一致
     # 2.4.3 審查：強制對齊要用；requirements-win.txt 上游已經有
     ("requirements.txt", r"\+pypinyin", 1),
     # Q4：台語歌詞逐字對齊的讀音

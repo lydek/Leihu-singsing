@@ -6,7 +6,7 @@ const { toasts } = await import("./stub-dom.mts");
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, applyLyrState, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, applyLyrState, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, onLrcInput, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlayLeave, overlaySync } = await import("../src/practice/overlay.ts");
@@ -251,6 +251,35 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   release(new TextEncoder().encode("[00:01.00]x").buffer as ArrayBuffer);
   await p;
   assert.deepEqual(sent.filter(u => u.includes("/lyrics/import")), []);
+}
+
+// ---- fork：匯入、套用後改過字，再按「本機對齊」要送改過的字；復原也跟著回來；自己貼的不動
+{
+  const sent: string[] = [], one = "[00:01.00]第一句\n[00:02.00]第二句";
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (url.endsWith("/align/local")) { sent.push(JSON.parse(o.body as string).text); return new Response("{}", { status: 500 }); }
+    if (url.endsWith("/jobs/j")) return json({ status: "running" });
+    return json(url.endsWith("/lyrics/import") ? { lrc: one, how: "x" } : url.endsWith("/lyrics/apply") ? { lrc: one, job: "j" } : { jobs: [] });
+  }) as any;
+  for (const load of [() => importLrcFile(new File(["第一句\n第二句"], "a.txt")), () => applyCandidate({ track: "A", plain: "[副歌]\n第一句\n第二句" } as any)]) {
+    S.song = { id: "ref" } as any; S.lrc = "[00:01.00]舊的"; setLines(S.lrc); clearUndo(); LP.ref = "舊的";
+    await load();
+    S.lines[1].text = "改過的"; commitLines(true);
+    await alignLocal();
+    onLrcInput("[00:01.00]第一句\n[00:02.00]再改"); await alignLocal();
+    undoLyrics(); await alignLocal();
+    undoLyrics(); await alignLocal();
+    LP.ref = "自己貼的"; S.lines[0].text = "又改"; commitLines(true); await alignLocal();
+  }
+  const want = ["第一句\n改過的", "第一句\n再改", "第一句\n第二句", "舊的", "自己貼的"];
+  assert.deepEqual(sent, [...want, ...want]);
+  // 自己貼的正確歌詞拿去對齊、再復原：貼的還在，可以再對齊一次
+  S.lrc = "[00:01.00]粗略"; setLines(S.lrc); clearUndo(); LP.ref = "正確";
+  globalThis.fetch = (async (url: string) => json(url.endsWith("/claude/align") ? { lrc: "[00:01.00]正確", usage: {} } : { jobs: [] })) as any;
+  await align();
+  undoLyrics();
+  assert.deepEqual([S.lrc, LP.ref], ["[00:01.00]粗略", "正確"]);
+  await flushLyrics();
 }
 
 // ---- 線上歌詞連選兩版：前一版還在套用時不送第二版，不然慢回來的舊版會蓋掉後選的（全專案 Codex 審查）
