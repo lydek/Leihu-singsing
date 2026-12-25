@@ -152,6 +152,7 @@ FunctionEnd
   !insertmacro RemoveDir "models"
   !insertmacro RemoveDir "logs"
   Delete "$INSTDIR\版權與使用聲明.txt"
+  Delete "$INSTDIR\LICENSE.md"
   Delete "$INSTDIR\使用說明.html"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\.test-install"

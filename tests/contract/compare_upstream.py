@@ -234,7 +234,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("installer/leihu.nsi", r'-\s*RMDir /r "\$INSTDIR"', 1),
     ("installer/leihu.nsi", r'\+\s*RMDir "\$INSTDIR"', 1),
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(app|desktop|installer|pipeline|claude_api|share|score_sheet|hotkeys|gpu_worker|exporter|mms_align)\.py"', 11),
-    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|\.hui_fixed|\.twp_fixed\.json|\.song_cache\.json|spawn\.log)"', 12),
+    ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(requirements-win\.txt|installed\.json|版權與使用聲明\.txt|LICENSE\.md|使用說明\.html|VERSION|\.test-install|uninstall\.exe|\.hotkeys_pause|\.duet_cleaned|\.hui_fixed|\.twp_fixed\.json|\.song_cache\.json|spawn\.log)"', 13),
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\(config|usage|setlist|ui_prefs|queue|hotkeys_status)\.json\*"', 6),
     # 舊前端已移除（legacy-frontend-retirement-plan.md 第 4 階段）：「更新」不清 static，舊版留下的兩個檔要另外刪
     ("installer/leihu.nsi", r'\+\s*Delete "\$INSTDIR\\static\\(index\.html|app\.js)"', 2),
@@ -422,6 +422,9 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('installer/build.sh', r'\+\#\ 新前端（frontend/）：打包的電腦需要\ Node\.js，安裝的人不需要', 1),
     ('installer/build.sh', r'\+\(cd\ \.\./frontend\ \&\&\ npm\ ci\ \&\&\ npm\ run\ build\)', 1),
     ('installer/build.sh', r'\+cp\ \-r\ \.\./static/v2\ payload/static/', 1),
+    # installer/build.sh：安裝檔附上 LICENSE.md 和 Vue 的 MIT 授權全文
+    ('installer/build.sh', r'\+cp \.\./frontend/node_modules/vue/LICENSE payload/static/v2/vue-LICENSE\.txt   # Vue 打包進 static/v2，MIT 要求附上授權全文', 1),
+    ('installer/build.sh', r'\+cp \.\./LICENSE\.md payload/   # 附加許可要求分享修改版時保留這份檔案和 Required Notice', 1),
     # installer/build.sh：c08e21f 2.4.2.1: 說明頁輸出改回 static/help.html 並 commit 進 repo（Codex 審查）
     ('installer/build.sh', r'\-cp\ \.\./static/help\.html\ payload/使用說明\.html', 1),
     ('installer/build.sh', r'\+cp\ \.\./static/help\.html\ payload/static/\ \&\&\ cp\ \.\./static/help\.html\ payload/使用說明\.html\ \ \ \#\ 說明頁由\ frontend/src/help\ 在上面的\ npm\ run\ build\ 預先輸出成不需要\ JS\ 的靜態頁', 1),

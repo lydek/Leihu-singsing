@@ -602,7 +602,8 @@ const VERSION = VERSION_RAW.trim();
       <li>可供個人練唱、學習與實況直播使用，包含有訂閱、贊助等收入的實況。</li>
       <li>禁止將本工具或修改後的版本打包販售，或做成付費商品、付費服務提供。沒有販售行為時，可以自由修改與分享，但須註明來源（雷虎練唱台／雷虎肯茲 Leihustore，<a href="https://github.com/LeihuTW/Leihu-singsing">github.com/LeihuTW/Leihu-singsing</a>）並保留本聲明。</li>
       <li>匯入的歌曲與歌詞，版權屬於原權利人；直播時播放音樂，仍須遵守平台與著作權規定。</li>
-      <li>本工具使用的開源套件與 AI 模型，各依其授權條款使用。</li>
+      <li>本工具使用的開源套件與 AI 模型，各依其授權條款使用。本工具的完整授權條款在安裝資料夾的 LICENSE.md。</li>
+      <li>介面使用 Vue（Evan You，MIT License），授權全文在安裝資料夾的 static\v2\vue-LICENSE.txt。</li>
       <li>日文假名標音使用 SudachiPy 與 Sudachi 字典（Works Applications，Apache License 2.0）。</li>
       <li>台語歌詞對齊的讀音使用 taibun（Andrei Harbachov，MIT License），字典資料來自 ChhoeTaigi 整理的「台文華文線頂辭典」與「iTaigi 華台對照典」（CC BY-SA 4.0）。</li>
       <li>內建字體「jf open 粉圓」由 justfont 以 SIL Open Font License 1.1 開源釋出，字體本身不受上面的禁止販售條款限制，依其授權使用；授權全文在安裝資料夾的 static\fonts\jf-openhuninn-LICENSE.txt。</li>
