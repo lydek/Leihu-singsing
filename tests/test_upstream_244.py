@@ -452,3 +452,27 @@ def test_splash_is_replaced_and_falls_back_when_not_ready():
     desktop.leave_splash(slow, "http://127.0.0.1:1/")   # 不丟例外
     assert ok.calls == ["location.replace('http://127.0.0.1:1/')"]
     assert slow.calls == [("load", "http://127.0.0.1:1/")]
+
+
+def test_js_api_exposes_only_functions(monkeypatch):
+    """2.4.4.1 實測：主視窗掛在 Api 的公開屬性上，pywebview 每次載入頁面都走訪整個 .NET 視窗，啟動或點設定時卡死。"""
+    import sys
+    import types
+
+    import desktop
+
+    class Hook:
+        def __iadd__(self, f):
+            return self
+
+    made = []
+    window = types.SimpleNamespace(events=types.SimpleNamespace(loaded=Hook()))
+    fake = types.SimpleNamespace(create_window=lambda *a, js_api, **k: (made.append(js_api), window)[1],
+                                 start=lambda *a, **k: None)
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    for name, value in {"set_app_id": None, "already_running": False, "find_instance": 1, "set_window_icon": None}.items():
+        monkeypatch.setattr(desktop, name, lambda *a, value=value: value)
+    monkeypatch.setattr(desktop.os, "_exit", lambda code: None)
+    desktop.main()
+    assert made[0]._main is window
+    assert {n for n in dir(made[0]) if not n.startswith("_")} == {"open_timing", "pick_folder"}

@@ -180,7 +180,10 @@ class Api:
     def __init__(self, base: str):
         self._base = base
         self._timing = None
-        self.main = None   # 練唱台主視窗（main() 建好後設定）；逐句調整視窗開在它旁邊
+        # 練唱台主視窗（main() 建好後設定）；逐句調整視窗開在它旁邊。
+        # 一定要底線開頭：pywebview 每次載入頁面都會在背景走訪這個物件的公開屬性，
+        # 走進視窗的 .NET 元件會和視窗執行緒互相卡死（沒有回應，還會吃掉幾 GB 記憶體）
+        self._main = None
 
     def open_timing(self, owner: str) -> bool:
         """1.6.5：逐句調整的獨立視窗，用練唱台自己的視窗開（不經過 Edge，不會帶出瀏覽器的擴充功能或還原舊視窗）。"""
@@ -212,7 +215,7 @@ class Api:
     def _beside_main(self, width: int) -> dict:
         """fork（2.4.2.1 實測）：小視窗開在練唱台主視窗的右側裡面（同一個螢幕、一定看得到），不是系統預設的位置。
         桌面版只有主視窗能開逐句調整，所以照主視窗；拿不到位置（還沒顯示、已關閉）時交給系統決定。"""
-        m = self.main
+        m = self._main
         if m is None:
             return {}
         try:
@@ -445,7 +448,7 @@ def main():
             title, html=SPLASH, width=1380, height=920, min_size=(960, 640),
             background_color="#0E1318", text_select=True, js_api=api,
         )
-        api.main = window
+        api._main = window
         done: list = []
         window.events.loaded += lambda: allow_microphone(window, base, done)
 

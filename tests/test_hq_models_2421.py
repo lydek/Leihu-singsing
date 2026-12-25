@@ -115,10 +115,10 @@ def test_timing_window_opens_beside_main_window(monkeypatch):
     monkeypatch.setitem(sys.modules, "webview", fake)
     monkeypatch.setattr(desktop, "set_window_icon", lambda title: None)
     api = desktop.Api("http://127.0.0.1:1")
-    api.main = types.SimpleNamespace(x=100, y=50, width=1380, height=920)
+    api._main = types.SimpleNamespace(x=100, y=50, width=1380, height=920)
     assert api.open_timing("abcd1234")
     assert (made[0]["x"], made[0]["y"]) == (100 + 1380 - 560 - 24, 130)
-    api._timing, api.main = None, None   # 拿不到主視窗：交給系統決定，照樣開得起來
+    api._timing, api._main = None, None   # 拿不到主視窗：交給系統決定，照樣開得起來
     assert api.open_timing("abcd1234") and "x" not in made[1]
 
 
