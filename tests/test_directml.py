@@ -104,7 +104,7 @@ def _separate(tmp: Path, model: str) -> tuple[list, str]:
 
     mod = types.ModuleType("audio_separator.separator")
     mod.Separator = Sep
-    P = types.SimpleNamespace(MODELS=tmp, SR=44100, MODEL_FILES={},
+    P = types.SimpleNamespace(MODELS=tmp, SR=44100, MODEL_FILES={}, HQ_VOCAL_ANVUEW="hq.ckpt",
                               _sep_progress=lambda *a: contextlib.nullcontext(), _outputs=lambda o, d: o)
     out = io.StringIO()
     with pytest.MonkeyPatch.context() as mp, contextlib.redirect_stdout(out):

@@ -3,7 +3,7 @@
 
 
 def _stem_kind(name: str) -> str | None:
-    marks = re.findall(r"\((vocals|instrumental|other|no vocals)\)", name.lower())
+    marks = re.findall(r"\((vocals|instrumental|instrument|other|no vocals)\)", name.lower())
     return marks[-1] if marks else None
 
 
@@ -23,7 +23,7 @@ def _pick(paths: list[Path], kind: str) -> Path:
     for p in paths:
         if _stem_kind(p.name) == kind:
             return p
-    alt = {"instrumental": ("other", "no vocals")}.get(kind, ())
+    alt = {"instrumental": ("instrument", "other", "no vocals")}.get(kind, ())
     for p in paths:
         if _stem_kind(p.name) in alt:
             return p
@@ -38,6 +38,11 @@ HQ_KARAOKE = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 # 比原本的 MDX-NET Inst HQ 3（9.38／15.68）乾淨很多；伴奏殘留的人聲和主唱軌殘留的鼓都明顯減少
 HQ_VOCAL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 _HQ_VOCAL_YAML = "model_bs_roformer_ep_317_sdr_12.9755.yaml"
+# fork：設定（hq_vocal_model）可以改選 anvuew 微調的小模型。實測六種語言 24 首：人聲和 ep317 差 +0.20 dB，盲聽、歌詞辨識分不出差別，
+# 分離快 35%。GPL-3.0：只從作者頁面下載，不放進安裝檔。audio-separator 的名單裡沒有它，見 gpu_worker.t_separate
+HQ_VOCAL_ANVUEW = "bs_roformer_ft1_anvuew_sdr_12.55.ckpt"
+_HQ_VOCAL_ANVUEW_YAML = "bs_roformer_ft1_anvuew_sdr_12.55.yaml"
+HQ_VOCALS = {"ep317": HQ_VOCAL, "anvuew": HQ_VOCAL_ANVUEW}   # 設定值 → 模型
 
 
 # 模型下載來源：Hugging Face 的鏡像在台灣比 GitHub 快很多，放第一個；失敗或太慢再換 GitHub。
@@ -47,6 +52,7 @@ _RAW_CFG = "https://raw.githubusercontent.com/TRvlvr/application_data/main/mdx_m
 _GH_UVR = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/"
 _GH_AS = "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/"
 _HQ_YAML = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956_config.yaml"
+_HF_ANVUEW = "https://huggingface.co/anvuew/BS-RoFormer/resolve/24988f47270cb3529b62c4f3bbb8234f4586de9b/"   # 釘住 revision，2026-12-25 核對過
 # fork：旋律分析模型（MIT，URKTV 微調自 CN_ChiTu 的 FCPE）。釘住 revision，2026-12-25 下載核對過
 PITCH_ONNX = "urktv-pitch-fast-v2.onnx"
 MODEL_FILES = {   # 檔名 → (大小, SHA-256, 下載網址…)
@@ -65,6 +71,8 @@ MODEL_FILES = {   # 檔名 → (大小, SHA-256, 下載網址…)
         _HF_UVR + "Roformer/BandSplit/" + HQ_VOCAL, _GH_UVR + HQ_VOCAL, _GH_AS + HQ_VOCAL]),
     _HQ_VOCAL_YAML: (2273, "2bfdd16c656bd9519aba757cc4f8834b7ede675eb1e00ec4772d74ae1c41af7f", [
         _GH_AS + _HQ_VOCAL_YAML, _RAW_CFG + _HQ_VOCAL_YAML]),
+    HQ_VOCAL_ANVUEW: (204493312, "60347271e8493fdff28ef558c3b2297afb869a1f4462594ed548038264bec395", [_HF_ANVUEW + HQ_VOCAL_ANVUEW]),
+    _HQ_VOCAL_ANVUEW_YAML: (1969, "033e57abee226a480ef410e0631b9fe00e8b7bc9a3bb5fe55659d0b43a238701", [_HF_ANVUEW + "config.yaml"]),
 }
 # audio-separator 第一次載入模型時要的設定檔；raw.githubusercontent 不通時改走 jsDelivr
 # 釘住 commit 並核對檢查碼（O12）：抓 main 分支的話內容會變，檢查碼就對不上。
@@ -84,6 +92,7 @@ HQ_FILES = {k: MODEL_FILES[k] for k in (HQ_KARAOKE, _HQ_YAML)}
 HQ_DL = {"state": "idle", "got": 0, "total": HQ_FILES[HQ_KARAOKE][0], "error": ""}
 _hq_lock = threading.Lock()
 HQV_FILES = {k: MODEL_FILES[k] for k in (HQ_VOCAL, _HQ_VOCAL_YAML)}
+HQV_SETS = {HQ_VOCAL: HQV_FILES, HQ_VOCAL_ANVUEW: {k: MODEL_FILES[k] for k in (HQ_VOCAL_ANVUEW, _HQ_VOCAL_ANVUEW_YAML)}}   # 模型 → 要下載的檔案
 HQV_DL = {"state": "idle", "got": 0, "total": HQV_FILES[HQ_VOCAL][0], "error": ""}
 
 
@@ -124,7 +133,7 @@ def _check_model_file(name: str) -> None:
         p.unlink(missing_ok=True)
         # fork（Codex r5-1）：只重設這個模型自己的下載狀態。原本兩組都設成 idle：另一組還在下載時被當成沒在下載，
         # 搬移歌曲庫的檢查就會放行，下載繼續寫舊位置
-        tr = {HQ_VOCAL: HQV_DL, HQ_KARAOKE: HQ_DL}.get(name)
+        tr = {**dict.fromkeys(HQV_SETS, HQV_DL), HQ_KARAOKE: HQ_DL}.get(name)
         if tr is not None and tr.get("state") != "downloading":
             tr.update(state="idle")
     # 設定檔（yaml）也一起看：下載到錯誤頁面時會是 HTML
@@ -139,8 +148,14 @@ def _check_model_file(name: str) -> None:
                 pass
 
 
+def hq_vocal(cfg: dict) -> str:
+    """設定選的高品質人聲分離模型。"""
+    return HQ_VOCALS.get(cfg.get("hq_vocal_model"), HQ_VOCAL)
+
+
 def hqv_ready() -> bool:
-    return _files_ready(HQV_FILES)
+    """有能用的高品質人聲分離模型。選的那個還沒下載好時，先用下載過的另一個（vocal_model）。"""
+    return any(_files_ready(f) for f in HQV_SETS.values())
 
 
 def hq_ready() -> bool:
@@ -447,7 +462,7 @@ def _hq_model_ok(name: str) -> bool:
             return True
         p.unlink(missing_ok=True)
     print(f"[separate] 高品質模型 {name} 核對不正確，已刪除，在背景重新下載；這首先用標準模型", flush=True)
-    (start_hqv_download if name == HQ_VOCAL else start_hq_download)()
+    (start_hqv_download if name in HQV_SETS else start_hq_download)()
     return False
 
 
@@ -457,8 +472,9 @@ def start_hq_download() -> None:
 
 
 def start_hqv_download() -> None:
-    """在背景下載高品質人聲／伴奏分離模型（約 640 MB）。"""
-    _start_download(HQV_FILES, HQV_DL, hqv_ready)
+    """在背景下載設定選的高品質人聲／伴奏分離模型。"""
+    files = HQV_SETS[hq_vocal(load_config())]
+    _start_download(files, HQV_DL, lambda: _files_ready(files))
 
 
 def _start_download(files: dict, tracker: dict, ready) -> None:
@@ -470,7 +486,7 @@ def _start_download(files: dict, tracker: dict, ready) -> None:
         with _LIB_CV:   # fork（70）：搬移中不開始（下載完的檔案會留在舊位置）；和 set_moving 同一把鎖，搬移開始後一定看得到這次的「下載中」
             if STORAGE["moving"]:
                 return
-            tracker.update(state="downloading", error="")
+            tracker.update(state="downloading", error="", got=0, total=max(size for size, _, _ in files.values()))
 
     def run():
         try:
@@ -520,7 +536,12 @@ def vocal_model(cfg: dict) -> str:
     """要用的人聲／伴奏分離模型。高品質模型還沒下載好時，這首先用標準模型，模型在背景下載。"""
     if _uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] < 2:   # fork（22）：6 GB 門檻；2.3.5：連續失敗 2 次先不用
         if hqv_ready():
-            return HQ_VOCAL
+            want = hq_vocal(cfg)
+            other = next((m for m, f in HQV_SETS.items() if m != want and _files_ready(f)), None)
+            if other and not _files_ready(HQV_SETS[want]):   # fork：剛換成另一個模型、還沒下載好：先用手上的，不退回標準模型
+                start_hqv_download()
+                return other
+            return want
         start_hqv_download()
     return cfg["separation_model"]
 
@@ -1011,9 +1032,9 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
 
     report("準備人聲分離模型", 0.07)
     vmodel = vocal_model(cfg)
-    if vmodel == HQ_VOCAL and not _hq_model_ok(vmodel):   # fork（S2）：同大小的壞檔：這首先用標準模型
+    if vmodel in HQV_SETS and not _hq_model_ok(vmodel):   # fork（S2）：同大小的壞檔：這首先用標準模型
         vmodel = cfg.get("separation_model") or STD_VOCAL
-    vhq = vmodel == HQ_VOCAL
+    vhq = vmodel in HQV_SETS
     # 要高品質、這次卻用了標準模型（這次執行已停用、模型還在下載、壞檔）：直播補做的標記要留著，模型好了再補一次
     missed = not vhq and _uses_hq(cfg, "vocal_quality")
     ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))

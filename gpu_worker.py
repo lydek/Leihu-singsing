@@ -245,6 +245,8 @@ def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autoca
     logging.getLogger("audio_separator").addHandler(grab)
     try:
         try:
+            if model == P.HQ_VOCAL_ANVUEW:   # audio-separator 的名單裡沒有這個模型：直接給檔案和設定檔（pipeline.ensure_model 已經下載、核對過）
+                sep.download_model_files = lambda name: (name, "MDXC", name, str(P.MODELS / "uvr" / name), P._HQ_VOCAL_ANVUEW_YAML)
             with _no_ort_arena(lean):
                 sep.load_model(model_filename=model)
         except SystemExit:

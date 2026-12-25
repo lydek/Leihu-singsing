@@ -58,7 +58,7 @@ def status():
     resp = jsonify(**({"gpu_fallback": fb} if fb else {}),
                    version=VERSION, root=str(P.ROOT), modules=mods, cuda_note=P.CUDA_NOTE, hq=hq,
                    vram=(P.gpu_info(block=False) or {}).get("vram"), parallel_ok=P.parallel_ok(),
-                   hq_model=P.HQ_KARAOKE, hqv=hqv, live=live, yt=bool(cfg.get("yt_enabled")),
+                   hq_model=P.HQ_KARAOKE, hqv=hqv, pitch_algo=P.pitch_algo(cfg), live=live, yt=bool(cfg.get("yt_enabled")),
                    claude_ready=bool(cfg.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY")),
                    session_cost=C.session_cost(),
                    remote=dict(REMOTE), yt_pause=dict(P.YT_PAUSE), update=dict(UPDATE), **_jobs_for_ui())
@@ -189,7 +189,8 @@ WHISPER_MODELS = ("large-v3-turbo", "large-v3", "medium", "small", "")
 CHOICES = {
     "separation_model": (P.STD_VOCAL, P.HQ_VOCAL),
     "karaoke_model": (P.DEFAULT_CONFIG["karaoke_model"], P.HQ_KARAOKE),
-    "pitch_model": ("auto", "full", "tiny"),
+    "hq_vocal_model": tuple(P.HQ_VOCALS),
+    "pitch_model": ("auto", "full", "tiny", "urktv"),
     "karaoke_overlap": (2, 4),
 }
 
@@ -206,6 +207,7 @@ def _streaming_apps(v) -> list:
 def set_config():
     body = json_body()
     cfg = P.load_config()
+    hq_vocal = P.hq_vocal(cfg)
     for k in P.DEFAULT_CONFIG:
         if k not in body:
             continue
@@ -241,6 +243,8 @@ def set_config():
                 raise P.UserError(f"設定的值不正確：{k}") from None
             cfg[k] = body[k]
     P.save_config(cfg)
+    if P.hq_vocal(cfg) != hq_vocal and P._uses_hq(cfg, "vocal_quality") and not P.live_status(cfg)["hold"]:
+        P.start_hqv_download()   # 換了模型：馬上開始下載；直播中等下一首歌或下次開程式
     return get_config()
 
 
@@ -364,7 +368,7 @@ def _prioritize(sid):
         jid = submit_unfinished(sid, steps)
         what = "process"
     elif meta.get("separation") == "uvr" and meta.get("vocal_model") != "bs_roformer" \
-            and P.hqv_ready() and P.vocal_model(P.load_config()) == P.HQ_VOCAL:
+            and P.hqv_ready() and P.vocal_model(P.load_config()) in P.HQV_SETS:
         jid = submit_upgrade(sid)
         what = "upgrade"
     else:

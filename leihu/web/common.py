@@ -139,8 +139,9 @@ def require_hq_vocal() -> None:
     if not why:
         if not P.hqv_ready():
             P.start_hqv_download()
-            raise P.UserError("高品質人聲分離模型（約 640 MB）還在下載，下載完成後再按一次")
-        if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
+            size = "200" if P.hq_vocal(P.load_config()) == P.HQ_VOCAL_ANVUEW else "640"
+            raise P.UserError(f"高品質人聲分離模型（約 {size} MB）還在下載，下載完成後再按一次")
+        if P.vocal_model(P.load_config()) not in P.HQV_SETS:
             # fork（2.4.0 審查）：模型已經下載好、顯示卡也夠，剩下的原因只有連續失敗先停用（vocal_model）
             why = "高品質人聲分離模型這次開程式已經連續失敗，先停用；重開程式會再試"
     if why:
@@ -270,13 +271,14 @@ def queue_max(sid: str) -> str:
     合唱、合音多的歌，標準處理常把合音算進主唱，旋律線和辨識都會亂；這個選項最慢但最乾淨。
     目前使用的線上／匯入歌詞不會被覆蓋（辨識結果另外保存，可以在歌詞面板切換）。"""
     # fork（2.4.2.1 實測）：有顯示卡時人聲也用高品質模型，兩個都要下載好再做。原本只等主唱／合音模型（約 900 MB），
-    # 再按一次時人聲模型（約 640 MB）才開始下載，這首的人聲就用了標準模型
+    # 再按一次時人聲模型才開始下載，這首的人聲就用了標準模型
     vocal = P._uses_hq(P.load_config(), "vocal_quality")
     if not P.hq_ready() or (vocal and not P.hqv_ready()):
         P.start_hq_download()
         if vocal:
             P.start_hqv_download()
-        size = "約 1.5 GB" if vocal and not P.hq_ready() and not P.hqv_ready() else "約 640 MB" if P.hq_ready() else "約 900 MB"
+        both, only = ("約 1.1 GB", "約 200 MB") if P.hq_vocal(P.load_config()) == P.HQ_VOCAL_ANVUEW else ("約 1.5 GB", "約 640 MB")
+        size = both if vocal and not P.hq_ready() and not P.hqv_ready() else only if P.hq_ready() else "約 900 MB"
         raise P.UserError(f"高品質分離模型（{size}）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
     jid = jobs.find("process", sid, "max")
     if jid:

@@ -111,7 +111,7 @@ def _t_separate(tmp, lean):
 
     sep = types.ModuleType("audio_separator.separator")
     sep.Separator = Sep
-    P = types.SimpleNamespace(MODELS=tmp, SR=44100, _sep_progress=lambda *a: contextlib.nullcontext(),
+    P = types.SimpleNamespace(MODELS=tmp, SR=44100, HQ_VOCAL_ANVUEW="hq.ckpt", _sep_progress=lambda *a: contextlib.nullcontext(),
                               _outputs=lambda o, d: o)
     with pytest.MonkeyPatch.context() as mp:
         mp.setitem(sys.modules, "audio_separator", types.ModuleType("audio_separator"))

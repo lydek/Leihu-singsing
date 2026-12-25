@@ -1,4 +1,4 @@
-"""fork：旋律分析改用 urktv（ONNX，CPU）＋連貫解碼。模型和 onnxruntime 都用假的，不連網路、不跑真模型。"""
+"""fork：旋律分析可以選用 urktv（ONNX，CPU）＋連貫解碼，預設仍是 CREPE。模型和 onnxruntime 都用假的，不連網路、不跑真模型。"""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from leihu import pitch as PT
 
 ROOT = Path(__file__).resolve().parent.parent
 GOOD = bytes(range(256)) * 4097   # 大於 1 MB：走大檔的核對
+URKTV = {"pitch_model": "urktv"}
 
 
 @pytest.fixture
@@ -147,15 +148,15 @@ def test_grow_voiced_does_not_wrap_around():
 # ---------------------------------------------------------------- 下載、用不用 urktv
 
 
-def fetch(cfg=None, report=lambda *a: None):
-    P._fetch_pitch_model(cfg or {}, report)
-    return P._pitch_onnx_ready(cfg or {})
+def fetch(cfg=URKTV, report=lambda *a: None):
+    P._fetch_pitch_model(cfg, report)
+    return P._pitch_onnx_ready(cfg)
 
 
 def test_downloads_once(model):
-    assert P._pitch_onnx_ready({}) is False and model.calls == []   # 只是問一下（錄音評分）不會下載
+    assert P._pitch_onnx_ready(URKTV) is False and model.calls == []   # 只是問一下不會下載
     assert fetch() is True
-    assert fetch({"pitch_model": "auto"}) is True
+    assert fetch() is True
     assert model.calls == [P.PITCH_ONNX] and model.logged == []
 
 
@@ -171,7 +172,7 @@ def test_stop_and_pause_work_while_downloading(model, stop):
     def report(*a):
         raise stop
     with pytest.raises(type(stop)):
-        P._fetch_pitch_model({}, report)
+        P._fetch_pitch_model(URKTV, report)
     assert not model.path.exists() and model.logged == []
     assert fetch() is True
 
@@ -182,21 +183,23 @@ def test_download_does_not_hold_the_pitch_lock(model, monkeypatch, tmp_path):
     P.write_meta(tmp_path, {"id": "x", "steps": {}})
     monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
     monkeypatch.setattr(P, "track_pitch", lambda y, cfg: np.full(11, 60.0, np.float32))
-    P.step_pitch(tmp_path, {}, lambda step, p: held.append((step, P._PITCH_LOCK.locked())))
+    P.step_pitch(tmp_path, URKTV, lambda step, p: held.append((step, P._PITCH_LOCK.locked())))
     assert [h for step, h in held if "下載旋律分析模型" in step] == [False]
 
 
-@pytest.mark.parametrize("choice", ["full", "tiny"])
-def test_setting_can_still_choose_crepe(model, choice):
+@pytest.mark.parametrize("cfg", [{}, P.DEFAULT_CONFIG, {"pitch_model": "full"}, {"pitch_model": "tiny"}])
+def test_crepe_unless_urktv_is_chosen(model, worker, cfg):
+    """沒有選 urktv：不下載；下載過也不用。"""
+    assert fetch(cfg) is False and model.calls == []
     model.path.write_bytes(GOOD)
-    assert fetch({"pitch_model": choice}) is False
-    model.path.unlink()
-    assert fetch({"pitch_model": choice}) is False and model.calls == []
+    assert fetch(cfg) is False
+    P.track_pitch(np.zeros(1600, np.float32), cfg)
+    assert [c[0] for c in worker.calls] == ["crepe"]
 
 
 def test_wrong_file_is_not_used(model):
     model.path.write_bytes(b"\0" * len(GOOD))   # 大小一樣、內容不同
-    assert P._pitch_onnx_ready({}) is False
+    assert P._pitch_onnx_ready(URKTV) is False
     assert fetch() is True and model.path.read_bytes() == GOOD
 
 
@@ -231,8 +234,8 @@ def test_uses_at_most_four_threads(ort, monkeypatch, env, want):
 def test_song_and_take_go_to_cpu_worker(model, worker, monkeypatch):
     model.path.write_bytes(GOOD)
     monkeypatch.setattr(P, "module_status", lambda: {"crepe": False})   # 沒裝 torchcrepe 也能用
-    P.track_pitch(np.zeros(1600, np.float32), {})
-    P.track_pitch(np.zeros(1600, np.float32), {}, strict=True)
+    P.track_pitch(np.zeros(1600, np.float32), URKTV)
+    P.track_pitch(np.zeros(1600, np.float32), URKTV, strict=True)
     assert worker.calls == [("urktv", False, True), ("urktv", True, True)]
 
 
@@ -242,7 +245,7 @@ def test_model_failure_uses_crepe_for_the_rest_of_the_run(model, worker, error):
     model.path.write_bytes(GOOD)
     worker.fail = error
     for _ in range(2):
-        assert np.isfinite(P.track_pitch(np.zeros(1600, np.float32), {})).all()
+        assert np.isfinite(P.track_pitch(np.zeros(1600, np.float32), URKTV)).all()
     assert worker.calls == [("urktv", False, True), ("crepe", False, False), ("crepe", False, False)]
     assert len(model.logged) == 1 and "CREPE" in model.logged[0]
 
@@ -252,8 +255,8 @@ def test_stop_while_analysing_is_not_a_failure(model, worker, stop):
     model.path.write_bytes(GOOD)
     worker.fail = stop
     with pytest.raises(type(stop)):
-        P.track_pitch(np.zeros(1600, np.float32), {})
-    assert len(worker.calls) == 1 and P._pitch_onnx_ready({})
+        P.track_pitch(np.zeros(1600, np.float32), URKTV)
+    assert len(worker.calls) == 1 and P._pitch_onnx_ready(URKTV)
 
 
 def sung(midi: float, seconds: float = 2.0) -> np.ndarray:
@@ -284,13 +287,13 @@ def test_confidence_threshold_is_stricter_for_recordings(monkeypatch, conf, song
 
 
 @pytest.mark.parametrize(("cfg", "case", "algo"), [
+    (URKTV, "ok", P.PITCH_ALGO_ONNX),
     ({}, "ok", P.PITCH_ALGO),
-    ({"pitch_model": "full"}, "ok", P.PITCH_ALGO),   # 使用者自己選 CREPE：不用一直提示
-    ({}, "offline", 2),
-    ({}, "broken", 2),   # 模型檔在、但跑不起來，實際用的是 CREPE
+    (URKTV, "offline", P.PITCH_ALGO),
+    (URKTV, "broken", P.PITCH_ALGO),   # 模型檔在、但跑不起來，實際用的是 CREPE
 ])
 def test_song_analysed_without_the_model_can_be_updated_later(model, worker, tmp_path, monkeypatch, cfg, case, algo):
-    """實際用 CREPE 分析的歌要記成舊版，歌曲庫才會繼續提示可以更新。"""
+    """選了 urktv、實際用 CREPE 分析的歌要記成舊版，歌曲庫才會繼續提示可以更新。"""
     if case == "offline":
         model.error = OSError("連線失敗")
     if case == "broken":
@@ -299,16 +302,34 @@ def test_song_analysed_without_the_model_can_be_updated_later(model, worker, tmp
     monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
     P.step_pitch(tmp_path, cfg, lambda *a: None)
     assert P.read_meta(tmp_path)["pitch_algo"] == algo
-    assert worker.calls[-1][0] == ("urktv" if case == "ok" and not cfg else "crepe")
+    assert worker.calls[-1][0] == ("urktv" if case == "ok" and cfg else "crepe")
 
 
-def test_frontend_asks_for_the_current_version():
-    """前端用寫死的數字判斷要不要提示更新：後端改版時要一起改。"""
-    src = ROOT / "frontend" / "src"
-    for f in ("components/SongRow.vue", "views/PracticeView.vue"):
-        assert re.findall(r"pitch_algo >= (\d+)", (src / f).read_text("utf-8")) == [str(P.PITCH_ALGO)], f
-    assert re.findall(r"\(t\.algo \|\| 1\) < (\d+)", (src / "practice/mic.ts").read_text("utf-8")) == [str(P.TAKE_ALGO)]
+@pytest.mark.parametrize(("cfg", "algo"), [({}, 2), (P.DEFAULT_CONFIG, 2), ({"pitch_model": "tiny"}, 2), (URKTV, 3)])
+def test_old_songs_are_marked_only_after_choosing_urktv(model, cfg, algo):
+    """歌曲庫拿這個版本決定要不要標「更新旋律分析」：預設的模型沒換，2.4.4.1 分析的歌（2）不能全部被標。"""
+    assert P.pitch_algo(cfg) == algo
 
 
-def test_installer_uses_the_same_file_name():
-    assert f'PITCH_MODEL = "{P.PITCH_ONNX}"' in (ROOT / "installer.py").read_text("utf-8")
+def test_take_scoring_downloads_and_uses_the_chosen_model(model, monkeypatch, tmp_path):
+    """錄音評分和歌曲用同一個設定。"""
+    class Stop(Exception):
+        pass
+
+    def track(y, cfg, strict):
+        assert strict and P._pitch_onnx_ready(cfg)
+        raise Stop
+    (tmp_path / "takes").mkdir()
+    (tmp_path / "takes" / "t.json").write_text("{}", "utf-8")
+    monkeypatch.setattr(P, "load_config", lambda: URKTV)
+    monkeypatch.setattr(P, "read_audio", lambda *a, **k: np.zeros(1600, np.float32))
+    monkeypatch.setattr(P, "track_pitch", track)
+    with pytest.raises(Stop):
+        P.score_take(tmp_path, "t", lambda *a: None)
+    assert model.calls == [P.PITCH_ONNX]
+
+
+def test_frontend_rescores_takes_older_than_the_current_version():
+    """前端用寫死的數字判斷要不要自動重新評分：後端改版時要一起改。"""
+    src = (ROOT / "frontend" / "src" / "practice" / "mic.ts").read_text("utf-8")
+    assert re.findall(r"\(t\.algo \|\| 1\) < (\d+)", src) == [str(P.TAKE_ALGO)]

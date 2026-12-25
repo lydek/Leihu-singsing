@@ -1147,6 +1147,7 @@ def test_repeated_clicks_do_not_select_text(page):
     page.get_by_role("tab", name="處理品質").click()
 
     def picked(sel, n):
+        page.locator(sel).scroll_into_view_if_needed()   # 只露出一半時，第一下的焦點會讓畫面捲動，後面幾下就點到別的地方
         box = page.locator(sel).bounding_box()
         page.evaluate("getSelection().removeAllRanges()")
         page.mouse.click(box["x"] + 30, box["y"] + box["height"] - 8, click_count=n)
@@ -1252,6 +1253,45 @@ def test_settings_tabs_arrow_keys(page):
     page.keyboard.press("ArrowLeft")
     expect(first).to_have_attribute("aria-selected", "true")
     expect(first).to_be_focused()
+
+
+def test_choosing_models_in_settings(page):
+    """設定可以選人聲分離、旋律分析的模型；預設不變，選了 urktv 之後舊歌才標「更新旋律分析」。"""
+    expect = _expect()
+    algo = {"n": 2}
+
+    def status(route):   # 測試的伺服器沒有顯示卡、不一定有 onnxruntime
+        r = route.fetch()
+        st = r.json()
+        st["pitch_algo"], st["modules"]["cuda"] = algo["n"], True
+        route.fulfill(response=r, json=st)
+
+    def songs(route):
+        r = route.fetch()
+        route.fulfill(response=r, json=[dict(s, pitch_algo=2) for s in r.json()])
+    page.route("**/api/status*", status)
+    page.route("**/api/songs", songs)
+    page.goto("/")
+    expect(page.locator(".song")).to_have_count(len(SONGS))
+    marks = page.locator(".song").get_by_text("更新旋律分析")
+    expect(marks).to_have_count(0)
+
+    def shown(hqv, pitch):
+        page.click("#btn-settings")
+        page.click("#set-tab-process")
+        expect(page.locator("#cfg-hqv")).to_have_value(hqv)
+        expect(page.locator("#cfg-pitch")).to_have_value(pitch)
+    try:
+        shown("ep317", "auto")
+        page.select_option("#cfg-hqv", "anvuew")
+        page.select_option("#cfg-pitch", "urktv")
+        algo["n"] = 3   # 存好之後伺服器回報的版本
+        page.click("#cfg-save")
+        expect(page.locator("#settings")).to_be_hidden()
+        expect(marks).to_have_count(len(SONGS))
+        shown("anvuew", "urktv")
+    finally:
+        page.request.post("/api/config", data={"hq_vocal_model": "ep317", "pitch_model": "auto"})
 
 
 def test_take_row_keyboard_space_selects_once(page):
