@@ -1090,7 +1090,9 @@ def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
         print(f"[separate] 高品質人聲分離失敗，改用標準模型：{type(e).__name__}: {e}", flush=True)
         log_error("hq vocal separation", e)
         _check_model_file(vmodel)
-        _HQ_FAIL["vocal"] += 1
+        now = hq_vocal(load_config())
+        if vmodel == now or not _files_ready(HQV_SETS[now]):   # fork：處理途中改選了另一個、也下載好了：不算新模型失敗
+            _HQ_FAIL["vocal"] += 1
         _hq_fail_note(d, "人聲", e)
         vmodel, vhq, missed = cfg.get("separation_model") or STD_VOCAL, False, True
         vlabel = "分離人聲與伴奏（高品質模型失敗，這首先用標準模型）"

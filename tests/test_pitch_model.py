@@ -308,6 +308,16 @@ def test_song_analysed_without_the_model_can_be_updated_later(model, worker, tmp
     assert worker.calls[-1][0] == ("urktv" if case == "ok" and cfg else "crepe")
 
 
+def test_song_says_why_urktv_was_not_used_without_onnxruntime(model, worker, tmp_path, monkeypatch):
+    """沒有 onnxruntime：不提示更新（再按也一樣），但歌曲上要寫出原因，不能悄悄換成別的方法。"""
+    monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: None)
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
+    P.write_meta(tmp_path, {"id": "x", "steps": {}})
+    P.step_pitch(tmp_path, URKTV, lambda *a: None)
+    meta = P.read_meta(tmp_path)
+    assert meta["pitch_algo"] == P.pitch_algo(URKTV) and [P.PITCH_NOTE + "（沒有安裝 onnxruntime）" in n for n in meta["notes"]] == [True]
+
+
 def test_version_follows_what_was_used_even_if_the_setting_is_saved_meanwhile(model, worker, tmp_path, monkeypatch):
     """urktv 跑不起來、改用 CREPE 分析的途中又存了一次設定（失敗記號清掉）：這首仍是 CREPE 分析的。"""
     model.path.write_bytes(GOOD)

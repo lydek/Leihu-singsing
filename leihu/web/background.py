@@ -287,6 +287,8 @@ def _resume_align(sid: str, lib0) -> bool:
     with P.library_write_slot() as w:
         if not w or P.LIB.resolve() != lib0:
             return False
+        if jobs.song_queued_or_running(sid, kind="process"):   # 按了停止、還在收尾的（_busy 不算）：記號等它做完才清
+            return False
         _LEAD_TRIED.add(("align", sid))
         d = P.LIB / sid
         lrc = P._read_lyrics(d)

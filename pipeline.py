@@ -1040,12 +1040,17 @@ def stem_path(base: Path, name: str) -> Path:
 _STEM_SAVING = {"lead": 0.45, "back": 0.15, "inst": 0.5}
 
 
+def _own_dir(p: Path) -> bool:
+    """真的在上一層裡面的資料夾，不是連到別處的 junction、symlink（那裡可能是備份，或原版的歌曲庫）。"""
+    return p.resolve() == p.parent.resolve() / p.name
+
+
 def _compact_bases(d: Path) -> list[Path]:
     """「壓縮分軌」會處理的資料夾：原調，和沒有作廢、不是正在產生（有暫存檔）的移調版本。
     不是歌曲編號的資料夾、名稱不符的子資料夾（使用者自己放的備份）不碰，和 list_songs、clean_song 一樣：壓縮不能復原。"""
-    if not _SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists():
+    if not _SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists() or not _own_dir(d):
         return []
-    return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and not variant_stale(v) and not any(v.glob("*.tmp.*")))]
+    return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and _own_dir(v) and not variant_stale(v) and not any(v.glob("*.tmp.*")))]
 
 
 def _probe(path: Path) -> tuple[int, int, str, int] | None:
@@ -1726,6 +1731,8 @@ def step_pitch(d: Path, cfg: dict, report) -> None:
         notes = [x for x in meta.get("notes", []) if not x.startswith(PITCH_NOTE)]
         if meta["pitch_algo"] < pitch_algo(cfg):   # fork：選了 urktv 卻用不了：不說的話「更新旋律分析」按幾次都還在
             notes.append(f"{PITCH_NOTE}（{_PITCH_BAD['why']}），這首先用 CREPE 分析。重開練唱台後，按「更新旋律分析」會再試一次")
+        elif cfg.get("pitch_model") == "urktv" and not cfg["_used_onnx"]:   # 再試也沒用：不提示更新，只說原因
+            notes.append(f"{PITCH_NOTE}（沒有安裝 onnxruntime），這首用原本的方法分析")
         if notes != meta.get("notes", []):
             meta["notes"] = notes
         meta.pop("pitch_stale", None)   # fork（69、70）：分軌改過之後的旋律已經重新分析

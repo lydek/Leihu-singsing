@@ -327,6 +327,31 @@ def test_lyrics_with_few_times_keep_their_order(P, song):
         P.import_lyrics(song, "[00:00.00]作詞：A", {}, "a.lrc")   # 清掉製作資訊後沒有歌詞
 
 
+def test_partly_timed_lyrics_lose_no_lines(P, song):
+    """一半以上有時間：照用，沒有時間的句子留在原本的位置。不到一半：重複的副歌每次都要留著。"""
+    half = "[00:10.00][00:30.00]副歌\n第二句\n[00:20.00]第三句"
+    lrc, _ = P.apply_candidate(song, {**PLAIN, "synced": half})
+    assert lrc == "[00:10.00]副歌\n第二句\n[00:20.00]第三句\n[00:30.00]副歌\n"
+    few = "[00:10.00][00:30.00]副歌\n第二句\n第三句"
+    for lrc, _ in (P.import_lyrics(song, few, {}, "a.lrc"), P.apply_candidate(song, {**PLAIN, "plain": "", "synced": few})):
+        assert [x.split("]")[-1] for x in lrc.split()] == ["副歌", "第二句", "第三句", "副歌"]
+
+
+@pytest.mark.parametrize("site", ["netease", "kugou"])
+def test_online_lyrics_with_few_times_drop_the_old_word_times(P, song, monkeypatch, site):
+    """搜尋到的歌詞直接拿去套用：不能留著網站的逐字時間，和重新分配的句子時間互相矛盾。"""
+    import base64
+
+    raw = "[00:10.00]<00:10.00>我<00:10.50>愛你\n第二句\n第三句"
+    song_row = {"id": 1, "name": "歌", "artists": [], "songname": "歌", "singername": "人", "hash": "h"}
+    monkeypatch.setattr(P, "_http_json", lambda url, *a, **k: {
+        "result": {"songs": [song_row]}, "data": {"info": [song_row]}, "candidates": [{"id": 1, "accesskey": "k"}],
+        "lrc": {"lyric": raw}, "content": base64.b64encode(raw.encode()).decode()})
+    [cand] = getattr(P, f"search_{site}")("歌")
+    lrc, _ = P.apply_candidate(song, cand)
+    assert "<" not in lrc and [x.split("]")[-1] for x in lrc.split()] == ["我愛你", "第二句", "第三句"]
+
+
 @pytest.mark.parametrize("synced", ["", BAD_TIMES, "[00:01.00]第一句\n[00:05.00]第二句"])
 def test_import_aligns_before_checking_the_lead_vocal(P, song, ready, monkeypatch, synced):
     """匯入時歌詞在旋律分析前套用，沒有時間的歌詞這時只有每句 3.5 秒的假時間：要先對齊，才逐句檢查主唱。"""
@@ -683,12 +708,12 @@ def test_stopping_an_alignment_that_went_back_to_the_queue_forgets_it(P, song, m
     assert ("align_wait" in P.read_meta(song)) is (when == "沒有停止")
 
 
-@pytest.mark.parametrize("case", ["same", "edited", "busy"])
+@pytest.mark.parametrize("case", ["same", "edited", "busy", "stopping"])
 def test_alignment_lost_at_shutdown_is_queued_again(P, song, ready, monkeypatch, case):
-    """重開後補排一次；歌詞改過的不能動；這首還在處理（匯入重跑）時先不排，下一輪再看。"""
+    """重開後補排一次；歌詞改過的不能動；這首還在處理（匯入重跑）、按了停止還沒收尾完時先不排，下一輪再看。"""
     from leihu.web import background as B
 
-    queued, busy = [], [case == "busy"]
+    queued, busy, stopping = [], [case == "busy"], [case == "stopping"]
     (song / "lyrics.lrc").write_text(LRC, "utf-8")
     P.auto_align(song, LRC)
     if case == "edited":
@@ -699,11 +724,12 @@ def test_alignment_lost_at_shutdown_is_queued_again(P, song, ready, monkeypatch,
     monkeypatch.setattr(P, "lead_fix_needed", lambda m: False)
     monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外
     monkeypatch.setattr(B, "_busy", lambda sid: busy[0])
+    monkeypatch.setattr(B.jobs, "song_queued_or_running", lambda sid, kind=None, skip_cancelling=False: stopping[0] and not skip_cancelling)
     monkeypatch.setattr(B, "_LEAD_TRIED", set())
     B._lead_fix_scan()
-    if case == "busy":
+    if case in ("busy", "stopping"):
         assert queued == []
-        busy[0] = False
+        busy[0] = stopping[0] = False
         B._lead_fix_scan()
     B._lead_fix_scan()
     assert [sid for sid, _ in queued] == ([] if case == "edited" else [SID])

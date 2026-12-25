@@ -871,7 +871,9 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
     else:
         # fork：只有製作資訊或少數幾句有時間的，也當成沒有時間（同線上歌詞）。
         # [ti:歌名] 和時間標記不是歌詞：留著會佔掉一句的時間、寫進歌詞檔
-        lines = [re.sub(r"\[\d+:[\d:.]*\]|<\d+:[\d:.]*>", "", l).strip() for l in text.splitlines() if not LRC_HEAD.match(l.strip())]
+        if re.search(r"\[\d+:\d+(?:\.\d+)?\]", text):
+            text = plain_text(text)
+        lines = [re.sub(r"\[\d+:[\d:.]*\]", "", l).strip() for l in text.splitlines() if not LRC_HEAD.match(l.strip())]
         lines = [l for l in lines if l]
         auto = d / "lyrics_auto.lrc"
         if auto.exists() and recognition_reliable(read_meta(d)):
@@ -911,7 +913,8 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
     meta = read_meta(d)
     dur = meta.get("duration")
     synced = cand.get("synced") or ""
-    timed = timed_lines(synced)
+    rows = timed_lines(synced)
+    timed = [l for l in rows if l["t"] is not None]
     plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()] or plain_text(synced).splitlines()
     diff = abs(cand["duration"] - dur) if (cand.get("duration") and dur) else None
     reliable = recognition_reliable(meta) and (d / "lyrics_auto.lrc").exists()
@@ -930,6 +933,10 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
         else:
             lines = align_by_voice(plain_lines, d)
             how = ROUGH_HOW
+    if timed:   # fork：中間沒有時間的句子留在原本的位置，不能不見；最前面的照舊不要（多半是歌名、歌手）
+        moved = iter(lines)
+        first = next(i for i, l in enumerate(rows) if l["t"] is not None)
+        lines = [l if l["t"] is None else next(moved) for l in rows[first:]]
     lrc = to_lrc(lines)
     if is_japanese(lrc):   # fork：同 import_lyrics
         lrc = tw_to_ja(lrc)
