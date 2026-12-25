@@ -130,6 +130,17 @@ def test_retry_never_drops_the_only_source(P, song, monkeypatch):
     assert _names(song) == ["source.opus"]
 
 
+def test_kept_file_is_on_disk_before_the_old_one_goes(P, song, monkeypatch):
+    """斷電時不能只剩還在系統快取裡的那一份：先寫進磁碟，才刪舊的 mix。"""
+    P.save_stem(song, "mix", np.zeros((2, 4410), np.float32))
+    _encode(song / "original.opus", "opus")
+    at_flush = []
+    monkeypatch.setattr(P, "_flush_to_disk", lambda f: at_flush.append((f.name, _names(song))))
+    P.step_import(song, _quiet)
+    assert at_flush == [("original.opus", ["mix.flac", "original.opus"])]
+    assert _names(song) == ["source.opus"]
+
+
 def test_rename_failure_falls_back_to_mix(P, song, monkeypatch):
     _encode(song / "original.opus", "opus")
     real = P._replace_retry
@@ -228,6 +239,16 @@ def _start_late(path, n):
     path.write_bytes(raw)
 
 
+def test_unreadable_source_says_why(P, song, monkeypatch):
+    """m4a 只能靠 ffmpeg 讀：找不到時 audioread 的例外沒有文字，畫面不能只寫「AI 分離失敗，保留原本的分軌：」。"""
+    from audioread.exceptions import NoBackendError
+
+    (song / "source.m4a").write_bytes(b"x")
+    monkeypatch.setattr(P, "read_audio", lambda *a, **k: (_ for _ in ()).throw(NoBackendError()))
+    with pytest.raises(P.UserError, match=r"無法讀取這個音訊檔（\.m4a）.*ffmpeg"):
+        P.read_mix(song)
+
+
 def test_opus_starts_at_the_first_sample(P, song):
     """libsndfile 開檔後直接讀這種 Opus 會偏移，新舊流程的分離結果就會不同。"""
     f = _encode(song / "a.opus", "opus")
@@ -268,8 +289,28 @@ def test_storage_never_counts_or_deletes_the_source(P, kept):
 
 
 def test_partial_downloads_are_not_the_original(P, song):
-    for name in ("original.webm.part", "original.webm.ytdl", "original.temp.m4a", "original.webm.part-Frag3"):
+    for name in ("original.m4a.part", "original.webm.part", "original.webm.ytdl", "original.temp.m4a", "original.webm.part-Frag3"):
         (song / name).write_bytes(b"x")
     assert P._find_original(song) is None
-    (song / "original.opus").write_bytes(b"x")
+    _encode(song / "original.opus", "opus")
     assert P._find_original(song).name == "original.opus"
+    P.step_import(song, _quiet)
+    assert _names(song) == ["source.opus"]
+
+@pytest.mark.parametrize("state", ["queued", "paused", "cancelled", "failed"])
+@pytest.mark.parametrize("half", ["original.webm.part", "original.opus"])
+def test_unfinished_download_is_not_imported(P, song, state, half):
+    """下載或轉檔到一半就停掉的歌，按「重新分離」不能把半個檔案當成整首匯入。之後照樣可以重新下載。"""
+    _encode(song / half, "opus")   # 讀得到，只是不完整
+    P.update_meta(song, source_url="https://youtu.be/abcdefghijk", dl_state=state)
+    with pytest.raises(P.UserError, match="還沒從 YouTube 下載完"):
+        P.process_song(SID, ["separate"])(_quiet)
+    assert _names(song) == [half] and not P.read_meta(song)["steps"].get("import")
+
+
+def test_prefetched_song_can_be_processed_before_its_turn(P, song):
+    """預先下載好的歌還標著排隊中，檔案已經完整。"""
+    _encode(song / "original.opus", "opus")
+    P.update_meta(song, source_url="https://youtu.be/abcdefghijk", dl_state="queued", prefetched=True)
+    P.step_import(song, _quiet)
+    assert _names(song) == ["source.opus"]

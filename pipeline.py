@@ -1046,7 +1046,7 @@ def mix_path(d: Path) -> Path:
 def read_mix(d: Path) -> np.ndarray:
     """fork：重新分離用的原曲。ffmpeg 解碼到一半失敗時不會報錯，只會變短：不能拿去蓋掉完整的分軌。"""
     src = mix_path(d)
-    y = read_audio(src)
+    y = _read_original(src)
     got, want = y.shape[1] / SR, read_meta(d).get("duration")
     if want and got < want - 1:
         raise UserError(f"原曲只讀到 {got:.0f} 秒（全長 {want:.0f} 秒），沒有重新分離")
@@ -1566,6 +1566,7 @@ def _keep_source(d: Path, src: Path, n: int) -> bool:
     if re.fullmatch(r"\.(wav|tmp|part.*)", src.suffix.lower()) or src.stat().st_size > 0.25 * 4 * n:
         return False
     try:
+        _flush_to_disk(src)   # 之後只剩這一份
         for f in (*d.glob("source.*"), *d.glob("mix.flac"), *d.glob("mix.wav")):   # 先刪：mix_path 會先用舊的 mix
             f.unlink()
         _replace_retry(src, d / f"source{src.suffix}")
@@ -1575,17 +1576,25 @@ def _keep_source(d: Path, src: Path, n: int) -> bool:
         return False
 
 
-def step_import(d: Path, report) -> None:
-    report("讀取音訊", 0.02)
-    src = next(d.glob("original.*"), None) or next(d.glob("source.*"), None)
-    if src is None:
-        raise UserError("找不到這首歌的原始音訊檔，請重新匯入")
+def _read_original(src: Path) -> np.ndarray:
     try:
-        y = read_audio(src)
+        return read_audio(src)
     except Exception as e:
         raise UserError(
             f"無法讀取這個音訊檔（{src.suffix}）。wav、mp3、flac、ogg 可直接讀；"
             "m4a/aac 需要先安裝 ffmpeg。") from e
+
+
+def step_import(d: Path, report) -> None:
+    report("讀取音訊", 0.02)
+    meta = read_meta(d)
+    # fork：還沒下載完（下載成功才清掉 dl_state），資料夾裡可能是半個檔案，檔名看不出來。預先下載好的除外
+    if meta.get("dl_state") and not meta.get("prefetched"):
+        raise UserError("這首歌還沒從 YouTube 下載完。排隊中的會自動處理，取消或失敗的請按「重新下載」")
+    src = _find_original(d) or next(d.glob("source.*"), None)
+    if src is None:
+        raise UserError("找不到這首歌的原始音訊檔，請重新匯入")
+    y = _read_original(src)
     mix = None if _keep_source(d, src, y.shape[1]) else save_stem(d, "mix", y)
     peak = float(np.max(np.abs(y))) if y.size else 0.0
     lufs = integrated_loudness(y, SR)

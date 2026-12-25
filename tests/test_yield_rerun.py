@@ -47,12 +47,18 @@ def _defer_first_separate(monkeypatch, P, defer=True):
     return calls
 
 
-@pytest.fixture
-def yt(fresh, app_module):
+@pytest.fixture(params=["wav", "opus"])   # opus：保留成 source.opus，沒有 mix.flac
+def yt(request, fresh, app_module):
     """排隊中的 YouTube 歌：還沒下載。step_youtube 換成寫入原始檔、清掉 dl_state（同真的下載成功）。"""
+    import soundfile as sf
+
     import pipeline as P
 
-    original = fresh / "original.wav"
+    original = fresh / f"original.{request.param}"
+    if request.param == "opus":
+        noise = sf.read(fresh / "original.wav")[0]
+        sf.write(original, noise, 48000, format="OGG", subtype="OPUS")
+        (fresh / "original.wav").unlink()
     saved = original.read_bytes()
     original.unlink()
     P.update_meta(fresh, source_url="https://www.youtube.com/watch?v=x", dl_state="queued")
@@ -60,6 +66,8 @@ def yt(fresh, app_module):
 
     def step_youtube(d, url, report):
         downloads.append(url)
+        for f in d.glob("original.*"):   # 真的下載也會先清掉上次留下的
+            f.unlink()
         original.write_bytes(saved)
         P.set_dl_state(d, None)
 
@@ -252,4 +260,4 @@ def test_youtube_imported_without_mix_still_downloads(yt, monkeypatch):
     _defer_first_separate(monkeypatch, P, defer=False)
     P.youtube_job(SID, "https://www.youtube.com/watch?v=x")(lambda *a: None)
     assert len(downloads) == 1
-    assert P.stem_path(d, "mix").exists()
+    assert P.mix_path(d).exists()
