@@ -55,7 +55,7 @@ async function fillOutDevices(saved: string, savedMon: string) {
   outOpts.value = build(saved, "系統預設"); monOpts.value = build(savedMon, "（未設定）");
 }
 
-const MODS = [["uvr", "AI 人聲分離"], ["crepe", "CREPE 音高"], ["whisper", "Whisper 歌詞辨識"], ["pedalboard", "高品質移調"], ["opencc", "台灣繁體轉換"], ["anthropic", "Claude 連線"], ["kana", "日文假名標音"], ["cuda", "顯示卡加速"]];
+const MODS = [["uvr", "AI 人聲分離"], ["crepe", "音高分析"], ["whisper", "Whisper 歌詞辨識"], ["pedalboard", "高品質移調"], ["opencc", "台灣繁體轉換"], ["anthropic", "Claude 連線"], ["kana", "日文假名標音"], ["cuda", "顯示卡加速"]];
 const parallelNote = () => st.value.parallel_ok === false
   ? (st.value.vram ? `這台電腦的顯示卡記憶體是 ${(st.value.vram / 1073741824).toFixed(0)} GB，不到 10 GB，同時分離反而比較慢，所以不啟用。` : "需要 10 GB 以上記憶體的顯示卡才能啟用。") : "";
 

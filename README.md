@@ -59,7 +59,7 @@ API 金鑰、歌曲庫、用量紀錄都存在安裝資料夾裡的 `config.json
 
 ## 使用的開源專案
 
-[audio-separator](https://github.com/nomadkaraoke/python-audio-separator)（UVR MDX-Net 模型）、[torchcrepe](https://github.com/maxrporter/torchcrepe)、[faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[OpenCC](https://github.com/BYVoid/OpenCC)、[taibun](https://github.com/andreihar/taibun)（字典資料 CC BY-SA 4.0）、[pedalboard](https://github.com/spotify/pedalboard)、[yt-dlp](https://github.com/yt-dlp/yt-dlp)、[pywebview](https://github.com/r0x0r/pywebview)、[LRCLIB](https://lrclib.net/)。
+[audio-separator](https://github.com/nomadkaraoke/python-audio-separator)（UVR MDX-Net 模型）、[urktv-pitch](https://huggingface.co/urktv/urktv-pitch)（旋律分析，微調自 [FCPE](https://github.com/CNChTu/FCPE)，MIT）、[torchcrepe](https://github.com/maxrporter/torchcrepe)、[faster-whisper](https://github.com/SYSTRAN/faster-whisper)、[OpenCC](https://github.com/BYVoid/OpenCC)、[taibun](https://github.com/andreihar/taibun)（字典資料 CC BY-SA 4.0）、[pedalboard](https://github.com/spotify/pedalboard)、[yt-dlp](https://github.com/yt-dlp/yt-dlp)、[pywebview](https://github.com/r0x0r/pywebview)、[LRCLIB](https://lrclib.net/)。
 
 ## 授權
 

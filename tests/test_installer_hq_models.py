@@ -84,6 +84,20 @@ def test_hq_download_failure_does_not_fail_install(installer, monkeypatch):
     assert installer.state["progress"][-1] == 1
 
 
+@pytest.mark.parametrize("ok", [True, False])
+def test_pitch_model_is_downloaded_and_failure_is_not_fatal(installer, monkeypatch, ok):
+    """旋律分析模型：還沒有才下載；失敗時照樣裝完（第一次匯入歌曲時會再試）。"""
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
+    monkeypatch.setattr(installer, "model_ok", lambda p: p.name != installer.PITCH_MODEL)
+    said, asked = [], []
+    monkeypatch.setattr(installer, "say", said.append)
+    monkeypatch.setattr(installer, "probe", lambda code, *a, **k: (asked.append(a), (ok or not a, "ok" if ok else "連線失敗"))[1])
+    installer.prefetch_models("cpu")
+    assert asked.count((installer.PITCH_MODEL,)) == 1
+    assert any(("✓" if ok else "✗") + " 旋律分析模型" in s for s in said)
+    assert installer.state["progress"][-1] == 1
+
+
 def test_hq_models_flag_flows_from_nsis_to_installer():
     nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
     ps1 = (ROOT / "setup" / "install.ps1").read_text("utf-8-sig")

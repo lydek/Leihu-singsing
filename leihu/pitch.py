@@ -8,6 +8,35 @@ HOP = 160            # 10 ms
 HOP_S = HOP / PITCH_SR
 
 
+SAL_CENTS = np.linspace(1200 * np.log2(32.7 / 10), 1200 * np.log2(1975.5 / 10), 360)   # urktv（FCPE）每一格的音高：10 Hz 以上幾音分
+
+
+def decode_salience(sal: np.ndarray, fmin: float = 65.0, fmax: float = 1100.0) -> tuple[np.ndarray, np.ndarray]:
+    """fork：音高模型的輸出（影格, 360 格的把握度）→（f0, 把握度）。
+    連貫解碼：轉移矩陣和 torchcrepe 的 viterbi 相同（一個影格最多走 11 格），不會有單獨幾格忽然跳八度；
+    再取路徑附近 9 格的加權平均，音高才不會只有 20 音分一級。"""
+    import librosa
+    lo, hi = np.searchsorted(SAL_CENTS, 1200 * np.log2(np.array([fmin, fmax]) / 10))
+    s = np.clip(sal[:, lo:hi], 1e-4, 1).astype(np.float64)
+    move = np.maximum(12 - np.abs(np.subtract.outer(np.arange(hi - lo), np.arange(hi - lo))), 0.0)
+    path = librosa.sequence.viterbi((s / s.sum(1, keepdims=True)).T, move / move.sum(1, keepdims=True)) + lo
+    near = np.clip(path[:, None] + np.arange(-4, 5), 0, sal.shape[1] - 1)
+    w = np.take_along_axis(sal, near, 1)
+    return 10 * 2 ** ((w * SAL_CENTS[near]).sum(1) / np.maximum(w.sum(1), 1e-12) / 1200), w.max(1)
+
+
+def grow_voiced(conf: np.ndarray, sure: float, weak: float, most: int = 25) -> np.ndarray:
+    """fork：把「確定有聲音」（> sure）的段落往前後延伸到中等把握（> weak）的影格，最多 0.25 秒。"""
+    voiced, ok = conf > sure, conf > weak
+    for _ in range(most):
+        near = np.pad(voiced, 1)
+        grow = ok & ~voiced & (near[:-2] | near[2:])
+        if not grow.any():
+            break
+        voiced = voiced | grow
+    return voiced
+
+
 def bridge_gaps(midi: np.ndarray, max_gap: int = 12, tol: float = 1.0) -> np.ndarray:
     """前後音高接近（1 個半音內）而且只斷了很短（0.12 秒內）的地方直接連起來。"""
     out = midi.copy()

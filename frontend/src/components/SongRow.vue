@@ -59,7 +59,7 @@ const todos = computed(() => {
   if (hqUpgrade.value) t.push({ text: "升級高品質分離", tip: "用高品質模型重新分離主唱與合音，並重新分析旋律（歌詞不變）", act: hqsep });
   if (!s.fine_queued && s.fine_suggest && !s.fine_done && st.value.separate) t.push({ text: "建議精細分離",
     tip: `這首合音比較多（合音約是主唱的 ${Math.round((s.harmony || 0) * 100)}%），用最精細的方式重新分離主唱與合音，旋律會更準（歌詞不變）`, act: fine });
-  if (st.value.pitch && !(s.pitch_algo >= 2)) t.push({ text: "更新旋律分析", tip: "用 1.4.2 改良的方式重新分析旋律（約 1 分鐘，不影響歌詞與錄音）", act: () => repitch(s.id) });
+  if (st.value.pitch && !(s.pitch_algo >= 3)) t.push({ text: "更新旋律分析", tip: "用新的模型重新分析旋律（幾秒鐘，不影響歌詞與錄音）", act: () => repitch(s.id) });
   if (lyricsWeak.value) t.push({ text: "建議找線上歌詞", tip: "自動辨識不夠準確，已先留白" });
   if (s.lyrics_pending) t.push({ text: "有線上歌詞可選" });
   if (s.lyrics_flag) t.push({ text: "⚑ 歌詞待修", tip: "直播中標記的：歌詞不準，待處理" });
