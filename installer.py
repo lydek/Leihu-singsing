@@ -52,6 +52,7 @@ _SELF = _Self()
 TORCH = {"torch": "2.11.0", "torchaudio": "2.11.0", "torchvision": "0.26.0"}
 ORT_VERSION = "1.22.0"
 SEP_MODELS = ["UVR-MDX-NET-Inst_HQ_3.onnx", "UVR_MDXNET_KARA_2.onnx"]
+PITCH_MODEL = "urktv-pitch-fast-v2.onnx"   # 同 leihu/core/separation.py 的 PITCH_ONNX
 WHISPER = "large-v3-turbo"
 HQ_MODELS_ARG = "--hq-models"   # 安裝頁勾了「先下載高品質分離模型」（install.ps1 -HqModels）
 HQ_MODELS_SIZE = 1.553e9   # 高品質人聲／伴奏＋主唱／合音模型（leihu/core/separation.py 的 MODEL_FILES）
@@ -728,6 +729,13 @@ def prefetch_models(tag: str = "cpu") -> None:
         say(f"  {'✓' if ok else '✗'} 人聲分離模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
     else:
         say("  ✓ 人聲分離模型已存在")
+    # fork：旋律分析模型（48 MB）。下載失敗時程式會在分析第一首歌時再試，還是不行就用 CREPE
+    if not model_ok(uvr / PITCH_MODEL):
+        say("  下載旋律分析模型（約 50 MB）…")
+        ok, out = probe("import pipeline; pipeline.ensure_model(sys.argv[2]); print('ok')", PITCH_MODEL, timeout=900)
+        say(f"  {'✓' if ok else '✗'} 旋律分析模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
+    else:
+        say("  ✓ 旋律分析模型已存在")
     progress(0.2, "歌詞辨識模型")
     hq = tag != "cpu" and HQ_MODELS_ARG in sys.argv   # 沒有顯示卡加速時用不到高品質模型：不下載
     wend = 0.6 if hq else 1

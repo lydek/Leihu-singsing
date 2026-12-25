@@ -47,7 +47,11 @@ _RAW_CFG = "https://raw.githubusercontent.com/TRvlvr/application_data/main/mdx_m
 _GH_UVR = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/"
 _GH_AS = "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/"
 _HQ_YAML = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956_config.yaml"
+# fork：旋律分析模型（MIT，URKTV 微調自 CN_ChiTu 的 FCPE）。釘住 revision，2026-12-25 下載核對過
+PITCH_ONNX = "urktv-pitch-fast-v2.onnx"
 MODEL_FILES = {   # 檔名 → (大小, SHA-256, 下載網址…)
+    PITCH_ONNX: (47798721, "4bd11666ec5fb5758ba014bc20072b68d202ce2b5a14caa219de105ef4a8140a", [
+        "https://huggingface.co/urktv/urktv-pitch/resolve/a9a9a182f517fcaacd873db1c677bb9c9a7c6de9/" + PITCH_ONNX]),
     "UVR-MDX-NET-Inst_HQ_3.onnx": (66759214, "317554b07fe1ea5279a77f2b1520a41ea4b93432560c4ffd08792c30fddf9adc", [
         _HF_UVR + "MDXNet/UVR-MDX-NET-Inst_HQ_3.onnx", _GH_UVR + "UVR-MDX-NET-Inst_HQ_3.onnx"]),
     "UVR_MDXNET_KARA_2.onnx": (52786726, "bf32e15105a09c0f7dddd2b67346146334d6f3ecb399ed7638eba2ab07cbf5f4", [

@@ -8,7 +8,7 @@
   工作名稱跟著目前的工作走，所以 Whisper 的 VAD session 會記成 whisper，不會誤標成 separate；
 - separate 模型 <檔名>：audio-separator 載入模型時的 torch_device 與要求的 provider（Roformer 等 PyTorch 模型
   的「實際」看 torch_device，MDX 等 ONNX 模型看上面的 onnx 那行）；
-- pitch torchcrepe：torchcrepe.predict 收到的 model、device；
+- pitch onnx：旋律分析模型（urktv）的 providers；pitch torchcrepe：改用 CREPE 時 torchcrepe.predict 收到的 model、device；
 - whisper 模型：每次建立 faster_whisper.WhisperModel 都記 device、compute_type。
 """
 
@@ -94,6 +94,7 @@ def _pitch(orig):
     def run(P, progress, *a, **k):
         TASK["name"] = "pitch"
         _source(P)
+        _hook_onnx()  # 旋律分析用 urktv（ONNX）：記成 pitch onnx
         import torchcrepe
 
         if not getattr(torchcrepe, "_leihu_hooked", False):

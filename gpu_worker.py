@@ -764,7 +764,7 @@ class Pool:
         check = getattr(CURRENT, "check", None)
         stall = _stall(name, args)
         t0 = last = time.time()
-        print(f"[gpu] {name} 交給{'CPU ' if self.cpu else ''}處理程式 {w.pid}" + ("（直播中，低優先順序）" if low else ""),
+        print(f"[gpu] {name} 交給{'CPU ' if self.cpu else ''}處理程式 {w.pid}" + ("（低優先順序）" if low else ""),
               flush=True)
 
         def died() -> RuntimeError:
