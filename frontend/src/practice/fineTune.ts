@@ -332,7 +332,7 @@ const ftNeedSp = (a: { c: string }, b: { c: string }) => ![a, b].some(u => CJK_R
 export function ftMoveAcross(dir: number) {   // 句首的字移到上一句結尾／句尾的字移到下一句開頭
   if (!FT.sel) return;
   const li = FT.sel.li, l = S.lines[li], u = l.chars![FT.sel.i], o = S.lines[li + dir];
-  if (!o) return;
+  if (!o || l.chars!.filter(x => !isPunct(x.c)).length < 2) return;   // 只剩一個字：不能把這句搬空（同按鈕的條件）
   ftEnsureChars(li + dir);
   const step = { ...ftAt(), checks: [...ftResolve(l), ...ftResolve(o)] };   // 字搬過句子了：兩句的沒把握位置都不準了
   l.chars!.splice(FT.sel.i, 1);

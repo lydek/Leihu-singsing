@@ -43,6 +43,16 @@ export function parseLrc(text: string) {
   return out;
 }
 
+/* fork：有字的每一句，照演唱順序；沒有時間的跟在原本的前一句後面，前一句重複好幾次時跟第一次（同後端 _in_order） */
+export function orderedLrc(text: string) {
+  let prev = -1;
+  return text.split(/\r?\n/).flatMap(raw => {
+    const row = parseLrc(raw).filter(l => l.text).sort((a, b) => a.t! - b.t!);
+    prev = row[0]?.t ?? prev;
+    return row.map(l => ({ l, at: l.t ?? prev }));
+  }).sort((a, b) => a.at - b.at).map(x => x.l);
+}
+
 export const lrcTime = (t: number) => { t = Math.max(0, t); const m = Math.floor(t / 60); return `${String(m).padStart(2, "0")}:${(t - m * 60).toFixed(2).padStart(5, "0")}`; };
 /* 2.4.2（上游 b18d838）：歌詞文字框平常不顯示逐字時間標記（<01:23.45>），改字或改句子時間時逐字時間自動保留 */
 const LRC_TAG = /<\d+:\d+(?:\.\d+)?>/g;

@@ -37,6 +37,7 @@ for (const [lines, [li, i], dir, want] of [
   [["第一句", "第二句"], [1, 0], -1, ["第一句第", "二句"]],
   [["第一句", "第二句"], [0, 2], 1, ["第一", "句第二句"]],
   [["Hello", "愛你"], [1, 0], -1, ["Hello愛", "你"]],
+  [["第一句", "你！"], [1, 0], -1, ["第一句", "你！"]],   // 只剩一個字：不能搬空
 ] as [string[], [number, number], number, string[]][]) {
   S.lines = lines.map(text => ({ text, t: 1, chars: splitUnits(text).map((u, n) => ({ ...u, t: n })) })) as any;
   S.lrc = "";
@@ -45,7 +46,7 @@ for (const [lines, [li, i], dir, want] of [
   ftMoveAcross(dir);
   await flushLyrics();
   assert.deepEqual(S.lines.map(l => l.text), want);
-  assert.equal(puts, 1, String(want));   // 改完自動存檔
+  assert.equal(puts, String(want) === String(lines) ? 0 : 1, String(want));   // 改完自動存檔
 }
 
 // ---- 畫面迴圈先排下一幀，畫一次出錯不會整個停住（test_fine_tune_frame_keeps_scheduling_after_an_error）

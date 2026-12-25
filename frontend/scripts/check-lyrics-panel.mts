@@ -338,6 +338,13 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   S.lines[1].t += 0.1; commitLines(false);
   assert.equal(S.lrc, "開頭\n[00:01.00]一\n二\n二之二\n[00:03.10]三\n");
   assert.equal(LP.ref, "開頭\n一\n二\n二之二\n三");
+  // 一行好幾個時間的副歌，後面沒有時間的句子跟第一次：存檔和框裡的順序一樣，和後端也一樣
+  S.lrc = "[00:10.00][01:00.00]副歌\n補一句\n[00:20.00]主歌"; setLines(S.lrc); LP.ref = "副歌\n補一句\n主歌\n副歌";
+  for (let i = 0; i < 2; i++) {
+    S.lines[1].t += 0.1; commitLines(false);
+    assert.equal(S.lrc, `[00:10.00]副歌\n補一句\n[00:20.${i + 1}0]主歌\n[01:00.00]副歌\n`);
+    assert.equal(LP.ref, "副歌\n補一句\n主歌\n副歌");
+  }
   // 自己貼的正確歌詞拿去對齊、再復原：貼的還在，可以再對齊一次
   S.lrc = "[00:01.00]粗略"; setLines(S.lrc); clearUndo(); LP.ref = "正確";
   globalThis.fetch = (async (url: string) => json(url.endsWith("/claude/align") ? { lrc: "[00:01.00]正確", usage: {} } : { jobs: [] })) as any;

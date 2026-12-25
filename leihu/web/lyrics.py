@@ -483,7 +483,8 @@ def export_lyrics(sid):
         body = "\n".join(l for l in text.splitlines() if not __import__("re").match(r"^\[(ti|ar|al|re|by|offset|length):", l))
         out = head + body.strip() + "\n"   # 保留逐字時間標記
     elif fmt == "txt":
-        out = "\n".join(l["text"] for l in lines) + "\n"
+        rows = [r for r in map(P.parse_lrc, text.splitlines()) if r]   # fork：沒有時間的句子留在原本的位置，不排到最後
+        out = "\n".join(l["text"] for l in P._in_order(rows)) + "\n"
     else:
         timed = [l for l in lines if l["t"] is not None]
         if not timed:
