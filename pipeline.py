@@ -1043,17 +1043,25 @@ def mix_path(d: Path) -> Path:
     return p if p.exists() else next(d.glob("source.*"), p)
 
 
+def read_mix(d: Path) -> np.ndarray:
+    """fork：重新分離用的原曲。ffmpeg 解碼到一半失敗時不會報錯，只會變短：不能拿去蓋掉完整的分軌。"""
+    src = mix_path(d)
+    y = read_audio(src)
+    got, want = y.shape[1] / SR, read_meta(d).get("duration")
+    if want and got < want - 1:
+        raise UserError(f"原曲只讀到 {got:.0f} 秒（全長 {want:.0f} 秒），沒有重新分離")
+    if want and abs(got - want) > 0.05:   # 解碼器更新後開頭的處理可能不同，分軌會和歌詞對不齊
+        log_error(f"read_mix {d.name}", IOError(f"{src.name} 解碼後 {got:.3f} 秒，匯入時是 {want} 秒"))
+    return y
+
+
 def decode_mix(d: Path, tmp: Path) -> Path:
     """fork：分離用的原曲。保留原檔的歌（source.*）解碼成 tmp 裡的 mix.flac，和匯入時另存一份的做法相同。"""
     src = mix_path(d)
     if not src.name.startswith("source."):
         return src
-    y = read_audio(src)
-    want = read_meta(d).get("duration")
-    if want and abs(y.shape[1] / SR - want) > 0.05:   # 解碼器更新後開頭的處理可能不同，分軌會和歌詞對不齊
-        log_error(f"decode_mix {d.name}", IOError(f"{src.name} 解碼後 {y.shape[1] / SR:.3f} 秒，匯入時是 {want} 秒"))
     out = tmp / "mix.flac"
-    write_wav(out, y)
+    write_wav(out, read_mix(d))
     return out
 
 
@@ -1549,10 +1557,14 @@ def norm_gain_db(meta: dict, gains: dict | None = None) -> float:
     return round(float(np.clip(TARGET_LUFS - lufs, NORM_MIN_DB, NORM_MAX_DB)), 2)
 
 
-def _keep_source(d: Path, src: Path) -> bool:
-    """fork：匯入的檔案留著當原曲（source.*），不另存 mix.flac。回傳有沒有成功；失敗時照舊存 mix.flac。"""
+def _keep_source(d: Path, src: Path, n: int) -> bool:
+    """fork：匯入的檔案留著當原曲（source.*），不另存 mix.flac。回傳有沒有留；沒留時照舊存 mix.flac。n：解碼後的取樣數。
+    不到 16 位元 PCM 的 25% 才留（docs/stem-compression-plan.md 第 5 節）：YouTube 約 10%、MP3 320k 約 23%；一般的 FLAC、
+    影片檔比較大。WAV 沒有壓縮過，低取樣率的也不留；叫 .tmp、.part 的，搬移歌曲庫、定期清理會當成暫存檔。"""
     if src.name.startswith("source."):   # 上次改名後、記下「已匯入」之前程式關閉：這是唯一的一份，不能動
         return True
+    if re.fullmatch(r"\.(wav|tmp|part.*)", src.suffix.lower()) or src.stat().st_size > 0.25 * 4 * n:
+        return False
     try:
         for f in (*d.glob("source.*"), *d.glob("mix.flac"), *d.glob("mix.wav")):   # 先刪：mix_path 會先用舊的 mix
             f.unlink()
@@ -1574,10 +1586,7 @@ def step_import(d: Path, report) -> None:
         raise UserError(
             f"無法讀取這個音訊檔（{src.suffix}）。wav、mp3、flac、ogg 可直接讀；"
             "m4a/aac 需要先安裝 ffmpeg。") from e
-    # fork：檔案不到 16 位元 PCM 的 25% 才保留（docs/stem-compression-plan.md 第 5 節）：YouTube 約 10%、MP3 320k 約 23%；
-    # 一般的 FLAC、影片檔比較大，照舊存成 mix.flac。WAV 沒有壓縮過，低取樣率的也不保留
-    keep = src.suffix.lower() != ".wav" and src.stat().st_size <= 0.25 * 4 * y.shape[1] and _keep_source(d, src)
-    mix = None if keep else save_stem(d, "mix", y)
+    mix = None if _keep_source(d, src, y.shape[1]) else save_stem(d, "mix", y)
     peak = float(np.max(np.abs(y))) if y.size else 0.0
     lufs = integrated_loudness(y, SR)
     with _META_LOCK:   # fork：讀出 steps 到寫回之間不讓別的執行緒改，免得蓋掉別人剛記下的步驟
@@ -2412,7 +2421,7 @@ def clean_song(d: Path, used=lambda: 0.0, variant_idle: float = 1800.0) -> int:
     if td.is_dir():
         old += [(f, PREVIEW_KEEP_S) for f in (*td.glob("*.vocal_*.wav"), *td.glob("*.preview.wav"))]
     for f, age in old:
-        if f.name.startswith(("original.", "source.")):
+        if f.name.startswith("original."):
             continue   # fork：匯入的原始檔（使用者選的檔案可能就叫 .tmp）
         try:
             st = f.stat()

@@ -103,9 +103,8 @@ def step_youtube(d: Path, url: str, report) -> None:
         raise UserError("找不到 ffmpeg，無法轉換 YouTube 音訊")
 
     def attempt() -> tuple[int, str, str]:
-        for f in d.glob("original.*"):   # fork：上次中斷留下的，不能當成這次下載好的
-            with contextlib.suppress(OSError):
-                f.unlink()
+        for f in d.glob("original.*"):   # fork：上次中斷留下的，不能當成這次下載好的；刪不掉就不下載，匯入時分不出是哪一個
+            _retry_locked(f.unlink)
         args = [sys.executable, "-m", "yt_dlp", "--no-playlist", "-f", "bestaudio/best",
                 # fork：保留 YouTube 原本的編碼（Opus、AAC），不重新壓縮；兩種都不是的才會轉成 MP3，用最高音質
                 "-x", "--audio-format", "best", "--audio-quality", "0", "--ffmpeg-location", str(Path(ff).parent),

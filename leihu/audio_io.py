@@ -22,6 +22,8 @@ def load_audio(path: Path, sr: int, mono: bool) -> np.ndarray:
     這不是「soundfile 讀不了」，不能退回 audioread。"""
     with sf.SoundFile(str(path)) as f:
         sr_native = f.samplerate
+        if f.subtype == "OPUS":   # libsndfile 1.2.2 開檔後直接讀會偏移 24 個取樣（0.5 毫秒），先回到開頭就和 ffmpeg 相同
+            f.seek(0)
         y = f.read(frames=-1, dtype="float32", always_2d=False).T
     if mono:
         _check_finite(y)   # librosa.to_mono
