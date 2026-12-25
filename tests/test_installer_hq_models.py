@@ -86,14 +86,28 @@ def test_hq_download_failure_does_not_fail_install(installer, monkeypatch):
 
 @pytest.mark.parametrize("ok", [True, False])
 def test_pitch_model_is_downloaded_and_failure_is_not_fatal(installer, monkeypatch, ok):
-    """旋律分析模型：還沒有才下載；失敗時照樣裝完（第一次匯入歌曲時會再試）。"""
+    """旋律分析模型交給 ensure_model（核對 SHA-256，已經有就不下載）；失敗時照樣裝完（第一次匯入歌曲時會再試）。"""
     monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
-    monkeypatch.setattr(installer, "model_ok", lambda p: p.name != installer.PITCH_MODEL)
     said, asked = [], []
+
+    def ensure_model(name):
+        asked.append(name)
+        if not ok:
+            raise OSError("連線失敗")
+
+    def probe(code, *args, **k):
+        if "ensure_model" not in code:
+            return True, "ok"
+        monkeypatch.setitem(sys.modules, "pipeline", types.SimpleNamespace(ensure_model=ensure_model))
+        try:   # 真的執行傳過去的程式碼；參數照 installer.probe：argv[1] 是程式資料夾，之後才是 args
+            exec(code, {"sys": types.SimpleNamespace(argv=["-c", str(ROOT), *map(str, args)])})  # noqa: S102  installer.py 自己的程式碼
+        except OSError as e:
+            return False, str(e)
+        return True, "ok"
     monkeypatch.setattr(installer, "say", said.append)
-    monkeypatch.setattr(installer, "probe", lambda code, *a, **k: (asked.append(a), (ok or not a, "ok" if ok else "連線失敗"))[1])
+    monkeypatch.setattr(installer, "probe", probe)
     installer.prefetch_models("cpu")
-    assert asked.count((installer.PITCH_MODEL,)) == 1
+    assert asked == [installer.PITCH_MODEL]
     assert any(("✓" if ok else "✗") + " 旋律分析模型" in s for s in said)
     assert installer.state["progress"][-1] == 1
 

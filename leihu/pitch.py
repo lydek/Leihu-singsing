@@ -20,8 +20,10 @@ def decode_salience(sal: np.ndarray, fmin: float = 65.0, fmax: float = 1100.0) -
     s = np.clip(sal[:, lo:hi], 1e-4, 1).astype(np.float64)
     move = np.maximum(12 - np.abs(np.subtract.outer(np.arange(hi - lo), np.arange(hi - lo))), 0.0)
     path = librosa.sequence.viterbi((s / s.sum(1, keepdims=True)).T, move / move.sum(1, keepdims=True)) + lo
-    near = np.clip(path[:, None] + np.arange(-4, 5), 0, sal.shape[1] - 1)
-    w = np.take_along_axis(sal, near, 1)
+    near = path[:, None] + np.arange(-4, 5)
+    inside = (near >= lo) & (near < hi)   # 範圍外的峰值不能把音高拉出去，也不能算進把握度
+    near = np.clip(near, lo, hi - 1)
+    w = np.take_along_axis(sal, near, 1) * inside
     return 10 * 2 ** ((w * SAL_CENTS[near]).sum(1) / np.maximum(w.sum(1), 1e-12) / 1200), w.max(1)
 
 

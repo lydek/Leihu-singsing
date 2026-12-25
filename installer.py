@@ -729,13 +729,11 @@ def prefetch_models(tag: str = "cpu") -> None:
         say(f"  {'✓' if ok else '✗'} 人聲分離模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
     else:
         say("  ✓ 人聲分離模型已存在")
-    # fork：旋律分析模型（48 MB）。下載失敗時程式會在分析第一首歌時再試，還是不行就用 CREPE
-    if not model_ok(uvr / PITCH_MODEL):
-        say("  下載旋律分析模型（約 50 MB）…")
-        ok, out = probe("import pipeline; pipeline.ensure_model(sys.argv[2]); print('ok')", PITCH_MODEL, timeout=900)
-        say(f"  {'✓' if ok else '✗'} 旋律分析模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
-    else:
-        say("  ✓ 旋律分析模型已存在")
+    # fork：旋律分析模型（48 MB）。ensure_model 會核對 SHA-256，已經有正確的檔案就不連網路；
+    # 下載失敗時程式會在分析第一首歌時再試，還是不行就用 CREPE
+    say("  檢查旋律分析模型（沒有時下載，約 50 MB）…")
+    ok, out = probe("import pipeline; pipeline.ensure_model(sys.argv[2]); print('ok')", PITCH_MODEL, timeout=900)
+    say(f"  {'✓' if ok else '✗'} 旋律分析模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
     progress(0.2, "歌詞辨識模型")
     hq = tag != "cpu" and HQ_MODELS_ARG in sys.argv   # 沒有顯示卡加速時用不到高品質模型：不下載
     wend = 0.6 if hq else 1

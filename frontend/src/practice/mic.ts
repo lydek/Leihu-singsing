@@ -528,7 +528,7 @@ export async function selectTake(id: string) {
   try { t = await api(`/api/songs/${sid}/takes/${id}`); }
   catch (e: any) { if (S.song?.id === sid && req === takeReq) toast(e.message); return; }
   if (S.song?.id !== sid || req !== takeReq) return;
-  if (t.status === "done" && (t.algo || 1) < 6 && !rescored[id]) {
+  if ((t.status === "done" || t.status === "empty") && (t.algo || 1) < 6 && !rescored[id]) {
     // 1.2 以前的錄音：用新的分析方式（去掉音頭音尾往下掉的雜訊）自動重新評分一次
     rescored[id] = true;
     toast("用新的分析方式重新評分這次錄音…");
