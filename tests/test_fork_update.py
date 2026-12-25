@@ -264,6 +264,15 @@ def test_open_url_whitelist_points_to_fork(app_module):
     assert "https://github.com/LeihuTW/Leihu-singsing" in (ROOT / "LICENSE.md").read_text("utf-8")
 
 
+def test_installer_ships_licence_files():
+    """LICENSE.md 的附加許可要求分享修改版時保留它和 Required Notice；Vue（MIT）打包進 static/v2，也要附授權全文。"""
+    build = [ln.split("   #")[0] for ln in (ROOT / "installer" / "build.sh").read_text("utf-8").splitlines()]
+    assert "cp ../LICENSE.md payload/" in build
+    vue = "cp ../frontend/node_modules/vue/LICENSE payload/static/v2/vue-LICENSE.txt"
+    assert build.index("cp -r ../static/v2 payload/static/") < build.index(vue)   # 先有 payload/static/v2 才放得進去
+    assert "Required Notice:" in (ROOT / "LICENSE.md").read_text("utf-8")
+
+
 def test_installer_download_error_is_reported(installer_run):
     app, run, started, _ = installer_run
     run(OSError("連線中斷"), b"")

@@ -100,6 +100,7 @@ def built(tmp_path_factory):
     shutil.copy2(ROOT / "installer" / "license.txt", src)
     shutil.copy2(ROOT / "static" / "icon.ico", src / "payload" / "static")
     shutil.copy2(ROOT / "VERSION", src / "payload")
+    shutil.copy2(ROOT / "LICENSE.md", src / "payload")   # 解除安裝要一起刪掉
     (src / "payload" / "desktop.py").write_text("new", "utf-8")
     (src / "payload" / "leihu" / "__init__.py").write_text("", "utf-8")
     (src / "payload" / "setup" / "install.ps1").write_text(

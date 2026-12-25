@@ -20,6 +20,7 @@ on:
       - "*.py"
       - "leihu/**"
       - "VERSION"
+      - "LICENSE.md"
       - "requirements-win.txt"
       - ".gitattributes"
       - ".github/workflows/installer.yml"

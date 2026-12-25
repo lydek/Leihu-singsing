@@ -10,9 +10,11 @@ mkdir -p payload/static/fonts && cp ../static/fonts/* payload/static/fonts/
 # 新前端（frontend/）：打包的電腦需要 Node.js，安裝的人不需要
 (cd ../frontend && npm ci && npm run build)
 cp -r ../static/v2 payload/static/
+cp ../frontend/node_modules/vue/LICENSE payload/static/v2/vue-LICENSE.txt   # Vue 打包進 static/v2，MIT 要求附上授權全文
 cp ../static/help.html payload/static/ && cp ../static/help.html payload/使用說明.html   # 說明頁由 frontend/src/help 在上面的 npm run build 預先輸出成不需要 JS 的靜態頁
 cp ../setup/install.ps1 payload/setup/
 cp license.txt payload/版權與使用聲明.txt
+cp ../LICENSE.md payload/   # 附加許可要求分享修改版時保留這份檔案和 Required Notice
 # -INPUTCHARSET UTF8：leihu.nsi 是不含 BOM 的 UTF-8；Windows 版 makensis 不指定時用系統的 ANSI 編碼讀（Bad text encoding）
 # LEIHU_TEST=1：建測試版（名稱、安裝位置、登錄檔和正式版分開，見 leihu.nsi 的 TEST_BUILD）
 DEFS=""
