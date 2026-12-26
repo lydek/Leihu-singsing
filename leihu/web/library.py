@@ -17,7 +17,6 @@ import score_sheet as SS  # 1.7：旋律譜匯出
 import share as SH
 
 from .common import (
-    _VARIANT_USED,
     _downloading,
     _key_speed,
     _locked,
@@ -32,6 +31,7 @@ from .common import (
     queue_fine,
     queue_max,
     submit_unfinished,
+    use_variant,
     vjobs,
     yt_submit,
 )
@@ -441,7 +441,7 @@ def pitch(sid):
 def variant(sid):
     d = P.song_dir(sid)
     key, speed = _key_speed()
-    _VARIANT_USED[sid] = time.time()
+    use_variant(sid)
     if P.variant_ready(d, key, speed):
         return jsonify(ready=True)
     label = f"{key}:{speed}"
@@ -464,11 +464,11 @@ def audio(sid, stem):
     if stem not in P.STEMS + ("mix",):
         abort(404)
     key, speed = _key_speed()
+    use_variant(sid)
     base = d if stem == "mix" else P.variant_dir(d, key, speed)
     p = P.stem_path(base, stem)
-    if not p.exists():
+    if not p.exists() or (base != d and P.variant_stale(base)):   # fork（70）：原調分軌改過、還沒重做的 KEY 版本
         abort(404)
-    _VARIANT_USED[sid] = time.time()
     return _no_store(send_file(p, mimetype="audio/flac" if p.suffix == ".flac" else "audio/wav", conditional=True, max_age=0))
 
 

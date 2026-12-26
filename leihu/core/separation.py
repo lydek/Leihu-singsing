@@ -705,6 +705,7 @@ def fine_job(song_id: str, after=None):
         fit_before = lyrics_timing_fit(d) if lrc else None
         step_separate(d, cfg, report)
         getattr(report, "gpu_done", lambda: None)()
+        getattr(report, "stems_done", lambda: None)()
         step_pitch(d, cfg, report)
         update_meta(d, fine_suggest=False, fine_done=True, fine_queued=False,
                     **({"live_light": False} if full else {}))

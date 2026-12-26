@@ -184,6 +184,24 @@ def test_update_take_info_rereads_and_skips_deleted_takes(a2_song):
     assert P.update_take_info(td, "t1", lambda t: t.update(coach="三"), default={}) is False   # 錄音已經刪掉：不寫
 
 
+def test_web_layer_takes_meta_and_take_locks_only_in_upstream_code():
+    """A2：web 層改用 mutate_meta、rewrite_text、update_take_info，鎖序（寫入者在外、這兩把在內）由 pipeline 顧。
+    剩下的三處是上游原樣的程式（改讀音、切換歌詞、存歌詞），留著和上游一樣，同步時才不會衝突。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    hits = []
+    for f in sorted((root / "leihu" / "web").glob("*.py")):
+        fn = None
+        for line in f.read_text("utf-8").splitlines():
+            m = re.match(r"def (\w+)\(", line)
+            fn = m.group(1) if m else fn
+            if re.search(r"P\._(META|TAKE)_LOCK\b", line.split("#")[0]):
+                hits.append(f"{f.name}:{fn}")
+    assert hits == ["lyrics.py:set_kana", "lyrics.py:use_lyrics", "lyrics.py:put_lyrics"]
+
+
 @pytest.mark.parametrize("kind", ["align", "coach"])
 def test_library_writer_is_never_entered_while_holding_song_locks(a2_song, app_module, monkeypatch, kind):
     """A2 的鎖序：先登記成寫入者，再拿 _META_LOCK／_TAKE_LOCK。反過來的話，拿著鎖等搬移結束，搬移又在等這把鎖。"""

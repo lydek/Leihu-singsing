@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import threading
 import time
@@ -10,6 +11,7 @@ import time
 import pytest
 
 SID = "upstr24401"
+OLD = 999_999   # 秒：比所有閒置門檻都久
 
 
 @pytest.fixture
@@ -32,6 +34,11 @@ def song(P):
 
 
 @pytest.fixture
+def client(app_module):
+    return app_module.app.test_client()
+
+
+@pytest.fixture
 def bg(app_module, monkeypatch):
     from leihu.web import background
 
@@ -41,6 +48,26 @@ def bg(app_module, monkeypatch):
     # 不看這台電腦有沒有開直播程式：hold 時掃描會一直等，上面的 sleep 又不等，會空轉停不下來
     monkeypatch.setattr(background.P, "live_status", lambda *a: {"hold": False})
     return background
+
+
+def _file(p, age=OLD):
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"x" * 10)
+    t = time.time() - age
+    os.utime(p, (t, t))
+    os.utime(p.parent, (t, t))
+    return p
+
+
+def test_variant_reported_ready_is_not_cleaned(song, client, bg, monkeypatch, P):
+    from leihu.web import common
+
+    monkeypatch.setattr(common, "_VARIANT_USED", bg._VARIANT_USED)
+    for s in P.STEMS:
+        _file(song / f"v2_k+1_s100/{s}{P.STEM_EXT}")
+    assert client.post(f"/api/songs/{SID}/variant", json={"key": 1, "speed": 1}).get_json() == {"ready": True}
+    bg._clean_library()
+    assert P.variant_ready(song, 1, 1.0)
 
 
 def test_restore_skips_songs_already_queued(app_module, monkeypatch, P):

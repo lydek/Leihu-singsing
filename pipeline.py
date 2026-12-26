@@ -1055,6 +1055,37 @@ def save_stem(base: Path, name: str, y: np.ndarray, sr: int = SR) -> Path:
     return out
 
 
+def _swap_stems(base: Path, tmps: dict) -> None:
+    """暫存檔換成正式檔；換到一半失敗就把已經換掉的換回原本的。"""
+    baks: dict[str, Path] = {}
+    done: list[str] = []
+    try:
+        for name, t in tmps.items():
+            out = base / f"{name}{STEM_EXT}"
+            if out.exists():   # 原本是舊的 WAV 時新檔寫到 FLAC，不會蓋到它，不用備份
+                baks[name] = out.with_name(out.name + ".bak")
+                shutil.copy2(out, baks[name])
+            _replace_retry(t, out)
+            done.append(name)
+    except BaseException:
+        for name in done:   # 每一軌各自盡力換回；換不回的備份檔留在磁碟上（不在 baks 裡，下面不會刪）
+            out = base / f"{name}{STEM_EXT}"
+            try:
+                if name in baks:
+                    _replace_retry(baks.pop(name), out)
+                else:
+                    out.unlink(missing_ok=True)   # 舊的 WAV 還在，stem_path 會再用它
+            except OSError as e:
+                log_error(f"replace_stems 換回 {name}", e)
+        raise
+    finally:
+        for p in baks.values():
+            try:   # 已經換好（或換回）了，備份刪不掉只是佔空間，不能改變結果
+                p.unlink(missing_ok=True)
+            except OSError as e:
+                log_error(f"replace_stems 刪備份 {p.name}", e)
+
+
 def fit_length(y: np.ndarray, n: int) -> np.ndarray:
     if y.ndim == 1:
         y = np.stack([y, y])
@@ -1329,9 +1360,9 @@ def analysis_vocal(d: Path) -> np.ndarray:
     """旋律分析與歌詞辨識用的人聲（16 kHz 單聲道）。
     1.6.5：多人輪流唱的歌（例如 S.H.E），分離模型常把某位成員唱的整句歸到「合音」，主唱軌就斷斷續續；
     這種歌設定成「合唱模式」後，改用主唱＋合音一起分析，音高追蹤會跟著當下最大聲（通常就是旋律）的那個人。"""
-    lead = read_audio(stem_path(d, "lead"), sr=PITCH_SR, mono=True)
+    lead = read_audio(stem_path(d, "lead"), sr=PITCH_SR, mono=True, fallback=False)
     if read_meta(d).get("vocal_mode") == "all" and stem_path(d, "back").exists():
-        back = read_audio(stem_path(d, "back"), sr=PITCH_SR, mono=True)
+        back = read_audio(stem_path(d, "back"), sr=PITCH_SR, mono=True, fallback=False)
         n = min(len(lead), len(back))
         lead = lead[:n] + back[:n]
     return lead
@@ -1723,6 +1754,28 @@ def variant_dir(d: Path, key: int, speed: float) -> Path:
     return d / f"v2_k{key:+d}_s{int(round(speed * 100))}"
 
 
+VARIANT_STALE = ".stale"   # fork（70）：原調分軌改過、這個 KEY 版本還沒重做（資料夾刪不掉時留下的記號）
+
+
+def variant_stale(vd: Path) -> bool:
+    return (vd / VARIANT_STALE).exists()
+
+
+def _variant_dirs(d: Path) -> list[Path]:
+    """這首歌的移調版本（v2_k+2_s100，和 1.3 以前的 v_k+2_s100）。使用者自己放的 v_keep、v2_backup 不算，不能刪也不能改。"""
+    return [v for v in d.iterdir() if v.is_dir() and _VARIANT_NAME_RE.fullmatch(v.name)]
+
+
+def invalidate_variants(d: Path) -> None:
+    """fork（70）：原調分軌要改了，KEY 版本都要重做。Windows 上檔案正在被讀（例如畫面正在播放）時資料夾刪不掉，
+    就在裡面留記號：variant_ready、音訊路由不再把它當成有效版本，step_variant 會整份重做。
+    刪不掉、記號也寫不進去時丟出 OSError：呼叫端要在改分軌之前呼叫，這時就停下、不改分軌。"""
+    for old in _variant_dirs(d):
+        shutil.rmtree(old, ignore_errors=True)
+        if old.exists():
+            (old / VARIANT_STALE).write_text("1", "utf-8")
+
+
 def shift_audio(y: np.ndarray, sr: int, semis: int, speed: float) -> np.ndarray:
     try:
         from pedalboard import time_stretch
@@ -1747,6 +1800,8 @@ def shift_parts(n: int, sr: int, cpus: int = 0) -> list[tuple[int, int]]:
 
     好處有兩個：所有 CPU 核心可以一起算；而且移調演算法處理長音檔時時間會慢慢漂移
     （實測 40 秒累積約 45 毫秒），切短後每段重新對齊，伴奏和旋律線、歌詞不會越來越不同步。"""
+    if n <= 0:   # 0 秒的分軌切不出段落，join_pieces 也接不回去
+        raise UserError("分軌檔是空的（0 秒），請重新分離這首歌再移調")
     parts = max(1, -(-n // (6 * sr)))
     step = -(-n // parts)
     return [(a, min(n, a + step)) for a in range(0, n, step)]
@@ -1760,11 +1815,19 @@ def shift_piece(y: np.ndarray, sr: int, semis: int, speed: float, a: int, b: int
 
 
 def join_pieces(pieces: list, bounds: list[tuple[int, int]], n: int, sr: int, speed: float) -> np.ndarray:
-    """把各段接回去：交界處用 40 ms 交叉淡化，聽不出接縫。"""
+    """把各段接回去：交界處用 40 ms 交叉淡化。
+
+    fork：各段是分開移調的，重疊處的相位對不上，直接線性淡化音量會凹下去。所以：
+    1. 下一段在原本時間點的前後 5 ms 內找和上一段尾巴最吻合的位置。位移每段都從原本的時間點算，
+       不會累積，伴奏和旋律線、歌詞不會越來越不同步。
+    2. 依兩邊的相關程度調整淡化音量：不相關時保持功率，完全同相時就是線性（不會凸起來）；
+       會超過滿刻度時少加一點，不削波。"""
     total = int(round(n / speed))
     ch = pieces[0][0].shape[0]
     out = np.zeros((ch, total), dtype=np.float32)
     xf = int(0.04 * sr)
+    reach = int(0.005 * sr)
+    t = np.linspace(0, 1, xf, dtype=np.float32)
     for i, ((seg, sa), (a, b)) in enumerate(zip(pieces, bounds)):
         g0 = int(round(a / speed)) - (xf // 2 if i else 0)
         g1 = int(round(b / speed)) + (xf - xf // 2 if i < len(bounds) - 1 else 0)
@@ -1772,13 +1835,33 @@ def join_pieces(pieces: list, bounds: list[tuple[int, int]], n: int, sr: int, sp
         off = int(round(sa / speed))
         l0, l1 = g0 - off, g1 - off
         l1 = min(l1, seg.shape[1])
-        g1 = g0 + (l1 - l0)
-        w = np.ones(g1 - g0, dtype=np.float32)
-        if i:
-            w[:xf] = np.linspace(0, 1, xf, dtype=np.float32)
-        if i < len(bounds) - 1:
-            w[-xf:] = np.linspace(1, 0, xf, dtype=np.float32)
-        out[:, g0:g1] += seg[:, l0:l1] * w
+        if not i:
+            out[:, g0:g0 + l1 - l0] = seg[:, l0:l1]
+            continue
+        if i == len(bounds) - 1:   # 最後一段後面沒有多帶的聲音：用尾端反折補上，才能往後找
+            seg = np.pad(seg, ((0, 0), (0, reach)), "reflect")
+        tail = out[:, g0:g0 + xf]   # 上一段的尾巴（還沒淡出），下面直接改 out
+        lo, hi = min(reach, l0), min(reach, seg.shape[1] - l1)
+        near = seg[:, l0 - lo:l0 + xf + hi].astype(np.float64)
+        match = sum(np.correlate(y, x, "valid") for y, x in zip(near, tail.astype(np.float64)))
+        power = np.cumsum(np.concatenate([[0.0], (near ** 2).sum(0)]))
+        score = match / np.sqrt(power[xf:] - power[:-xf] + 1e-30)
+        lag = 0
+        if score.max() > 0:   # 沒有正相關的位置（例如靜音）就不動
+            best = np.flatnonzero(score >= score.max() * (1 - 1e-6)) - lo   # 週期性的聲音有好幾個一樣好的位置
+            lag = int(best[np.argmin(np.abs(best))])   # 挑移動最少的
+        l0, l1 = l0 + lag, l1 + lag
+        head = seg[:, l0:l0 + xf]
+        energy = math.sqrt(float(np.vdot(tail, tail)) * float(np.vdot(head, head)))
+        rho = min(max(float(np.vdot(tail, head)) / energy, 0.0), 1.0) if energy else 0.0   # 負相關不再加大
+        gain = 1 / np.sqrt(t * t + (1 - t) ** 2 + 2 * rho * t * (1 - t))
+        limit = max(1.0, float(np.abs(tail).max()), float(np.abs(head).max()))   # 滿刻度（兩段本來就超過時用它們的峰值）
+        mix = tail * (1 - t) + head * t
+        extra = mix * (gain - 1)   # 比線性多加的音量；兩端是 0，整段乘上同一個比例不會有斷點
+        over = (np.abs(mix + extra) > limit) & (extra != 0)   # 兩段相同時 extra 是 0，mix 卻會因為捨入超過一點點
+        keep = max(0.0, float(((limit - np.abs(mix[over])) / np.abs(extra[over])).min())) if over.any() else 1.0
+        tail[:] = mix + extra * keep
+        out[:, g0 + xf:g0 + l1 - l0] = seg[:, l0 + xf:l1]
     return out
 
 
@@ -1789,11 +1872,14 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
     if vd == d:
         return
     vd.mkdir(exist_ok=True)
-    for old in d.glob("v_k*"):   # 1.3 以前產生的版本（時間會漂移），用不到了
-        shutil.rmtree(old, ignore_errors=True)
-    todo = [s for s in STEMS if not stem_path(vd, s).exists()]
+    for old in _variant_dirs(d):
+        if old.name.startswith("v_k"):   # 1.3 以前產生的版本（時間會漂移），用不到了
+            shutil.rmtree(old, ignore_errors=True)
+    stale = variant_stale(vd)   # fork（70）：原調分軌改過，已經在的檔案也是舊的，整份重做
+    todo = [s for s in STEMS if stale or not stem_path(vd, s).exists()]
     if not todo:
         return
+    src = _stems_sig(d)   # fork：算到一半原調分軌被換掉的話，做出來的是舊的，結束時不能當成有效
     label = f"移調 {key:+d}、速度 {int(speed * 100)}%"
     cpus = max(1, os.cpu_count() or 1)
     try:
@@ -1802,7 +1888,6 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
     except Exception:
         pass
     report(f"{label}：讀取音軌", 0.02)
-    data = {}
 
     def load(stem):
         y, sr = sf.read(str(stem_path(d, stem)), dtype="float32", always_2d=True)
@@ -1813,30 +1898,45 @@ def step_variant(d: Path, key: int, speed: float, report) -> None:
     total = sum(len(v[2]) for v in data.values())
     report(f"{label}：用 {min(cpus, total)} 個 CPU 核心同時處理", 0.05)
     results = {stem: [None] * len(v[2]) for stem, v in data.items()}
+    left = {stem: len(v[2]) for stem, v in data.items()}
     done = 0
     ex = ThreadPoolExecutor(max_workers=cpus)
     try:
+        # 照軌的順序送出，前面的軌會先做完
         futs = {ex.submit(shift_piece, y, sr, key, speed, a, b): (stem, i)
                 for stem, (y, sr, parts) in data.items() for i, (a, b) in enumerate(parts)}
         for f in as_completed(futs):
-            stem, i = futs[f]
+            stem, i = futs.pop(f)   # 不留著 future：它抓著這段的結果，接回之後才放得掉
             results[stem][i] = f.result()
             done += 1
             report(f"{label}：{done}/{total} 段（{min(cpus, total)} 核心同時處理）", 0.05 + 0.9 * done / total)
+            left[stem] -= 1
+            if not left[stem]:
+                # 這一軌的段落都好了：先接回、寫檔、放掉原音和各段，不等另外兩軌（其他段落照樣在背景處理）
+                if _stems_sig(d) != src:   # 原調分軌換過（重新分離、主唱補回）：做出來的是舊的，不寫了，結束時留記號
+                    break
+                y, sr, parts = data.pop(stem)
+                n = y.shape[1]
+                del y   # 接回只需要長度：原音先放掉，不和接回的整首重疊
+                vd.mkdir(exist_ok=True)   # 同時跑的重新分離 invalidate_variants 可能把整個資料夾刪掉了
+                try:
+                    save_stem(vd, stem, join_pieces(results.pop(stem), parts, n, sr, speed), sr)
+                except (FileNotFoundError, sf.LibsndfileError) as e:
+                    if isinstance(e, sf.LibsndfileError) and vd.exists():
+                        raise   # 磁碟滿等真的寫不進去
+                    break   # 寫到一半資料夾才被 invalidate_variants 刪掉：做出來的本來就不要了
     finally:
         ex.shutdown(wait=True, cancel_futures=True)   # 取消時，還沒開始的段落直接丟掉
-
-    def finish(stem):
-        y, sr, parts = data[stem]
-        save_stem(vd, stem, join_pieces(results[stem], parts, y.shape[1], sr, speed), sr)
-    with ThreadPoolExecutor(3) as ex:   # 三軌同時存檔
-        list(ex.map(finish, data))
+    if _stems_sig(d) == src:
+        (vd / VARIANT_STALE).unlink(missing_ok=True)
+    elif vd.exists():   # 期間原調分軌換過（重新分離、主唱補回）：留記號，下次整份重做（資料夾已經被刪掉就不用）
+        (vd / VARIANT_STALE).write_text("1", "utf-8")
     report(f"{label}：完成", 1.0)
 
 
 def variant_ready(d: Path, key: int, speed: float) -> bool:
     vd = variant_dir(d, key, speed)
-    return all(stem_path(vd, s).exists() for s in STEMS)
+    return all(stem_path(vd, s).exists() for s in STEMS) and (vd == d or not variant_stale(vd))
 
 
 TEMP_KEEP_S = 2 * 3600       # 分離、寫檔的暫存：超過 2 小時沒動＝中斷留下來的
@@ -1855,6 +1955,10 @@ def _tree_info(p: Path) -> tuple[int, float]:
         if f.is_file():
             size += st.st_size
     return size, last
+
+
+VARIANT_LOCK = threading.Lock()   # fork：「記下用過」和「確認沒人用、移走」互斥，不會剛回報準備好就被清掉
+_VARIANT_NAME_RE = re.compile(r"v2?_k[+-]?\d+_s\d+")
 
 
 def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:

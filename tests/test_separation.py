@@ -111,6 +111,30 @@ def test_pitch_stall_grows_with_audio_length(app_module):
     assert G._stall("separate", (long,)) == G.STALL["separate"]
 
 
+# ---------------------------------------------------------------- Codex 審查（2026-11-24）r2-1～r2-3
+
+
+def test_overlap_still_counts_right_after_other_song_finished(app_module, monkeypatch):
+    """r2-1：OOM 從子程式傳回來前另一首剛好做完：第一次判定時只剩一首，原本會當成一般的高品質失敗。
+    別首做完後 OVERLAP_GRACE 內仍算重疊；過了就不算。"""
+    import pipeline as P
+
+    q = P.Jobs(pipeline=True)
+    other = q.submit("process", "other00001", lambda r: None, label="youtube")
+    jid = q.submit("process", SID, lambda r: None, label="all")
+    with q.lock:
+        q.pending.clear()
+        for j in (other, jid):
+            q.state[j]["status"] = "running"
+            q.running[j] = "gpu"
+    q._work(other, lambda r: None)   # 另一首做完：finally 從 running 拿掉、記下 overlap_end
+    assert list(q.running) == [jid]
+    assert q._overlapping(jid) is True
+    t0 = P.time.time()
+    monkeypatch.setattr(P.time, "time", lambda: t0 + P.OVERLAP_GRACE + 1)
+    assert q._overlapping(jid) is False
+
+
 def test_oom_retry_waits_for_all_running_jobs(app_module):
     """r2-2：記憶體不夠重做的工作，要等上一首的旋律分析（post）也做完才開始，才是真的一次一首。"""
     import pipeline as P
