@@ -602,6 +602,26 @@ def ensure_words(d: Path, cfg: dict, report) -> None:
 CHECK_FILE = "lyrics_check.json"   # 強制對齊後「需檢查」的句子（逐字微調視窗用）
 
 
+def align_hints(d: Path, lines: list[str]) -> dict[int, float]:
+    """2.4.5：線上歌詞（或匯入的歌詞檔）裡同一句的時間，給強制對齊當參考。{第幾句: 秒}
+    只用原始的線上歌詞；對齊過、手動改過的 lyrics.lrc 不用（可能就是要重對的那份）。"""
+    import difflib
+    f = d / "lyrics_online.lrc"
+    if not f.exists() and read_meta(d).get("lyrics_source") == "import":
+        f = d / "lyrics.lrc"
+    try:
+        ref = [(l["t"], _norm(l["text"])) for l in parse_lrc(f.read_text("utf-8")) if l.get("t") is not None]
+    except (OSError, ValueError):   # fork：沒有這個檔、被別的程式鎖住、不是 UTF-8：只是參考，沒有也能對
+        return {}
+    ref = [x for x in ref if x[1]]
+    mine = [_norm(t) or f"\0{i}" for i, t in enumerate(lines)]
+    out = {}
+    for m in difflib.SequenceMatcher(None, mine, [k for _, k in ref], autojunk=False).get_matching_blocks():
+        for k in range(m.size):
+            out[m.a + k] = float(ref[m.b + k][0])
+    return out
+
+
 SINGER_RE = re.compile(r"^\s*([^\s:：]{1,8})\s*[:：]")
 
 
@@ -653,7 +673,8 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: boo
     # 聲像分離（沒有 AI 模型）的合音軌混著伴奏：只加使用者指定的段落；合唱模式照樣整首
     ranges = [[0, 1e9]] if meta.get("separation") != "dsp" or meta.get("vocal_mode") == "all" \
         else [list(r) for r in _back_ranges(meta)] or None
-    units = G.call("mms", str(d), sung, list(skip), ranges, cpu,
+    # fork：自動對齊（strict）的歌詞原本沒有時間，線上歌詞那份存的是粗略分配的，不能當參考
+    units = G.call("mms", str(d), sung, list(skip), ranges, cpu, {} if strict else align_hints(d, lines),
                    progress=report, cpu=cpu)
     if strict and M.mean_score(units) < M.MIN_SCORE:
         raise UserError(f"歌詞和歌聲對不上（比對分數 {M.mean_score(units):.2f}）")

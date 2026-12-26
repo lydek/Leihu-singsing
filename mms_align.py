@@ -45,7 +45,8 @@ SILENT_RMS, SILENT_COST = 0.001, 6.0   # fork：見 cost_in_silence；音量 0.0
 QUIET_RATIO = 0.03   # fork：見 _silence_level；實測 64 首的第 95 百分位都在 0.041 以上（第 99 只會更高），都還是用 SILENT_RMS
 BLANK_COST = 0.05   # fork：見 force_align；0.02～0.1 效果相同，0.2 以上會把長音句尾的字拉到前面
 PENALTY = {"查不到讀音": 0.5, "聲學比對分數很低": 0.35, "聲學比對分數很低1": 0.2, "聲學比對分數偏低": 0.1,
-           "長音": 0.2, "轉音": 0.15, "合音重疊": 0.25, "主唱聲音很小": 0.45, "和前一字擠在一起": 0.5}
+           "長音": 0.2, "轉音": 0.15, "合音重疊": 0.25, "主唱聲音很小": 0.45, "這裡幾乎沒有人聲": 0.45,   # 「主唱聲音很小」是 2.4.4 以前存下的
+           "和前一字擠在一起": 0.5, "和線上歌詞的時間差很多": 0.6}
 CHECK_V = 2
 
 
@@ -329,8 +330,8 @@ def cost_in_silence(em: np.ndarray, y: np.ndarray, hop: int = 320) -> np.ndarray
     return em
 
 
-def emissions(y: np.ndarray, models: Path, device: str, chunk_s: float = 20.0, ctx_s: float = 2.0):
-    """整首每 20 ms 的 log 機率。分段算（不吃光顯示卡記憶體），每段前後多給 2 秒上下文。"""
+def emissions(y: np.ndarray, models: Path, device: str, chunk_s: float = 20.0, ctx_s: float = 5.0):
+    """整首每 20 ms 的 log 機率。分段算（不吃光顯示卡記憶體），每段前後多給 5 秒上下文（2 秒時，段落交界處小聲的句子會認不出來）。"""
     import torch
     model, _ = _load_model(models, device)
     hop = 320
@@ -361,8 +362,69 @@ def emissions(y: np.ndarray, models: Path, device: str, chunk_s: float = 20.0, c
 
 
 # ───────────────────────── 對齊 ─────────────────────────
-def force_align(em, frame_s: float, lines: list[str], models: Path, device: str, skip=(), readings=None):
+CREDIT = re.compile(r"^[^:：]{0,16}(作詞|作词|作曲|編曲|编曲|填詞|製作|制作|監製|监制|混音|錄音|录音|和聲|和声|合聲|母帶|母带|後期|后期|工程|"
+                    r"吉他|貝斯|贝斯|鼓手|弦樂|弦乐|鋼琴|钢琴|鍵盤|設計|设计|企劃|企划|統籌|统筹|出品|發行|发行|演唱|原唱|"
+                    r"\b(?:OP|SP|Lyrics|Composer|Arranger|Producer|Mixing|Mastering|Recording)\b)[^:：]{0,12}[:：]", re.I)
+CREDIT1 = re.compile(r"^\s*[詞词曲鼓]\s*[:：]")
+
+
+def is_credit(line: str) -> bool:
+    """「混音師：…」「錄音工程師：…」這種資訊行：歌裡沒有唱，不能拿去對。"""
+    return bool(CREDIT.match(line) or CREDIT1.match(line))
+
+
+def viterbi(em: np.ndarray, targets: list[int], lo: np.ndarray, hi: np.ndarray):
+    """CTC 強制對齊，每個字母可以限制只能落在 lo～hi 格之間（torchaudio 的版本不能限制）。
+    回傳每個字母 (起始格, 結束格, 平均機率)；限制互相矛盾、排不出來時回傳 None。"""
+    T, L = len(em), len(targets)
+    S = 2 * L + 1
+    tg = np.asarray(targets)
+    lab = np.zeros(S, dtype=np.int64)
+    lab[1::2] = tg
+    skip = np.zeros(S, dtype=bool)   # 可以跳過中間的空白：前後兩個字母不一樣
+    skip[3::2] = tg[1:] != tg[:-1]
+    slo, shi = np.zeros(S, dtype=np.int64), np.full(S, T, dtype=np.int64)
+    slo[1::2], shi[1::2] = lo, hi
+    NEG = -1e18
+    a = np.full(S, NEG)
+    a[0] = em[0, 0]
+    if slo[1] <= 0 < shi[1]:
+        a[1] = em[0, lab[1]]
+    bp = np.zeros((T, S), dtype=np.uint8)
+    p1, p2 = np.empty(S), np.empty(S)
+    for t in range(1, T):
+        p1[0] = NEG
+        p1[1:] = a[:-1]
+        p2[:2] = NEG
+        p2[2:] = np.where(skip[2:], a[:-2], NEG)
+        best, mv = a, np.zeros(S, dtype=np.uint8)
+        m = p1 > best
+        best, mv = np.where(m, p1, best), np.where(m, 1, mv)
+        m = p2 > best
+        best, mv = np.where(m, p2, best), np.where(m, 2, mv)
+        bp[t] = mv
+        a = best + em[t, lab]
+        a[(t < slo) | (t >= shi)] = NEG
+        a[a < NEG / 2] = NEG
+    s = S - 1 if a[S - 1] >= a[S - 2] else S - 2
+    if a[s] <= NEG / 2:
+        return None
+    path = np.empty(T, dtype=np.int64)
+    for t in range(T - 1, -1, -1):
+        path[t] = s
+        s -= int(bp[t, s])
+    out = []
+    for j in range(L):
+        x, y = np.searchsorted(path, 2 * j + 1, "left"), np.searchsorted(path, 2 * j + 1, "right")   # path 只會往前走
+        if y <= x:
+            return None
+        out.append((int(x), int(y), float(np.exp(em[x:y, tg[j]]).mean())))
+    return out
+
+
+def force_align(em, frame_s: float, lines: list[str], models: Path, device: str, skip=(), readings=None, windows=None):
     """回傳每個字 dict(line, pos, text, start, end, ctc, nlet)。skip：不對齊的句子（例如這版沒唱的句子）。
+    windows：{第幾句: (最早, 最晚, 開頭最晚)} 秒，這句的字只能放在這段裡；排不出來時回傳 None。
     readings（fork）：把漢字的國語拼音換成別的讀音的函式 (句子, 單位, 拼音) -> 讀音。"""
     import torch
     import torchaudio.functional as AF
@@ -399,8 +461,24 @@ def force_align(em, frame_s: float, lines: list[str], models: Path, device: str,
     # 實測 21 首 735 句：句首差 0.3 秒以上的 87 句 → 69 句，重複副歌的逐字間隔也更一致
     em = em.copy()
     em[:, 0] -= BLANK_COST
-    ali, sc = AF.forced_align(torch.from_numpy(em)[None], torch.tensor([targets], dtype=torch.int32), blank=0)
-    spans = AF.merge_tokens(ali[0], sc[0].exp())
+    if windows:
+        from types import SimpleNamespace
+        T = em.shape[0]
+        lo, hi = np.zeros(len(targets), dtype=np.int64), np.full(len(targets), T, dtype=np.int64)
+        for k, ow in enumerate(owner):
+            w = windows.get(units[ow]["line"]) if ow is not None else None
+            if w:
+                lo[k], hi[k] = max(0, int(w[0] / frame_s)), min(T, int(w[1] / frame_s) + 1)
+                if ow == 0 or units[ow - 1]["line"] != units[ow]["line"]:   # 第一個字：句子開頭的範圍
+                    if owner[k - 1] != ow:
+                        hi[k] = min(hi[k], int(w[2] / frame_s) + 1)
+        res = viterbi(em, targets, lo, hi)
+        if res is None:
+            return None
+        spans = [SimpleNamespace(start=x, end=y, score=c) for x, y, c in res]
+    else:
+        ali, sc = AF.forced_align(torch.from_numpy(em)[None], torch.tensor([targets], dtype=torch.int32), blank=0)
+        spans = AF.merge_tokens(ali[0], sc[0].exp())
     per: dict = {}
     for sp, ow in zip(spans, owner):
         if ow is not None:
@@ -426,6 +504,65 @@ def force_align(em, frame_s: float, lines: list[str], models: Path, device: str,
     return units
 
 
+def _line_stat(units: list[dict]) -> dict[int, tuple[float, float]]:
+    """每句的 (開頭秒數, 平均比對分數)。"""
+    by: dict = {}
+    for u in units:
+        by.setdefault(u["line"], []).append(u)
+    return {li: (us[0]["start"], float(np.mean([u["ctc"] for u in us]))) for li, us in by.items()}
+
+
+def hint_offset(st: dict, hints: dict) -> tuple[float, float]:
+    """線上歌詞和這個版本差幾秒（中位數），以及有多少比例的句子一致（差 0.8 秒內）。"""
+    d = np.array([st[li][0] - hints[li] for li in hints if li in st])
+    if len(d) < 6:
+        return 0.0, 0.0
+    med = float(np.median(d))
+    return med, float((np.abs(d - med) < 0.8).mean())
+
+
+def align_with_hints(run, hints: dict, total: float):
+    """run(windows) → units。先不限制對一次；線上歌詞的句子時間和大部分句子都一致時（同一個版本），
+    還差很多的那幾句就是跑掉了：限制每句要在線上歌詞時間附近，再對一次。
+    限制後聲音反而更不像的句子，表示線上歌詞那幾句的時間才是錯的，放掉限制。回傳 (units, 位移, 一致比例)。"""
+    units = run(None)
+    st = _line_stat(units)
+    off, agree = hint_offset(st, hints)
+    if agree < 0.7:   # 版本不同、或線上歌詞時間本來就亂：不能當依據
+        return units, off, agree
+    hs = sorted((h, li) for li, h in hints.items())
+    free, tight, units2 = set(), set(), None
+    for _ in range(5):
+        bad = [li for h, li in hs if li in st and li not in free and abs(st[li][0] - h - off) > 1.0]
+        if not bad:
+            break
+        win = {}
+        for k, (h, li) in enumerate(hs):
+            if li in free:
+                continue
+            nx = next((x for x, _ in hs[k + 1:] if x > h + 0.05), None)
+            end = (nx if nx is not None and nx - h < 12 else h + 12) + off + 1.5
+            r = 0.3 if li in tight else 1.0
+            win[li] = (max(0.0, h + off - r), min(total, max(end, h + off + 2.5)), h + off + r)
+        u2 = run(win)
+        if u2 is None:   # 排不出來（那幾句擠在一起）：只放掉差最多的句子再試
+            free.update(sorted(bad, key=lambda li: -abs(st[li][0] - hints[li] - off))[:max(1, len(bad) // 2)])
+            continue
+        s2 = _line_stat(u2)
+        worse = [li for li in bad if li in s2 and s2[li][1] < 0.5 * st[li][1] and st[li][1] > 0.25]
+        if worse:
+            free.update(worse)
+            continue
+        faint = [li for li in bad if li in s2 and s2[li][1] < 0.1 and li not in tight]   # 怎麼放都聽不清楚：直接照線上歌詞的時間
+        if not faint:
+            return u2, off, agree
+        tight.update(faint)
+        units2 = u2
+    else:
+        return (units2 if units2 is not None else units), off, agree
+    return units, off, agree
+
+
 def _rms(d: Path, name: str):
     from leihu import sound as sf
     p = next((d / f"{name}{e}" for e in (".flac", ".wav") if (d / f"{name}{e}").exists()), None)
@@ -441,7 +578,7 @@ def _rms(d: Path, name: str):
     return np.sqrt((y[: n * hop].reshape(n, hop) ** 2).mean(axis=1) + 1e-12)
 
 
-def refine(units: list[dict], d: Path, notes: list, back_ranges=None) -> None:
+def refine(units: list[dict], d: Path, notes: list, back_ranges=None, hints=None, off: float = 0.0, agree: float = 0.0) -> None:
     """結束時間、把握度（權重依〈童話鎮〉實測：各原因出現時該字的平均誤差）。"""
     for i in range(1, len(units)):
         if units[i]["start"] < units[i - 1]["start"] + 0.03:
@@ -491,11 +628,27 @@ def refine(units: list[dict], d: Path, notes: list, back_ranges=None) -> None:
             if be > 0.6 * le and be > 0.01:
                 rs.append("合音重疊"); score -= P_["合音重疊"]
             if le < faint:
-                rs.append("主唱聲音很小"); score -= P_["主唱聲音很小"]
+                rs.append("這裡幾乎沒有人聲"); score -= P_["這裡幾乎沒有人聲"]
         if i and units[i - 1]["line"] == u["line"] and u["start"] - units[i - 1]["start"] < 0.07:
             rs.append("和前一字擠在一起"); score -= P_["和前一字擠在一起"]
         u["conf"] = round(max(0.0, min(1.0, score)), 2)
         u["reasons"] = rs
+    if not hints or agree < 0.7:
+        return
+    # 有同版本的線上歌詞可以對照：句子開頭對得上就不用因為「長音、分數低」再請使用者檢查；差很多的才標
+    st, sure = _line_stat(units), {"和前一字擠在一起", "查不到讀音", "這裡幾乎沒有人聲"}
+    seen = set()
+    for u in units:
+        h = hints.get(u["line"])
+        if h is None:
+            continue
+        gap = abs(st[u["line"]][0] - h - off)
+        if gap > 1.0 and u["line"] not in seen:
+            u["reasons"].append("和線上歌詞的時間差很多")
+            u["conf"] = min(u["conf"], 0.4)
+        elif gap < 0.4 and u["conf"] < LOW and not sure & set(u["reasons"]):
+            u["conf"] = LOW
+        seen.add(u["line"])
 
 
 def mean_score(units: list[dict]) -> float:
@@ -504,16 +657,17 @@ def mean_score(units: list[dict]) -> float:
 
 
 def align(d: Path, lines: list[str], models: Path, notes: list, back_ranges=None, skip=(), progress=None,
-          device: str | None = None, furigana=None) -> list[dict]:
+          device: str | None = None, furigana=None, hints: dict | None = None) -> list[dict]:
     """整首對齊。回傳每個字 dict(line, pos, text, start, end, ctc, conf, reasons)。
-    furigana（fork）：查日文讀音的函式（pipeline.furigana），歌詞有假名時才用。"""
+    furigana（fork）：查日文讀音的函式（pipeline.furigana），歌詞有假名時才用。
+    hints：{第幾句: 線上歌詞的秒數}，用來防止句子跑到別的地方。"""
     import torch
     prog = progress or (lambda s, p: None)
     ensure_pypinyin()
     if not model_file(models).exists():   # fork：主程式（mms_align_lines）已經下載、核對過
         ensure_model(models, prog)
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
-    prog("讀取主唱人聲", 0.4)
+    prog("讀取人聲", 0.4)
     y = load_vocal(d, back_ranges)
     prog("計算每個字的位置（" + ("顯示卡" if device == "cuda" else "CPU，約半分鐘") + "）", 0.5)
     try:
@@ -525,6 +679,7 @@ def align(d: Path, lines: list[str], models: Path, notes: list, back_ranges=None
         device = "cpu"
         em, frame_s = emissions(y, models, device)
     em = cost_in_silence(em, y)
+    skip = set(skip) | {i for i, l in enumerate(lines) if is_credit(l)}
     prog("強制對齊", 0.85)
     # fork：漢字的國語、日文（有假名）、台語讀音都對一次，留分數高的（聲音只算一次，多對一次不到 1 秒）。
     # 有假名不一定是日文歌：中文歌夾一句日文、台語歌詞用「の」；實測 7 首國語歌的國語分數都比台語高，2 首台語歌相反
@@ -536,12 +691,17 @@ def align(d: Path, lines: list[str], models: Path, notes: list, back_ranges=None
         readings.append(lambda *a: _readings_tw(*a, tw))
     for rd in readings:
         try:
-            tries.append(force_align(em, frame_s, lines, models, device, skip=set(skip), readings=rd))
+            tries.append((force_align(em, frame_s, lines, models, device, skip=skip, readings=rd), rd))
         except Exception as e:   # 查讀音失敗、拼音太長：用其他讀音；全部不行才算失敗
             if rd is readings[-1] and not tries:
                 raise
             print(f"[lyrics] 有一種讀音沒有對成（{type(e).__name__}: {e}），用其他讀音", flush=True)
-    units = max(tries, key=mean_score)
-    refine(units, d, notes, back_ranges)
+    best, rd = max(tries, key=lambda x: mean_score(x[0]))
+    hints = {int(k): float(v) for k, v in (hints or {}).items() if int(k) not in skip}
+    units, off, agree = best, 0.0, 0.0
+    if hints:   # fork：沒有限制的那一次就是上面分數最高的讀音，不用重對；限制範圍再對時用同一種讀音
+        units, off, agree = align_with_hints(lambda w: force_align(em, frame_s, lines, models, device, skip=skip, readings=rd, windows=w)
+                                             if w else best, hints, len(y) / SR)
+    refine(units, d, notes, back_ranges, hints, off, agree)
     return [{k: (round(v, 3) if isinstance(v, float) else v) for k, v in u.items() if k in
              ("line", "pos", "text", "start", "end", "ctc", "conf", "reasons")} for u in units]

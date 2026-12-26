@@ -198,3 +198,117 @@ def test_align_record_kept_until_lyrics_are_replaced(app_module, P, song):
     P.update_meta(song, lyrics_source="online")   # 改用線上歌詞，之後手動貼上整份
     assert c.put(url, json={"lrc": old, "manual": True}).status_code == 200
     assert record() == ("manual", None, None)
+
+
+# ---------------------------------------------------------------- 本機對齊：用線上歌詞的句子時間防止跑掉
+
+
+def _em(frames: int, peaks: dict[int, int], letters: int = 3) -> np.ndarray:
+    """每格的 log 機率：平常是空白（第 0 欄），peaks 的那幾格是指定的字母。"""
+    p = np.full((frames, letters + 1), 0.01)
+    p[:, 0] = 0.9
+    for t, k in peaks.items():
+        p[t] = 0.01
+        p[t, k] = 0.9
+    return np.log(p / p.sum(axis=1, keepdims=True)).astype(np.float32)
+
+
+def test_viterbi_finds_letters_and_respects_windows():
+    import mms_align as M
+
+    em = _em(60, {10: 1, 20: 2, 50: 2})
+    free = np.zeros(2, int), np.full(2, 60)
+    a, b = M.viterbi(em, [1, 2], *free)
+    assert a[:2] == (10, 11) and b[0] in (20, 50) and a[2] > 0.8 and b[2] > 0.8
+    assert M.viterbi(em, [1, 2], np.array([0, 40]), np.array([60, 60]))[1][:2] == (50, 51)
+    assert M.viterbi(em, [1, 2], np.array([0, 0]), np.array([60, 30]))[1][:2] == (20, 21)
+    assert M.viterbi(em, [1, 2], np.array([30, 0]), np.array([60, 20])) is None   # 第二個字不能排在第一個字前面
+    twice = M.viterbi(_em(30, {5: 1, 6: 1, 7: 1}), [1, 1], np.zeros(2, int), np.full(2, 30))
+    assert twice[1][0] > twice[0][1]   # 同一個字母連著兩次，中間一定要有空白
+
+
+def _units(starts, ctc=None):
+    return [{"line": i, "pos": p, "text": "字", "start": t + p * 0.3, "end": t + p * 0.3 + 0.2, "ctc": (ctc or {}).get(i, 0.6), "nlet": 2,
+             "reasons": []} for i, t in enumerate(starts) for p in range(2)]
+
+
+def test_align_with_hints_pulls_drifted_line_back():
+    """同一個版本（整首差 2 秒）、只有一句跑掉：限制在線上歌詞的時間附近再對一次；版本不同就不當依據。"""
+    import mms_align as M
+
+    hints = {i: 10.0 * i for i in range(10)}
+    drift = [10.0 * i + 2 for i in range(10)]
+    drift[4] = 49.0
+    runs = []
+
+    def run(win, fixed=0.6):
+        runs.append(win)
+        return _units(drift) if win is None else _units([10.0 * i + 2 for i in range(10)], {4: fixed})
+
+    units, off, agree = M.align_with_hints(run, hints, 120.0)
+    assert (off, agree) == (2.0, 0.9) and units[8]["start"] == 42.0
+    lo, hi, first = runs[1][4]
+    assert runs[0] is None and lo == 41.0 and first == 43.0 and hi > 50
+    # 限制之後聲音反而不像：線上歌詞那一句的時間才是錯的，維持原本的
+    units, *_ = M.align_with_hints(lambda w: run(w, 0.05), hints, 120.0)
+    assert units[8]["start"] == 49.0
+    runs.clear()
+    units, off, agree = M.align_with_hints(run, {i: 7.0 * i for i in range(10)}, 120.0)
+    assert agree < 0.7 and runs == [None] and units[8]["start"] == 49.0
+
+
+def test_refine_flags_lines_far_from_online_time_only(tmp_path):
+    """和同版本的線上歌詞對得上的句子不用請使用者檢查；差很多的才標。"""
+    import mms_align as M
+
+    hints = {i: 10.0 * i for i in range(7)}
+    starts = [10.0 * i for i in range(7)]
+    starts[3] = 33.0
+    low = dict.fromkeys(range(7), 0.1)
+
+    def flagged(**k):
+        units = _units(starts, low)
+        for u in units:   # 每句第二個字拉得很長：「分數很低」＋「長音」以前會標
+            u["end"] = u["start"] + 2
+        M.refine(units, tmp_path, [(u["start"] + 0.2 + j / 4, 0, 60 + 3 * j) for u in units for j in range(3)], **k)
+        return sorted({u["line"] for u in units if u["conf"] < M.LOW}), units
+
+    assert flagged()[0] == list(range(7))
+    lines, units = flagged(hints=hints, off=0.0, agree=0.86)
+    assert lines == [3] and "和線上歌詞的時間差很多" in units[6]["reasons"]
+    assert M.still_flagged(["和線上歌詞的時間差很多"]) and not M.still_flagged(["長音"])
+
+
+def test_align_hints_come_from_untouched_online_lyrics(P, song, monkeypatch):
+    """參考用線上歌詞那一份，照文字找同一句；自動對齊的歌詞本來就沒有時間（存的是粗略分配的），不當參考。"""
+    import gpu_worker as G
+    import mms_align as M
+
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "manual", "separation": "uvr"})
+    lines = ["第一句", "多寫的", "第二句"]
+    (song / "lyrics.lrc").write_text("[00:09.00]第一句\n", "utf-8")
+    assert P.align_hints(song, lines) == {}   # 手動改過的不用
+    P.update_meta(song, lyrics_source="import")
+    assert P.align_hints(song, lines) == {0: 9.0}
+    (song / "lyrics_online.lrc").write_text("[00:01.00]第一句\n[00:05.50]第二句\n", "utf-8")
+    assert P.align_hints(song, lines) == {0: 1.0, 2: 5.5}
+
+    seen = []
+    monkeypatch.setattr(M, "can_align", lambda lines: True)
+    monkeypatch.setattr(M, "ensure_model", lambda *a: None)
+    monkeypatch.setattr(G, "call", lambda name, d, lines, skip, ranges, direct, hints, **k: seen.append(hints) or [
+        {"line": 0, "pos": 0, "start": 1.0, "ctc": 0.9, "conf": 1.0, "reasons": []}])
+    P.mms_align_lines(song, lines)
+    P.mms_align_lines(song, lines, strict=True)
+    assert seen == [{0: 1.0, 2: 5.5}, {}]
+    (song / "lyrics_online.lrc").write_bytes(b"\xff\xfe\x00")
+    assert P.align_hints(song, lines) == {}   # 壞檔案不能讓整首對不了
+
+
+@pytest.mark.parametrize(("line", "credit"), [
+    ("混音工程師：王大明", True), ("Mixing Engineer: A", True), ("封面設計：某", True), ("鼓：某", True),
+    ("我說：今天天氣很好", False), ("錄音機還在轉", False), ("男：愛你", False)])
+def test_production_credits_are_not_aligned(line, credit):
+    import mms_align as M
+
+    assert M.is_credit(line) is credit
