@@ -260,6 +260,19 @@ def test_take_without_its_info_is_not_left_behind(client, song, monkeypatch):
     assert post().status_code == 500 and logged == [28]   # 防毒鎖住、刪不掉：記下來的還是磁碟滿
 
 
+def test_resent_lyrics_do_not_overwrite_a_newer_save(client, song):
+    """重送沒存到的歌詞時帶著剛讀到的內容：別的視窗又存過就回 409，不蓋掉；沒帶的照常存（最後存的為準）。"""
+    url, f = f"/api/songs/{SID}/lyrics", song / "lyrics.lrc"
+    (song / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {}}), "utf-8")
+    assert client.put(url, json={"lrc": "[00:01.00]甲"}).status_code == 200
+    r = client.put(url, json={"lrc": "[00:01.00]乙", "expect": "[00:01.00]舊的"})
+    assert r.status_code == 409 and f.read_text("utf-8") == "[00:01.00]甲"
+    assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": ""}).status_code == 409   # 剛才讀到的是空的，和沒帶不一樣
+    assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": 1}).status_code == 400
+    assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": "[00:01.00]甲"}).status_code == 200
+    assert client.put(url, json={"lrc": "[00:01.00]丙"}).status_code == 200 and f.read_text("utf-8") == "[00:01.00]丙"
+
+
 def test_log_error_says_where_a_bug_happened(app_module, monkeypatch, tmp_path):
     """程式錯誤要記到是哪一行；給使用者看的錯誤、連線錯誤只記一行。"""
     import urllib.error

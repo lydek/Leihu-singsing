@@ -40,6 +40,28 @@ def queues(monkeypatch, app_module):
     return common.jobs
 
 
+# ---------------------------------------------------------------- N1：歌詞檔和來源要一起寫
+
+
+@pytest.mark.parametrize("route", ["put", "use"])
+def test_n1_lyrics_file_is_written_under_the_meta_lock(song, app_module, route):
+    """辨識完成時拿著 _META_LOCK 讀來源和歌詞：手動版本不能在鎖外先寫檔，否則照舊來源判定、被蓋掉。"""
+    import pipeline as P
+
+    (song / "lyrics.lrc").write_text("old", "utf-8")
+    (song / "lyrics_auto.lrc").write_text("[00:01.00]auto", "utf-8")
+    client = app_module.app.test_client()
+    send = {"put": lambda: client.put(f"/api/songs/{SID}/lyrics", json={"lrc": "[00:01.00]new"}),
+            "use": lambda: client.post(f"/api/songs/{SID}/lyrics/use", json={"which": "auto"})}[route]
+    with P._META_LOCK:
+        t = threading.Thread(target=send)
+        t.start()
+        t.join(0.5)
+        assert (song / "lyrics.lrc").read_text("utf-8") == "old"
+    t.join(10)
+    assert (song / "lyrics.lrc").read_text("utf-8") != "old"
+
+
 # ---------------------------------------------------------------- F1：分軌寫到一半失敗
 
 

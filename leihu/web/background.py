@@ -280,6 +280,23 @@ def _submit_auto_group(sid: str, lib0) -> bool:
         return True
 
 
+def _resume_align(sid: str, lib0) -> bool:
+    """fork：上次關掉程式時還沒做完的自動逐字對齊，補排一次。歌詞之後改過（和記號對不上）的不動。
+    回傳 True：這首在等對齊，這一輪先不做別的檢查。"""
+    with P.library_write_slot() as w:
+        if not w or P.LIB.resolve() != lib0:
+            return False
+        if jobs.song_queued_or_running(sid, kind="process"):   # 按了停止、還在收尾的（_busy 不算）：記號等它做完才清
+            return True
+        _LEAD_TRIED.add(("align", sid))
+        d = P.LIB / sid
+        lrc = P._read_lyrics(d)
+        run = P.auto_align(d, lrc) if P.read_meta(d).get("align_wait") == P.lyrics_crc(lrc) else None
+        if run:
+            P.ALIGN_SUBMIT(sid, run)
+        return bool(run)
+
+
 def _lead_fix_scan() -> None:
     try:
         sl = set()
@@ -292,12 +309,12 @@ def _lead_fix_scan() -> None:
             _LEAD_TRIED.add(("lib", lib0))
         songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))
         for s in songs:
-            # 2.4.4：指定為合音的段落（例如男聲 RAP）以前可能被下面的檢查搬回主唱：重新套用一次
-            if s.get("back_ranges") and s.get("back_ranges_v") != P.BACK_RANGES_V and s.get("steps", {}).get("separate") \
-                    and ("ranges", s["id"]) not in _LEAD_TRIED:
+            if s.get("align_wait") and ("align", s["id"]) not in _LEAD_TRIED:   # fork：先對齊，下面逐句檢查主唱才有正確的時間
                 while P.live_status()["hold"] or P.STORAGE.get("moving"):
                     time.sleep(30)
-                if any(j.get("song") == s["id"] and j["status"] in ("queued", "running") for j in jobs.active()):
+                if P.LIB.resolve() != lib0:
+                    return
+                if _busy(s["id"]) or _resume_align(s["id"], lib0):   # 還在處理的下一輪再看
                     continue
                 _LEAD_TRIED.add(("ranges", s["id"]))
                 jobs.submit("process", s["id"], P.back_ranges_job(s["id"], after=prerender_key), label="leadfix")

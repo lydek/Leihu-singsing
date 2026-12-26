@@ -61,6 +61,22 @@ def test_lead_fix_invalidates_key_versions(song, monkeypatch):
     assert P.read_meta(song).get("pitch_stale") is True
 
 
+def test_lead_fix_does_not_change_what_alignment_hears(song, monkeypatch):
+    """逐字對齊聽的是主唱＋合音加起來：搬移只是換到另一軌，總和不變，所以搬完不用重新對齊。"""
+    import mms_align as M
+    import pipeline as P
+
+    def heard():
+        lead, back = (P.read_audio(P.stem_path(song, n)).mean(axis=0) for n in ("lead", "back"))
+        M.mix_back(lead, back, [[0, 1e9]])
+        return lead
+
+    _fake_gap(monkeypatch, P)
+    before, lead = heard(), _level(P, song, "lead")
+    assert P.fix_lead_gaps(song) > 0 and _level(P, song, "lead") != lead
+    assert np.abs(heard() - before).max() < 1e-4   # 16 位元存檔的捨入
+
+
 def test_undeletable_key_version_is_marked_stale(song, monkeypatch, app_module):
     """Windows 上檔案正在被讀時資料夾刪不掉：留記號，variant_ready、音訊路由不把它當成有效版本，step_variant 整份重做。"""
     import pipeline as P

@@ -182,6 +182,27 @@ def test_frozen_vjobs_do_not_start(queues):
     assert vjobs._next(False, 1)[0] == jid
 
 
+def test_background_lyrics_search_waits_for_move(song, moving, monkeypatch, tmp_path, waits):
+    """背景歌詞搜尋在搬移中等搬完，再用新的位置寫（等的期間 LIB 換成新的位置）。"""
+    import pipeline as P
+
+    seen = []
+    done = threading.Event()
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda d, cfg, apply_first=False, pre=None: (seen.append(d), done.set()))
+    monkeypatch.setattr(P, "fetch_candidates", lambda meta, *a, **k: ([], {}))   # 上網搜尋移到寫入者外面（第三份審查）：不連網
+    new_lib = tmp_path / "newlib"
+    (new_lib / SID).mkdir(parents=True)
+    shutil.copy2(song / "meta.json", new_lib / SID / "meta.json")   # 搬完的新位置有這首歌的資料
+    P.search_lyrics_later(song, {})
+    assert waits.blocked()   # 背景執行緒卡在等搬完
+    assert seen == []
+    monkeypatch.setattr(P, "LIB", new_lib)   # 搬完了：歌曲庫在新的位置
+    P.STORAGE["moving"] = False
+    assert done.wait(5)
+    assert seen == [new_lib / SID]
+    P._LYRICS_POOL.submit(lambda: None).result(5)   # 等背景函式整個結束再還原 LIB
+
+
 # ---------------------------------------------------------------- 排隊中被停止要恢復暫停
 
 

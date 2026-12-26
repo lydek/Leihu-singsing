@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import io
 import re
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -139,6 +141,30 @@ def test_ytdlp_upgrade_installs_only_the_wheel(app_module, monkeypatch):
     assert cmd[1:6] == ["-m", "pip", "install", "-U", "yt-dlp"]
     assert "--only-binary=:all:" in cmd   # 不下載原始碼套件、不執行建置腳本
     assert "--no-deps" in cmd   # 不連帶更新其他套件（yt-dlp 本身沒有必要的相依套件）
+
+
+def test_reading_packages_are_wheels_only(app_module, monkeypatch):
+    """拼音套件、日文讀音字典：同樣只裝 wheel，不執行原始碼套件的建置腳本。"""
+    import subprocess
+    import types
+
+    import mms_align
+    import pipeline as P
+
+    runs = []
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: runs.append(cmd) or types.SimpleNamespace(returncode=1, stdout="", stderr="x"))
+    monkeypatch.setitem(sys.modules, "pypinyin", None)   # 還沒安裝
+    with pytest.raises(RuntimeError, match="pypinyin"):
+        mms_align.ensure_pypinyin()
+    monkeypatch.setattr(P, "NO_BACKGROUND", False)
+    monkeypatch.setattr(P, "kana_ready", lambda: False)
+    monkeypatch.setattr(P, "KANA", {"state": "", "error": ""})
+    P.start_kana_install()
+    for _ in range(100):
+        if P.KANA["state"] == "error":
+            break
+        time.sleep(0.05)
+    assert len(runs) == 2 and all("--only-binary=:all:" in cmd for cmd in runs)
 
 
 # ---- A6、A7：web 層不直接讀佇列的內部欄位；「這首歌有工作」的幾種意思各有名字 ----

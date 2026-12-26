@@ -48,7 +48,10 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
                 check_lyrics_after_reseparate(d, fit_before)
             except Exception as e:
                 log_error("check_lyrics_after_reseparate", e)
-        if early:
+        # fork：讓位、重開後從頭重跑時，上次已經套用好線上歌詞：再搜尋一次只會把「已自動套用…」的說明清掉
+        applied = ("import" in steps and not cfg.get("auto_recognize_lyrics", False) and (d / "lyrics_candidates.json").exists()
+                   and read_meta(d).get("lyrics_source") == "online")
+        if early or applied:
             pass   # 歌詞已經在分離後套用（或確定找不到），不用再排背景搜尋
         elif "lyrics" in steps and "import" in steps and not cfg.get("auto_recognize_lyrics", False):
             # 1.6.5：匯入時預設不自動辨識（準度不穩、又佔顯示卡），直接套用線上搜尋到的第一個版本
@@ -117,10 +120,23 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
         return False
     try:
         pre = fut.result()
-        find_and_store_candidates(d, cfg, apply_first=True, pre=pre)
+        run = find_and_store_candidates(d, cfg, apply_first=True, pre=pre)
     except Exception as e:
         log_error("early lyrics", e)
         return False
+    if run:   # fork：歌詞沒有時間：先逐字對齊，下面逐句檢查主唱才有正確的時間可以用
+        try:
+            run(lambda step, p: report(step, 0.62))
+        except JobDeferred:   # 讓位後從頭重跑時已經有歌詞，不會再走到這裡：對齊另外排
+            if ALIGN_SUBMIT:
+                ALIGN_SUBMIT(d.name, run)
+            raise
+        except JobCancelled:
+            raise
+        except JobSkipped:   # 歌詞和歌聲對不上：留著粗略的時間
+            pass
+        except Exception as e:   # 例如歌詞檔被別的程式鎖住：留著粗略的時間，匯入照常做完
+            log_error("early align", e)
     with _META_LOCK:
         meta = read_meta(d)
         meta["steps"]["lyrics"] = True
@@ -128,7 +144,7 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
         write_meta(d, meta)
     if (d / "lyrics.lrc").exists():
         try:
-            fix_lead_gaps(d)   # 有歌詞了：逐句檢查一次（分離時只看得到整段的）
+            fix_lead_gaps(d)   # 有歌詞了：逐句檢查一次（分離時只看得到整段的）；對齊聽的是兩軌加起來，搬完不用重對
         except Exception as e:
             log_error("fix_lead_gaps(early)", e)
     return True
@@ -142,12 +158,34 @@ def search_lyrics_later(d: Path, cfg: dict, apply_first: bool = False) -> None:
     if _LYRICS_POOL is None:
         _LYRICS_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lyrics-search")
 
+    gen = library_gen()   # 排隊期間切換到另一份歌曲庫（可能有同編號的歌）：不寫進那份
+
     def run():
+        align = None
+        # fork（69）：搬移中等搬完，再用新的位置。上網搜尋（最久 45 秒）不佔寫入者：不然這段時間「改用現有歌曲庫」會等到逾時
+        err = None
         try:
-            if d.exists():
-                find_and_store_candidates(d, cfg, apply_first=apply_first)
+            with library_writer_since(gen) as same:
+                dd = LIB / d.name
+                if not same or not dd.exists():
+                    return
+                meta = read_meta(dd)
+            pre = fetch_candidates(meta)
         except Exception as e:
             traceback.print_exc()   # 沒有網路或網站不通時，維持辨識結果
-            if apply_first and d.exists():
-                _lyrics_note(d, f"線上歌詞搜尋失敗（{e}）。可以在練唱畫面按「搜尋線上歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
+            pre, err = None, e
+        with library_writer_since(gen) as same:
+            dd = LIB / d.name
+            if not same or not dd.exists():
+                return
+            try:
+                if err is None:
+                    align = find_and_store_candidates(dd, cfg, apply_first=apply_first, pre=pre)
+            except Exception as e:
+                traceback.print_exc()
+                err = e
+            if err is not None and apply_first:
+                _lyrics_note(dd, f"線上歌詞搜尋失敗（{err}）。可以在練唱畫面用「換歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
+        if align and ALIGN_SUBMIT:   # fork：套用了沒有時間的歌詞：排進處理佇列逐字對齊，不在這個背景執行緒搶顯示卡
+            ALIGN_SUBMIT(d.name, align)
     _LYRICS_POOL.submit(run)

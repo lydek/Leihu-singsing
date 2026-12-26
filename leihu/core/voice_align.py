@@ -240,6 +240,8 @@ def _global_align(a: list[str], b: list[str], sub_pen=None) -> list[tuple[int, i
     sub_pen：每個 a 的字聽錯時另外的扣分（句子第一個字設高一點：打平時寧可跳過，
     不要把上一句尾巴聽錯的字配給下一句的第一個字）。回傳對上的 (a 的位置, b 的位置, 是否完全相同)，照順序。"""
     n, m = len(a), len(b)
+    if n * m > ALIGN_MAX_CELLS:   # fork（2.4.2 同步）：見 ALIGN_MAX_CELLS
+        raise UserError(ALIGN_TOO_LONG)
     M, S, G = 3.0, -1.0, -1.0
     sp = np.zeros(n) if sub_pen is None else np.asarray(sub_pen, dtype=float)
     score = np.zeros((n + 1, m + 1), dtype=np.float64)
@@ -284,6 +286,20 @@ def word_stream(words) -> tuple[list[str], list[float]]:
                 stream.append(ch)
                 stimes.append(a + (b - a) * i / max(1, k))
     return stream, stimes
+
+
+# fork（2.4.2 同步）：_global_align 是 (字數+1)×(辨識字數+1) 的 float64 矩陣、內層是 Python 迴圈，
+# 超過這個格數約 160 MB、要跑數十秒（一般歌約 1e6～3e6 格）
+ALIGN_MAX_CELLS = 2e7
+ALIGN_TOO_LONG = "歌詞或辨識結果太長，沒辦法逐字對齊"
+
+
+def check_align_size(lines: list[str], words) -> None:
+    """fork（2.4.2 同步）：和 align_lines_to_words 一樣算字數，太長先擋（Claude 對齊在送出前檢查，不要付了費才失敗）。"""
+    n = sum(len(u) for line in lines for _, u in _unit_spans(line))
+    m = sum(len(u) for _, _, w in words for _, u in (_unit_spans(w) or []))
+    if n * m > ALIGN_MAX_CELLS:
+        raise UserError(ALIGN_TOO_LONG)
 
 
 def align_lines_to_words(lines: list[str], d: Path, words=None, hints: list | None = None,
@@ -567,13 +583,18 @@ def ensure_words(d: Path, cfg: dict, report) -> None:
     """舊歌沒有存逐字時間：重新辨識一次（只為了取得每個字的時間，不會改掉目前的歌詞）。"""
     if (d / WORDS_FILE).exists():
         return
+    if not module_status()["whisper"]:   # fork（2.4.2 同步）：同 step_lyrics，沒裝時給看得懂的訊息
+        raise UserError("沒有安裝 faster-whisper，無法辨識歌詞")
+    if not stem_path(d, "lead").exists():   # fork（2.4.2 同步）：analysis_vocal 讀不到主唱會丟一般例外
+        raise UserError("這首歌還沒分離好，等處理完再對齊")
     import gpu_worker as G
     meta = read_meta(d)
     song_lang = meta.get("lyrics_language")
     want = song_lang if song_lang is not None else (cfg.get("lyrics_language") or "")
     y16 = analysis_vocal(d)
+    overlapping = getattr(G.CURRENT, "overlapping", None)   # fork（36）：同 step_lyrics，重疊處理時 OOM 交給佇列
     r = G.call("whisper", np.ascontiguousarray(y16, dtype=np.float32), cfg, want, song_lang is not None,
-               progress=report)
+               raise_oom=bool(overlapping and overlapping()), progress=report)
     from types import SimpleNamespace
     save_words(d, [SimpleNamespace(**w) for w in r["words"]])
 
@@ -581,18 +602,61 @@ def ensure_words(d: Path, cfg: dict, report) -> None:
 CHECK_FILE = "lyrics_check.json"   # 強制對齊後「需檢查」的句子（逐字微調視窗用）
 
 
-def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[list[dict], list[dict]]:
+SINGER_RE = re.compile(r"^\s*([^\s:：]{1,8})\s*[:：]")
+
+
+def _sung(lines: list[str], meta: dict) -> list[str]:
+    """fork：不會唱的字換成空白再判斷語言、對齊（位置不變，寫回時還是原本的文字）：
+    [副歌]、[Chorus] 這類方括號裡的字、「作詞：某某」整行，和合唱歌句首的「男：」「歌手名：」。
+    只認固定的幾個字、這首的歌手（全名、姓、兩個字以上的簡稱）、或三句以上不同歌詞都用的開頭（「我說：」除外）：
+    「腦子卻回覆說：」是歌詞，要唱。"""
+    online = meta.get("lyrics_online")
+    names = [meta.get("artist"), meta.get("yt_artist"), online.get("artist") if isinstance(online, dict) else None]
+    singers = [_norm(n) for s in names if isinstance(s, str) for n in re.split(r"\W+", s)]
+    lines = [re.sub(r"\[[^\]]*\]", lambda m: " " * len(m[0]), l) for l in lines]
+    used: dict = {}
+    for l in lines:
+        if m := SINGER_RE.match(l):
+            used.setdefault(_norm(m[1]), set()).add(_norm(l))
+
+    def blank(l: str) -> str:
+        m = SINGER_RE.match(l)
+        who = _norm(m[1]) if m else ""
+        # 「和聲：某某」是製作資訊；兩句以上不同的「和聲：啦啦」是歌詞。shortcut: 只有一句時分不出來，當成製作資訊（句首用內插）
+        backing = who in ("和声", "和聲") and len(used[who]) > 1
+        if _CREDIT.match(l) and not backing:
+            return " " * len(l)
+        if who and (backing or who in ("男", "女", "合", "男女", "合唱", "all", "both")
+                    or any(n.startswith(who) or len(who) > 1 and who in n for n in singers)
+                    or len(used[who]) >= 3 and who[-1] not in "说问道想讲喊叫"):
+            return " " * m.end() + l[m.end():]
+        return l
+    return [blank(l) for l in lines]
+
+
+def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: bool = False) -> tuple[list[dict], list[dict]]:
     """2.5.0 強制對齊（MMS）：歌詞已知，直接找每個字的發音落在哪裡，不先聽寫。
     回傳 (每句 {t, text, chars}, 需檢查的句子 [{line, reasons, low:[字的位置]}])。
-    skip 的句子（這版沒唱）和對不到字的句子：時間照前後句推算、沒有逐字時間。"""
+    skip 的句子（這版沒唱）和對不到字的句子：時間照前後句推算、沒有逐字時間。
+    strict（fork，自動對齊用）：歌詞和歌聲對不上（多半是別首、別的版本）時丟 UserError。"""
     import gpu_worker as G
     import mms_align as M
-    if not M.can_align(lines):
-        raise UserError("日文歌詞先用舊的對齊方式")
     meta = read_meta(d)
+    sung = _sung(lines, meta)
+    if not M.can_align(sung):
+        raise UserError("帶重音符號或西里爾字母的歌詞，以及還沒有讀音字典的日文歌詞，先用舊的對齊方式")
+    with _model_locks.setdefault("mms", threading.Lock()):   # fork：顯示卡和 CPU 的子程式同時第一次用時，不會各自下載、寫到同一個暫存檔
+        M.ensure_model(MODELS, report)
     cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
-    units = G.call("mms", str(d), list(lines), list(skip), meta.get("back_ranges") or None, cpu,
+    # fork：整首都聽主唱＋合音：疊唱、對唱的歌聲常被分到合音軌，只聽主唱會對到沒聲音的地方。
+    # 實測 66 首：對得上的 53 → 57 首，句首差 0.3 秒內 83.6% → 86.3%，拿別首的歌詞一樣都不會過。
+    # 聲像分離（沒有 AI 模型）的合音軌混著伴奏：只加使用者指定的段落；合唱模式照樣整首
+    ranges = [[0, 1e9]] if meta.get("separation") != "dsp" or meta.get("vocal_mode") == "all" \
+        else [list(r) for r in _back_ranges(meta)] or None
+    units = G.call("mms", str(d), sung, list(skip), ranges, cpu,
                    progress=report, cpu=cpu)
+    if strict and M.mean_score(units) < M.MIN_SCORE:
+        raise UserError(f"歌詞和歌聲對不上（比對分數 {M.mean_score(units):.2f}）")
     by = {}
     for u in units:
         by.setdefault(u["line"], []).append(u)
@@ -605,7 +669,9 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
             low = [u for u in us if u.get("conf", 1) < M.LOW]
             if low:
                 rs = sorted({r for u in low for r in u.get("reasons") or []})
-                check.append({"line": li, "reasons": rs, "low": [u["pos"] for u in low]})
+                check.append({"line": li, "reasons": rs,
+                              # fork：前端的位置用 UTF-16 算，罕用字（𠢕、𨑨）佔兩格
+                              "low": [len(line[:u["pos"]].encode("utf-16-le")) // 2 for u in low]})
         else:
             out.append({"t": None, "text": line, "chars": []})
     # 沒有時間的句子：放在前後句之間
@@ -619,10 +685,12 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
         n = min((k for k in known if k > i), default=None)
         if p is None:
             o["t"] = max(0.0, out[n]["t"] - 3.0 * (n - i))
-        elif n is None:
-            o["t"] = out[p]["t"] + 3.0 * (i - p)
+            continue
+        base = out[p]["chars"][-1][1]   # fork：從前一句最後一個字起算，不是句首（不然會插到前一句還在唱的地方）
+        if n is None:
+            o["t"] = round(base + 3.0 * (i - p), 2)
         else:
-            o["t"] = round(out[p]["t"] + (out[n]["t"] - out[p]["t"]) * (i - p) / (n - p), 2)
+            o["t"] = round(base + max(0.0, out[n]["t"] - base) * (i - p) / (n - p), 2)
     return out, check
 
 
@@ -649,71 +717,187 @@ def clear_check(d: Path) -> None:
         save_check(d, [], [])
 
 
-def local_align_job(song_id: str, lines: list[str]):
-    """本機對齊（不用 Claude、不花錢）。2.5.0：先用強制對齊（MMS，最準）；不能用時（日文、模型下載失敗）改用舊方法：
-    語音辨識的逐字時間比對，每句開頭對準主唱開口。"""
+def lyrics_too_long(lines: list[str]) -> bool:
+    """fork（2.4.2 同步）：逐字對齊的計算量是字數×辨識字數。"""
+    return len(lines) > 400 or sum(map(len, lines)) > 6000
+
+
+ALIGN_SUBMIT = None   # fork：leihu.web.common 設定：把對齊工作排進處理佇列 (歌曲編號, 工作) -> 工作編號
+
+
+def auto_align(d: Path, lrc: str):
+    """fork：剛套用的歌詞原本沒有時間（lrc 裡的只是粗略分配）時，回傳自動逐字對齊的工作。
+    不能用強制對齊的語言、太長（多半不是歌詞）、模型還沒下載（1.2 GB，不自動下載）時回傳 None，留著粗略的時間。
+    align_wait 記下還沒對齊的是哪一份歌詞：做完、不用做、使用者按停止才清掉，中途關掉程式、對齊程式當掉的由背景掃描補排。"""
+    import mms_align as M
+    # 不用 parse_lrc：它會去掉方括號裡的字（[副歌]），寫回時就不見了
+    lines = [l for l in (re.sub(r"^\[\d+:\d+(?:\.\d+)?\]|<\d+:\d+(?:\.\d+)?>", "", l).strip() for l in lrc.splitlines()) if l]
+    if not lines or lyrics_too_long(lines) or not M.can_align(_sung(lines, read_meta(d))) or not M.model_file(MODELS).exists():
+        return None
+    align, stamp, gen = local_align_job(d.name, lines, only_if=lrc), lyrics_crc(lrc), library_gen()
+
+    def clear(m: dict):
+        if m.get("align_wait") != stamp:   # 已經換成另一份歌詞的記號
+            return False
+        del m["align_wait"]
+
+    def done() -> None:
+        if library_gen() != gen:   # 換了歌曲庫：同編號的是另一份，它的記號不能動
+            return
+        with contextlib.suppress(UserError, OSError):   # 歌剛被刪掉；寫不進去時下次多對一次
+            mutate_meta(song_dir(d.name), clear)
+
     def run(report):
+        try:
+            align(report)
+        except JobDeferred:   # 讓位：之後會重跑
+            raise
+        except (JobCancelled, JobSkipped) as e:
+            if not getattr(e, "retry", False):
+                done()
+            raise
+        done()
+    run.on_cancel = done   # 還在排隊就按停止
+    update_meta(d, align_wait=stamp)
+    return run
+
+
+def lyrics_crc(lrc: str) -> int:
+    import zlib
+    return zlib.crc32(lrc.encode())
+
+
+def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
+    """本機對齊（不用 Claude、不花錢）。2.5.0：先用強制對齊（MMS，最準）；不能用時（西里爾字母、模型下載失敗…）改用舊方法：
+    語音辨識的逐字時間比對，每句開頭對準主唱開口。
+    only_if（fork，auto_align 用）：歌詞還是這個內容才寫入（期間使用者改過就不換），只用強制對齊，對不好就維持原樣；
+    沒有寫入時丟 JobSkipped，說明原因。"""
+    gen = library_gen()
+
+    def run(report):
+        if only_if is not None:   # fork：排隊期間換了歌曲庫（同編號的不是這首）、模型被刪掉（不自動下載）：不做
+            import mms_align as M
+            if library_gen() != gen or not M.model_file(MODELS).exists():
+                raise JobSkipped("歌曲庫換過了，或對齊模型已經刪除")
         d = song_dir(song_id)
+        changed = JobSkipped("歌詞在等待期間改過了")
+        if only_if is not None and _read_lyrics(d) != only_if:   # 先看一次：已經換掉的歌詞不用再跑一次對齊
+            raise changed
         cfg = load_config()
+        check, why, crashed = None, "對齊失敗", False
+        instead = "改用舊方法" if only_if is None else "維持原本的時間"
         try:
             report("逐字強制對齊", 0.03)
-            out, check = mms_align_lines(d, lines, report=report)
-            atomic_write_text(d / "lyrics.lrc", lines_to_lrc(out))
-            save_check(d, check, lines)
-            steps = dict(read_meta(d).get("steps") or {}, lyrics=True)
-            update_meta(d, steps=steps, lyrics_source="aligned", align_method="mms", align_check=len(check))
-            print(f"[lyrics] {d.name}：強制對齊完成，{len(check)} 句需檢查", flush=True)
-            report("對齊完成" + (f"（{len(check)} 句建議檢查）" if check else ""), 1.0)
-            return
+            out, check = mms_align_lines(d, lines, report=report, strict=only_if is not None)
+        except JobCancelled:   # fork：按了停止（或讓位重排）不能當成強制對齊失敗、改跑舊方法
+            raise
         except UserError as e:
-            print(f"[lyrics] {d.name}：強制對齊不能用（{e}），改用舊方法", flush=True)
+            why, crashed = str(e), _no_worker(e)   # 處理程式開不起來：下次還可能成功
+            print(f"[lyrics] {d.name}：強制對齊不能用（{e}），{instead}", flush=True)
         except Exception as e:
+            crashed = True
             log_error("mms align", e)
-            print(f"[lyrics] {d.name}：強制對齊失敗（{type(e).__name__}: {e}），改用舊方法", flush=True)
-        report("取得每個字的時間（舊歌要重新聽一次，約 1 分鐘）", 0.05)
-        ensure_words(d, cfg, report)
-        report("逐字對齊歌詞", 0.95)
-        out, ratio = align_lines_to_words(lines, d)
-        if not out:
-            raise UserError("辨識結果裡找不到可以對齊的字，請改用「依歌聲自動校正」或手動對準")
-        atomic_write_text(d / "lyrics.lrc", lines_to_lrc(out))
-        (d / CHECK_FILE).unlink(missing_ok=True)
-        steps = dict(read_meta(d).get("steps") or {}, lyrics=True)
-        update_meta(d, steps=steps, lyrics_source="aligned", align_ratio=round(ratio, 2), align_method="words")
-        print(f"[lyrics] {d.name}：本機逐字對齊完成，對到 {ratio:.0%} 的字", flush=True)
-        report(f"對齊完成（對到 {ratio:.0%} 的字）", 1.0)
+            print(f"[lyrics] {d.name}：強制對齊失敗（{type(e).__name__}: {e}），{instead}", flush=True)
+        if check is None and only_if is not None:
+            skipped = JobSkipped(why)
+            skipped.retry = crashed   # 不是歌詞的問題（記憶體不夠、處理程式被關掉）：auto_align 留著記號，之後再試
+            raise skipped
+        if check is None:
+            report("取得每個字的時間（舊歌要重新聽一次，約 1 分鐘）", 0.05)
+            ensure_words(d, cfg, report)
+            report("逐字對齊歌詞", 0.95)
+            out, ratio = align_lines_to_words(lines, d)
+            if not out:
+                raise UserError("辨識結果裡找不到可以對齊的字，請改用「依歌聲自動校正」或手動對準")
+            fields = {"align_method": "words", "align_ratio": round(ratio, 2)}
+            done = f"對到 {ratio:.0%} 的字"
+        else:
+            fields = {"align_method": "mms", "align_check": len(check)}
+            done = f"{len(check)} 句建議檢查" if check else "每句都有把握"
+        lrc = lines_to_lrc(out)
+        report("寫入歌詞", 0.98)   # 對齊途中按了停止：這裡就停下，不寫入（之後才發現取消會變成「已取消」卻換了歌詞）
+
+        saved = False
+        listed = True   # 有沒把握的句子時，清單有沒有存到
+
+        def save(m):   # fork（A2）：歌詞和來源在同一把鎖裡一起換；meta 已經被刪掉（歌刪了）就都不寫
+            nonlocal listed, saved
+            if not m or (only_if is not None and _read_lyrics(d) != only_if):
+                return False
+            if only_if is not None and m.get("lyrics_source") == "online":
+                # 同 put_lyrics：線上歌詞那一份也換，切換來源再切回來才不會變回粗略的時間。先寫這份：寫不進去時目前的歌詞還沒動
+                atomic_write_text(d / "lyrics_online.lrc", lrc)
+            atomic_write_text(d / "lyrics.lrc", lrc)
+            saved = True
+            if check is None:
+                clear_check(d)
+            else:
+                listed = save_check(d, check, lines) or not check
+            m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
+            for k in ("align_ratio", "align_check"):   # fork：不留上一次對齊的數字
+                m.pop(k, None)
+            if only_if is None:
+                m["lyrics_source"] = "aligned"
+            else:   # fork：自動對齊：歌詞來源不變，只換時間；歌曲庫裡的說明跟著改
+                m["notes"] = [x.replace(ROUGH_HOW, "已自動逐字對齊") for x in m.get("notes", [])]
+            m.update(fields)
+            if not listed:   # 不回報清單裡找不到的句數
+                m.pop("align_check", None)
+            return True
+
+        mutate_meta(d, save)
+        if only_if is not None and not saved:
+            print(f"[lyrics] {d.name}：對齊期間歌詞改過了，不換", flush=True)
+            raise changed
+        if not listed:
+            done = f"有 {len(check)} 句沒把握，但需檢查清單沒有存到"
+        print(f"[lyrics] {d.name}：本機逐字對齊完成，{done}", flush=True)
+        with contextlib.suppress(JobCancelled):   # fork：歌詞已經換好，這時才按停止或全部暫停：照做完算，不能回報沒換上
+            report(f"對齊完成（{done}）", 1.0)
     return run
+
+
+UNTIMED = "歌詞檔沒有時間"   # fork：import_lyrics 的說明以這句開頭時，/lyrics/import 接著自動逐字對齊
 
 
 def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[str, str]:
     """匯入歌詞檔（LRC、SRT 或純文字）。純文字依辨識結果的時間自動對上每一句。回傳 (lrc, 說明)。"""
-    text = (text or "").replace("\ufeff", "").strip()
+    text = lrc_times((text or "").replace("\ufeff", "").strip())
     if not text:
         raise UserError("歌詞檔是空的")
     ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
     if ext == "srt" or re.search(r"\d+:\d+:\d+[,.]\d+\s*-->", text):
         lrc, how = srt_to_lrc(text), "已從 SRT 字幕轉成 LRC，使用字幕的時間"
-    elif re.search(r"\[\d+:\d+(?:\.\d+)?\]", text):
-        lrc, how = clean_lrc(text) + "\n", "使用歌詞檔裡的時間"
+    elif re.search(r"\[\d+:\d+(?:\.\d+)?\]", text) and timed_lines(text := clean_lrc(text)):
+        lrc, how = text + "\n", "使用歌詞檔裡的時間"
     else:
-        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        # fork：只有製作資訊或少數幾句有時間的，也當成沒有時間（同線上歌詞）。
+        # [ti:歌名] 和時間標記不是歌詞：留著會佔掉一句的時間、寫進歌詞檔
+        if re.search(r"\[\d+:\d+(?:\.\d+)?\]", text):
+            text = plain_text(text)
+        lines = [re.sub(r"\[\d+:[\d:.]*\]", "", l).strip() for l in text.splitlines() if not LRC_HEAD.match(l.strip())]
+        lines = [l for l in lines if l]
         auto = d / "lyrics_auto.lrc"
         if auto.exists() and recognition_reliable(read_meta(d)):
             lrc = to_lrc(align_to_recognized(lines, d))
-            how = "歌詞檔沒有時間，已依辨識結果自動對上每一句"
+            how = UNTIMED + "，已依辨識結果自動對上每一句"
         elif (d / "pitch.json").exists():
             lrc = to_lrc(align_by_voice(lines, d))
-            how = "歌詞檔沒有時間，已依主唱有聲音的段落分配每一句，可以用「對準目前位置」和逐句調整微調"
+            how = UNTIMED + "，已依主唱有聲音的段落分配每一句，可以用「對準目前位置」和逐句調整微調"
         else:
             lrc = to_lrc(align_to_recognized(lines, d))
-            how = "歌詞檔沒有時間，暫時每句間隔 3.5 秒，可以用「跟拍打點」或 Claude 對齊調整"
+            how = UNTIMED + "，暫時每句間隔 3.5 秒，可以用「跟拍打點」或 Claude 對齊調整"
     if not lrc.strip():
         raise UserError("讀不到歌詞內容，請確認檔案格式（LRC、SRT 或 TXT）")
     if cfg.get("convert_to_taiwan", True) and re.search(r"[\u4e00-\u9fff]", lrc):
         lrc = to_taiwan(lrc)
-    atomic_write_text(d / "lyrics.lrc", lrc)
-    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    if is_japanese(lrc):   # fork：同 GET /lyrics：讀歌詞時會換成日文字形寫回，先換好，自動對齊才不會當成歌詞改過了
+        lrc = tw_to_ja(lrc)
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
+        atomic_write_text(d / "lyrics.lrc", lrc)
+        clear_check(d)
         meta = read_meta(d)
+        meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "import"
         meta["lyrics_pending"] = False
@@ -722,23 +906,27 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
     return lrc, how
 
 
-def apply_candidate(d: Path, cand: dict) -> tuple[str, str]:
-    """套用一筆線上歌詞。長度相符的同步歌詞直接用；否則用辨識結果的時間對齊。回傳 (lrc, 說明)。"""
+ROUGH_HOW = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
+
+
+def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[str, str] | None:
+    """套用一筆線上歌詞。長度相符的同步歌詞直接用；否則用辨識結果的時間對齊。回傳 (lrc, 說明)。
+    only_if_empty（背景自動套用）：寫入前在鎖裡再確認還沒有歌詞，對齊期間使用者存了歌詞就不寫、回傳 None。"""
     meta = read_meta(d)
     dur = meta.get("duration")
     synced = cand.get("synced") or ""
-    plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()]
+    rows = timed_lines(synced)
+    timed = [l for l in rows if l["t"] is not None]
+    plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()] or plain_text(synced).splitlines()
     diff = abs(cand["duration"] - dur) if (cand.get("duration") and dur) else None
     reliable = recognition_reliable(meta) and (d / "lyrics_auto.lrc").exists()
-    if synced and (diff is None or diff <= 3):
-        lines = [l for l in parse_lrc(synced) if l["t"] is not None and l["text"]]
+    if timed and (diff is None or diff <= 3):
         # 1.6.8：長度相同，前奏卻可能不同（MV 版、剪輯版），整體差好幾秒；依主唱開口位置檢查並校正
-        lines, how = align_synced_to_voice(lines, d, cand.get("duration"), dur)
+        lines, how = align_synced_to_voice(timed, d, cand.get("duration"), dur)
         how = how or "使用網站提供的時間軸"
-    elif synced:
+    elif timed:
         # 網站有時間軸、但版本長度不同：不靠辨識結果，改依主唱的聲音位置整體平移
-        lines = [l for l in parse_lrc(synced) if l["t"] is not None and l["text"]]
-        lines, how = align_synced_to_voice(lines, d, cand.get("duration"), dur)
+        lines, how = align_synced_to_voice(timed, d, cand.get("duration"), dur)
         how = how or "使用網站提供的時間軸（版本長度不同，可能需要用「對準目前位置」微調）"
     else:
         if reliable:
@@ -746,12 +934,23 @@ def apply_candidate(d: Path, cand: dict) -> tuple[str, str]:
             how = "依辨識結果的時間自動對齊"
         else:
             lines = align_by_voice(plain_lines, d)
-            how = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
+            how = ROUGH_HOW
+    if timed:   # fork：中間沒有時間的句子留在原本的位置，不能不見；最前面的照舊不要（多半是歌名、歌手）
+        moved = iter(lines)
+        first = next(i for i, l in enumerate(rows) if l["t"] is not None)
+        lines = [l if l["t"] is None else next(moved) for l in rows[first:]]
     lrc = to_lrc(lines)
-    atomic_write_text(d / "lyrics.lrc", lrc)
-    atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
-    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    if is_japanese(lrc):   # fork：同 import_lyrics
+        lrc = tw_to_ja(lrc)
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
+        cur = d / "lyrics.lrc"
+        if only_if_empty and (read_meta(d).get("lyrics_source") or (cur.exists() and cur.read_text("utf-8").strip())):
+            return None
+        atomic_write_text(d / "lyrics.lrc", lrc)
+        atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
+        clear_check(d)
         meta = read_meta(d)
+        meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "online"
         meta["lyrics_pending"] = False

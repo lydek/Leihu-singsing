@@ -110,6 +110,7 @@ def use_lyrics(sid):
         P.atomic_write_text(d / "lyrics.lrc", lrc)
         P.clear_check(d)
         meta = P.read_meta(d)
+        meta.pop("align_check", None)
         meta["lyrics_source"] = "online" if which == "online" else "whisper"
         meta["lyrics_pending"] = False
         meta["steps"]["lyrics"] = True
@@ -120,10 +121,22 @@ def use_lyrics(sid):
 @bp.put("/api/songs/<sid>/lyrics")
 def put_lyrics(sid):
     d = P.song_dir(sid)
-    lrc = (request.get_json(force=True) or {}).get("lrc", "")
-    P.atomic_write_text(d / "lyrics.lrc", lrc)
-    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    body = json_body()
+    lrc = body_field(body, "lrc", str, "")
+    clear = body_field(body, "clear_check", bool, False)   # fork：復原到對齊前的歌詞
+    expect = body.get("expect")   # fork：重送沒存到的歌詞時帶著剛讀到的內容，別的視窗又改過就不存。空字串是「剛才讀到空的」，不是沒帶
+    if not isinstance(expect, (str, type(None))):
+        raise P.UserError("expect 格式不正確")
+    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
+        f = d / "lyrics.lrc"
+        if expect is not None and expect != (f.read_text("utf-8") if f.exists() else ""):
+            return jsonify(error="別的視窗剛改過這首歌詞"), 409
+        P.atomic_write_text(d / "lyrics.lrc", lrc, throttle=True)   # fork：連續調整不必每次都備份
+        P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
         meta = P.read_meta(d)
+        if clear:
+            P.clear_check(d)
+            meta.pop("align_check", None)
         meta["steps"]["lyrics"] = bool(lrc.strip())
         if meta.get("lyrics_source") == "online" and lrc.strip():
             P.atomic_write_text(d / "lyrics_online.lrc", lrc)   # 調整線上歌詞的時間：存回線上歌詞那一份
@@ -138,10 +151,15 @@ def put_lyrics(sid):
 # ---------------------------------------------------------------- Claude（需要連線）
 
 def _ref_lines(body) -> list[str]:
-    ref = ((body or {}).get("text") or "").strip()
+    ref = body.get("text") if isinstance(body, dict) else None   # fork（2.4.2 同步）：不是物件、不是文字回 400，不是 500
+    if not isinstance(ref, (str, type(None))):
+        raise P.UserError("歌詞格式不正確")
+    ref = (ref or "").strip()
     lines = [l.strip() for l in ref.splitlines() if l.strip()]
     if not lines:
         raise P.UserError("先貼上正確的歌詞")
+    if P.lyrics_too_long(lines):
+        raise P.UserError("歌詞太長：最多 400 行、6000 字")
     return lines
 
 
@@ -151,12 +169,13 @@ def claude_align(sid):
     2.4.3 精準版：Claude 直接逐字配對——正確歌詞的每個字對到辨識結果的第幾個字
     （同音錯字、漏聽、斷句不同、這個版本沒唱的句子都由 Claude 判斷），程式再用那個字的時間、對準主唱開口。
     用比較強的模型並讓它先想清楚：比較貴（一首約台幣十元上下）也比較久（一兩分鐘），但不用再花時間手動修。"""
+    gen = P.library_gen()   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
     d = P.song_dir(sid)
     ref_lines = _ref_lines(request.get_json(force=True))
     meta = P.read_meta(d)
     words = P.load_words(d)
     if not words:
-        raise P.UserError("這首還沒有逐字的辨識結果：先按一次「本機對齊」（會順便重新聽一次），再用 Claude 校正")
+        raise P.UserError("這首還沒有逐字的辨識結果：先在歌詞面板按「重新辨識歌詞」（不會蓋掉你的歌詞），再用 Claude 校正")
     stream, stimes = P.word_stream(words)
     n = len(ref_lines)
     # 辨識結果：照停頓分段，每個字都有編號和秒數
@@ -222,18 +241,19 @@ def claude_align(sid):
         + f"\n\n資料二（正確歌詞，共 {n} 句）：\n" + "\n".join(lyr) + online
     )
     model = P.load_config().get("claude_align_model") or "claude-opus-5-5"
+    P.check_align_size(ref_lines, words)   # fork：太長先擋，不要付了費才失敗
     data, usage = C.ask_tool(prompt, tool, 48000, "align", meta.get("title", ""), think=True, model=model)
     res = data.get("lines") or []
     if len(res) != n:
         raise P.UserError(f"Claude 回傳了 {len(res)} 句，但歌詞有 {n} 句。再試一次。")
     anchors, hints, unsung = [], [], []
     for i, r in enumerate(res):
-        r = r or {}
+        r = r if isinstance(r, dict) else {}   # fork：Claude 回傳的不是物件時當成沒配到，不要 500
         al = []
         for a in r.get("anchors") or []:
             try:
                 al.append((int(a[0]) - 1, int(a[1]) - 1))
-            except (TypeError, ValueError, IndexError):
+            except (TypeError, ValueError, IndexError, KeyError):
                 pass
         anchors.append(al)
         st = r.get("start")
@@ -243,26 +263,36 @@ def claude_align(sid):
     out, ratio = P.align_lines_to_words(ref_lines, d, words=words, hints=hints, anchors=anchors)
     if not out:
         raise P.UserError("對齊失敗：辨識結果裡找不到可以對齊的字")
-    # 2.5.0：Claude 判斷哪些句子這版有唱，實際時間用強制對齊（最準）；沒唱的句子沿用上面推算的時間
-    method = "claude"
+    # 2.5.0：Claude 判斷哪些句子這版有唱，實際時間用強制對齊（最準）；沒唱的句子放在前後句之間
+    method, check = "claude", None
     try:
-        mout, check = P.mms_align_lines(d, ref_lines, skip=[i - 1 for i in unsung])
-        for i in range(len(out)):
-            if (i + 1) not in unsung:
-                out[i] = mout[i]
-        P.save_check(d, check, ref_lines)
-        method = "claude+mms"
+        # fork：對齊可能要先下載模型：登記成寫入者，搬移模型會等它；等回覆期間可能搬移過，重新取路徑
+        with P.library_writer_since(gen) as same:
+            if same:
+                # fork：strict：分數太低（多半對錯地方）時留著 Claude 的時間，不能換掉已經付費的結果
+                mout, check = P.mms_align_lines(P.song_dir(sid), ref_lines, skip=[i - 1 for i in unsung], strict=True)
+                out = mout   # fork：沒唱的句子也用 mout 內插的時間；混用前面推算的時間，句子順序會亂掉
+                method = "claude+mms"
     except P.UserError:
         pass
     except Exception as e:
         P.log_error("mms align (claude)", e)
     lrc = P.lines_to_lrc(out)
-    P.atomic_write_text(d / "lyrics.lrc", lrc)
-    steps = dict(P.read_meta(d).get("steps") or {}, lyrics=True)
-    P.update_meta(d, steps=steps, lyrics_source="claude", align_ratio=round(ratio, 2), align_method=method)   # Claude 回應要等一陣子，不能整段鎖住
-    note = (data.get("notes") or "").strip()
+    note = str(data.get("notes") or "").strip()
     if unsung:
         note = (f"第 {'、'.join(map(str, unsung))} 句這個版本好像沒有唱，可以考慮刪掉。" + (" " + note if note else "")).strip()
+    # Claude 回應要等一陣子，不能整段鎖住；fork：寫回時鎖內重讀，只改 lyrics，不蓋掉期間背景記下的步驟
+    # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，搬完再寫、重新取路徑
+    with P.library_writer_since(gen) as same:
+        if not same:
+            return jsonify(lrc=lrc, usage=usage, ratio=ratio, note=note)
+        # fork：等回覆期間歌被刪掉，照樣回傳（已經付費），跟練唱建議一致。刪歌不拿 _META_LOCK，
+        # 檢查通過之後才刪掉時寫檔會找不到資料夾（Codex 全面審查）
+        try:
+            d = P.song_dir(sid)
+            P.mutate_meta(d, lambda m: _save_aligned(d, m, lrc, ratio, method, check, ref_lines))   # A2：歌詞和來源在同一把鎖裡一起換
+        except (P.UserError, FileNotFoundError):
+            pass
     return jsonify(lrc=lrc, usage=usage, ratio=ratio, note=note)
 
 
@@ -275,6 +305,7 @@ def align_check(sid):
         import mms_align as M
         if data.get("v", 1) < M.CHECK_V and data.get("lines"):   # 舊標準標的（2.4.3 比較嚴）：用現在的標準重新篩一次
             data["lines"] = [c for c in data["lines"] if M.still_flagged(c.get("reasons"))]
+        data.pop("done", None)   # fork：處理過的句子，只留給復原用
         return jsonify(data)
     except Exception:
         return jsonify({"lines": [], "texts": []})
@@ -282,14 +313,27 @@ def align_check(sid):
 
 @bp.post("/api/songs/<sid>/align/check/resolve")
 def align_check_resolve(sid):
-    """這句已經看過、調整過：從需檢查清單拿掉。"""
+    """這句已經看過、調整過：從需檢查清單拿掉。fork：拿掉的留在 done，undo 時放回去（逐字微調的「復原」）。"""
     f = P.song_dir(sid) / P.CHECK_FILE
-    text = (request.get_json(force=True) or {}).get("text", "")
-    if f.exists():
-        data = json.loads(f.read_text("utf-8"))
-        texts = data.get("texts") or []
-        data["lines"] = [c for c in data.get("lines", []) if not (c["line"] < len(texts) and texts[c["line"]] == text)]
-        P.atomic_write_text(f, json.dumps(data, ensure_ascii=False))
+    body = json_body()
+    text = body_field(body, "text", str, "")
+    line = body_field(body, "line", int, None)   # fork：副歌重複時只拿掉處理的那一句
+    src, dst = ("done", "lines") if body_field(body, "undo", bool, False) else ("lines", "done")
+
+    def move(raw: str) -> str:
+        try:
+            data = json.loads(raw)
+            texts = data.get("texts") or []
+            hit = [c for c in data.get(src, []) if c["line"] < len(texts) and texts[c["line"]] == text and line in (None, c["line"])]
+            if not hit:
+                return raw
+            data[src] = [c for c in data[src] if c not in hit]
+            data[dst] = sorted(data.get(dst, []) + hit, key=lambda c: c["line"])
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return raw   # fork：清單壞掉就原樣留著，不回 500
+        return json.dumps(data, ensure_ascii=False)
+
+    P.rewrite_text(f, move)   # fork（A2）：鎖內讀改寫，同時的另一次 resolve 不會蓋掉
     return jsonify(ok=True)
 
 
@@ -319,6 +363,22 @@ def local_align(sid):
     P.song_dir(sid)
     jid = jobs.submit("process", sid, P.local_align_job(sid, lines), label="align")
     return jsonify(job=jid)
+
+
+def _save_aligned(d, m: dict, lrc: str, ratio: float, method: str, check: list | None, lines: list[str]) -> bool:
+    if not m:   # meta.json 已經被刪掉：歌詞也不寫，不要寫出只有這兩個欄位的 meta
+        return False
+    P.atomic_write_text(d / "lyrics.lrc", lrc)
+    if check is None:   # fork：這次沒做成強制對齊，上一次的需檢查清單不算數
+        P.clear_check(d)
+    else:
+        P.save_check(d, check, lines)
+    m["align_method"] = method
+    m.pop("align_check", None)
+    m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
+    m["lyrics_source"] = "claude"
+    m["align_ratio"] = round(ratio, 2)   # 2.4.2
+    return True
 
 
 @bp.get("/api/songs/<sid>/lyrics/search")
@@ -378,15 +438,22 @@ def lyrics_apply(sid):
     if not (cand.get("synced") or cand.get("plain")):
         raise P.UserError("這筆歌詞沒有內容")
     lrc, how = P.apply_candidate(d, cand)
-    return jsonify(lrc=lrc, how=how)
+    return jsonify(lrc=lrc, how=how, **({} if P.timed_lines(cand.get("synced") or "") else _auto_align(d, lrc)))
+
+
+def _auto_align(d, lrc: str) -> dict:
+    """fork：歌詞沒有時間：排一個自動逐字對齊的工作，畫面等它做完再換上。不能自動做時不加這個欄位。"""
+    run = P.auto_align(d, lrc)
+    return {"job": P.ALIGN_SUBMIT(d.name, run)} if run else {}
 
 
 @bp.post("/api/songs/<sid>/lyrics/import")
 def lyrics_import(sid):
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
-    lrc, how = P.import_lyrics(d, body.get("text", ""), P.load_config(), body.get("name", ""))
-    return jsonify(lrc=lrc, how=how)
+    body = json_body()
+    text = body_field(body, "text", str, "")
+    lrc, how = P.import_lyrics(d, text, P.load_config(), body_field(body, "name", str, ""))
+    return jsonify(lrc=lrc, how=how, **(_auto_align(d, lrc) if how.startswith(P.UNTIMED) else {}))
 
 
 @bp.post("/api/songs/<sid>/lyrics/keep")
