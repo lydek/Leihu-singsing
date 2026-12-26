@@ -53,7 +53,9 @@ from leihu.pitch import (  # noqa: F401
     PITCH_SR,
     bridge_gaps,
     clean_pitch,
+    decode_salience,
     fix_octaves,
+    grow_voiced,
     octave_low_score,
     segment_notes,
     trim_glides,
@@ -1285,10 +1287,69 @@ def step_import(d: Path, report) -> None:
 _load_part("separation")
 
 
+# ---------------------------------------------------------------- 音高
+
+PITCH_NOTE = "旋律分析模型 urktv 無法使用"
+_PITCH_BAD = {"on": False, "why": ""}   # 這次執行 urktv 下載失敗或跑不起來：先用 CREPE，不要每首歌都再試一次（重開練唱台再試）
+
+
+def _pitch_onnx_wanted(cfg: dict) -> bool:
+    """fork：旋律分析該不該用 urktv（ONNX，只用 CPU，一首約 3 秒）。設定選了、而且有 onnxruntime 才用。"""
+    import importlib.util
+    return cfg.get("pitch_model") == "urktv" and importlib.util.find_spec("onnxruntime") is not None
+
+
+def _pitch_onnx_ready(cfg: dict) -> bool:
+    size, sha, _ = MODEL_FILES[PITCH_ONNX]
+    return _pitch_onnx_wanted(cfg) and not _PITCH_BAD["on"] and _model_file_ok(MODELS / "uvr" / PITCH_ONNX, size, sha)
+
+
+def _fetch_pitch_model(cfg: dict, report) -> None:
+    """還沒有 urktv 模型就先下載（48 MB），失敗時這次執行改用 CREPE。report 讓下載中也能停止、暫停。"""
+    if _PITCH_BAD["on"] or not _pitch_onnx_wanted(cfg) or _pitch_onnx_ready(cfg):
+        return
+    try:
+        ensure_model(PITCH_ONNX, _dl_report(report, "旋律分析模型", 0.55))
+    except JobCancelled:   # 停止、暫停、開播延後：不是下載失敗
+        raise
+    except Exception as e:
+        _PITCH_BAD.update(on=True, why="下載失敗")
+        log_error("下載旋律分析模型失敗，改用 CREPE", e)
+
+
+def _pitch_onnx(y16: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """用 urktv 分析，回傳每 10 ms 的（f0, 把握度）。30 秒一段、前後多聽 1 秒，每段各自解碼，記憶體不會隨歌長增加。"""
+    import onnxruntime as ort
+    opt = ort.SessionOptions()
+    # 最多 4 條執行緒：實測 12 條沒有更快，只會多佔 CPU。核心少的電腦照 CPU 處理程式的上限（一半的核心）
+    opt.intra_op_num_threads = min(4, int(os.environ.get("OMP_NUM_THREADS") or 4))
+    sess = ort.InferenceSession(str(MODELS / "uvr" / PITCH_ONNX), opt, providers=["CPUExecutionProvider"])
+    chunk, ctx, parts = 30 * PITCH_SR, PITCH_SR, []
+    for a in range(0, max(len(y16), 1), chunk):
+        lo, end = max(0, a - ctx), min(a + chunk, len(y16))
+        n = (end - a) // HOP + (end == len(y16))   # 最後一段多一格（1 + 長度 // HOP）
+        seg = np.asarray(y16[lo:a + chunk + ctx], dtype=np.float32)
+        seg = np.pad(seg, (0, max(0, 2048 - len(seg))))   # 模型的一個視窗是 1024 點，太短會失敗
+        got = decode_salience(sess.run(None, {"audio": seg[None]})[0][0])
+        parts.append([v[(a - lo) // HOP:][:n] for v in got])
+    f0, conf = (np.concatenate(v) for v in zip(*parts, strict=True))
+    return f0, conf
+
+
 def track_pitch(y16: np.ndarray, cfg: dict | None = None, strict: bool = False) -> np.ndarray:
     """16 kHz 單聲道 → 每 10 ms 一個 MIDI 音高（無聲為 NaN）。
     2.1.1：用 torchcrepe（顯示卡）時在子程式裡跑，主程式不載入 CUDA。"""
     cfg = cfg or load_config()
+    if not IN_WORKER and _pitch_onnx_ready(cfg):
+        import gpu_worker as G
+        try:
+            midi = G.call("pitch", np.ascontiguousarray(y16, dtype=np.float32), {**cfg, "_onnx": True}, strict, cpu=True)
+            if "_used_onnx" in cfg:
+                cfg["_used_onnx"] = True
+            return midi
+        except (RuntimeError, UserError) as e:   # 模型在這台電腦跑不起來、CPU 處理程式開不起來：照舊用 CREPE
+            _PITCH_BAD.update(on=True, why="在這台電腦跑不起來")
+            log_error("urktv 旋律分析失敗，改用 CREPE", e)
     if not IN_WORKER and module_status()["crepe"]:
         import gpu_worker as G
         # 直播中（含錄音評分）：在只用 CPU 的處理程式裡分析，不跟直播軟體、VTube Studio 搶顯示卡
@@ -1308,7 +1369,10 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
     cfg = cfg or load_config()
     n_frames = 1 + len(y16) // HOP
     f0 = per = None
-    if module_status()["crepe"]:
+    if cfg.get("_onnx"):   # track_pitch 確認過模型；失敗時由它改用 CREPE
+        f0, per = _pitch_onnx(y16)
+        voiced = per > 0.2 if strict else grow_voiced(per, 0.1, 0.05)
+    elif module_status()["crepe"]:
         import torch
         import torchcrepe
         dev = "cuda:0" if cuda_ok() else "cpu"
@@ -1324,15 +1388,8 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
             p = torchcrepe.filter.median(p, 3)
         f0 = f[0].cpu().numpy()
         per = p[0].cpu().numpy()
-        voiced = per > (0.6 if strict else 0.45)
-        if not strict:
-            # 原唱：把「確定有聲音」的段落往前後延伸到中等把握的影格（氣音、咬字、尾音），減少旋律斷斷續續
-            weak = per > 0.22
-            for _ in range(25):   # 最多延伸 0.25 秒
-                grow = weak & ~voiced & (np.roll(voiced, 1) | np.roll(voiced, -1))
-                if not grow.any():
-                    break
-                voiced = voiced | grow
+        # 原唱：把「確定有聲音」的段落往前後延伸到中等把握的影格（氣音、咬字、尾音），減少旋律斷斷續續
+        voiced = per > 0.6 if strict else grow_voiced(per, 0.45, 0.22)
     else:
         f0, voiced, _ = librosa.pyin(y16, fmin=65, fmax=1100, sr=PITCH_SR,
                                      frame_length=1024, hop_length=HOP)
@@ -1354,6 +1411,12 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
 
 
 PITCH_ALGO = 2   # 1.4.2：旋律分析改良（補斷點、修八度）；舊的歌可以重新分析旋律
+PITCH_ALGO_ONNX = 100   # fork：用 urktv 分析的。從 100 開始，上游之後的 3、4… 才不會和它混在一起（寫進 meta.json 後不好改）
+
+
+def pitch_algo(cfg: dict) -> int:
+    """照目前的設定，歌的旋律該是第幾版；比它舊的歌會提示可以重新分析。"""
+    return PITCH_ALGO_ONNX if _pitch_onnx_wanted(cfg) else PITCH_ALGO
 
 
 def analysis_vocal(d: Path) -> np.ndarray:
@@ -1374,8 +1437,8 @@ _PITCH_LOCK = threading.Lock()
 def step_pitch(d: Path, cfg: dict, report) -> None:
     report("分析主唱旋律" if read_meta(d).get("vocal_mode") != "all" else "分析旋律（合唱模式：主唱＋合音）", 0.55)
     y16 = analysis_vocal(d)
-    if read_meta(d).get("group_auto_pending"):
-        update_meta(d, group_auto_pending=None)
+    _fetch_pitch_model(cfg, report)   # 在鎖外面：下載時不擋住另一首
+    cfg = {**cfg, "_used_onnx": False}   # track_pitch 真的用 urktv 分析出來才會改成 True
     with _PITCH_LOCK:   # 重疊處理時一次只分析一首的旋律（模型共用、也比較省顯示卡記憶體）
         midi = track_pitch(y16, cfg)
     notes = segment_notes(midi)
@@ -1389,7 +1452,17 @@ def step_pitch(d: Path, cfg: dict, report) -> None:
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
         meta = read_meta(d)
         meta["steps"]["pitch"] = True
-        meta["pitch_algo"] = PITCH_ALGO
+        # 該用 urktv 卻用了 CREPE（下載失敗、跑不起來）：記成舊版，之後仍會提示可以重新分析
+        meta["pitch_algo"] = PITCH_ALGO_ONNX if cfg["_used_onnx"] else PITCH_ALGO
+        notes = [x for x in meta.get("notes", []) if not x.startswith(PITCH_NOTE)]
+        if meta["pitch_algo"] < pitch_algo(cfg):   # fork：選了 urktv 卻用不了：不說的話「更新旋律分析」按幾次都還在
+            notes.append(f"{PITCH_NOTE}（{_PITCH_BAD['why']}），這首先用 CREPE 分析。重開練唱台後，按「更新旋律分析」會再試一次")
+        elif cfg.get("pitch_model") == "urktv" and not cfg["_used_onnx"]:   # 再試也沒用：不提示更新，只說原因
+            notes.append(f"{PITCH_NOTE}（沒有安裝 onnxruntime），這首用原本的方法分析")
+        if notes != meta.get("notes", []):
+            meta["notes"] = notes
+        meta.pop("pitch_stale", None)   # fork（69、70）：分軌改過之後的旋律已經重新分析
+        meta.pop("group_auto_pending", None)   # fork（2.4.0 審查 A）：旋律寫好才清，分析失敗時下次仍用合唱模式重做
         write_meta(d, meta)
 
 

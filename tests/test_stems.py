@@ -61,6 +61,16 @@ def test_undeletable_key_version_is_marked_stale(song, monkeypatch, app_module):
     assert _level(P, vd, "lead") == 0.1  # 用的是現在的原調分軌
 
 
+def test_step_pitch_clears_pitch_stale(song, monkeypatch):
+    import pipeline as P
+
+    P.update_meta(song, pitch_stale=True)
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(1600, np.float32))
+    monkeypatch.setattr(P, "track_pitch", lambda y, cfg=None, strict=False: np.full(100, 60.0, np.float32))
+    P.step_pitch(song, {}, lambda *a: None)
+    assert "pitch_stale" not in P.read_meta(song)
+
+
 def test_background_skips_stale_pitch_without_stems(song, monkeypatch, app_module):
     """還沒分離完的新歌（匯入時分離失敗）不用補旋律，不要每次開程式都排一個會失敗的工作。"""
     import pipeline as P
