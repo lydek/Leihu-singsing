@@ -162,6 +162,8 @@ DEFAULT_CONFIG = {
     "vocal_quality": "auto",   # 人聲／伴奏分離：auto：有顯示卡用高品質（BS-Roformer，乾淨很多但慢一倍）；standard；high
     "pause_while_streaming": True,   # 偵測到直播軟體（OBS、VTube Studio…）或直播模式開著時，暫停背景的分離、辨識
     "parallel_separation": False,
+    "low_memory": False,   # fork：省記憶體模式：分離時 ONNX Runtime 不留記憶體池；沒有 NVIDIA 時歌詞辨識用 int8
+    "compress_stems": False,   # fork：新歌的主唱、合音、伴奏降位元再存 FLAC（檔案約小四成，有損）；舊歌不受影響（_new_mark）
     "yt_enabled": False,     # 2.3.1：YouTube 下載與歌單批次匯入預設隱藏；點左上標題五下開啟後一直保持開啟（更新也不會關）
     "queue_paused": False,   # 2.1.1：使用者按了「全部暫停」（重開程式後仍維持暫停）   # 2.1.1：沒在直播時兩首同時分離（顯示卡記憶體 10 GB 以上建議）
     "streaming_apps": ["obs64.exe", "obs32.exe", "VTube Studio.exe", "Streamlabs OBS.exe", "XSplit.Core.exe", "vMix64.exe"],
@@ -930,12 +932,20 @@ def split_artist_title(yt_title: str, track: str = "", artist: str = "") -> tupl
 _load_part("youtube")
 
 
-def read_audio(path: Path, sr: int = SR, mono: bool = False) -> np.ndarray:
-    """回傳 (ch, n) 或 mono 時 (n,) 的 float32。"""
-    import librosa
-    if path.suffix.lower() not in (".wav", ".flac", ".ogg"):
-        ffmpeg_path()  # m4a、mp3 等格式需要 ffmpeg
-    y, _ = librosa.load(str(path), sr=sr, mono=mono)
+def read_audio(path: Path, sr: int = SR, mono: bool = False, fallback: bool = True) -> np.ndarray:
+    """回傳 (ch, n) 或 mono 時 (n,) 的 float32。
+    fallback=False（fork）：讀自己的分軌時，soundfile 讀不了就報錯，不退回 audioread（可能讀出殘缺的音訊又不報錯）。
+    fork（7b-1）：不看副檔名一律先用 leihu.audio_io（不載入 librosa，數值和 librosa.load 相同）；soundfile 讀不了時
+    fallback=True 才退回 librosa.load（audioread，m4a、aac 這類 libsndfile 不支援的格式需要 ffmpeg）。"""
+    from leihu.audio_io import load_audio
+    try:
+        y = load_audio(path, sr, mono)
+    except sf.SoundFileRuntimeError:
+        if not fallback:
+            raise
+        import librosa
+        ffmpeg_path()
+        y, _ = librosa.load(str(path), sr=sr, mono=mono)
     y = np.asarray(y, dtype=np.float32)
     if mono:
         return y

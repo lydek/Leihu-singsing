@@ -428,8 +428,8 @@ FINE_HARMONY = 0.5   # 合音能量達到主唱的一半以上，建議用最精
 
 def harmony_ratio(d: Path) -> float | None:
     """主唱有聲音的段落裡，合音和主唱的音量比（0＝幾乎沒有合音，1＝和主唱一樣大聲）。"""
-    lead = read_audio(stem_path(d, "lead"), sr=PITCH_SR, mono=True)
-    back = read_audio(stem_path(d, "back"), sr=PITCH_SR, mono=True)
+    lead = read_audio(stem_path(d, "lead"), sr=PITCH_SR, mono=True, fallback=False)
+    back = read_audio(stem_path(d, "back"), sr=PITCH_SR, mono=True, fallback=False)
     n = min(len(lead), len(back)) // 1600 * 1600
     if n < 1600 * 10:
         return None
@@ -601,7 +601,7 @@ def fix_lead_gaps(d: Path) -> float:
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
     if not lp.exists() or not bp.exists():
         return 0.0
-    lead, back = read_audio(lp), read_audio(bp)
+    lead, back = read_audio(lp, fallback=False), read_audio(bp, fallback=False)
     n = min(lead.shape[-1], back.shape[-1])
     lead, back = lead[..., :n], back[..., :n]
     g, sec, stats = lead_gap_check(d, lead.mean(axis=0), back.mean(axis=0), SR)
@@ -815,10 +815,11 @@ def _dl_report(report, label: str, frac: float):
 
 
 def _separate(model: str, inp: Path, tmp: Path, overlap: int, autocast: bool,
-              label: str, report, start: float, span: float, cpu: bool = False) -> list[Path]:
-    """用一個分離模型分一次（2.1.1：在顯示卡子程式裡跑，主程式不載入 CUDA）。"""
+              label: str, report, start: float, span: float, cpu: bool = False, lean: bool = False) -> list[Path]:
+    """用一個分離模型分一次（2.1.1：在顯示卡子程式裡跑，主程式不載入 CUDA）。lean：省記憶體模式（fork）。"""
     import gpu_worker as G
-    outs = G.call("separate", model, str(inp), str(tmp), overlap, autocast, label, start, span, progress=report, cpu=cpu)
+    outs = G.call("separate", model, str(inp), str(tmp), overlap, autocast, label, start, span, progress=report, cpu=cpu,
+                  lean=lean)
     return [Path(p) for p in outs]
 
 

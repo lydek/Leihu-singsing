@@ -6,10 +6,10 @@ def vocal_energy_phrases(d: Path, gap: float = 0.35, min_len: float = 0.3) -> li
     """2.3.2：還沒分析旋律時，用「主唱＋合音」的音量找有在唱的段落。
     主唱被分到合音的副歌也算得到，所以拿來對歌詞時間不會因為主唱分錯而對歪。"""
     try:
-        y = read_audio(stem_path(d, "lead"), sr=PITCH_SR, mono=True)
+        y = read_audio(stem_path(d, "lead"), sr=PITCH_SR, mono=True, fallback=False)
         b = stem_path(d, "back")
         if b.exists():
-            yb = read_audio(b, sr=PITCH_SR, mono=True)
+            yb = read_audio(b, sr=PITCH_SR, mono=True, fallback=False)
             n = min(len(y), len(yb))
             y = y[:n] + yb[:n]
     except Exception:
