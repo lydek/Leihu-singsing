@@ -1,0 +1,535 @@
+"""啟動時開的背景工作（app.main 啟動；契約沙盒從 app 模組替換掉）。"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import threading
+import time
+
+import pipeline as P
+
+from .common import (
+    _VARIANT_USED,
+    after_process,
+    jobs,
+    prerender_key,
+    queue_fine,
+    queue_max,
+    submit_unfinished,
+    vjobs,
+    yt_submit,
+)
+from .live import _SETLIST_LOCK, _setlist_read
+
+
+def prefetcher() -> None:
+    """背景預先下載：佇列裡接下來的兩首 YouTube 歌，趁顯示卡在處理別首時先下載好。"""
+    while True:
+        time.sleep(3)
+        try:
+            if P.YT_PAUSE["on"]:
+                continue
+            for sid in jobs.upcoming("youtube", 2):
+                P.prefetch_youtube(sid)
+        except Exception as e:
+            P.log_error("prefetcher", e)
+
+
+def resume_downloads() -> None:
+    """程式關掉時還在排隊的 YouTube 下載，重新開啟後自動接著排隊（失敗、取消的不會自動重試）。"""
+    try:
+        for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
+            if m["dl_state"] == "queued":
+                yt_submit(m["id"], m["source_url"])
+    except Exception as e:
+        P.log_error("resume_downloads", e)
+
+
+# ---------------------------------------------------------------- 啟動
+
+def watch_parent() -> None:
+    """桌面版啟動時帶 --parent-pid：視窗程式結束（包含被強制關閉）時，伺服器跟著結束。"""
+    if "--parent-pid" not in sys.argv:
+        return
+    pid = int(sys.argv[sys.argv.index("--parent-pid") + 1])
+
+    def wait():
+        if sys.platform == "win32":
+            import ctypes
+            k = ctypes.windll.kernel32
+            h = k.OpenProcess(0x00100000, False, pid)   # SYNCHRONIZE
+            if h:
+                k.WaitForSingleObject(h, 0xFFFFFFFF)
+        else:
+            while True:
+                try:
+                    os.kill(pid, 0)
+                except OSError:
+                    break
+                time.sleep(2)
+        os._exit(0)
+
+    threading.Thread(target=wait, daemon=True).start()
+
+
+def fix_hui_library() -> None:
+    """2.3.6：舊版把歌詞轉繁體時，會把「回」誤改成「迴」（例如「擠回路邊」→「擠迴路邊」）。
+    已經存下來的歌詞和線上歌詞候選改回「回」（「輪迴」「巡迴」這類慣用「迴」的詞不動），做一次就留記號。"""
+    flag = P.ROOT / ".hui_fixed"
+    if flag.exists():
+        return
+    n = 0
+    try:
+        dirs = [d for d in P.LIB.iterdir() if d.is_dir()]
+    except OSError:
+        return
+    for d in dirs:
+        try:
+            changed = False
+            for f in d.glob("lyrics*.lrc"):
+                t = f.read_text("utf-8")
+                if "迴" in t and not P.is_japanese(t):
+                    t2 = P.fix_hui_text(t)
+                    if t2 != t:
+                        P.atomic_write_text(f, t2)
+                        changed = True
+            cf = d / "lyrics_candidates.json"
+            if cf.exists():
+                raw = cf.read_text("utf-8")
+                c = json.loads(raw)
+                hit = False
+                for x in c if isinstance(c, list) else []:
+                    for k in ("synced", "plain", "preview"):
+                        v = x.get(k)
+                        if isinstance(v, str) and "迴" in v and not P.is_japanese(v):
+                            v2 = P.fix_hui_text(v)
+                            if v2 != v:
+                                x[k] = v2
+                                hit = True
+                if hit:
+                    P.atomic_write_text(cf, json.dumps(c, ensure_ascii=False))
+            n += changed
+        except Exception as e:
+            P.log_error("fix_hui_library", e)
+    if n:
+        print(f"[lyrics] {n} 首歌的歌詞把誤轉的「迴」改回「回」", flush=True)
+    try:
+        flag.write_text("1", "utf-8")
+    except OSError:
+        pass
+
+
+def twp_fix_library() -> None:
+    """2.3.6：11/13 以前抓的線上歌詞，轉繁體時被換成台灣電腦用語（窗口→視窗、打開→開啟、循環→迴圈…）。
+    在背景一首一首重新抓當初那份歌詞的原文，只把被改壞的詞改回來。直播中暫停；做完留記號，之後不再跑。
+    中途關掉程式，下次從沒做完的繼續。"""
+    flag = P.ROOT / ".twp_fixed.json"
+    try:
+        st = json.loads(flag.read_text("utf-8")) if flag.exists() else {}
+    except Exception:
+        st = {}
+    if st.get("done"):
+        return
+    seen = set(st.get("seen") or [])
+    _QUEUE_READY.wait()
+    time.sleep(60)
+    fixed = int(st.get("fixed") or 0)
+    try:
+        dirs = sorted(d for d in P.LIB.iterdir() if d.is_dir())
+    except OSError:
+        return
+    for i, d in enumerate(dirs):
+        if d.name in seen:
+            continue
+        while P.live_status()["hold"]:
+            time.sleep(60)
+        try:
+            if (d / "lyrics_candidates.json").exists() and P.twp_fix_song(d):
+                fixed += 1
+                print(f"[lyrics] 修正舊版轉繁體改壞的用詞：{d.name}", flush=True)
+            seen.add(d.name)
+        except OSError as e:
+            P.log_error(f"twp_fix {d.name}", e)   # 網路問題：下次開程式再試這首
+            if getattr(e, "code", None) in (400, 404, 410):
+                seen.add(d.name)    # 網站上已經沒有這份歌詞
+        except Exception as e:
+            P.log_error(f"twp_fix {d.name}", e)
+            seen.add(d.name)        # 資料有問題的就跳過，不要每次重試
+        if i % 20 == 0:
+            try:
+                P.atomic_write_text(flag, json.dumps({"seen": sorted(seen), "fixed": fixed}))
+            except OSError:
+                pass
+        time.sleep(0.3)
+    try:
+        P.atomic_write_text(flag, json.dumps({"done": True, "fixed": fixed}))
+    except OSError:
+        pass
+    if fixed:
+        print(f"[lyrics] 共 {fixed} 首歌修正了舊版轉繁體改壞的用詞", flush=True)
+
+
+def remove_duet_leftovers() -> None:
+    """1.7.0 測試版的「男女對唱」已經拿掉：清掉它留下的模型（約 530 MB）、每首歌的男聲／女聲軌與聲部標記。
+    只需要做一次，做完留一個記號，之後啟動不用再掃整個歌曲庫。"""
+    import shutil
+    flag = P.ROOT / ".duet_cleaned"
+    if flag.exists():
+        return
+    for pat in ("model_chorus_bs_roformer_ep_267_sdr_24.1275.ckpt*", "config_chorus_male_female_bs_roformer.yaml*"):
+        for f in P.MODELS.glob(pat):
+            try:
+                f.unlink()
+            except OSError:
+                pass
+    try:
+        dirs = [d for d in P.LIB.iterdir() if d.is_dir()]
+    except OSError:
+        return
+    for d in dirs:
+        found = False
+        for f in [*d.glob("male.*"), *d.glob("female.*"), *d.glob("parts.json"), *d.glob("v*/male.*"), *d.glob("v*/female.*")]:
+            try:
+                f.unlink() if f.is_file() else shutil.rmtree(f, ignore_errors=True)
+                found = True
+            except OSError:
+                pass
+        if found and (d / "meta.json").exists():
+            try:
+                with P._META_LOCK:
+                    m = P.read_meta(d)
+                    if "parts_stems" in m:
+                        m.pop("parts_stems", None)
+                        P.write_meta(d, m)
+            except Exception as e:
+                P.log_error("remove_duet_leftovers", e)
+    try:
+        flag.write_text("1", "utf-8")
+    except OSError:
+        pass
+
+
+def lead_fix_sweep() -> None:
+    """2.3.2：檢查「主唱被分到合音」（疊錄的副歌、對唱、多人輪流唱）。舊歌檢查一次；
+    之後每 5 分鐘看一次有沒有新處理好、或歌詞換過的歌（逐句檢查要等歌詞套用後才準）。
+    只讀檔判斷，沒有問題的歌直接記下已檢查；有問題的排一個背景工作搬回主唱並重新分析旋律（直播中暫停）。"""
+    time.sleep(60)
+    while True:
+        _lead_fix_scan()
+        time.sleep(300)
+
+
+_LEAD_TRIED: set = set()   # 這次開程式已經檢查過的（歌, 歌詞時間）：失敗的不要每 5 分鐘重讀一次音檔
+
+
+def _lead_fix_scan() -> None:
+    try:
+        with _SETLIST_LOCK:
+            sl = {i.get("id") for i in _setlist_read()["items"]}
+        songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))
+        for s in songs:
+            # 2.4.4：指定為合音的段落（例如男聲 RAP）以前可能被下面的檢查搬回主唱：重新套用一次
+            if s.get("back_ranges") and s.get("back_ranges_v") != P.BACK_RANGES_V and s.get("steps", {}).get("separate") \
+                    and ("ranges", s["id"]) not in _LEAD_TRIED:
+                while P.live_status()["hold"] or P.STORAGE.get("moving"):
+                    time.sleep(30)
+                if any(j.get("song") == s["id"] and j["status"] in ("queued", "running") for j in jobs.active()):
+                    continue
+                _LEAD_TRIED.add(("ranges", s["id"]))
+                jobs.submit("process", s["id"], P.back_ranges_job(s["id"], after=prerender_key), label="leadfix")
+                continue
+            # 2.3.7：以前只留「可以開合唱模式」提醒的歌，直接改用合唱模式重新分析旋律（背景、直播中暫停）
+            if (s.get("split_suspect") or 0) >= 3 and s.get("vocal_mode") != "all" and not s.get("vocal_mode_user") \
+                    and s.get("steps", {}).get("pitch") and not P.lead_fix_needed(s):
+                while P.live_status()["hold"] or P.STORAGE.get("moving"):
+                    time.sleep(30)
+                if not any(jobs.find("process", s["id"], lb) for lb in ("upgrade", "max", "fine", "all", "youtube", "leadfix", "resume")) \
+                        and P.auto_group_old(P.song_dir(s["id"])):
+                    jobs.submit("process", s["id"], P.process_song(s["id"], ["pitch"]), label="leadfix")
+                    time.sleep(0.5)
+                continue
+            if not P.lead_fix_needed(s):
+                continue
+            while P.live_status()["hold"] or P.STORAGE.get("moving"):
+                time.sleep(30)
+            sid = s["id"]
+            if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube", "leadfix", "resume")):
+                continue
+            d = P.song_dir(sid)
+            try:   # 歌詞還在調整中（10 分鐘內改過）：等改完再檢查一次就好，不要每改一次就重讀整首音檔
+                if s.get("lead_fix") == P.LEAD_FIX_V and time.time() - (d / "lyrics.lrc").stat().st_mtime < 600:
+                    continue
+            except OSError:
+                pass
+            mark = (sid, P._lrc_stamp(d))
+            if mark in _LEAD_TRIED:
+                continue
+            _LEAD_TRIED.add(mark)
+            if (s.get("lead_fix") or 0) < 3 and (s.get("lead_fix_sec") or 0) > 0:
+                # 2.3.6：以前搬過的歌，先檢查有沒有把沒歌詞的間奏、尾奏誤搬到主唱（背景、直播中暫停）
+                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+                time.sleep(0.5)
+                continue
+            try:
+                lead = P.read_audio(P.stem_path(d, "lead"), sr=P.PITCH_SR, mono=True)
+                back = P.read_audio(P.stem_path(d, "back"), sr=P.PITCH_SR, mono=True)
+                g, sec, stats = P.lead_gap_check(d, lead, back, P.PITCH_SR)
+            except Exception as e:
+                P.log_error("lead_fix_sweep", e)
+                continue
+            if g is None:
+                switched = P._split_note(d, stats)
+                P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d))
+                if switched and s.get("steps", {}).get("pitch"):
+                    jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
+            else:
+                print(f"[separate] {s.get('title') or sid}：主唱約 {sec:.0f} 秒被分到合音，排入背景修正", flush=True)
+                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+            time.sleep(0.5)
+    except Exception as e:
+        P.log_error("lead_fix_sweep", e)
+
+
+def storage_cleaner() -> None:
+    """2.4.4：自動清掉歌曲庫裡用不到的檔案（規則見 P.clean_song）。開程式 1 分鐘後清一次，之後每 10 分鐘看一次。
+    移調版本：平常閒置 30 分鐘就清；直播中放寬到 12 小時，同一場再唱到不用重算。正在處理的歌不碰。"""
+    time.sleep(60)
+    while True:
+        try:
+            _clean_library()
+            P.list_songs()
+            P.save_song_cache()
+        except Exception as e:
+            P.log_error("storage_cleaner", e)
+        time.sleep(600)
+
+
+def _clean_library() -> int:
+    idle = 12 * 3600 if P.live_status()["hold"] else 1800
+    freed = n = 0
+    for d in list(P.LIB.iterdir()):
+        if P.STORAGE.get("moving"):
+            break
+        if not d.is_dir() or not (d / "meta.json").exists():
+            continue
+        busy = {j.get("song") for j in jobs.active() + vjobs.active() if j["status"] in ("queued", "running")}
+        if d.name in busy:
+            continue
+        try:
+            got = P.clean_song(d, _VARIANT_USED.get(d.name, 0.0), idle)
+        except Exception as e:
+            P.log_error(f"clean {d.name}", e)
+            continue
+        if got:
+            freed += got
+            n += 1
+    if freed:
+        print(f"[storage] 清掉 {n} 首歌用不到的移調版本與暫存，釋放 {freed / 1e6:.0f} MB", flush=True)
+    return freed
+
+
+def unfinished_sweep() -> None:
+    """2.3.6：音檔已經下載好、卻沒分離完／沒分析完旋律，而且也不在佇列裡的歌（舊版關掉時佇列沒保存、
+    處理到一半被中斷留下來的），開程式後自動補排到佇列最後；之後每 5 分鐘再看一次。
+    以前要按「用高品質人聲模型重做全部歌曲」才會補做。排成背景工作：直播中暫停，不搶直播的 CPU／顯示卡。被取消下載的不排；
+    這次開程式已經補排過一次的（例如失敗了）不會一直重排，重開程式才會再試一次。"""
+    _QUEUE_READY.wait()
+    time.sleep(20)
+    tried: set[str] = set()
+    while True:
+        try:
+            _unfinished_scan(tried)
+        except Exception as e:
+            P.log_error("unfinished_sweep", e)
+        time.sleep(300)
+
+
+def _unfinished_scan(tried: set) -> int:
+    with jobs.lock:   # 排隊中、處理中，或這次開程式被按過停止的：不自動排
+        busy = {j.get("song") for j in jobs.state.values()
+                if j.get("status") in ("queued", "running", "cancelled") or j.get("cancel")}
+    todo = []
+    for s in P.list_songs():
+        sid = s["id"]
+        st = s.get("steps") or {}
+        if sid in tried or sid in busy or not st.get("import"):
+            continue
+        if st.get("separate") and st.get("pitch"):
+            continue
+        if s.get("dl_state") or s.get("dl_cancelled"):
+            continue   # 下載排隊中、失敗、被取消的：照原本的下載流程
+        todo.append(s)
+    todo.sort(key=lambda m: m.get("created") or 0)
+    for s in todo:
+        tried.add(s["id"])
+        submit_unfinished(s["id"], ["separate", "pitch"], label="resume")   # 背景工作：直播中暫停
+    if todo:
+        print(f"[job] {len(todo)} 首音檔已下載但還沒處理完的歌，已自動排進佇列："
+              + "、".join((m.get("title") or m["id"]) for m in todo[:10])
+              + ("…" if len(todo) > 10 else ""), flush=True)
+    return len(todo)
+
+
+def live_light_upgrade() -> None:
+    """直播中匯入、先用輕量模型處理的歌：直播結束後自動用高品質模型重新分離＋分析旋律（歌詞、錄音不動）。
+    upgrade 是背景工作，萬一又開播會自動暫停。"""
+    time.sleep(90)
+    tried: set[str] = set()   # 這次開程式已經排過的（失敗或被按停止就不再自動排）
+    while True:
+        try:
+            cfg = P.load_config()
+            if not P.live_status(cfg)["hold"] and P.hq_models_ready(cfg):
+                for s in P.list_songs():
+                    sid = s["id"]
+                    if not s.get("live_light") or sid in tried:
+                        continue
+                    if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube")):
+                        continue
+                    proc = P.process_song(sid, ["separate", "pitch"])
+
+                    def run(report, sid=sid, proc=proc):
+                        proc(report)
+                        try:
+                            prerender_key(sid)   # 重新分軌會清掉舊的移調版本
+                        except Exception as e:
+                            P.log_error("live_light_upgrade prerender", e)
+                    jobs.submit("process", sid, run, label="upgrade")
+                    tried.add(sid)
+        except Exception as e:
+            P.log_error("live_light_upgrade", e)
+        time.sleep(120)
+
+
+def loudness_backfill() -> None:
+    """舊歌曲在背景補量各音軌組合的響度（每首約 2～3 秒）。
+    有處理工作在跑時先暫停，不和分軌、辨識搶資源；沒補到的歌第一次開啟時會當場量。"""
+    time.sleep(60)
+    try:
+        dirs = [d for d in P.LIB.iterdir() if d.is_dir() and (d / "meta.json").exists()]
+    except OSError:
+        return
+    for d in dirs:
+        while any(j["status"] == "running" for j in jobs.active() + vjobs.active()):
+            time.sleep(30)
+        try:
+            meta = P.read_meta(d)
+            if meta.get("steps", {}).get("separate") and not meta.get("combo_lufs"):
+                P.measure_stem_loudness(d)
+                time.sleep(1)
+        except Exception as e:
+            P.log_error("loudness_backfill", e)
+
+
+# ---------------------------------------------------------------- 佇列跨重開保存（2.3.3）
+# 佇列只存在記憶體裡：以前重開練唱台，還在排的匯入、精細處理、最高品質、重新處理都會不見，
+# 歌曲停在「旋律未完成」或一直顯示「排隊中」。現在每 3 秒把排隊中的工作（歌曲＋種類）存到檔案，
+# 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質本來就會自己接續，不在這裡。
+QUEUE_FILE = P.ROOT / "queue.json"
+_QUEUE_READY = threading.Event()
+
+
+def _restorable(label: str) -> bool:
+    if label in ("all", "fine", "max", "upgrade"):
+        return True
+    parts = label.split(",") if label else []
+    return bool(parts) and all(x in ("import", "separate", "pitch", "lyrics") for x in parts)
+
+
+def _queue_snapshot() -> list[dict]:
+    with jobs.lock:
+        out, seen = [], set()
+        order = [j for j in jobs.running] + [j for j, _ in jobs.pending]
+        for jid in order:
+            st = jobs.state.get(jid) or {}
+            key = (st.get("song"), st.get("label"))
+            if (st.get("kind") == "process" and st.get("song") and _restorable(st.get("label") or "")
+                    and st.get("status") in ("queued", "running") and not st.get("cancel") and key not in seen):
+                seen.add(key)
+                out.append({"song": st["song"], "label": st["label"]})
+        return out
+
+
+def queue_saver() -> None:
+    _QUEUE_READY.wait()
+    last = None
+    while True:
+        try:
+            snap = _queue_snapshot()
+            if snap != last:
+                P.atomic_write_text(QUEUE_FILE, json.dumps(snap, ensure_ascii=False))
+                last = snap
+        except Exception as e:
+            P.log_error("queue_saver", e)
+        time.sleep(3)
+
+
+def _resubmit(sid: str, label: str) -> None:
+    if not P.song_dir(sid).exists() or jobs.find("process", sid, label):
+        return
+    meta = P.read_meta(P.song_dir(sid))
+    if label == "fine":
+        if not meta.get("fine_done"):
+            queue_fine(sid)
+        return
+    if label == "max":
+        try:
+            queue_max(sid)
+        except P.UserError:
+            pass   # 最高品質模型不在了：不排
+        return
+    if label == "upgrade":
+        proc = P.process_song(sid, ["separate", "pitch"])
+
+        def run(report, sid=sid, proc=proc):
+            proc(report)
+            prerender_key(sid)
+        jobs.submit("process", sid, run, label="upgrade")
+        return
+    if label == "resume":
+        submit_unfinished(sid, ["separate", "pitch"], label="resume")
+        return
+    if label == "all":
+        steps = ["import", "separate", "pitch", "lyrics"]
+        proc = P.process_song(sid, steps)
+
+        def run(report, sid=sid, proc=proc):
+            proc(report)
+            try:
+                after_process(sid)
+            except Exception as e:
+                P.log_error("after_process", e)
+        jobs.submit("process", sid, run, label="all")
+        return
+    parts = label.split(",")
+    if "import" not in parts and "lyrics" not in parts:
+        submit_unfinished(sid, parts)   # 補做分離／旋律，做完沒歌詞的順便找線上歌詞
+    else:
+        jobs.submit("process", sid, P.process_song(sid, parts), label=label)
+
+
+def restore_queue() -> None:
+    """重開後把上次還在排的工作照順序排回去（只看 queue.json）。"""
+    try:
+        try:
+            saved = json.loads(QUEUE_FILE.read_text("utf-8")) if QUEUE_FILE.exists() else []
+        except Exception:
+            saved = []
+        n = 0
+        for it in saved:
+            try:
+                _resubmit(str(it["song"]), str(it["label"]))
+                n += 1
+            except Exception as e:
+                P.log_error("restore_queue", e)
+        # 舊版留下的「精細處理排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
+        # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細處理」按鈕，要做再按
+        for m in P.list_songs():
+            if m.get("fine_queued") and not jobs.find("process", m["id"], "fine"):
+                P.update_meta(P.song_dir(m["id"]), fine_queued=False)
+        if n:
+            print(f"[job] 上次關掉時還在排的 {n} 個工作已重新排回佇列", flush=True)
+    except Exception as e:
+        P.log_error("restore_queue", e)
+    finally:
+        _QUEUE_READY.set()

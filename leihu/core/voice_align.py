@@ -1,0 +1,743 @@
+# 從 pipeline.py 搬出（tests/tools/split_moves.py）。
+# pipeline._load_part 把這個檔案載入 pipeline 的命名空間，等於這段程式寫在 pipeline.py 裡；不能單獨 import。
+
+
+def vocal_energy_phrases(d: Path, gap: float = 0.35, min_len: float = 0.3) -> list[tuple[float, float]]:
+    """2.3.2：還沒分析旋律時，用「主唱＋合音」的音量找有在唱的段落。
+    主唱被分到合音的副歌也算得到，所以拿來對歌詞時間不會因為主唱分錯而對歪。"""
+    try:
+        y = read_audio(stem_path(d, "lead"), sr=PITCH_SR, mono=True)
+        b = stem_path(d, "back")
+        if b.exists():
+            yb = read_audio(b, sr=PITCH_SR, mono=True)
+            n = min(len(y), len(yb))
+            y = y[:n] + yb[:n]
+    except Exception:
+        return []
+    H = int(PITCH_SR * 0.02)
+    n = len(y) // H * H
+    if n < H * 50:
+        return []
+    r = np.sqrt(np.mean(y[:n].reshape(-1, H) ** 2, axis=1))
+    r = np.convolve(r, np.ones(3) / 3, "same")
+    ref = float(np.percentile(r, 95))
+    if ref <= 1e-5:
+        return []
+    on = r > 0.3 * ref   # 實測 6 首：和旋律分析結果對歌詞時間的準度相當
+    out, i = [], 0
+    while i < len(on):
+        if not on[i]:
+            i += 1
+            continue
+        j = i
+        while j < len(on) and on[j]:
+            j += 1
+        a, e = i * 0.02, j * 0.02
+        if out and a - out[-1][1] < gap:
+            out[-1] = (out[-1][0], e)
+        else:
+            out.append((a, e))
+        i = j
+    return [(a, e) for a, e in out if e - a >= min_len]
+
+
+def voice_phrases(d, gap: float = 0.35, min_len: float = 0.3) -> list[tuple[float, float]]:
+    """從旋律分析結果找出「有在唱」的段落 (開始, 結束)。還沒分析旋律時改用主唱＋合音的音量。"""
+    if isinstance(d, _PhraseStub):
+        return d.phrases
+    try:
+        pj = json.loads((d / "pitch.json").read_text("utf-8"))
+    except Exception:
+        return vocal_energy_phrases(d, gap, min_len) if isinstance(d, Path) else []
+    hop = pj.get("hop", HOP_S)
+    on = np.array([v is not None for v in pj["midi"]])
+    out, i, n = [], 0, len(on)
+    while i < n:
+        if not on[i]:
+            i += 1
+            continue
+        j = i
+        while j < n and on[j]:
+            j += 1
+        a, b = i * hop, j * hop
+        if out and a - out[-1][1] < gap:
+            out[-1] = (out[-1][0], b)
+        else:
+            out.append((a, b))
+        i = j
+    return [(a, b) for a, b in out if b - a >= min_len]
+
+
+def align_synced_to_voice(lines: list[dict], d: Path, cand_dur: float | None, dur: float | None) -> tuple[list[dict], str]:
+    """網站的時間軸和這首歌對不上（版本長度不同、前奏不同）時，找最能對上主唱開口位置的整體位移（與速度比例）。"""
+    r = voice_fit([l["t"] for l in lines], d, cand_dur, dur) if lines else None
+    if not r:
+        return lines, ""
+    sc, off = r
+    out = [{**l, "t": round(max(0.0, l["t"] * sc + off), 2)} for l in lines]
+    return out, f"依主唱的聲音位置調整了網站的時間軸（{off:+.1f} 秒{'、速度比例 %.3f' % sc if sc != 1.0 else ''}）"
+
+
+def voice_fit(times: list[float], d: Path, cand_dur: float | None = None, dur: float | None = None):
+    """回傳 (速度比例, 位移秒數)；和原本的時間差不多就回傳 None。"""
+    ph = voice_phrases(d)
+    if not ph or not times:
+        return None
+    onsets = np.array([a for a, _ in ph])
+    ts = np.array(times, dtype=float)
+    scales = [1.0]
+    if cand_dur and dur and 0.8 < dur / cand_dur < 1.25:
+        scales.append(dur / cand_dur)
+
+    if len(onsets) < 2:
+        return None
+
+    def fit(t):
+        k = np.clip(np.searchsorted(onsets, t), 1, len(onsets) - 1)
+        dist = np.minimum(np.abs(t - onsets[k - 1]), np.abs(t - onsets[k]))
+        return float(np.exp(-(dist ** 2) / (2 * 0.3 ** 2)).sum())
+    base = fit(ts)
+    best = (base, 1.0, 0.0)
+    t0 = float(ts.min())
+    # 1.6.8：MV 版前奏常常長很多，範圍放寬（2.3.5：往後最多 120 秒）；先每 0.25 秒粗找，再在最佳位置附近每 0.02 秒細找
+    # 2.3.5：不能把任何一句移到 0 秒以前——以前會被擠在 0 秒、好幾句黏在一起（〈オーケストラ〉前 6 句）
+    for sc in scales:
+        lo = max(-60.0, -t0 * sc - 0.3)
+        hi = 120.0   # THE FIRST TAKE、現場版開頭常有一分鐘以上的講話（〈オーケストラ〉約 66 秒）
+        coarse = max(((fit(ts * sc + off), float(off)) for off in np.arange(lo, hi + 0.01, 0.25)))
+        for off in np.arange(max(lo, coarse[1] - 0.5), coarse[1] + 0.501, 0.02):
+            v = fit(ts * sc + off)
+            if v > best[0] + 1e-9:
+                best = (v, sc, round(float(off), 2))
+    v, sc, off = best
+    # 明顯比原本的時間軸更貼合主唱才調整，避免把本來就對的時間軸亂移
+    if v < base + max(1.0, 0.08 * len(ts)) or (abs(off) < 0.15 and sc == 1.0):
+        return None
+    return sc, off
+
+
+def lyrics_shift(d: Path, times: list[float]) -> tuple[float, float]:
+    """目前的歌詞整體和歌聲差了好幾秒時，依主唱開口位置找出整體位移與速度比例（畫面套用，逐字時間一起移動）。
+    不需要調整時回傳 (1, 0)。"""
+    ts = [float(t) for t in times if t is not None]
+    if len(ts) < 3:
+        raise UserError("含時間的歌詞太少，沒辦法自動校正")
+    if not (d / "pitch.json").exists():
+        raise UserError("這首歌還沒分析旋律，沒辦法依歌聲校正")
+    meta = read_meta(d)
+    return voice_fit(ts, d, None, meta.get("duration")) or (1.0, 0.0)
+
+
+def align_by_voice(lines: list[str], d: Path, bonus: float = 0.6) -> list[dict]:
+    """只有文字的歌詞：依每句的字數，找出最符合「有唱歌的時間長度」的分句位置（動態規劃）。
+
+    候選的句子開頭是主唱開口的位置（段落開頭、音符開頭）；每句預期唱的時間和字數成正比。
+    和語言無關，但只是估計，通常還需要用「對準目前位置」和逐句調整微調。"""
+    try:
+        pj = json.loads((d / "pitch.json").read_text("utf-8"))
+    except Exception:
+        pj = None
+    if not pj or not lines:
+        return [{"t": round(3.5 * i, 2), "text": t} for i, t in enumerate(lines)]
+    hop = pj.get("hop", HOP_S)
+    on = np.array([v is not None for v in pj["midi"]], dtype=float)
+    cumv = np.concatenate([[0.0], np.cumsum(on)]) * hop          # 累積「有唱歌」的秒數
+    strong = {round(a, 2) for a, _ in voice_phrases(d)}
+    cands = sorted(strong | {round(n[0], 2) for n in pj.get("notes", [])})
+    if len(cands) < len(lines):
+        return [{"t": round(3.5 * i, 2), "text": t} for i, t in enumerate(lines)]
+    C = np.array(cands)
+    is_strong = np.array([c in strong for c in cands])
+    V = np.array([cumv[min(len(cumv) - 1, int(t / hop))] for t in C])
+    end_v = cumv[-1]
+    w = np.array([max(1, len(_norm(t))) for t in lines], float)
+    e = w * (end_v / w.sum())                                     # 每句預期的有聲秒數
+    N, M = len(lines), len(C)
+    cost = np.full((N, M), 1e18)
+    back = np.zeros((N, M), int)
+    cost[0] = 0.02 * V - bonus * is_strong
+    for i in range(1, N):
+        prev = cost[i - 1]
+        for k in range(i, M):
+            js = np.arange(max(i - 1, k - 80), k)
+            c = prev[js] + (V[k] - V[js] - e[i - 1]) ** 2 / (e[i - 1] + 0.5)
+            j = int(np.argmin(c))
+            cost[i, k] = c[j] - bonus * is_strong[k]
+            back[i, k] = js[j]
+    last = cost[N - 1] + 0.3 * (end_v - V - e[N - 1]).clip(min=0) ** 2 / (e[N - 1] + 0.5)
+    k = int(np.argmin(last))
+    idx = [k]
+    for i in range(N - 1, 0, -1):
+        k = back[i, k]
+        idx.append(k)
+    idx.reverse()
+    return [{"t": round(max(0.0, float(C[k]) - 0.1), 2), "text": t} for k, t in zip(idx, lines)]
+
+
+# ── 2.4.2：歌詞對齊改成「逐字對到辨識出的字的時間」，再把每句開頭對準主唱開口的位置 ──────────────────
+WORDS_FILE = "lyrics_words.json"
+
+
+def save_words(d: Path, words) -> None:
+    """辨識時每個字（詞）的開始、結束秒數存起來，對齊歌詞用。"""
+    rows = [[round(float(w.start or 0), 3), round(float(w.end or 0), 3), w.word] for w in words if (w.word or "").strip()]
+    atomic_write_text(d / WORDS_FILE, json.dumps(rows, ensure_ascii=False))
+
+
+def load_words(d: Path) -> list[tuple[float, float, str]]:
+    """有存逐字時間就用；舊歌沒有的話，用辨識出的句子時間平均分給每個字（比較不準）。"""
+    p = d / WORDS_FILE
+    if p.exists():
+        try:
+            return [(float(a), float(b), str(w)) for a, b, w in json.loads(p.read_text("utf-8"))]
+        except Exception:
+            pass
+    auto = d / "lyrics_auto.lrc"
+    rec = [l for l in parse_lrc(auto.read_text("utf-8")) if l["t"] is not None] if auto.exists() else []
+    out = []
+    for i, l in enumerate(rec):
+        end = rec[i + 1]["t"] if i + 1 < len(rec) else l["t"] + 4
+        end = l["t"] + (end - l["t"]) * 0.85
+        out.append((l["t"], end, l["text"]))
+    return out
+
+
+def _unit_spans(line: str) -> list[tuple[int, str]]:
+    """一句裡要對時間的單位：中日韓文一個字一個單位，英文一個字（詞）一個單位。回傳 (在原句的位置, 比對用文字)。"""
+    out = []
+    for m in re.finditer(r"[A-Za-z0-9']+|[^\sA-Za-z0-9']", line):
+        n = _norm(m.group())
+        if n:
+            out.append((m.start(), n))
+    return out
+
+
+def _onsets(d: Path) -> tuple[np.ndarray, np.ndarray]:
+    """主唱開口的位置：樂句開頭（強）和每個音符開頭（弱）。"""
+    strong = np.array(sorted(a for a, _ in voice_phrases(d)), dtype=float)
+    weak = np.array([], dtype=float)
+    try:
+        pj = json.loads((d / "pitch.json").read_text("utf-8"))
+        weak = np.array(sorted(float(n[0]) for n in pj.get("notes", [])), dtype=float)
+    except Exception:
+        pass
+    return strong, weak
+
+
+def snap_to_voice(t: float, strong: np.ndarray, weak: np.ndarray, lo: float, hi: float) -> float:
+    """把一句的開頭移到附近主唱開口的位置：先找前後 0.3 秒內的樂句開頭，沒有再找 0.2 秒內的音符開頭；都沒有就不動。"""
+    for arr, back, fwd in ((strong, 0.3, 0.3), (weak, 0.2, 0.2)):
+        if not len(arr):
+            continue
+        c = arr[(arr >= max(lo, t - back)) & (arr <= min(hi, t + fwd))]
+        if len(c):
+            return float(c[np.argmin(np.abs(c - t))]) - 0.05
+    return t
+
+
+def _global_align(a: list[str], b: list[str], sub_pen=None) -> list[tuple[int, int, int]]:
+    """兩串字的全域對齊（Needleman–Wunsch）：相同 +3、不同（當作聽錯的字）-1、跳過 -1。
+    sub_pen：每個 a 的字聽錯時另外的扣分（句子第一個字設高一點：打平時寧可跳過，
+    不要把上一句尾巴聽錯的字配給下一句的第一個字）。回傳對上的 (a 的位置, b 的位置, 是否完全相同)，照順序。"""
+    n, m = len(a), len(b)
+    M, S, G = 3.0, -1.0, -1.0
+    sp = np.zeros(n) if sub_pen is None else np.asarray(sub_pen, dtype=float)
+    score = np.zeros((n + 1, m + 1), dtype=np.float64)
+    score[:, 0] = np.arange(n + 1) * G
+    score[0, :] = np.arange(m + 1) * G
+    bv = np.array([ord(c) for c in b], dtype=np.int64)
+    for i in range(1, n + 1):
+        sub = np.where(bv == ord(a[i - 1]), M, S - sp[i - 1])
+        row = np.maximum(score[i - 1, :-1] + sub, score[i - 1, 1:] + G)
+        cur = np.empty(m + 1)
+        cur[0] = score[i, 0]
+        best = cur[0]
+        for j in range(1, m + 1):   # 往右（跳過 b 的字）
+            best = max(row[j - 1], best + G)
+            cur[j] = best
+        score[i] = cur
+    out = []
+    i, j = n, m
+    while i > 0 and j > 0:
+        same = a[i - 1] == b[j - 1]
+        if abs(score[i, j] - (score[i - 1, j - 1] + (M if same else S - sp[i - 1]))) < 1e-9:
+            out.append((i - 1, j - 1, int(same)))
+            i, j = i - 1, j - 1
+        elif abs(score[i, j] - (score[i - 1, j] + G)) < 1e-9:
+            i -= 1
+        else:
+            j -= 1
+    out.reverse()
+    return out
+
+
+def word_stream(words) -> tuple[list[str], list[float]]:
+    """辨識結果拆成一個一個字（英文拆成字母），每個字的開始時間。"""
+    stream, stimes = [], []
+    for a, b, w in words:
+        us = _unit_spans(w) or []
+        k = len(us)
+        # 辨識的字開始時間常常把前面的空白也算進去（偏早）：每個字最多佔 0.4 秒，從結束往回算
+        a = max(a, b - 0.4 * max(1, k))
+        for i, (_, n) in enumerate(us):
+            for ch in n:   # 英文詞也拆成字母比對
+                stream.append(ch)
+                stimes.append(a + (b - a) * i / max(1, k))
+    return stream, stimes
+
+
+def align_lines_to_words(lines: list[str], d: Path, words=None, hints: list | None = None,
+                         anchors: list | None = None) -> tuple[list[dict], float]:
+    """把正確歌詞逐字對到辨識出的字上（動態規劃比對），沒對到的字用前後內插，
+    每句開頭再對準主唱開口的位置。hints：Claude 判斷每句大概在哪個時間（沒把握的句子用）。
+    anchors（2.4.3 Claude 精準對齊）：每句 [(句中第幾個字, 辨識結果第幾個字), ...]（都從 0 起算），
+    有給就用 Claude 的逐字配對取代程式比對。
+    回傳 (每句 {t, text, chars:[(位置, 秒)]}, 對到的字的比例)。"""
+    words = load_words(d) if words is None else words
+    stream, stimes = word_stream(words)
+    units = []          # (句子編號, 在原句的位置, 比對用文字)
+    for li, line in enumerate(lines):
+        for pos, n in _unit_spans(line):
+            units.append((li, pos, n))
+    cand, owner = [], []
+    for ui, (_, _, n) in enumerate(units):
+        for ch in n:
+            cand.append(ch)
+            owner.append(ui)
+    ut = [None] * len(units)
+    matched = 0
+    heard_lines = set()
+    line_exact = [False] * len(units)   # 這個字是不是「完全相同」對上的
+    if anchors is not None and stream:
+        line_units = {}
+        for ui, (li, _, _) in enumerate(units):
+            line_units.setdefault(li, []).append(ui)
+        pairs = []
+        for li, al in enumerate(anchors[:len(lines)]):
+            us = line_units.get(li, [])
+            for a in al or []:
+                try:
+                    k, sj = int(a[0]), int(a[1])
+                except (TypeError, ValueError, IndexError):
+                    continue
+                if 0 <= k < len(us) and 0 <= sj < len(stream):
+                    pairs.append((us[k], sj))
+        pairs.sort()
+        # 照順序：辨識位置要遞增，不遞增的配對丟掉（最長遞增子序列）
+        import bisect
+        tails, tail_i, prev = [], [], [-1] * len(pairs)
+        for i, (_, sj) in enumerate(pairs):
+            k = bisect.bisect_left(tails, sj)
+            if k == len(tails):
+                tails.append(sj); tail_i.append(i)
+            else:
+                tails[k] = sj; tail_i[k] = i
+            prev[i] = tail_i[k - 1] if k else -1
+        keep, i = [], tail_i[-1] if tail_i else -1
+        while i >= 0:
+            keep.append(pairs[i]); i = prev[i]
+        for ui, sj in keep:
+            if ut[ui] is None:
+                ut[ui] = stimes[sj]
+                line_exact[ui] = True
+                same = stream[sj] in units[ui][2]
+                matched += same
+                if same:
+                    heard_lines.add(units[ui][0])
+    elif stream and cand:
+        # 2.4.2：整首從頭到尾一起比對（全域動態規劃），照演唱順序一個字一個字對。
+        # 以前先抓「最長一段相同的字」，副歌重複時常整段對到後面那次（〈半途而廢〉第二句跑到 1:40）。
+        # 同音錯字（辨識成別的字）也算對上，用它的時間；只有完全相同的字算進「對到的比例」。
+        first = [ci == 0 or units[owner[ci]][0] != units[owner[ci - 1]][0] for ci in range(len(cand))]
+        pairs = _global_align(cand, stream, [0.5 if f else 0.0 for f in first])
+        exact = {ci for ci, _, same in pairs if same}
+        heard_lines = {units[owner[ci]][0] for ci in exact}
+
+        for ci, sj, same in pairs:
+            # 聽錯的字只有夾在對上的字旁邊（前後 2 個字內）才採用時間：大段漏聽的地方硬配對的字時間不可靠
+            if not same and not any(ci + k in exact for k in (-2, -1, 1, 2)):
+                continue
+            ui = owner[ci]
+            if ut[ui] is None:
+                ut[ui] = stimes[sj]
+                matched += same
+                line_exact[ui] = True   # 對上或旁邊有對上的聽錯字：時間可信（例如「不後悔」聽成「不够坏」）
+    ratio = matched / max(1, len(units))
+    # 每句對到的比例：太低的句子改用 Claude 的提示（有的話）
+    per_line = {}
+    for ui, (li, _, _) in enumerate(units):
+        per_line.setdefault(li, [0, 0])
+        per_line[li][1] += 1
+        per_line[li][0] += ut[ui] is not None
+    online = _online_hints(d, lines, units, ut, per_line)
+    if not hints:
+        hints = online
+    elif online:   # Claude 沒給時間的句子，用線上歌詞補
+        hints = [h if h is not None else (online[i] if i < len(online) else None) for i, h in enumerate(hints)]
+    hinted = set()
+    if hints:
+        for li, h in enumerate(hints):
+            ok, tot = per_line.get(li, [0, 0])
+            if h is None or (tot and ok / tot >= 0.4):
+                continue
+            idx = [ui for ui, u in enumerate(units) if u[0] == li]
+            for j, ui in enumerate(idx):
+                ut[ui] = None
+            if idx:
+                ut[idx[0]] = float(h)
+                hinted.add(li)
+    # 句首的字時間離同一句後面的字太遠（辨識把下一句的第一個字黏在前一句尾巴，
+    # 或前奏裡聽到的「那個」被當成第一句開頭，〈再見王子〉）：當作沒對到，讓它從後面推回來。
+    # 2.4.3：句首連續好幾個字一起跑太前面也算——找句子前半段裡最後一個大空隙，空隙前面的字比後面少就丟掉
+    for li in range(len(lines) if anchors is None else 0):   # Claude 逐字配對過的不用再猜
+        idx = [ui for ui, u in enumerate(units) if u[0] == li and ut[ui] is not None]
+        cut = -1
+        for k in range(len(idx) - 1):
+            if k + 1 >= len(idx) - (k + 1):   # 空隙前面的字已經不比後面少：不是句首黏字
+                break
+            gap = ut[idx[k + 1]] - ut[idx[k]]
+            if gap <= 1.0 + 0.4 * (idx[k + 1] - idx[k] - 1):
+                continue
+            if k == 0:
+                cut = k   # 只有一個字跑掉：照舊直接丟
+                continue
+            # 好幾個字一起：可能只是句中真的停頓（兩句合成一句，〈醉清風〉「月色正朦朧 與清風…」中間停 3.5 秒），
+            # 要空隙大到不像換氣（6 秒以上），或有提示時間說這句其實從空隙後面才開始，才丟
+            h = hints[li] if hints and li < len(hints) else None
+            if h is not None:   # 有這句的參考時間：看句首比較接近空隙前還是空隙後
+                if abs(h - ut[idx[k + 1]]) < abs(h - ut[idx[0]]):
+                    cut = k
+            elif gap > 6.0:
+                cut = k
+        for k in range(cut + 1):
+            ut[idx[k]] = None
+    # 時間要遞增：比前一個已知時間早的當作沒對到
+    last = -1.0
+    for ui in range(len(units)):
+        if ut[ui] is not None:
+            if ut[ui] < last:
+                ut[ui] = None
+            else:
+                last = ut[ui]
+    known = [(ui, t) for ui, t in enumerate(ut) if t is not None]
+    if not known:
+        return [], 0.0
+    for ui in range(len(units)):   # 沒對到的字：前後內插；最前面、最後面每字 0.3 秒
+        if ut[ui] is not None:
+            continue
+        prev = next((k for k in reversed(known) if k[0] < ui), None)
+        nxt = next((k for k in known if k[0] > ui), None)
+        li = units[ui][0]
+        same_p = prev and units[prev[0]][0] == li
+        same_n = nxt and units[nxt[0]][0] == li
+        if prev and nxt and (same_p == same_n):
+            ut[ui] = prev[1] + (nxt[1] - prev[1]) * (ui - prev[0]) / (nxt[0] - prev[0])
+        elif nxt and (same_n or not prev):
+            # 句子開頭幾個字沒對到：從同一句後面對到的字往前推（每字約 0.3 秒，不早於前一個已知時間）
+            ut[ui] = max(prev[1] + 0.05 if prev else 0.0, nxt[1] - 0.3 * (nxt[0] - ui))
+        else:
+            # 句尾幾個字沒對到：接在同一句前面對到的字後面（不晚於下一個已知時間）
+            ut[ui] = min(nxt[1] - 0.05 if nxt else 1e9, prev[1] + 0.3 * (ui - prev[0]))
+    strong, weak = _onsets(d)
+    out, prev_t = [], -1.0
+    for li, line in enumerate(lines):
+        idx = [ui for ui, u in enumerate(units) if u[0] == li]
+        if not idx:
+            t = prev_t + 0.5
+            out.append({"t": round(max(t, 0.0), 2), "text": line, "chars": []})
+            prev_t = t
+            continue
+        t0 = ut[idx[0]]
+        nxt_t = ut[idx[-1]] + 0.3
+        if li in hinted:
+            # 有提示時間（Claude 或線上歌詞）的句子：直接用，只在附近 0.25 秒內對準開口
+            t = snap_to_voice(t0, strong, weak, max(prev_t + 0.3, t0 - 0.25), min(nxt_t, t0 + 0.25))
+            t = max(t, prev_t + 0.3, 0.0)
+            chars = [(units[ui][1], round(max(ut[ui], t), 2)) for ui in idx]
+            if sum(line_exact[ui] for ui in idx) < 0.7 * len(idx):
+                chars = []
+            out.append({"t": round(t, 2), "text": line, "chars": chars})
+            prev_t = t
+            continue
+        if li not in heard_lines and len(strong):
+            # 整句都沒聽到（時間是內插出來的）：改放到附近、還沒被用掉的樂句開頭
+            nxt_line = next((ut[[ui for ui, u in enumerate(units) if u[0] == lj][0]]
+                             for lj in range(li + 1, len(lines)) if lj in heard_lines), t0 + 8)
+            c = strong[(strong > prev_t + 0.8) & (strong < nxt_line - 0.8)]
+            if len(c):
+                t0 = float(c[np.argmin(np.abs(c - t0))])
+                nxt_t = nxt_line
+        t = snap_to_voice(t0, strong, weak, prev_t + 0.3, nxt_t)
+        t = max(t, prev_t + 0.3, 0.0)
+        chars, last_c = [], t
+        for j, ui in enumerate(idx):
+            ct = t if j == 0 else max(ut[ui], last_c + 0.05)
+            chars.append((units[ui][1], round(ct, 2)))
+            last_c = ct
+        # 一句裡有可信時間的字不到七成：逐字時間大多是猜的，不寫，讓練唱台照旋律音符分配（長音、疊字比較準）
+        if sum(line_exact[ui] for ui in idx) < 0.7 * len(idx):
+            chars = []
+        out.append({"t": round(t, 2), "text": line, "chars": chars})
+        prev_t = t
+    for i in range(len(out) - 1):   # 一句的字不能跑到下一句開始之後：超過就等比例壓回來
+        l, nt = out[i], out[i + 1]["t"]
+        cs = l["chars"]
+        if cs and cs[-1][1] >= nt - 0.05 and len(cs) > 1:
+            span = max(0.1, nt - 0.1 - l["t"])
+            old = max(0.01, cs[-1][1] - l["t"])
+            l["chars"] = [(p, round(l["t"] + (ct - l["t"]) * span / old, 2)) for p, ct in cs]
+    return out, ratio
+
+
+def _online_hints(d: Path, lines: list[str], units, ut, per_line) -> list | None:
+    """2.4.3：辨識沒聽清楚的句子（常見是合音很重的副歌，〈再見王子〉的「再見吧我的王子」），
+    改用線上歌詞的時間當提示。先拿聽得清楚的句子比對：線上歌詞跟這首的時間差要穩定（同一個版本）才採用，並扣掉固定的差。"""
+    f = d / "lyrics_online.lrc"
+    if not f.exists():
+        return None
+    try:
+        rows = [l for l in parse_lrc(f.read_text("utf-8")) if l.get("t") is not None]
+    except Exception:
+        return None
+    if not rows:
+        return None
+    # 用每句的第一段（空白前）去比：使用者常把線上歌詞的兩句合成一句（〈醉清風〉「月色正朦朧 與清風把酒相送」）
+    a = [_norm(x.strip().split()[0]) if x.strip() else "" for x in lines]
+    b = [_norm(r["text"].strip().split()[0]) if r["text"].strip() else "" for r in rows]
+    # 每句聽得清楚時（七成以上的字有時間）的開頭時間，拿來確認配對
+    heard = {}
+    for li in range(len(lines)):
+        ok, tot = per_line.get(li, [0, 0])
+        if tot and ok / tot >= 0.7:
+            first = next((ut[ui] for ui, u in enumerate(units) if u[0] == li and ut[ui] is not None), None)
+            if first is not None:
+                heard[li] = first
+    # 照順序配對（同一句歌詞會重複好幾次，所以不能只看文字）：文字一樣才能配，
+    # 聽得清楚的句子時間也要差不多（3 秒內）才配，而且這種配對分數比較高
+    n, m = len(a), len(b)
+    def sc(i, j):
+        if not a[i] or a[i] != b[j]:
+            return 0
+        if i in heard and abs(heard[i] - float(rows[j]["t"])) < 3:
+            return 2
+        return 1   # 沒聽清楚，或聽到的開頭可能是誤認（〈醉清風〉「還有沒有」前面黏了一個「有」）
+    D = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        for j in range(m - 1, -1, -1):
+            v = sc(i, j)
+            D[i][j] = max(D[i + 1][j], D[i][j + 1], (D[i + 1][j + 1] + v) if v else 0)
+    hints = [None] * len(lines)
+    i = j = 0
+    while i < n and j < m:
+        v = sc(i, j)
+        if v and D[i][j] == D[i + 1][j + 1] + v:
+            hints[i] = float(rows[j]["t"]); i += 1; j += 1
+        elif D[i][j] == D[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    diffs = [heard[li] - h for li, h in enumerate(hints) if h is not None and li in heard and abs(heard[li] - h) < 3]
+    if len(diffs) < 4:
+        return None
+    med = float(np.median(diffs))
+    if float(np.median([abs(x - med) for x in diffs])) > 0.4:
+        return None   # 時間差不穩定：可能是不同版本（現場版、剪輯版），不採用
+    return [None if h is None else h + med for h in hints]
+
+
+def lines_to_lrc(out: list[dict]) -> str:
+    """逐字時間寫成 Enhanced LRC：[句子開始]<字的時間>字<字的時間>字…"""
+    rows = []
+    for l in out:
+        text = l["text"]
+        if not l.get("chars"):
+            rows.append(f"[{fmt_lrc_time(l['t'])}]{text}")
+            continue
+        body, cur = [], 0
+        for pos, ct in l["chars"]:
+            body.append(text[cur:pos])
+            body.append(f"<{fmt_lrc_time(ct)}>")
+            cur = pos
+        body.append(text[cur:])
+        rows.append(f"[{fmt_lrc_time(l['t'])}]" + "".join(body))
+    return "\n".join(rows) + "\n"
+
+
+def ensure_words(d: Path, cfg: dict, report) -> None:
+    """舊歌沒有存逐字時間：重新辨識一次（只為了取得每個字的時間，不會改掉目前的歌詞）。"""
+    if (d / WORDS_FILE).exists():
+        return
+    import gpu_worker as G
+    meta = read_meta(d)
+    song_lang = meta.get("lyrics_language")
+    want = song_lang if song_lang is not None else (cfg.get("lyrics_language") or "")
+    y16 = analysis_vocal(d)
+    r = G.call("whisper", np.ascontiguousarray(y16, dtype=np.float32), cfg, want, song_lang is not None,
+               progress=report)
+    from types import SimpleNamespace
+    save_words(d, [SimpleNamespace(**w) for w in r["words"]])
+
+
+CHECK_FILE = "lyrics_check.json"   # 強制對齊後「需檢查」的句子（逐字微調視窗用）
+
+
+def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[list[dict], list[dict]]:
+    """2.5.0 強制對齊（MMS）：歌詞已知，直接找每個字的發音落在哪裡，不先聽寫。
+    回傳 (每句 {t, text, chars}, 需檢查的句子 [{line, reasons, low:[字的位置]}])。
+    skip 的句子（這版沒唱）和對不到字的句子：時間照前後句推算、沒有逐字時間。"""
+    import gpu_worker as G
+    import mms_align as M
+    if not M.can_align(lines):
+        raise UserError("日文歌詞先用舊的對齊方式")
+    meta = read_meta(d)
+    cpu = bool(live_status()["hold"])   # 直播中不搶顯示卡
+    units = G.call("mms", str(d), list(lines), list(skip), meta.get("back_ranges") or None, cpu,
+                   progress=report, cpu=cpu)
+    by = {}
+    for u in units:
+        by.setdefault(u["line"], []).append(u)
+    out, check = [], []
+    for li, line in enumerate(lines):
+        us = by.get(li) or []
+        if us:
+            out.append({"t": round(us[0]["start"], 2), "text": line,
+                        "chars": [(u["pos"], round(u["start"], 2)) for u in us]})
+            low = [u for u in us if u.get("conf", 1) < M.LOW]
+            if low:
+                rs = sorted({r for u in low for r in u.get("reasons") or []})
+                check.append({"line": li, "reasons": rs, "low": [u["pos"] for u in low]})
+        else:
+            out.append({"t": None, "text": line, "chars": []})
+    # 沒有時間的句子：放在前後句之間
+    known = [i for i, o in enumerate(out) if o["t"] is not None]
+    if not known:
+        raise UserError("對不到任何字：主唱人聲可能是空的")
+    for i, o in enumerate(out):
+        if o["t"] is not None:
+            continue
+        p = max((k for k in known if k < i), default=None)
+        n = min((k for k in known if k > i), default=None)
+        if p is None:
+            o["t"] = max(0.0, out[n]["t"] - 3.0 * (n - i))
+        elif n is None:
+            o["t"] = out[p]["t"] + 3.0 * (i - p)
+        else:
+            o["t"] = round(out[p]["t"] + (out[n]["t"] - out[p]["t"]) * (i - p) / (n - p), 2)
+    return out, check
+
+
+def save_check(d: Path, check: list[dict], lines: list[str]) -> None:
+    import mms_align as M
+    atomic_write_text(d / CHECK_FILE, json.dumps({"v": M.CHECK_V, "lines": check, "texts": lines}, ensure_ascii=False))
+
+
+def local_align_job(song_id: str, lines: list[str]):
+    """本機對齊（不用 Claude、不花錢）。2.5.0：先用強制對齊（MMS，最準）；不能用時（日文、模型下載失敗）改用舊方法：
+    語音辨識的逐字時間比對，每句開頭對準主唱開口。"""
+    def run(report):
+        d = song_dir(song_id)
+        cfg = load_config()
+        try:
+            report("逐字強制對齊", 0.03)
+            out, check = mms_align_lines(d, lines, report=report)
+            atomic_write_text(d / "lyrics.lrc", lines_to_lrc(out))
+            save_check(d, check, lines)
+            steps = dict(read_meta(d).get("steps") or {}, lyrics=True)
+            update_meta(d, steps=steps, lyrics_source="aligned", align_method="mms", align_check=len(check))
+            print(f"[lyrics] {d.name}：強制對齊完成，{len(check)} 句需檢查", flush=True)
+            report("對齊完成" + (f"（{len(check)} 句建議檢查）" if check else ""), 1.0)
+            return
+        except UserError as e:
+            print(f"[lyrics] {d.name}：強制對齊不能用（{e}），改用舊方法", flush=True)
+        except Exception as e:
+            log_error("mms align", e)
+            print(f"[lyrics] {d.name}：強制對齊失敗（{type(e).__name__}: {e}），改用舊方法", flush=True)
+        report("取得每個字的時間（舊歌要重新聽一次，約 1 分鐘）", 0.05)
+        ensure_words(d, cfg, report)
+        report("逐字對齊歌詞", 0.95)
+        out, ratio = align_lines_to_words(lines, d)
+        if not out:
+            raise UserError("辨識結果裡找不到可以對齊的字，請改用「依歌聲自動校正」或手動對準")
+        atomic_write_text(d / "lyrics.lrc", lines_to_lrc(out))
+        (d / CHECK_FILE).unlink(missing_ok=True)
+        steps = dict(read_meta(d).get("steps") or {}, lyrics=True)
+        update_meta(d, steps=steps, lyrics_source="aligned", align_ratio=round(ratio, 2), align_method="words")
+        print(f"[lyrics] {d.name}：本機逐字對齊完成，對到 {ratio:.0%} 的字", flush=True)
+        report(f"對齊完成（對到 {ratio:.0%} 的字）", 1.0)
+    return run
+
+
+def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[str, str]:
+    """匯入歌詞檔（LRC、SRT 或純文字）。純文字依辨識結果的時間自動對上每一句。回傳 (lrc, 說明)。"""
+    text = (text or "").replace("\ufeff", "").strip()
+    if not text:
+        raise UserError("歌詞檔是空的")
+    ext = filename.lower().rsplit(".", 1)[-1] if "." in filename else ""
+    if ext == "srt" or re.search(r"\d+:\d+:\d+[,.]\d+\s*-->", text):
+        lrc, how = srt_to_lrc(text), "已從 SRT 字幕轉成 LRC，使用字幕的時間"
+    elif re.search(r"\[\d+:\d+(?:\.\d+)?\]", text):
+        lrc, how = clean_lrc(text) + "\n", "使用歌詞檔裡的時間"
+    else:
+        lines = [l.strip() for l in text.splitlines() if l.strip()]
+        auto = d / "lyrics_auto.lrc"
+        if auto.exists() and recognition_reliable(read_meta(d)):
+            lrc = to_lrc(align_to_recognized(lines, d))
+            how = "歌詞檔沒有時間，已依辨識結果自動對上每一句"
+        elif (d / "pitch.json").exists():
+            lrc = to_lrc(align_by_voice(lines, d))
+            how = "歌詞檔沒有時間，已依主唱有聲音的段落分配每一句，可以用「對準目前位置」和逐句調整微調"
+        else:
+            lrc = to_lrc(align_to_recognized(lines, d))
+            how = "歌詞檔沒有時間，暫時每句間隔 3.5 秒，可以用「跟拍打點」或 Claude 對齊調整"
+    if not lrc.strip():
+        raise UserError("讀不到歌詞內容，請確認檔案格式（LRC、SRT 或 TXT）")
+    if cfg.get("convert_to_taiwan", True) and re.search(r"[\u4e00-\u9fff]", lrc):
+        lrc = to_taiwan(lrc)
+    atomic_write_text(d / "lyrics.lrc", lrc)
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        meta = read_meta(d)
+        meta["steps"]["lyrics"] = True
+        meta["lyrics_source"] = "import"
+        meta["lyrics_pending"] = False
+        meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
+        write_meta(d, meta)
+    return lrc, how
+
+
+def apply_candidate(d: Path, cand: dict) -> tuple[str, str]:
+    """套用一筆線上歌詞。長度相符的同步歌詞直接用；否則用辨識結果的時間對齊。回傳 (lrc, 說明)。"""
+    meta = read_meta(d)
+    dur = meta.get("duration")
+    synced = cand.get("synced") or ""
+    plain_lines = [l.strip() for l in (cand.get("plain") or "").splitlines() if l.strip()]
+    diff = abs(cand["duration"] - dur) if (cand.get("duration") and dur) else None
+    reliable = recognition_reliable(meta) and (d / "lyrics_auto.lrc").exists()
+    if synced and (diff is None or diff <= 3):
+        lines = [l for l in parse_lrc(synced) if l["t"] is not None and l["text"]]
+        # 1.6.8：長度相同，前奏卻可能不同（MV 版、剪輯版），整體差好幾秒；依主唱開口位置檢查並校正
+        lines, how = align_synced_to_voice(lines, d, cand.get("duration"), dur)
+        how = how or "使用網站提供的時間軸"
+    elif synced:
+        # 網站有時間軸、但版本長度不同：不靠辨識結果，改依主唱的聲音位置整體平移
+        lines = [l for l in parse_lrc(synced) if l["t"] is not None and l["text"]]
+        lines, how = align_synced_to_voice(lines, d, cand.get("duration"), dur)
+        how = how or "使用網站提供的時間軸（版本長度不同，可能需要用「對準目前位置」微調）"
+    else:
+        if reliable:
+            lines = align_to_recognized(plain_lines, d)
+            how = "依辨識結果的時間自動對齊"
+        else:
+            lines = align_by_voice(plain_lines, d)
+            how = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
+    lrc = to_lrc(lines)
+    atomic_write_text(d / "lyrics.lrc", lrc)
+    atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        meta = read_meta(d)
+        meta["steps"]["lyrics"] = True
+        meta["lyrics_source"] = "online"
+        meta["lyrics_pending"] = False
+        meta["lyrics_online"] = {"source": cand.get("source"), "track": cand.get("track"), "artist": cand.get("artist")}
+        meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
+        write_meta(d, meta)
+    return lrc, how
