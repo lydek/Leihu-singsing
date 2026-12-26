@@ -751,7 +751,7 @@ def _split_text(weak: int, auto: bool) -> str:
         return (f"{SPLIT_NOTE}：有 {weak} 句主唱聲音很小、合音很大（疊錄、對唱或多人合唱的歌常見），"
                 "已自動改用合唱模式（旋律用主唱＋合音一起分析）。如果這首其實是一個人唱，可以用「重新分離… → 改回一般歌」")
     return (f"{SPLIT_NOTE}：有 {weak} 句主唱聲音很小、合音很大（疊錄、對唱或多人合唱的歌常見）。"
-            "可以試「重新分離… → 高品質分離」；多人輪流唱的歌可以選「合唱歌分離」")
+            "可以試「重新分離… → 高品質分離」；多人輪流唱的歌可以選「合唱模式」")
 
 
 def user_vocal_mode(meta: dict) -> bool:
@@ -911,7 +911,7 @@ def lead_fix_needed(meta: dict) -> bool:
 
 
 def fine_job(song_id: str, after=None):
-    """精細處理：用最精細的設定（重疊 4 次）重新分主唱與合音，再重新分析旋律。歌詞、錄音不變。"""
+    """精細分離：用最精細的設定（重疊 4 次）重新分離主唱與合音，再重新分析旋律。歌詞、錄音不變。"""
     def run(report):
         d = song_dir(song_id)
         cfg = dict(load_config())

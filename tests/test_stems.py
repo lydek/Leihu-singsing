@@ -342,6 +342,26 @@ def test_queued_mixdown_checks_stale_when_it_runs(song, monkeypatch, app_module)
         fn(lambda *a: None)
 
 
+# ---------------------------------------------------------------- live_light
+
+
+def test_upgrade_keeps_live_light_when_gpu_stalls(song, monkeypatch):
+    """補做高品質分離時顯示卡又被佔滿、中途改用 CPU 標準模型：還是輕量版，live_light 要留著，之後再補做。"""
+    import pipeline as P
+
+    P.update_meta(song, live_light=True)
+
+    def step_separate(d, cfg, report):
+        P.update_meta(d, live_light=True)  # 卡住改用 CPU 時 step_separate 自己標的
+        return True
+
+    monkeypatch.setattr(P, "live_light_cfg", lambda cfg: None)
+    monkeypatch.setattr(P, "step_separate", step_separate)
+    monkeypatch.setattr(P, "measure_stem_loudness", lambda d: None)
+    P.process_song(SID, ["separate"])(lambda *a: None)
+    assert P.read_meta(song).get("live_light") is True
+
+
 def test_fine_job_keeps_live_light_when_gpu_stalls(song, monkeypatch):
     """精細分離（高品質模型都在時等於補做）中途改用 CPU 標準模型：不算補做完成。"""
     import pipeline as P

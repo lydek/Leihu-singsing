@@ -65,7 +65,7 @@ def youtube_resume():
 @bp.get("/api/songs")
 def songs():
     out = P.list_songs()
-    for m in out:   # 2.3.3：「精細處理排隊中」看實際的佇列，不只看歌曲資料裡的標記
+    for m in out:   # 2.3.3：「精細分離排隊中」看實際的佇列，不只看歌曲資料裡的標記
         if m.get("fine_queued"):
             m["fine_queued"] = bool(jobs.find("process", m["id"], "fine"))
     return jsonify(out)
@@ -489,7 +489,7 @@ def variant(sid):
 
 @bp.post("/api/songs/<sid>/fine")
 def song_fine(sid):
-    """手動排一次精細處理（最精細的主唱分離＋重新分析旋律）。"""
+    """手動排一次精細分離（最精細的主唱分離＋重新分析旋律）。"""
     P.song_dir(sid)
     return jsonify(job=queue_fine(sid))
 

@@ -220,6 +220,13 @@ def test_pages_open_from_other_sites(client):
     assert client.get("/timing", headers={"Sec-Fetch-Site": "cross-site"}).status_code == 200
 
 
+@pytest.mark.parametrize("path", ["/", "/timing", "/static/help.html", "/api/config"])
+def test_pages_cannot_be_framed(client, path):
+    r = client.get(path)
+    assert r.headers["X-Frame-Options"] == "DENY"
+    assert r.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+
+
 def test_overlay_can_still_be_embedded(client):
     r = client.get("/overlay")
     assert r.status_code == 200 and "X-Frame-Options" not in r.headers and "Content-Security-Policy" not in r.headers
