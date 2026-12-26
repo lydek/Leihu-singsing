@@ -16,7 +16,9 @@ from .common import (
     prerender_key,
     queue_fine,
     queue_max,
+    resume_steps,
     submit_unfinished,
+    unfinished_steps,
     vjobs,
     yt_submit,
 )
@@ -28,7 +30,7 @@ def prefetcher() -> None:
     while True:
         time.sleep(3)
         try:
-            if P.YT_PAUSE["on"]:
+            if P.YT_PAUSE["on"] or jobs.paused:   # fork：全部暫停時 YouTube 下載也停，預先下載跟著停
                 continue
             for sid in jobs.upcoming("youtube", 2):
                 P.prefetch_youtube(sid)
@@ -39,9 +41,11 @@ def prefetcher() -> None:
 def resume_downloads() -> None:
     """程式關掉時還在排隊的 YouTube 下載，重新開啟後自動接著排隊（失敗、取消的不會自動重試）。"""
     try:
-        for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
-            if m["dl_state"] == "queued":
-                yt_submit(m["id"], m["source_url"])
+        with P.restoring():
+            for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
+                # fork：排回佇列時畫面已經能用，使用者可能先按了重新下載或加入新歌
+                if m["dl_state"] == "queued" and not jobs.song_queued_or_running(m["id"], kind="process"):
+                    yt_submit(m["id"], m["source_url"])
     except Exception as e:
         P.log_error("resume_downloads", e)
 
@@ -243,6 +247,11 @@ def lead_fix_sweep() -> None:
 _LEAD_TRIED: set = set()   # 這次開程式已經檢查過的（歌, 歌詞時間）：失敗的不要每 5 分鐘重讀一次音檔
 
 
+def _busy(sid: str) -> bool:
+    """這首歌有排隊中或處理中的處理工作（任何標籤）。"""
+    return jobs.song_queued_or_running(sid, kind="process", skip_cancelling=True)   # fork（A7）
+
+
 def _lead_fix_scan() -> None:
     try:
         with _SETLIST_LOCK:
@@ -391,6 +400,30 @@ def _unfinished_scan(tried: set) -> int:
     return len(todo)
 
 
+def _unfinished_scan_now(tried: set) -> int:
+    busy = jobs.touched_songs()   # 排隊中、處理中，或這次開程式被按過停止的：不自動排（fork A7）
+    todo = []
+    for s in P.list_songs():
+        sid = s["id"]
+        st = s.get("steps") or {}
+        if sid in tried or sid in busy or not st.get("import"):
+            continue
+        if st.get("separate") and st.get("pitch"):
+            continue
+        if s.get("dl_state") or s.get("dl_cancelled"):
+            continue   # 下載排隊中、失敗、被取消的：照原本的下載流程
+        todo.append(s)
+    todo.sort(key=lambda m: m.get("created") or 0)
+    for s in todo:
+        tried.add(s["id"])
+        submit_unfinished(s["id"], resume_steps(s), label="resume")   # 背景工作：直播中暫停
+    if todo:
+        print(f"[job] {len(todo)} 首音檔已下載但還沒處理完的歌，已自動排進佇列："
+              + "、".join((m.get("title") or m["id"]) for m in todo[:10])
+              + ("…" if len(todo) > 10 else ""), flush=True)
+    return len(todo)
+
+
 def live_light_upgrade() -> None:
     """直播中匯入、先用輕量模型處理的歌：直播結束後自動用高品質模型重新分離＋分析旋律（歌詞、錄音不動）。
     upgrade 是背景工作，萬一又開播會自動暫停。"""
@@ -457,30 +490,36 @@ def _restorable(label: str) -> bool:
 
 
 def _queue_snapshot() -> list[dict]:
-    with jobs.lock:
-        out, seen = [], set()
-        order = [j for j in jobs.running] + [j for j, _ in jobs.pending]
-        for jid in order:
-            st = jobs.state.get(jid) or {}
-            key = (st.get("song"), st.get("label"))
-            if (st.get("kind") == "process" and st.get("song") and _restorable(st.get("label") or "")
-                    and st.get("status") in ("queued", "running") and not st.get("cancel") and key not in seen):
-                seen.add(key)
-                out.append({"song": st["song"], "label": st["label"]})
-        return out
+    out, seen = [], set()
+    for st in jobs.in_order():   # fork（A6）：一次在鎖內取好複本
+        key = (st.get("song"), st.get("label"))
+        if (st.get("kind") == "process" and st.get("song") and _restorable(st.get("label") or "")
+                and st.get("status") in ("queued", "running") and not st.get("cancel") and key not in seen):
+            seen.add(key)
+            out.append({"song": st["song"], "label": st["label"]})
+    return out
+
+
+_SAVE_LOCK = threading.Lock()   # 取快照和寫檔一起做：較舊的快照不能晚寫、蓋掉較新的
+
+
+def save_queue() -> None:
+    """佇列寫進 queue.json。上次的還沒排回來之前不寫（會蓋掉它）。"""
+    if not _QUEUE_READY.is_set():
+        return
+    with _SAVE_LOCK:
+        try:
+            text = json.dumps(_queue_snapshot(), ensure_ascii=False)
+            if not QUEUE_FILE.exists() or QUEUE_FILE.read_text("utf-8") != text:
+                P.atomic_write_text(QUEUE_FILE, text)
+        except Exception as e:
+            P.log_error("queue_saver", e)
 
 
 def queue_saver() -> None:
     _QUEUE_READY.wait()
-    last = None
     while True:
-        try:
-            snap = _queue_snapshot()
-            if snap != last:
-                P.atomic_write_text(QUEUE_FILE, json.dumps(snap, ensure_ascii=False))
-                last = snap
-        except Exception as e:
-            P.log_error("queue_saver", e)
+        save_queue()
         time.sleep(3)
 
 
@@ -507,7 +546,10 @@ def _resubmit(sid: str, label: str) -> None:
         jobs.submit("process", sid, run, label="upgrade")
         return
     if label == "resume":
-        submit_unfinished(sid, ["separate", "pitch"], label="resume")
+        submit_unfinished(sid, resume_steps(meta), label="resume")
+        return
+    if label == "unfinished":   # fork（Codex r5-5）：全部歌曲升級高品質分離排的補做，重開後照樣直播中暫停
+        submit_unfinished(sid, unfinished_steps(meta), label="unfinished")
         return
     if label == "all":
         steps = ["import", "separate", "pitch", "lyrics"]
@@ -526,6 +568,13 @@ def _resubmit(sid: str, label: str) -> None:
         submit_unfinished(sid, parts)   # 補做分離／旋律，做完沒歌詞的順便找線上歌詞
     else:
         jobs.submit("process", sid, P.process_song(sid, parts), label=label)
+
+
+def _active_labels(sid: str) -> dict[str, str]:
+    """這首歌排隊中、執行中的處理工作：工作編號 → 標籤。取消了的可能還在佇列裡，不算。"""
+    return {j["id"]: j.get("label") or "" for j in jobs.in_order()
+            if j.get("kind") == "process" and j.get("song") == sid
+            and j.get("status") in ("queued", "running") and not j.get("cancel")}
 
 
 def restore_queue() -> None:

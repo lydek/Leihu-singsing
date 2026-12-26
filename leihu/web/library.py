@@ -1,6 +1,7 @@
 """歌曲庫：加入歌曲、YouTube 與批次匯入、歌曲資訊、處理、移調、音訊、分類。"""
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import sys
@@ -359,7 +360,40 @@ def rename(sid):
 @bp.delete("/api/songs/<sid>")
 def delete_song(sid):
     d = P.song_dir(sid)
-    shutil.rmtree(d)
+    dl = P._dl_lock(sid)
+    if not dl.acquire(blocking=False):   # fork（28 A2）：預先下載中刪掉，下載完會再寫出殘缺的歌
+        raise P.UserError("這首歌正在下載，請稍後再刪除")
+    trash = P.LIB / ".trash"   # 沒有 meta.json，list_songs 不會把它當成歌
+    try:
+        with vjobs.lock, jobs.lock:   # 順序和 vjobs 挑工作時查 jobs 一樣（Jobs.wait_for）
+            # fork（D2）：執行中的工作接著會寫出殘缺的 meta.json；拒絕時排隊中的工作照舊（28 A5）
+            if jobs.song_running(sid) or vjobs.song_running(sid):
+                raise P.UserError("這首歌正在處理，請先停止工作再刪除")
+            # fork（Codex r4-2、r4-3）：還拿著佇列的鎖時先把資料夾移走（同一個磁碟，很快）：放開鎖之後新的工作
+            # 找不到這首歌，不會在刪到一半的資料夾裡開始；移不走（檔案被其他程式開著）就整個不刪，排隊的工作照舊
+            if not d.exists():   # 複審 P3-2：同一首歌連按兩次刪除，另一個請求已經移走了
+                raise P.UserError("找不到這首歌")
+            trash.mkdir(exist_ok=True)
+            gone = trash / f"{sid}-{os.urandom(3).hex()}"
+            try:
+                os.replace(d, gone)
+            except OSError as e:
+                raise P.UserError(f"刪不掉這首歌（檔案可能被其他程式開著）：{e}") from e
+            callbacks = jobs.cancel_song(sid)    # fork（D4）：排隊中的改成已取消，不再顯示
+            callbacks += vjobs.cancel_song(sid)
+        for cb in callbacks:   # 鎖外收尾（例如放掉匯出保留的檔名）
+            cb()
+    finally:
+        dl.release()
+    with _TRASH_LOCK:
+        # 這次的，加上之前刪不乾淨留下的；另一個刪除可能已經連這次的一起清掉、移掉 .trash
+        for p in list(trash.iterdir()) if trash.exists() else []:
+            shutil.rmtree(p, ignore_errors=True)
+            if p.exists():   # 歌已經從歌曲庫移走了，只是檔案還沒刪乾淨：記在 app.log
+                print(f"[library] 刪除歌曲留下的資料夾刪不掉，下次刪除歌曲時再試：{p}", flush=True)
+        # 複審 P3-1：清空就移掉 .trash；和別的刪除建立 .trash、移進來的那段互斥。還有刪不掉的、或另一個刪除剛移進來就留著
+        with jobs.lock, contextlib.suppress(OSError):
+            trash.rmdir()
     return jsonify(ok=True)
 
 
@@ -509,7 +543,10 @@ def upgrade_separation():
         sl = {i.get("id") for i in _setlist_read()["items"]}
     songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))   # 常唱的先做
     unfinished = 0
-    busy = {j.get("song") for j in jobs.active() if j.get("kind") == "process"}
+    # fork（Codex r5-4）：只算排隊中、執行中的；active() 也包含最近 10 分鐘做完、失敗的，剛失敗的歌原本會被跳過
+    busy = {j.get("song") for j in jobs.active()
+            if j.get("kind") == "process" and j.get("status") in ("queued", "running")
+            and j.get("label") != "align"}   # fork：歌詞自動對齊不動分軌，不算正在處理
     for s in songs:
         stp = s.get("steps") or {}
         if s["id"] in busy:

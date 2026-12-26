@@ -215,7 +215,7 @@ class Jobs:
     """重工作的佇列。預設一次分離一首；分離完的那首在分析旋律、存檔時，下一首可以先開始分離（pipeline）。
     設定開啟「閒置時兩首同時分離」且沒在直播時，最多兩首同時分離。"""
 
-    def __init__(self, live_safe: bool = False, pipeline: bool = False):
+    def __init__(self, live_safe: bool = False, pipeline: bool = False, wait_for=None):
         self.pending: list[tuple[str, object]] = []   # 排隊中的工作（可以調整順序）
         self.state: dict[str, dict] = {}
         self.lock = threading.Lock()
@@ -226,6 +226,11 @@ class Jobs:
         self.running: dict[str, str] = {}   # 執行中的工作 → "gpu"（分離中）／"post"（分析、存檔）
         self.oom_until = 0.0                # 顯示卡記憶體不夠過：這個時間之前只同時分離一首
         self.paused = False                 # 「全部暫停」：處理歌曲的工作都先停（錄音評分、匯出照常）
+        # fork（D6）：wait_for(狀態) 為真的工作先跳過、做後面的。會拿另一條佇列的鎖：
+        # 兩條佇列要同時拿鎖時，一律先拿有 wait_for 的這條，不會互等
+        self.wait_for = wait_for
+        self.frozen = False   # fork（69）：搬移歌曲庫中不開始新的工作（不寫進設定，和全部暫停不同）
+        self._on_cancel: dict = {}   # fork（69）：排隊中被取消時要呼叫的收尾
         if live_safe:
             try:
                 self.paused = bool(load_config().get("queue_paused"))
@@ -241,19 +246,24 @@ class Jobs:
     def _pausable(self, st: dict) -> bool:
         return st.get("kind") == "process"
 
-    def set_paused(self, on: bool) -> None:
-        """全部暫停／繼續處理。暫停時處理中的歌在下一個進度點停下、讓出顯示卡，繼續後從頭重做這首。"""
+    def set_paused(self, on: bool, persist: bool = True) -> None:
+        """全部暫停／繼續處理。暫停時處理中的歌在下一個進度點停下、讓出顯示卡，繼續後從頭重做這首。
+        persist=False：搬移用的暫時暫停，不寫進 config.json（搬到一半關掉程式，重開後不會一直停著）。"""
         with self.cv:
             self.paused = on
-            if on:
-                for j in self.running:
-                    if self._pausable(self.state.get(j) or {}):
-                        self.state[j]["pause"] = True
+            for j in self.running:
+                if on and self._pausable(self.state.get(j) or {}):
+                    self.state[j]["pause"] = True
+                elif not on:   # fork：走到下一個檢查點前就按了繼續，不用讓位重做
+                    (self.state.get(j) or {}).pop("pause", None)
             self.cv.notify_all()
+        if not persist:
+            return
         try:
-            cfg = load_config()
-            cfg["queue_paused"] = on
-            save_config(cfg)
+            with CONFIG_LOCK:
+                cfg = load_config()
+                cfg["queue_paused"] = on
+                save_config(cfg)
         except Exception as e:
             log_error("save queue_paused", e)
 
@@ -288,20 +298,31 @@ class Jobs:
                 self.pending.pop(n)
                 return jid, None, False
             if hold and st.get("label") in LIVE_BACKGROUND:
+                held = True
                 continue
             if self.paused and self._pausable(st):
+                continue
+            if self.wait_for and self.wait_for(st):
+                st["step"] = "等這首歌的分軌處理完"
                 continue
             if not self._can_start(st, slots):
                 return None, None, False   # 依順序等前面的，不插隊
             self.pending.pop(n)
+            self._on_cancel.pop(jid, None)   # fork（69）：取出來就要開始了，之後的停止由工作自己收尾
             return jid, fn, False
-        return None, None, bool(self.pending) and not self.paused
+        return None, None, held and not self.paused
 
-    def submit(self, kind: str, song_id: str, fn, label: str = "") -> str:
+    def submit(self, kind: str, song_id: str, fn, label: str = "", on_cancel=None) -> str:
+        """on_cancel（fork）：還沒開始就被使用者停止時呼叫（例如搬移歌曲庫排隊時先暫停了佇列，要恢復）。
+        沒給時用工作自己帶的 fn.on_cancel（auto_align）。"""
+        on_cancel = on_cancel or getattr(fn, "on_cancel", None)
         jid = uuid.uuid4().hex[:10]
         with self.cv:
+            if on_cancel:
+                self._on_cancel[jid] = on_cancel
             old = time.time() - 3600   # 結束超過一小時的工作紀錄不用再留（大量匯入時會累積上千筆）
-            for k in [k for k, j in self.state.items() if j.get("finished", old + 1) < old]:
+            queued = {j for j, _ in self.pending}   # fork（Codex r4-1）：還在佇列裡的不能清
+            for k in [k for k, j in self.state.items() if j.get("finished", old + 1) < old and k not in queued]:
                 del self.state[k]
             self.state[jid] = {"id": jid, "kind": kind, "song": song_id, "label": label,
                                "status": "queued", "step": "排隊中", "progress": 0.0,
@@ -384,26 +405,94 @@ class Jobs:
             for j in self.state.values():
                 if j["kind"] == kind and j["song"] == song_id and j["label"] != keep_label:
                     if j["status"] == "queued":
-                        j.update(status="cancelled", step="已取消")
+                        j.update(status="cancelled", step="已取消", finished=time.time())   # fork（2.3.6 審查）
                         n += 1
                     elif j["status"] == "running":
                         j["cancel"] = True   # 執行中的工作會在下一段處理完時停下
                         n += 1
         return n
 
-    def cancel(self, jid: str) -> bool:
-        """使用者按「停止」：排隊中的直接取消；執行中的在下一個檢查點停下。"""
+    def song_running(self, song_id: str) -> bool:
+        """fork（D2）：這首歌有沒有工作在執行。呼叫端要拿著 self.lock。"""
+        return any(j["song"] == song_id and j["status"] == "running" for j in self.state.values())
+
+    # fork（review-refactor-dimensions.md A6、A7）：web 層原本直接讀 state、running、pending，
+    # 「這首歌有工作」也有好幾種寫法；改成下面幾個有名字的方法，各自說清楚算哪些
+    def song_queued_or_running(self, song_id: str, kind: str | None = None, skip_cancelling: bool = False) -> bool:
+        """這首歌有排隊中或執行中的工作。kind：只看這一種；skip_cancelling：按了停止、還在收尾的不算。"""
+        with self.lock:
+            return any(j["song"] == song_id and j["status"] in ("queued", "running")
+                       and (kind is None or j["kind"] == kind) and not (skip_cancelling and j.get("cancel"))
+                       for j in self.state.values())
+
+    def touched_songs(self) -> set:
+        """排隊中、執行中、這次開程式被取消或按了停止的工作的歌（背景自動排工作時跳過這些）。"""
+        with self.lock:
+            return {j["song"] for j in self.state.values()
+                    if j["status"] in ("queued", "running", "cancelled") or j.get("cancel")}
+
+    def in_order(self) -> list[dict]:
+        """執行中的，再來是排隊中的（照目前順序）：狀態的複本。"""
+        with self.lock:
+            ids = [*self.running, *(j for j, _ in self.pending)]
+            return [dict(self.state[j]) for j in ids if j in self.state]
+
+    def any_running(self) -> bool:
+        with self.lock:
+            return bool(self.running)
+
+    def cancel_song(self, song_id: str) -> list:
+        """fork（D4）：取消這首歌所有排隊中的工作（刪除歌曲時）。呼叫端要拿著 self.lock，
+        放開鎖之後呼叫回傳的收尾函式（submit 的 on_cancel）。"""
+        callbacks = []
+        for j in self.state.values():
+            if j["song"] == song_id and j["status"] == "queued":
+                j.update(status="cancelled", step="已取消", finished=time.time())
+                cb = self._on_cancel.pop(j["id"], None)
+                if cb:
+                    callbacks.append(cb)
+        # Codex r4-1：同時從佇列拿掉。留在 pending 的話，一小時後 submit 清掉它的 state，
+        # order()、move()、upcoming() 用 self.state[j] 就會丟 KeyError
+        self.pending = [(jid, fn) for jid, fn in self.pending
+                        if not (self.state[jid]["song"] == song_id and self.state[jid]["status"] == "cancelled")]
+        return callbacks
+
+    def cancel(self, jid: str, queued_only: bool = False) -> bool:
+        """使用者按「停止」：排隊中的直接取消；執行中的在下一個檢查點停下。
+        queued_only（fork，複審 P3-4）：已經開始的不動、回 False。"""
         with self.lock:
             j = self.state.get(jid)
             if not j:
                 return False
+            cb = None
             if j["status"] == "queued":
-                j.update(status="cancelled", step="已取消")
-                return True
-            if j["status"] == "running":
+                j.update(status="cancelled", step="已取消", finished=time.time())   # fork（2.3.6 審查）：沒有的話一直不會清掉
+                cb = self._on_cancel.pop(jid, None)
+            elif j["status"] == "running" and not queued_only:
                 j["cancel"] = True
                 j["step"] = "停止中…"
-                return True
+            else:
+                return False
+        self._closed(cb)
+        return True
+
+    @staticmethod
+    def _closed(cb) -> None:
+        """呼叫被停止的工作的收尾。鎖外呼叫：收尾可能要再操作佇列（例如恢復暫停狀態）。"""
+        if cb:
+            try:
+                cb()
+            except Exception as e:
+                log_error("on_cancel", e)
+
+    def _stopped(self, jid: str, on_cancel) -> bool:
+        """fork：做到一半的工作要排回佇列（讓位、記憶體不夠）前呼叫，要拿著 self.lock。同時按了停止就改成已取消、回 True，
+        放開鎖之後由呼叫端收尾；要排回去的，把開始時拿掉的收尾登記回去，之後在排隊時按停止才會呼叫。"""
+        if self.state[jid].get("cancel"):
+            self.state[jid].update(status="cancelled", step="已取消", finished=time.time())
+            return True
+        if on_cancel:
+            self._on_cancel[jid] = on_cancel
         return False
 
     def position(self, jid: str) -> int:
@@ -430,8 +519,13 @@ class Jobs:
 
     def _run(self):
         while True:
-            st = live_status() if self.live_safe else {"hold": False}   # 查程式清單可能要幾秒，不要鎖著佇列查
-            slots = self._slots(st["hold"])
+            try:
+                st = live_status() if self.live_safe else {"hold": False}   # 查程式清單可能要幾秒，不要鎖著佇列查
+                slots = self._slots(st["hold"])
+            except Exception as e:   # fork：磁碟滿等一次例外不能讓這個迴圈停到重開，之後的歌都卡在「排隊中」
+                log_error("job queue", e)
+                time.sleep(1)
+                continue
             with self.cv:
                 jid, fn, held = self._next(st["hold"], slots)
                 if jid is None:
@@ -440,7 +534,8 @@ class Jobs:
                         self.holding = reason
                         for j, _ in self.pending:
                             js = self.state.get(j)
-                            if js and js["status"] == "queued":
+                            # fork（Codex r4-8）：只改真的因為直播暫停的；等分軌、全部暫停的說明照留
+                            if js and js["status"] == "queued" and js.get("label") in LIVE_BACKGROUND:
                                 js["step"] = f"直播中暫停（{reason}），結束後自動繼續"
                     elif not held:
                         self.holding = ""

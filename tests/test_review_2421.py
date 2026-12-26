@@ -62,6 +62,14 @@ def test_key_speed_overflow_is_400(app_module):
         _key_speed()
 
 
+def test_pause_all_with_non_object_body_toggles(app_module, client, monkeypatch):
+    from leihu.web.common import jobs
+
+    monkeypatch.setattr(jobs, "set_paused", lambda on: None)
+    r = client.post("/api/jobs/pause-all", json=[1])
+    assert r.status_code == 200 and r.get_json()["paused"] == (not jobs.paused)
+
+
 # ---------------------------------------------------------------- Codex 審查（第 1 輪）
 
 
@@ -99,6 +107,16 @@ def test_hotkeys_parse(combo, ok):
 def test_set_config_unchanged_value_always_accepted(P, client):
     P.save_config(dict(P.load_config(), karaoke_model="old-model.onnx"))   # 舊版留下、現在不在清單裡的值
     assert client.post("/api/config", json={"karaoke_model": "old-model.onnx"}).status_code == 200
+
+
+def test_set_paused_persist_false_does_not_write_config(P, monkeypatch):
+    saved = []
+    monkeypatch.setattr(P, "save_config", lambda cfg: saved.append(cfg["queue_paused"]))
+    q = P.Jobs()
+    q.set_paused(True, persist=False)
+    assert q.paused and saved == []
+    q.set_paused(False)
+    assert saved == [False]
 
 
 def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, tmp_path):
