@@ -326,6 +326,7 @@ def test_repeated_line_squeezed_into_half_the_time_is_flagged(tmp_path):
     import mms_align as M
 
     units = _line(0, 10, 3.0) + _line(1, 20, 0.6) + _line(2, 30, 2.8) + _line(3, 40, 0.6, "只有一次的")
+    units += _line(4, 50, 3.0, "慢歌四字") + _line(5, 60, 1.2, "慢歌四字")   # 短，但沒有擠在一起
     M.refine(units, tmp_path, [])
     assert {u["line"] for u in units if "這版可能沒唱這句" in u["reasons"]} == {1}
     assert next(u for u in units if u["line"] == 1)["conf"] == 0.4
@@ -349,3 +350,19 @@ def test_align_ignores_online_times_beyond_the_audio(monkeypatch, tmp_path):
     assert seen == [({0: 1.0}, 30.0)]
     M.align(tmp_path, ["一"], tmp_path, [], hints={"0": 40})   # 全部超出：等於沒有參考
     assert len(seen) == 1
+
+
+def test_stuck_align_logs_where_it_stopped(P, monkeypatch, tmp_path):
+    """對齊卡住時把停在哪一行寫進 app.log；做完或失敗都要取消，不然之後的工作也會一直寫。"""
+    import faulthandler
+
+    import gpu_worker as G
+    import mms_align as M
+
+    calls = []
+    monkeypatch.setattr(faulthandler, "dump_traceback_later", lambda sec, **k: calls.append((sec, k["repeat"])))
+    monkeypatch.setattr(faulthandler, "cancel_dump_traceback_later", lambda: calls.append("取消"))
+    monkeypatch.setattr(M, "align", lambda *a, **k: calls.append(k["hints"]) or 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        G.t_mms(P, None, str(tmp_path), ["一"], [], None, True, {0: 1.0})
+    assert calls == [(45, True), {0: 1.0}, "取消"]

@@ -396,10 +396,14 @@ def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu:
         notes = [(float(a), float(b), float(m)) for a, b, m in pj.get("notes", [])]
     except Exception:
         pass
+    import faulthandler
+    with contextlib.suppress(Exception):   # 平常 5～40 秒；卡住時把停在哪一行寫進 app.log，才查得到原因
+        faulthandler.dump_traceback_later(45, repeat=True, file=sys.stdout)
     try:
         return M.align(d, lines, P.MODELS, notes, back_ranges=back_ranges, skip=skip, progress=progress,
                        device="cpu" if cpu else None, furigana=P.furigana, hints=hints)
     finally:
+        faulthandler.cancel_dump_traceback_later()
         M._MODEL.clear()   # fork：和其他工作一樣做完就放掉模型（1.2 GB），不然接著分離可能顯示卡記憶體不夠
 
 
