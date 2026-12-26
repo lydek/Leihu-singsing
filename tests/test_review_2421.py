@@ -510,6 +510,15 @@ def test_separate_uvr_removes_temp_on_failure(P, monkeypatch, tmp_path):
     assert not (tmp_path / "_sep").exists()
 
 
+def test_timing_state_put_marks_owner_seen(P, client, monkeypatch):
+    from leihu.web import live
+
+    monkeypatch.setattr(live, "TIMING", {"state": {"old": {}}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {"old": 0.0}, "pub": {}})
+    assert client.post("/api/timing/state", json={"owner": "w1", "k": 1}).status_code == 200
+    assert "w1" in live.TIMING["pub"]   # 只送不讀的練唱畫面也記時間，之後清得掉
+    assert "old" not in live.TIMING["state"]   # 很久沒開的視窗照舊清掉
+
+
 def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, tmp_path):
     import json
 
