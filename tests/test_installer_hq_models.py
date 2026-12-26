@@ -1,0 +1,70 @@
+"""安裝頁的「先下載高品質分離模型」：勾了而且有顯示卡加速才下載；沒勾、或裝 CPU 版都不下載。不連網路。"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+import shutil
+import sys
+import types
+from pathlib import Path
+
+import pytest
+
+import pipeline as P
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture
+def installer(tmp_path, monkeypatch):
+    shutil.copy2(ROOT / "installer.py", tmp_path / "installer.py")
+    spec = importlib.util.spec_from_file_location("installer_hq", tmp_path / "installer.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    # 假的 pipeline：真的執行 probe 收到的程式碼，記下要下載的檔名；清單用真的 pipeline 的（漏設定檔就抓得到）
+    fetched: list[str] = []
+    fake = types.SimpleNamespace(HQ_FILES=P.HQ_FILES, HQV_SETS=P.HQV_SETS, MODEL_FILES=P.MODEL_FILES, HQ_MIN_VRAM=P.HQ_MIN_VRAM,
+                                 hq_vocal=P.hq_vocal, load_config=lambda: mod.state["cfg"], ensure_model=fetched.append)
+    cuda = types.SimpleNamespace(is_available=lambda: True, get_device_properties=lambda i: types.SimpleNamespace(total_memory=8e9))
+    mod.state = {"fetched": fetched, "ok": True, "progress": [], "gpu": None, "watch": [], "expect": [], "cfg": {}}
+
+    def run(code):
+        monkeypatch.setitem(sys.modules, "pipeline", fake)
+        monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=cuda))
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            exec(code, {"sys": sys})  # noqa: S102  installer.py 自己的程式碼，不是外部輸入
+        return out.getvalue().strip()
+
+    def probe(code, *a, **k):
+        if "total_memory" in code:   # 顯示卡記憶體檢查
+            return mod.state["gpu"] or (True, run(code))
+        if "ensure_model" in code and "roformer" in code:
+            return mod.state["ok"], run(code) if mod.state["ok"] else "連線失敗"
+        return True, "ok"
+    monkeypatch.setattr(mod, "probe", probe)
+    monkeypatch.setattr(mod, "progress", lambda f, *a, **k: mod.state["progress"].append(f))
+    monkeypatch.setattr(mod, "say", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_watch", lambda d, expect, label, part: (mod.state["watch"].append(part), mod.state["expect"].append(expect), lambda: None)[-1])
+    monkeypatch.setattr(mod, "model_ok", lambda p: True)   # 標準模型已經在：只看歌詞辨識和高品質模型
+    monkeypatch.setattr(mod, "models_root", lambda: tmp_path / "models")
+    yield mod
+    mod.LOG.close()
+
+
+@pytest.mark.parametrize("gpu", [(True, "lowvram"), (True, "nogpu"), (False, "逾時（卡住）")])
+def test_skip_hq_models_when_app_would_not_use_them(installer, monkeypatch, gpu):
+    """顯示卡記憶體不到 6 GB、或 PyTorch 用不了顯示卡：程式不會用高品質模型，安裝時也不下載。"""
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py", "--hq-models"])
+    installer.state["gpu"] = gpu
+    installer.prefetch_models("cu128")
+    assert installer.state["fetched"] == []
+    assert installer.state["progress"][-1] == 1
+
+
+def test_hq_download_failure_does_not_fail_install(installer, monkeypatch):
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py", "--hq-models"])
+    installer.state["ok"] = False
+    installer.prefetch_models("cu128")   # 不丟例外：開程式後照舊在背景下載
+    assert installer.state["progress"][-1] == 1

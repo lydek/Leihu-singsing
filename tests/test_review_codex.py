@@ -12,6 +12,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
 SID = "codexreview1"
 N = 4410
 
@@ -391,3 +392,35 @@ def _unsafe_rmdirs(nsi: str) -> list[str]:
 def test_l6_checker_catches_other_ways_to_delete_the_install_folder(line):
     assert _unsafe_rmdirs(f'Section "Uninstall"\n  {line}\nSectionEnd\n') == [line]
     assert _unsafe_rmdirs('  RMDir /r "$INSTDIR\\library"\n  RMDir "$INSTDIR"\n  ; RMDir /r "$INSTDIR"\n') == []
+
+
+def test_l7_python_is_unzipped_into_a_new_folder_with_brackets(tmp_path):
+    """首次安裝時 python 資料夾還不存在：Expand-Archive 會把跳脫用的反引號留在建出來的資料夾名稱裡。"""
+    import os
+    import subprocess
+    import zipfile
+
+    with zipfile.ZipFile(tmp_path / "z.zip", "w") as z:
+        z.writestr("python.exe", "x")
+        z.writestr("Lib/sub/a.txt", "a")
+    (tmp_path / "bad.zip").write_bytes(b"PK broken")
+    dest = tmp_path / "Apps [v2]" / "python"
+    code = (
+        "$ErrorActionPreference = 'Stop'\n"
+        "$ast = [System.Management.Automation.Language.Parser]::ParseFile($env:PS1, [ref]$null, [ref]$null)\n"
+        "$f = $ast.Find({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] "
+        "-and $n.Name -eq 'Expand-Python' }, $true)\n"
+        "Invoke-Expression $f.Extent.Text\n"
+        "Expand-Python $env:ZIP $env:DEST\n"
+        "Expand-Python $env:ZIP $env:DEST\n"   # 修復時蓋掉解到一半的檔案
+        "try { Expand-Python $env:BAD $env:DEST; exit 3 } catch { exit 0 }\n"   # 壞檔要丟例外，安裝腳本才會重下
+    )
+    env = dict(os.environ, PS1=str(ROOT / "setup" / "install.ps1"), ZIP=str(tmp_path / "z.zip"),
+               BAD=str(tmp_path / "bad.zip"), DEST=str(dest))
+    r = subprocess.run(["powershell", "-NoProfile", "-Command", code], env=env, capture_output=True, timeout=120)
+    assert r.returncode == 0, r.stderr
+    assert (dest / "python.exe").exists()
+    assert (dest / "Lib" / "sub" / "a.txt").read_text("utf-8") == "a"
+    assert sorted(p.name for p in tmp_path.iterdir() if p.is_dir()) == ["Apps [v2]"]
+    # 不用 Expand-Archive：從 PowerShell 7 開出來的 5.1 會載到 PS7 的模組而失敗（GitHub Actions 就是這樣）
+    assert "Expand-Archive -" not in (ROOT / "setup" / "install.ps1").read_text("utf-8-sig")

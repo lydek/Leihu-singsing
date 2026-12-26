@@ -615,6 +615,100 @@ def test_b2_every_config_rewrite_holds_the_config_lock(monkeypatch, app_module):
     assert held == [True, True]
 
 
+# ---------------------------------------------------------------- L7：安裝路徑含 [ ]
+
+
+def test_l7_install_script_works_in_a_folder_with_brackets(tmp_path):
+    """跑整支 install.ps1：假的 pip（不連網下載）和假的 installer.py。原本回 0 卻什麼都沒做。"""
+    import shutil
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    app = tmp_path / "Apps [v2]"
+    (app / "setup").mkdir(parents=True)
+    subprocess.run([sys._base_executable, "-m", "venv", "--without-pip", str(app / "python")], check=True)
+    shutil.copy2(app / "python" / "Scripts" / "python.exe", app / "python" / "python.exe")
+    script = app / "setup" / "install.ps1"
+    shutil.copy2(Path(__file__).resolve().parents[1] / "setup" / "install.ps1", script)
+    (tmp_path / "pip.py").write_text("", "utf-8")
+    (app / "installer.py").write_text(
+        "import pathlib\npathlib.Path(__file__).with_name('ran.txt').write_text('ok')\n", "utf-8")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script),
+                        "-AppDir", str(app)], cwd=tmp_path, capture_output=True, timeout=120)
+    assert r.returncode == 0
+    assert (app / "ran.txt").exists()
+    assert (app / "logs" / "install.log").exists()
+
+
+# ---------------------------------------------------------------- B3、B7：桌面版找伺服器
+
+
+@pytest.fixture
+def desktop(monkeypatch):
+    import importlib
+    import sys
+
+    out, err = sys.stdout, sys.stderr
+    monkeypatch.chdir(".")   # desktop 匯入時會 chdir、把 stdout 導到 logs/desktop.log
+    mod = importlib.import_module("desktop")
+    mod._log.flush()
+    sys.stdout, sys.stderr = out, err
+    return mod
+
+
+def _status(desktop, monkeypatch, header):
+    import io
+    from email.message import Message
+
+    def urlopen(url, timeout=None):
+        r = io.BytesIO(json.dumps({"root": str(desktop.ROOT)}).encode())
+        r.headers = Message()
+        if header is not None:
+            r.headers["X-Leihu-Data"] = header
+        return r
+
+    monkeypatch.setattr(desktop.urllib.request, "urlopen", urlopen)
+
+
+def test_b3_server_with_another_data_folder_is_not_shared(desktop, monkeypatch, tmp_path):
+    from urllib.parse import quote
+
+    monkeypatch.setenv("LIANTAI_DATA", str(tmp_path / "資料"))
+    _status(desktop, monkeypatch, quote(str((tmp_path / "資料").resolve())))
+    assert desktop.running_instance(1)
+    _status(desktop, monkeypatch, quote(str(desktop.ROOT)))
+    assert not desktop.running_instance(1)
+    monkeypatch.delenv("LIANTAI_DATA")
+    assert desktop.running_instance(1)
+    _status(desktop, monkeypatch, None)   # 舊版伺服器沒有這個標頭：資料就在程式資料夾
+    assert desktop.running_instance(1)
+
+
+def test_b3_status_reports_the_data_folder(app_module):
+    from urllib.parse import unquote
+
+    import pipeline as P
+
+    r = app_module.app.test_client().get("/api/status")
+    assert unquote(r.headers["X-Leihu-Data"]) == str(P.DATA.resolve())
+
+
+def test_b7_falls_back_to_a_port_that_will_be_scanned_again(desktop):
+    import socket
+
+    with socket.socket() as s:
+        for busy in range(47000, 60000, 7):   # 不用系統隨機給的埠：可能剛好在上限附近
+            try:
+                s.bind(("127.0.0.1", busy))
+                break
+            except OSError:
+                continue
+        s.listen()
+        got = desktop.pick_port(busy)
+    assert busy < got < busy + desktop.PORT_SCAN
+
+
 # ---------------------------------------------------------------- 對齊模型：不執行檔案裡夾帶的程式
 
 

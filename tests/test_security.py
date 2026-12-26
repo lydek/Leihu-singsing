@@ -2,12 +2,31 @@
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import importlib.util
 import io
 import json
+import os
+import re
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+@pytest.fixture
+def installer(tmp_path):
+    """installer.py 載入時會在自己的資料夾開 logs/install.log：複製到暫存資料夾再載入，不寫到 repo。"""
+    shutil.copy2(ROOT / "installer.py", tmp_path / "installer.py")
+    spec = importlib.util.spec_from_file_location("installer_under_test", tmp_path / "installer.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    yield mod
+    mod.LOG.close()
 
 
 def _raise(e):
@@ -401,6 +420,64 @@ def test_o12_small_config_file_is_checked_by_sha(tmp_path, monkeypatch, app_modu
     assert calls == [False]  # 內容相符就不重抓
 
 
+# ---------------------------------------------------------------- O13：PyTorch 套件沒有檢查碼就不直接下載
+
+
+def test_o13_wheel_without_checksum_is_refused(installer, monkeypatch):
+    import urllib.request
+
+    inst = installer
+
+    def page(sha: str):
+        def urlopen(req, timeout=None):
+            name = req.full_url.rstrip("/").split("/")[-1]
+            fname = f"{name}-{inst.TORCH[name]}%2Bcpu-cp311-cp311-win_amd64.whl"
+            return io.BytesIO(f'<a href="{fname}{sha}">x</a>'.encode())
+
+        return urlopen
+
+    monkeypatch.setattr(urllib.request, "urlopen", page(""))
+    with pytest.raises(RuntimeError, match="沒有檢查碼"):
+        inst._wheel_links("cpu")
+    monkeypatch.setattr(urllib.request, "urlopen", page("#sha256=" + "a" * 64))
+    assert [sha for _, _, sha in inst._wheel_links("cpu")] == ["a" * 64] * len(inst.TORCH)
+
+
+def test_o13_install_torch_needs_checksums(installer, monkeypatch):
+    inst = installer
+    calls = []
+    monkeypatch.setattr(inst, "installed_versions", lambda: {})
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: calls.append(a) or 0)
+    monkeypatch.setattr(inst.time, "sleep", lambda s: None)
+    # 清單沒有檢查碼（不重試）、或清單一直抓不到（重試 3 次）：停止，不改走 pip
+    # （pip 預設遇到沒有檢查碼的連結也會安裝）
+    for err, tries in ((inst.NoChecksum("清單裡的 torch 沒有檢查碼"), 1), (OSError("連不上"), 3)):
+        n = []
+        monkeypatch.setattr(inst, "_wheel_links", lambda tag, err=err, n=n: n.append(1) or _raise(err))
+        assert inst.install_torch("cpu") is False
+        assert len(n) == tries
+    assert calls == []
+    # 清單有檢查碼、但直接下載失敗：改走 pip，帶同樣的檢查碼加 --require-hashes
+    links = [(f"https://x/{k}.whl", f"{k}-{v}.whl", c * 64) for (k, v), c in zip(inst.TORCH.items(), "abc", strict=True)]
+    monkeypatch.setattr(inst, "_wheel_links", lambda tag: links)
+    monkeypatch.setattr(inst, "download", lambda *a, **k: _raise(OSError("下載中斷")))
+    assert inst.install_torch("cpu") is True
+    args = calls[0]
+    assert "--require-hashes" in args
+    req = Path(args[args.index("-r") + 1]).read_text("utf-8").splitlines()
+    assert req == [f"{k}=={v}+cpu --hash=sha256:{c * 64}" for (k, v), c in zip(inst.TORCH.items(), "abc", strict=True)]
+
+
+def test_o13_wheel_links_retry_recovers(installer, monkeypatch):
+    inst = installer
+    monkeypatch.setattr(inst.time, "sleep", lambda s: None)
+    n = []
+    links = [("https://x/torch.whl", "torch.whl", "a" * 64)]
+    monkeypatch.setattr(inst, "_wheel_links", lambda tag: n.append(1) or (links if len(n) == 3 else _raise(OSError("暫時連不上"))))
+    assert inst._verified_links("cpu") == links  # 前兩次失敗、第三次成功
+    assert len(n) == 3
+
+
 def test_files_ready_when_file_disappears(tmp_path, monkeypatch, app_module):
     import pipeline as P
 
@@ -416,3 +493,61 @@ def test_files_ready_when_file_disappears(tmp_path, monkeypatch, app_module):
 
     monkeypatch.setattr(Path, "stat", stat)
     assert P._files_ready({"c.yaml": (1, None, ["u"])}) is False  # 當成還沒好，/api/status 不會 500
+
+
+# ---------------------------------------------------------------- O14：install.ps1 核對 Python 安裝檔
+
+
+def test_o14_install_ps1_checks_python_zip():
+    ps1 = (ROOT / "setup" / "install.ps1").read_text("utf-8-sig")
+    assert "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b" in ps1
+    assert ps1.count("Get-Python $tmp") == 2  # 第一次下載和壓縮檔損壞重下，兩處都要核對
+    assert 'Get-File "https://www.python.org' not in ps1
+    assert "Get-FileHash -Path" not in ps1  # 暫存路徑含 [ ] 時會被當成萬用字元，要用 -LiteralPath
+
+
+def test_o14_install_ps1_checks_get_pip():
+    ps1 = (ROOT / "setup" / "install.ps1").read_text("utf-8-sig")
+    assert "pypa/get-pip/c7135ee10cd1b1fcb8fbf63d5d0004885cba7aa4/public/get-pip.py" in ps1
+    assert "356e0d0de21cdc348c3394084d90939b85e4246c4d14c76aee6ca4f46646ea98" in ps1
+    assert "Get-GetPip $gp" in ps1
+    assert "bootstrap.pypa.io" not in ps1  # 會變動的網址、下載完直接執行
+
+
+@pytest.mark.skipif(shutil.which("powershell") is None, reason="要 Windows PowerShell")
+@pytest.mark.parametrize("fn, url, sha", [("Get-Python", "PyZipUrl", "PyZipSha"), ("Get-GetPip", "GetPipUrl", "GetPipSha")])
+def test_o14_install_ps1_download_flow(tmp_path, fn, url, sha):
+    """實際執行 install.ps1 裡的下載函式（Get-File 換成寫固定內容的假函式，不連網）：
+    檢查碼相符才回來、兩次不符就停止並刪掉檔案；路徑含 [ ] 也能核對。"""
+    body = (ROOT / "setup" / "install.ps1").read_text("utf-8-sig")
+    func = re.search(r"^function " + fn + r"\(\$out\) \{.*?^\}$", body, re.S | re.M).group(0)
+    good = b"print('ok')\n"
+    dest = tmp_path / "a[1]"
+    dest.mkdir()
+    driver = tmp_path / "driver.ps1"
+    driver.write_text("\n".join([
+        '$ErrorActionPreference = "Stop"',
+        "[Console]::OutputEncoding = [Text.Encoding]::UTF8",  # 例外訊息是中文：CI 的地區編碼不是 UTF-8
+        f'${url} = "https://example.invalid/x"',
+        f'${sha} = "{hashlib.sha256(good).hexdigest()}"',
+        "$script:n = 0",
+        "function Say($m) {}",
+        "function Get-File($u, $out) { $script:n++; [IO.File]::WriteAllBytes($out, [Convert]::FromBase64String($env:PAYLOAD)) }",
+        func,
+        '$out = Join-Path $env:DEST "file.bin"',
+        f'try {{ {fn} $out; "ok $script:n $(Test-Path -LiteralPath $out)" }} '
+        f'catch {{ "fail $script:n $(Test-Path -LiteralPath $out) | $($_.Exception.Message)" }}',
+    ]), "utf-8-sig")
+
+    def run(payload: bytes) -> str:
+        # 不帶 PSModulePath：在 PowerShell 7 裡跑 pytest 時（GitHub Actions 的預設），它指向 7 的模組，
+        # Windows PowerShell 5.1 會載到不相容的 Microsoft.PowerShell.Utility，Get-FileHash 就失敗
+        env = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
+        env.update(PAYLOAD=base64.b64encode(payload).decode(), DEST=str(dest))
+        r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(driver)],
+                           capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=env)
+        return r.stdout.strip().splitlines()[-1] + (f" ｜stderr：{r.stderr.strip()[-300:]}" if r.stderr.strip() else "")
+
+    assert run(good) == "ok 1 True"
+    got = run(b"tampered")
+    assert got.startswith("fail 2 False | "), got  # 重下一次，還是不符就停止，檔案刪掉（不會被執行）
