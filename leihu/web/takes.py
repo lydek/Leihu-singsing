@@ -1,6 +1,7 @@
 """錄音：評分、匯出與分享、Claude 建議。"""
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import time
@@ -39,16 +40,21 @@ def add_take(sid):
     td = d / "takes"
     td.mkdir(exist_ok=True)
     tid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
-    f.save(td / f"{tid}.wav")
+    part = td / f"{tid}.wav.part"
     info = {
         "id": tid, "created": time.time(), "status": "scoring",
-        "start": float(request.form.get("start", 0)),
-        "key": int(request.form.get("key", 0)),
-        "speed": float(request.form.get("speed", 1)),
-        "duration": float(request.form.get("duration", 0)),
+        "start": start, "key": key, "speed": speed, "duration": duration,
     }
-    P.atomic_write_text(td / f"{tid}.json", json.dumps(info, ensure_ascii=False))
-    jid = jobs.submit("take", sid, lambda report: _score(d, tid, report), label=tid)
+    try:   # 上傳中斷、磁碟滿時不留下畫面上看不到的錄音檔（清單只看 .json）
+        f.save(part)
+        part.replace(td / f"{tid}.wav")
+        P.atomic_write_text(td / f"{tid}.json", json.dumps(info, ensure_ascii=False))
+    except BaseException:
+        for p in (part, td / f"{tid}.wav"):
+            with contextlib.suppress(OSError):   # 刪不掉（防毒鎖住）也要回報原本的錯誤
+                p.unlink(missing_ok=True)
+        raise
+    jid = jobs.submit("take", sid, lambda report: _score(P.song_dir(sid), tid, report), label=tid)  # 開始時才取路徑
     return jsonify(id=tid, job=jid)
 
 
@@ -169,9 +175,8 @@ def delete_takes(sid):
     ids = body_field(json_body(), "ids", list, [])
     n = 0
     for tid in ids:
-        _, j, w = _take_paths(sid, str(tid))
-        for f in [j, w, *w.parent.glob(f"{tid}.*.wav")]:
-            f.unlink(missing_ok=True)
+        _, _, w = _take_paths(sid, str(tid))
+        P.delete_take_files(w.parent, str(tid))
         n += 1
     return jsonify(deleted=n)
 
@@ -229,11 +234,8 @@ def take_audio(sid, tid):
 
 @bp.delete("/api/songs/<sid>/takes/<tid>")
 def delete_take(sid, tid):
-    _, j, w = _take_paths(sid, tid)
-    j.unlink(missing_ok=True)
-    w.unlink(missing_ok=True)
-    for f in w.parent.glob(f"{tid}.*.wav"):   # 試聽用的暫存人聲
-        f.unlink(missing_ok=True)
+    _, _, w = _take_paths(sid, tid)
+    P.delete_take_files(w.parent, tid)   # 含試聽用的暫存人聲
     return jsonify(ok=True)
 
 
