@@ -37,7 +37,7 @@
   <div class="title" id="title">逐句調整</div>
   <span class="time" id="time">0:00.0</span>
   <button id="b-back" title="倒退 5 秒">−5 秒</button>
-  <button id="b-play" class="primary">播放／暫停</button>
+  <button id="b-play" class="primary">播放</button>
   <button id="b-fwd" title="前進 5 秒">＋5 秒</button>
   <label title="勾選時，「對準」和 ± 會連同後面每一句一起移動"><input id="from" type="checkbox"> 後面的句子一起移動</label>
   <label title="播放時自動捲到正在唱的那句"><input id="follow" type="checkbox" checked> 跟著捲動</label>
@@ -65,7 +65,7 @@ function lineCmd(a, i, extra = {}) {
 }
 function render() {
   const box = $("#list");
-  box.innerHTML = "";
+  box.replaceChildren();
   if (!ST.lines.length) { box.innerHTML = `<div class="empty">這首歌還沒有含時間的歌詞。</div>`; return; }
   ST.lines.forEach(([t, text], i) => {
     const row = document.createElement("div");
@@ -95,7 +95,19 @@ $("#list").addEventListener("touchmove", () => (ST.userScroll = Date.now()), { p
 $("#b-play").onclick = () => send({ a: "toggle" });
 $("#b-back").onclick = () => send({ a: "seekrel", d: -5 });
 $("#b-fwd").onclick = () => send({ a: "seekrel", d: 5 });
-document.addEventListener("keydown", e => { if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); send({ a: "toggle" }); } });
+// fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放／暫停。不能看 :focus-visible：Chromium 在按鍵的當下
+// 就讓滑鼠點過的按鈕也變成 :focus-visible。改成記下滑鼠最後按的按鈕（和 frontend/src/lib/dialogs.ts 的 spaceForButton 一樣，說明見那裡）
+const BTN = ":is(button, summary, [role=button])";
+let pointing = false, pointerFocus = null;
+document.addEventListener("pointerdown", e => { pointing = true; pointerFocus = e.target.closest?.(BTN) ?? null; }, true);
+for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, () => { setTimeout(() => { pointing = false; }); }, true);
+document.addEventListener("keydown", () => { pointing = false; }, true);
+document.addEventListener("focusin", e => { pointerFocus = pointing ? e.target : null; }, true);
+document.addEventListener("keydown", e => {
+  if (e.code === "Space" && e.target.matches?.(BTN) && e.target !== pointerFocus) return;
+  if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); if (!e.repeat) send({ a: "toggle" }); }
+  if (e.key === "Enter" && e.repeat && e.target.dataset?.a === "now") e.preventDefault();   // fork：按住 Enter 只對準一次
+});
 
 function tick() {
   const t = now();
@@ -106,7 +118,7 @@ function tick() {
     ST.cur = k;
     document.querySelectorAll(".row").forEach(r => r.classList.toggle("cur", +r.dataset.i === k));
     const el = document.querySelector(`.row[data-i="${Math.max(0, k)}"]`);
-    if (el && $("#follow").checked && Date.now() - ST.userScroll > 4000) el.scrollIntoView({ block: "center", behavior: "smooth" });
+    if (el && $("#follow").checked && Date.now() - ST.userScroll > 4000) el.scrollIntoView({ block: "center", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   }
 }
 setInterval(tick, 100);
@@ -118,6 +130,7 @@ async function poll() {
       $("#off").style.display = "none";
       if (r.seq) ST.seq = r.seq;
       if (r.t != null) Object.assign(ST, { t: r.t, playing: !!r.playing, rate: r.rate || 1, at: r.at || Date.now() });
+      $("#b-play").textContent = ST.playing ? "暫停" : "播放";   // fork：看得出現在按下去會怎樣
       if (r.title != null) { $("#title").textContent = r.title ? `逐句調整：${r.title}` : "逐句調整"; document.title = r.title ? `逐句調整 · ${r.title}` : "逐句調整 · 雷虎練唱台"; }
       if (r.lines && JSON.stringify(r.lines) !== JSON.stringify(ST.lines)) {
         const same = r.lines.length === ST.lines.length && r.lines.every((l, i) => l[1] === ST.lines[i][1]);
@@ -133,7 +146,7 @@ async function poll() {
     }
   }
 }
-if (!owner) $("#list").innerHTML = `<div class="empty">請從練唱畫面的「逐句調整開始時間」按「開新視窗逐句調整」開啟這個視窗。</div>`;
+if (!owner) $("#list").innerHTML = `<div class="empty">請從練唱畫面歌詞面板的「對時間」按「逐句調整視窗」開啟這個視窗。</div>`;
 else poll();
 </script>
 </body>
