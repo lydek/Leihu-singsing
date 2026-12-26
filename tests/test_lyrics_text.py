@@ -3,6 +3,9 @@
 
 from __future__ import annotations
 
+import re
+from pathlib import Path
+
 import pytest
 
 from leihu import lyrics_text as T
@@ -72,6 +75,15 @@ NOT_CREDITS = ["曲終人散：", "詞不達意", "作詞的人：你", "Written
 @pytest.mark.parametrize("line", [*CREDITS, *NOT_CREDITS])
 def test_credit_lines(line):
     assert (T.clean_lrc(line) == "") is (line in CREDITS)
+
+
+def test_credit_words_are_the_same_in_the_front_end():
+    """畫面用同一份職稱判斷第一句唱的是哪句（lyrics.ts 的 isInfoLine）。"""
+    src = (Path(__file__).parents[1] / "frontend/src/practice/lyrics.ts").read_text("utf-8")
+    ts = re.search(r'CREDIT_ROLE = ([^;]+);', src)[1]
+    assert "".join(re.findall(r'"([^"]*)"', ts)) == T._CREDIT_ROLE
+    ts = re.search(r"CREDIT_RE = new RegExp\(`([^`]+)`", src)[1].replace("\\\\", "\\")
+    assert ts.replace("${CREDIT_ROLE}", T._CREDIT_ROLE) == T._CREDIT.pattern
 
 
 def test_strip_hallucinations_keeps_real_lines(P):

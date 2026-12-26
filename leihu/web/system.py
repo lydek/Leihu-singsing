@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-from flask import Blueprint, abort, current_app, jsonify, request, send_from_directory
+from flask import Blueprint, Response, abort, current_app, jsonify, request, send_from_directory
 
 import claude_api as C
 import pipeline as P
@@ -24,7 +24,12 @@ bp = Blueprint("system", __name__)
 
 @bp.get("/")
 def index():
-    return send_from_directory(current_app.static_folder, "index.html")
+    # fork：開新前端（frontend/ 建置成 static/v2；舊前端已移除）。
+    # 從原始碼直接跑、還沒建置時回一頁說明，不開出空白頁；安裝版裡已經建置好
+    v2 = Path(current_app.static_folder) / "v2"
+    if (v2 / "index.html").is_file():
+        return send_from_directory(v2, "index.html")
+    return Response("還沒建置畫面：先在 frontend/ 執行 npm ci && npm run build，再重新整理這一頁。\n", 503, mimetype="text/plain")
 
 
 # ---------------------------------------------------------------- 狀態與設定

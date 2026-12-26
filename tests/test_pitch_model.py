@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import re
 import sys
 import threading
 import types
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -14,6 +16,7 @@ import pytest
 import pipeline as P
 from leihu import pitch as PT
 
+ROOT = Path(__file__).resolve().parent.parent
 GOOD = bytes(range(256)) * 4097   # 大於 1 MB：走大檔的核對
 URKTV = {"pitch_model": "urktv"}
 
@@ -348,6 +351,13 @@ def test_choosing_urktv_again_retries_a_failed_model(model, app_module, before, 
     assert P._PITCH_BAD["on"] is not again
 
 
+def test_urktv_version_leaves_room_for_upstream():
+    """上游之後的旋律版本是 3、4…：不能和 urktv 的撞在一起。"""
+    assert P.PITCH_ALGO < 50 <= P.PITCH_ALGO_ONNX
+    src = (ROOT / "frontend" / "src" / "lib" / "state.ts").read_text("utf-8")   # 前端靠這個數字認出 urktv 分析的歌
+    assert re.findall(r"algo >= (\d+) && app\.pitchAlgo < (\d+)", src) == [(str(P.PITCH_ALGO_ONNX),) * 2]
+
+
 def test_take_scoring_downloads_and_uses_the_chosen_model(model, monkeypatch, tmp_path):
     """錄音評分和歌曲用同一個設定。"""
     class Stop(Exception):
@@ -364,3 +374,9 @@ def test_take_scoring_downloads_and_uses_the_chosen_model(model, monkeypatch, tm
     with pytest.raises(Stop):
         P.score_take(tmp_path, "t", lambda *a: None)
     assert model.calls == [P.PITCH_ONNX]
+
+
+def test_frontend_rescores_takes_older_than_the_current_version():
+    """前端用寫死的數字判斷要不要自動重新評分：後端改版時要一起改。"""
+    src = (ROOT / "frontend" / "src" / "practice" / "mic.ts").read_text("utf-8")
+    assert re.findall(r"\(t\.algo \|\| 1\) < (\d+)", src) == [str(P.TAKE_ALGO)]

@@ -18,6 +18,61 @@ def test_version_is_fork_version():
     assert re.fullmatch(r"\d+\.\d+\.\d+\.\d+", VERSION)   # 上游版本＋第 4 段 fork 序號（VIProductVersion 也只接受 4 段）
 
 
+def _front_src():
+    """新前端的原始碼（frontend/src），說明頁（help/）不算：那邊另外逐行查。"""
+    src = ROOT / "frontend" / "src"
+    return [p for p in src.rglob("*") if p.suffix in (".ts", ".vue") and p.relative_to(src).parts[0] != "help"]
+
+
+def test_version_matches_everywhere(app_module):
+    """review-refactor-dimensions.md A5、T13：發版要手動改好幾處，漏改任何一處都要失敗。"""
+    import pipeline as P
+
+    assert app_module.VERSION == VERSION
+    assert f"LeihuLiantai/{VERSION} (+{FORK})" == P.USER_AGENT
+    nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
+    assert f'!define VERSION "{VERSION}"' in nsi and f'VIProductVersion "{VERSION}"' in nsi
+    # 主畫面左上角：/api/status 回來前顯示 jobs.ts 的預設版號；前端原始碼（說明頁另外查）裡每個 4 段版號都要是目前版本
+    text = "\n".join(p.read_text("utf-8") for p in _front_src())
+    found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
+    assert f'version: "{VERSION}"' in (ROOT / "frontend" / "src" / "lib" / "jobs.ts").read_text("utf-8")
+    assert found and set(found) == {VERSION}, found
+    # 說明頁（frontend/src/help）的標題、安裝檔檔名、頁尾從 VERSION 讀：不能寫死 4 段版號
+    help_dir = ROOT / "frontend" / "src" / "help"
+    page = (help_dir / "HelpPage.vue").read_text("utf-8")
+    assert not re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", page)
+    render = (help_dir / "render.ts").read_text("utf-8")
+    assert page.count("{{ VERSION }}") >= 4 and "VERSION?raw" in render
+    assert re.search(r"<title>[^<]*\$\{VERSION_RAW\.trim\(\)\}[^<]*</title>", render)
+    assert not [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", render) if v != "127.0.0.1"]
+    # 建置出來 commit 的說明頁：標題、安裝檔檔名、頁尾的 4 段版號都要是目前版本（改版號後沒重新建置）
+    text = (ROOT / "static" / "help.html").read_text("utf-8")
+    found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
+    assert len(found) >= 5 and set(found) == {VERSION}, found
+    # 更新紀錄只寫上游的 3 段版號：最上面那一節要是目前的上游版本（同步上游時漏併更新紀錄）
+    log = re.search(r"<h3>(\d+\.\d+\.\d+)</h3>", (help_dir / "Changelog.vue").read_text("utf-8"))
+    assert log and log[1] == VERSION.rsplit(".", 1)[0]
+
+
+def test_repo_urls_point_to_fork(app_module):
+    """A5：repo 網址散在好幾個檔案，同步上游時被換回 LeihuTW 的話，更新、外部連結會指到上游。"""
+    from leihu.web import common
+    from leihu.web import update as U
+
+    assert f"{FORK}/releases/latest" == common.RELEASES_URL and f"{FORK}/releases/download/" == U.ASSET_PREFIX
+    code = [*ROOT.glob("*.py"), *(ROOT / "leihu").rglob("*.py"), *_front_src(),
+            *(p for p in (ROOT / "static").glob("*.html") if p.name != "help.html")]
+    # 原作來源只寫在授權相關的地方：LICENSE.md、installer/license.txt、說明頁的授權段落、release 說明。
+    # 比對 repo 名稱而不是 github.com/LeihuTW：api.github.com/repos/LeihuTW/… 也要擋（desktop.py 的 APP_ID 不含 repo 名稱）
+    assert [p.relative_to(ROOT).as_posix() for p in code if "LeihuTW/Leihu-singsing" in p.read_text("utf-8")] == []
+    # 說明頁逐行查原始檔（建置出來的 static/help.html 整個內文在同一行）
+    help_lines = [ln for p in (ROOT / "frontend" / "src" / "help").glob("*.vue") for ln in p.read_text("utf-8").splitlines()]
+    assert [ln for ln in help_lines if "LeihuTW/Leihu-singsing" in ln
+            and ("註明來源" not in ln or "LeihuTW/Leihu-singsing/" in ln)] == []   # 只有授權段落，而且只連 repo 首頁
+    built = (ROOT / "static" / "help.html").read_text("utf-8")
+    assert built.count("LeihuTW/Leihu-singsing") == sum(ln.count("LeihuTW/Leihu-singsing") for ln in help_lines)
+
+
 def test_ver_compares_four_parts(app_module):
     v = app_module._ver
     assert v("v2.3.2.2") > v("2.3.2.1") > v("2.3.2")  # 只看 3 段的話 fork 的新版會被當成一樣
@@ -207,6 +262,15 @@ def test_open_url_whitelist_points_to_fork(app_module):
     assert not any("LeihuTW" in u for u in app_module.EXTERNAL_URLS)
     # 授權要求註明原作來源：LICENSE.md、安裝檔的版權聲明仍指向原專案
     assert "https://github.com/LeihuTW/Leihu-singsing" in (ROOT / "LICENSE.md").read_text("utf-8")
+
+
+def test_installer_ships_licence_files():
+    """LICENSE.md 的附加許可要求分享修改版時保留它和 Required Notice；Vue（MIT）打包進 static/v2，也要附授權全文。"""
+    build = [ln.split("   #")[0] for ln in (ROOT / "installer" / "build.sh").read_text("utf-8").splitlines()]
+    assert "cp ../LICENSE.md payload/" in build
+    vue = "cp ../frontend/node_modules/vue/LICENSE payload/static/v2/vue-LICENSE.txt"
+    assert build.index("cp -r ../static/v2 payload/static/") < build.index(vue)   # 先有 payload/static/v2 才放得進去
+    assert "Required Notice:" in (ROOT / "LICENSE.md").read_text("utf-8")
 
 
 def test_installer_download_error_is_reported(installer_run):
