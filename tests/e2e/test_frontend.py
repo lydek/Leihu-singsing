@@ -643,6 +643,7 @@ def test_align_result_opens_fine_tune(page):
     btn = page.locator("#align-ft")
     expect(btn).to_have_count(0)
     page.click("#align-local")
+    expect(page.locator("#align-done")).to_contain_text("這首已經用「本機對齊」對齊過")   # 2.4.5
     _kb_focus(page, "#align-ft")
     page.keyboard.press("Enter")
     expect(page.locator("#ft")).to_be_visible()

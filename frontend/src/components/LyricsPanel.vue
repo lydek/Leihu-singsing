@@ -113,6 +113,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
         <section class="lyr-sec">
           <h3>貼上正確歌詞，自動對齊時間</h3>
           <div class="detail">
+            <div v-if="LP.alignedText" id="align-done" class="align-done"><b>✓ {{ LP.alignedText }}</b><span class="hint">{{ LP.alignedHint }}</span></div>
             <textarea id="ref-lyrics" v-model="LP.ref" aria-label="正確歌詞" placeholder="每行一句，照演唱順序貼上" style="min-height:120px"></textarea>
             <div class="row">
               <button id="align-local" class="primary" :disabled="LP.alignBusy" title="建議先用這個：強制對齊直接找出每個字的發音在歌聲的哪裡，一首約 10～30 秒，不花 API 費用。第一次會下載對齊模型（約 1.2 GB）" @click="alignLocal">本機對齊（免費）</button>

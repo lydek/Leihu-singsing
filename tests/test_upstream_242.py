@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -144,6 +145,7 @@ def test_claude_align_saves_ratio_and_word_times(app_module, lyr_song, monkeypat
     assert r.get_json()["ratio"] == 1.0
     meta = P.read_meta(lyr_song)
     assert meta["lyrics_source"] == "claude" and meta["align_ratio"] == 1.0 and meta["steps"]["lyrics"]
+    assert time.time() - meta["aligned_at"] < 60   # 2.4.5
     lines = P.parse_lrc((lyr_song / "lyrics.lrc").read_text("utf-8"))
     assert [x["text"] for x in lines] == ["第一句", "第二句"] and lines[1]["t"] > lines[0]["t"]
     assert "<" in (lyr_song / "lyrics.lrc").read_text("utf-8")   # 逐字時間（Enhanced LRC）

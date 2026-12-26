@@ -798,7 +798,7 @@ def expect_lyrics(d: Path, known: list[str] | None) -> str:
 
 # fork：對齊期間歌詞改過，結果不換上去、另外留著給使用者決定（Claude 對齊要花錢，不能丟掉）
 ALIGNED_FILE = "lyrics_aligned.json"
-ALIGN_FIELDS = {"align_method": (str,), "align_ratio": (int, float), "align_check": (int,)}
+ALIGN_FIELDS = {"align_method": (str,), "align_ratio": (int, float), "align_check": (int,), "aligned_at": (int, float)}
 
 
 def write_aligned(d: Path, m: dict, r: dict) -> bool:
@@ -807,7 +807,7 @@ def write_aligned(d: Path, m: dict, r: dict) -> bool:
     先寫來源、再寫歌詞，歌詞寫不進去就把來源改回來：只換到歌詞的話，來源還是線上歌詞，之後存檔會蓋掉線上歌詞那一份。"""
     was = read_meta(d)   # 退回磁碟上那份：m 可能已經先改了別的（說明、lyrics_pending）
     m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
-    for k in ("align_ratio", "align_check"):   # fork：不留上一次對齊的數字
+    for k in ALIGN_FIELDS:   # fork：不留上一次對齊的紀錄
         m.pop(k, None)
     m.update(r["fields"])
     if r["source"]:
@@ -1000,6 +1000,7 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None, 
         else:
             fields = {"align_method": "mms", "align_check": len(check)}
             done = f"{len(check)} 句建議檢查" if check else "每句都有把握"
+        fields["aligned_at"] = time.time()
         lrc = lines_to_lrc(out)
         report("寫入歌詞", 0.98)   # 對齊途中按了停止：這裡就停下，不寫入（之後才發現取消會變成「已取消」卻換了歌詞）
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import time
 from types import SimpleNamespace
 
 from flask import Blueprint, jsonify, request
@@ -51,6 +52,7 @@ def _get_lyrics(sid, w):
                    recognized=meta.get("lyrics_recognized") is not False or (d / "lyrics_auto.lrc").exists(),
                    reasons=(meta.get("lyrics_quality") or {}).get("reasons", []),
                    language=meta.get("language"), song_language=meta.get("lyrics_language"),
+                   align_method=meta.get("align_method"), aligned_at=meta.get("aligned_at"),
                    kana_fix=meta.get("kana_fix") or {}, kana_at=meta.get("kana_at") or {},
                    **({"aligned": True} if (d / P.ALIGNED_FILE).exists() else {}))   # fork：有沒換上的對齊結果
 
@@ -154,7 +156,10 @@ def put_lyrics(sid):
         meta["steps"]["lyrics"] = bool(lrc.strip())
         if online:
             P.atomic_write_text(d / "lyrics_online.lrc", lrc)   # 調整線上歌詞的時間：存回線上歌詞那一份
-        else:
+        else:   # fork：對齊完成後畫面不會自己再存一次，走到這裡都是使用者改的，不用上游的 aligned
+            if clear or kept or meta.get("lyrics_source") not in ("aligned", "claude", "manual") or not lrc.strip():
+                meta.pop("align_method", None)   # 換過別的歌詞、復原到對齊前：以前的對齊紀錄不算數
+                meta.pop("aligned_at", None)
             meta["lyrics_source"] = "manual"
         if lrc.strip():
             meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
@@ -305,7 +310,7 @@ def claude_align(sid):
         # fork：等回覆期間歌被刪掉，照樣回傳（已經付費），跟練唱建議一致。刪歌不拿 _META_LOCK，
         # 檢查通過之後才刪掉時寫檔會找不到資料夾（Codex 全面審查）
         done, why = None, "這首歌已經刪除" if same else "等待期間改用了別的歌曲庫"   # done：True 換上了，False 另外留著，None 都沒有
-        r = {"lrc": lrc, "source": "claude", "fields": {"align_method": method, "align_ratio": round(ratio, 2)},   # 2.4.2
+        r = {"lrc": lrc, "source": "claude", "fields": {"align_method": method, "align_ratio": round(ratio, 2), "aligned_at": time.time()},   # 2.4.2
              "check": check, "lines": ref_lines}
 
         why_not = lambda other: other if P.library_ready() else "歌曲庫的資料夾不在（外接硬碟請先接上）"  # noqa: E731

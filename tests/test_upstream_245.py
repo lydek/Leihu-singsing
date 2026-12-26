@@ -165,3 +165,36 @@ def test_loudness_backfill_measures_missing_and_changed_only(P, monkeypatch, tmp
     with pytest.raises(Stop):
         background.loudness_backfill()
     assert rounds == [["bad", "new", "stale"]] * 2   # 第二輪：量好的、量不出來的都不再算
+
+
+# ---------------------------------------------------------------- 對齊提醒
+
+
+def test_align_record_kept_until_lyrics_are_replaced(app_module, P, song):
+    """對齊後手動調整：還記得對齊過、什麼時候；復原到對齊前、清空、換成別的歌詞再改，就不算對齊過。"""
+    c = app_module.app.test_client()
+    url = f"/api/songs/{SID}/lyrics"
+    old, new = "[00:01.00]舊的一句\n", "[00:02.00]對齊好的一句\n"
+
+    def record():
+        got = c.get(url).get_json()
+        return got["source"], got["align_method"], got["aligned_at"]
+
+    def align():
+        P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": "manual"})
+        (song / "lyrics.lrc").write_text(old, "utf-8")
+        r = {"lrc": new, "source": "aligned", "fields": {"align_method": "mms", "align_check": 0, "aligned_at": 1000.5}, "check": [], "lines": []}
+        P.mutate_meta(song, lambda m: P.save_aligned(song, m, r, old) and False)
+        assert record() == ("aligned", "mms", 1000.5)
+
+    align()
+    assert c.put(url, json={"lrc": "[00:02.10]對齊好的一句\n"}).status_code == 200
+    assert record() == ("manual", "mms", 1000.5)
+    for body in ({"lrc": old, "clear_check": True}, {"lrc": ""}):
+        align()
+        assert c.put(url, json=body).status_code == 200
+        assert record() == ("manual", None, None)
+    align()
+    P.update_meta(song, lyrics_source="online")   # 改用線上歌詞，之後手動貼上整份
+    assert c.put(url, json={"lrc": old, "manual": True}).status_code == 200
+    assert record() == ("manual", None, None)

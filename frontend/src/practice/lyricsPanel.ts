@@ -26,7 +26,7 @@ export const LP = reactive({
   flTime: "", flAutoBusy: false,
   tapOn: false, tapNext: "",
   // Claude 對齊、匯出
-  ref: "", alignBusy: false, alignState: "", alignDone: false, alignCost: "", notice: "", noticeFade: false,
+  ref: "", alignBusy: false, alignState: "", alignDone: false, alignedText: "", alignedHint: "", alignCost: "", notice: "", noticeFade: false,
   expFmt: "lrc", expMsg: "", expPath: "",
 });
 
@@ -277,6 +277,14 @@ function clearAlignResult() { if (!LP.alignBusy) { LP.alignState = ""; LP.alignD
 /* 1.4.7：辨識結果和線上歌詞各自保存，可以切換；辨識不可靠時留白並建議找線上歌詞 */
 const SRC_NAMES: Record<string, string> = { whisper: "自動辨識結果", online: "線上歌詞", import: "匯入的歌詞檔", manual: "手動編輯的歌詞", claude: "Claude 對齊的歌詞", aligned: "本機對齊的歌詞" };
 let lyrState: Record<string, any> | null = null;
+/** 2.4.5：這首已經自動對齊過，提醒不用再對一次；沒有對齊過回傳空字串 */
+function alignedText(lyr: Record<string, any>) {
+  if (!(lyr.source === "claude" || lyr.source === "aligned" || (lyr.source === "manual" && lyr.align_method))) return "";
+  const how = lyr.source === "claude" || String(lyr.align_method || "").startsWith("claude") ? "Claude 對齊" : "本機對齊";
+  const d = lyr.aligned_at ? new Date(lyr.aligned_at * 1000) : null;
+  const when = d ? `（${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}）` : "";
+  return `這首已經用「${how}」對齊過${when}${lyr.source === "manual" && d ? "，之後手動調整過" : ""}`;   // 舊的對齊紀錄分不出有沒有手動改過
+}
 export function applyLyrState(lyr: Record<string, any>, shown = true) {   // shown：畫面上的歌詞也換成這一份
   lyrState = lyr;
   if (shown && S.song && unsavedLyrics(S.song.id) === undefined) seen(S.song.id, lyr.lrc);   // 有沒存到的：畫面是自己那份，保留當時知道的，才看得出別的視窗改過
@@ -291,6 +299,8 @@ export function applyLyrState(lyr: Record<string, any>, shown = true) {   // sho
   LP.useAutoText = lyr.unreliable ? "改用辨識結果（不準確）" : "改用辨識結果";
   LP.useOnline = !!lyr.online && lyr.source !== "online";
   LP.useAligned = !!lyr.aligned;
+  LP.alignedText = empty ? "" : alignedText(lyr);
+  LP.alignedHint = lyr.source === "manual" ? "再對齊一次會蓋掉手動調整的時間" : "不用再對齊，除非要換歌詞";
   LP.warn = !!(lyr.unreliable && empty);
   LP.warnWhy = (lyr.reasons || []).length ? `原因：${lyr.reasons.join("、")}。建議用線上歌詞或匯入歌詞檔。` : "";
   const rec = lyr.recognized !== false;   // 1.6.5：匯入時沒有自動辨識的歌
