@@ -31,7 +31,6 @@ PRICES = [
     ("claude-sonnet-4", 3.0, 15.0),
     ("claude-haiku-4-5", 1.0, 5.0),
 ]
-PURPOSES = {"align": "歌詞對齊", "coach": "練習建議"}
 
 
 def price_for(model: str, input_tokens: int):
@@ -109,6 +108,27 @@ def _sum(calls) -> dict:
         "cost_usd": round(sum(c["cost_usd"] or 0 for c in calls), 6),
         "unpriced": sum(1 for c in calls if c["cost_usd"] is None),
     }
+
+
+_COST: dict = {"key": None, "usd": 0.0}
+
+
+def session_cost() -> float:
+    """/api/status 每秒呼叫：usage.json（最多 2000 筆）沒變就不重讀，用上次算的這次開啟花費。"""
+    try:
+        st = USAGE_PATH.stat()
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        key = None   # 沒有檔案：不快取，讀起來也只是空紀錄
+    if key is not None and key == _COST["key"]:
+        return _COST["usd"]
+    try:
+        calls = _good(_load()["calls"])
+    except (ValueError, OSError):
+        return _COST["usd"]   # 暫時讀不到（例如被其他程式鎖住）：用上次的數字，不記快取，下次再讀
+    usd = _sum([c for c in calls if c["time"] >= SESSION_START])["cost_usd"]
+    _COST.update(key=key, usd=usd)
+    return usd
 
 
 def summary() -> dict:

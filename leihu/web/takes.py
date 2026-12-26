@@ -4,6 +4,8 @@ from __future__ import annotations
 import contextlib
 import json
 import math
+import os
+import threading
 import time
 import uuid
 
@@ -66,8 +68,10 @@ def _score(d, tid, report):
         j = d / "takes" / f"{tid}.json"
         try:
             info = json.loads(j.read_text("utf-8"))
-            info.update(status="error", error=f"評分失敗：{e}")
-            P.atomic_write_text(j, json.dumps(info, ensure_ascii=False))
+            # 已經評分完成的錄音按「重新評分」又取消：原本的成績照舊，不改成失敗（不然不能試聽、分享）
+            if not (isinstance(e, P.JobCancelled) and info.get("status") in ("done", "empty")):
+                info.update(status="error", error=f"評分失敗：{e}")
+                P.write_take_info(j.parent, tid, info)   # fork（M7）：錄音已刪就不寫
         except Exception:
             pass
         raise
@@ -80,12 +84,30 @@ def _take_paths(sid, tid):
     return d, d / "takes" / f"{tid}.json", d / "takes" / f"{tid}.wav"
 
 
+@contextlib.contextmanager
+def _deleted_take_404(j, w):
+    """fork（9、Codex r4-6）：讀錄音、算人聲的途中錄音被刪掉回 404，不是 500。讀 JSON 丟 FileNotFoundError，
+    soundfile 讀 WAV 丟 LibsndfileError（RuntimeError，複審 P2-2）。錄音還在、是別的錯誤照原本的錯誤處理。"""
+    try:
+        yield
+    except (OSError, RuntimeError):
+        if j.exists() and w.exists():
+            raise
+        abort(404)
+
+
 @bp.get("/api/songs/<sid>/takes/<tid>")
 def get_take(sid, tid):
-    _, j, _ = _take_paths(sid, tid)
-    if not j.exists():
-        abort(404)
-    return send_file(j, mimetype="application/json", max_age=0)
+    _, j, w = _take_paths(sid, tid)
+    try:
+        with _deleted_take_404(j, w):
+            t = P.loads_untrusted(j.read_text("utf-8"))
+    except ValueError:
+        t = None
+    if not isinstance(t, dict):
+        raise P.UserError("錄音資料損壞，讀不出來")
+    t["id"] = tid   # fork（S3）：接用的歌曲庫裡 id 不可信（會被拿來拼 API 網址），用網址上的錄音編號
+    return jsonify(t)
 
 
 @bp.post("/api/songs/<sid>/takes/<tid>/rescore")
@@ -128,30 +150,50 @@ def _need_variant(d, sid, tid):
         "variant", sid, lambda report: P.step_variant(P.song_dir(sid), key, speed, report), label=label)  # 開始時才取路徑
 
 
+_MIXPREP_LOCKS: dict[tuple[str, str], threading.Lock] = {}
+_MIXPREP_GUARD = threading.Lock()
+
+
+def _mixprep_lock(sid: str, tid: str) -> threading.Lock:
+    """同一筆錄音的試聽人聲一次只做一個：連按切換人聲美化時，不會一邊在寫、另一邊把它刪掉。"""
+    with _MIXPREP_GUARD:
+        return _MIXPREP_LOCKS.setdefault((sid, tid), threading.Lock())
+
+
 @bp.post("/api/songs/<sid>/takes/<tid>/mixprep")
 def take_mixprep(sid, tid):
     """即時試聽用：回傳處理好的人聲（和伴奏一樣長）、合音／伴奏的網址，以及自動平衡的建議音量。"""
-    d, _, _ = _take_paths(sid, tid)
-    need = _need_variant(d, sid, tid)
-    if need:
-        return jsonify(need_job=need)
+    d, j, w = _take_paths(sid, tid)
     opts = _share_opts()
-    info = SH.load_take(d, tid)
-    key, speed = SH.variant_needed(d, info)
-    back = P.stem_path(P.variant_dir(d, key, speed), "back")
-    sr, n = sf_info(back)
-    tag = f"v2_{int(opts['polish'])}_{opts['reverb']}"   # v2：1.4.9 改了人聲處理，舊的暫存要重做
-    vp = d / "takes" / f"{tid}.vocal_{tag}.wav"
-    if not vp.exists():
-        for old in (d / "takes").glob(f"{tid}.vocal_*.wav"):
-            old.unlink(missing_ok=True)
-        P.write_wav(vp, SH.vocal_track(d, tid, opts, sr, n), sr)
+    with _deleted_take_404(j, w):
+        need = _need_variant(d, sid, tid)
+        if need:
+            return jsonify(need_job=need)
+        info = SH.load_take(d, tid)
+        key, speed = SH.variant_needed(d, info)
+        back = P.stem_path(P.variant_dir(d, key, speed), "back")
+        sr, n = sf_info(back)
+        tag = f"v3_{int(opts['polish'])}_{opts['reverb']}"   # v3：人聲處理改了（低切順序、立體聲殘響），舊的暫存要重做
+        vp = d / "takes" / f"{tid}.vocal_{tag}.wav"
+        with _mixprep_lock(sid, tid):
+            if not vp.exists():
+                if not P.write_take_audio(d / "takes", tid, vp, SH.vocal_track(d, tid, opts, sr, n), sr):
+                    abort(404)   # fork（9）：處理期間錄音被刪掉了
+                # 新的寫好才刪其他設定的舊檔：寫到一半失敗時，畫面還在用的舊檔不會先不見
+                for old in (d / "takes").glob(f"{tid}.vocal_*.wav"):
+                    if old != vp:
+                        old.unlink(missing_ok=True)
+            mtime = int(vp.stat().st_mtime)
+            if time.time() - mtime > 3600:   # fork：還在用的更新時間，一天沒用的才會被自動清掉
+                with contextlib.suppress(OSError):   # 改不了屬性的檔案照樣能試聽
+                    os.utime(vp)
+        balance = SH.suggest_balance(d, tid, opts) if request.args.get("balance") else None
     q = f"key={key}&speed={speed}"
     start = (float(info.get("start", 0)) + float(info.get("offset", 0))) / speed
-    return jsonify(vocal=f"/api/songs/{sid}/takes/{tid}/vocal/{tag}?t={int(vp.stat().st_mtime)}",
+    return jsonify(vocal=f"/api/songs/{sid}/takes/{tid}/vocal/{tag}?t={mtime}",
                    back=f"/api/songs/{sid}/audio/back?{q}", inst=f"/api/songs/{sid}/audio/inst?{q}",
                    start=round(start, 3), key=key, speed=speed, master_db=SH.master_db(d, key, speed),
-                   balance=SH.suggest_balance(d, tid, opts) if request.args.get("balance") else None)
+                   balance=balance)
 
 
 def sf_info(path):
@@ -184,11 +226,13 @@ def delete_takes(sid):
 @bp.post("/api/songs/<sid>/takes/<tid>/preview")
 def take_preview(sid, tid):
     d, j, w = _take_paths(sid, tid)
-    need = _need_variant(d, sid, tid)
-    if need:
-        return jsonify(need_job=need)
-    y, sr, _ = SH.mix_take(d, tid, _share_opts())
-    P.write_wav(d / "takes" / f"{tid}.preview.wav", y, sr)
+    with _deleted_take_404(j, w):
+        need = _need_variant(d, sid, tid)
+        if need:
+            return jsonify(need_job=need)
+        y, sr, _ = SH.mix_take(d, tid, _share_opts())
+    if not P.write_take_audio(d / "takes", tid, d / "takes" / f"{tid}.preview.wav", y, sr):
+        abort(404)   # fork（9）：處理期間錄音被刪掉了
     return jsonify(url=f"/api/songs/{sid}/takes/{tid}/preview.wav?t={int(time.time() * 1000)}")
 
 
@@ -203,24 +247,41 @@ def take_preview_file(sid, tid):
 
 @bp.post("/api/songs/<sid>/takes/<tid>/export")
 def take_export(sid, tid):
-    d, _, _ = _take_paths(sid, tid)
+    d, j, w = _take_paths(sid, tid)
     opts = _share_opts()
-    if opts["formats"] != ["png"]:   # 只匯出成績卡不需要伴奏
-        need = _need_variant(d, sid, tid)
-        if need:
-            return jsonify(need_job=need)
-    SH.load_take(d, tid)
+    with _deleted_take_404(j, w):   # 複審 P2-2：錄音剛被刪掉回 404
+        if opts["formats"] != ["png"]:   # 只匯出成績卡不需要伴奏
+            need = _need_variant(d, sid, tid)
+            if need:
+                return jsonify(need_job=need)
+        SH.load_take(d, tid)
     title = P.read_meta(d).get("title", "我的演唱")
     base = P.downloads_dir() / P.APP_NAME / f"{_safe_name(title)[:50]}_我的演唱_{tid[:13]}"
+    # 2.3.3：同一次錄音匯出過，這次的檔名加上編號、不覆蓋上次的。
+    # fork：檢查和產生檔名都用 SH.out_path（M4：歌名有「.」時 with_suffix 會截斷檔名）
     sib = tuple("." + f for f in ("wav", "mp3", "mp4") if f in opts["formats"]) + (("_成績卡.png",) if "png" in opts["formats"] else ())
-    if any((base.with_name(base.name + s) if s.startswith("_") else base.with_suffix(s)).exists() for s in sib):
-        n = 2   # 同一次錄音匯出過：這次的檔名加上編號，不覆蓋上次的
-        while any((base.with_name(f"{base.name} ({n}){s}") if s.startswith("_") else base.with_name(f"{base.name} ({n})").with_suffix(s)).exists() for s in sib):
-            n += 1
-        base = base.with_name(f"{base.name} ({n})")
-    files = ([str(base.with_name(base.name + "_成績卡.png"))] if "png" in opts["formats"] else []) + \
-        [str(base.with_suffix("." + f)) for f in ("wav", "mp3", "mp4") if f in opts["formats"]]
-    jid = jobs.submit("export", sid, lambda report: SH.export_take(d, tid, opts, base, report), label=tid)
+    def taken(b):
+        return any(q.exists() or q in P.RESERVED_EXPORTS for q in (SH.out_path(b, s) for s in sib))
+    with P.EXPORT_LOCK:
+        if taken(base):
+            n = 2
+            while taken(base.with_name(f"{base.name} ({n})")):
+                n += 1
+            base = base.with_name(f"{base.name} ({n})")
+        reserved = [SH.out_path(base, s) for s in sib]
+        P.RESERVED_EXPORTS.update(reserved)
+    files = ([str(SH.out_path(base, "_成績卡.png"))] if "png" in opts["formats"] else []) + \
+        [str(SH.out_path(base, "." + f)) for f in ("wav", "mp3", "mp4") if f in opts["formats"]]
+
+    def release():
+        P.RESERVED_EXPORTS.difference_update(reserved)   # 寫出來了就看檔案在不在；沒寫出來把名字讓出來
+
+    def run(report):
+        try:
+            return SH.export_take(P.song_dir(sid), tid, opts, base, report)   # 開始時才取路徑
+        finally:
+            release()
+    jid = jobs.submit("export", sid, run, label=tid, on_cancel=release)
     return jsonify(job=jid, files=files)
 
 

@@ -332,6 +332,27 @@ def test_lyrics_get_rewrite_rechecks_source_under_lock(P, client, song, monkeypa
     assert (song / "lyrics.lrc").read_text("utf-8") == "a\nX\n"
 
 
+def test_session_cost_read_error_is_not_cached(app_module, monkeypatch, tmp_path):
+    import json
+
+    import claude_api as C
+
+    p = tmp_path / "usage.json"
+    p.write_text(json.dumps({"calls": [{"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 1,
+                                        "cost_usd": 0.5}]}), "utf-8")
+    monkeypatch.setattr(C, "USAGE_PATH", p)
+    monkeypatch.setattr(C, "_COST", {"key": None, "usd": 0.0})
+    load = C._load
+
+    def locked():
+        raise PermissionError("locked")
+
+    monkeypatch.setattr(C, "_load", locked)
+    assert C.session_cost() == 0.0
+    monkeypatch.setattr(C, "_load", load)
+    assert C.session_cost() == 0.5   # 檔案沒變，但上次沒讀到：這次要重讀
+
+
 @pytest.mark.parametrize("body", [[], False, 0, ""])
 def test_json_body_rejects_falsy_non_objects(P, client, song, body):
     (song / "lyrics.lrc").write_text("a\n", "utf-8")
@@ -505,6 +526,25 @@ def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, t
     assert C.summary()["balance"]["estimated_usd"] == 4.5
 
 
+@pytest.mark.parametrize("bal", ["NaN", "Infinity", "-inf"])
+def test_claude_summary_non_finite_numbers_stay_valid_json(app_module, monkeypatch, tmp_path, bal):
+    import json
+
+    import claude_api as C
+
+    good = {"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
+    p = tmp_path / "usage.json"
+    p.write_text(json.dumps({"calls": [good, dict(good, cost_usd=float("nan")), dict(good, input_tokens=float("inf")),
+                                       dict(good, time=10**400), dict(good, cost_usd=10**400),   # 超大整數：和 float 相加會 OverflowError
+                                       dict(good, cost_usd=10**308), dict(good, cost_usd=1e308)]}), "utf-8")   # 各自有限，加起來溢位
+    monkeypatch.setattr(C, "USAGE_PATH", p)
+    monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": bal, "balance_set_at": 1.0})
+    s = C.summary()
+    assert s["total"]["calls"] == 1 and s["balance"] is None
+    json.dumps(s, allow_nan=False)   # 前端 JSON.parse 讀得懂
+    assert C.session_cost() == 0.5   # /api/status 每秒呼叫：不能丟例外，只算格式正確的那筆   # 前端 JSON.parse 讀得懂
+
+
 @pytest.mark.parametrize("url, body", [
     ("/api/open-overlay", {"query": 5}),
     ("/api/remote/open", {"id": ["x"]}),
@@ -626,6 +666,44 @@ def test_category_order_dedupes_and_checks_type(P, client, song):
     assert client.post("/api/categories", json={"action": "order", "order": 5}).status_code == 400
     r = client.post("/api/categories", json={"action": "order", "order": ["c", "c", ["x"], "a"]})
     assert r.get_json() == ["c", "a", "b"]
+
+
+def _take(song, status="done", **extra):
+    import json
+
+    td = song / "takes"
+    td.mkdir(exist_ok=True)
+    (td / "t1.wav").write_bytes(b"x")
+    (td / "t1.json").write_text(json.dumps({"id": "t1", "status": status, "acc": 0.5, **extra}), "utf-8")
+    return td
+
+
+def test_cancelled_rescore_keeps_old_score(P, song, monkeypatch):
+    import json
+
+    from leihu.web import takes
+
+    td = _take(song)
+
+    def cancel(*a):
+        raise P.JobCancelled()
+
+    monkeypatch.setattr(P, "score_take", cancel)
+    with pytest.raises(P.JobCancelled):
+        takes._score(song, "t1", lambda *a: None)
+    assert json.loads((td / "t1.json").read_text("utf-8"))["status"] == "done"
+
+
+def test_save_score_keeps_coach_written_meanwhile(P, song):
+    import json
+
+    td = _take(song, coach="新的建議")
+    stale = {"id": "t1", "status": "done", "acc": 0.9, "pitch": {"t0": 0}}   # 開始評分時讀的舊資料（沒有建議）
+    assert P._save_score(td, "t1", stale)
+    info = json.loads((td / "t1.json").read_text("utf-8"))
+    assert info["acc"] == 0.9 and info["coach"] == "新的建議"
+    P._save_score(td, "t1", {"id": "t1", "status": "empty", "acc": None}, drop=("pitch",))
+    assert "pitch" not in json.loads((td / "t1.json").read_text("utf-8"))
 
 
 def test_adopt_storage_resets_gpu_probe(P, monkeypatch, tmp_path):

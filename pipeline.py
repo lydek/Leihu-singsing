@@ -387,8 +387,8 @@ def unique_path(p: Path, siblings: tuple[str, ...] = ()) -> Path:
         return q.exists() or q in RESERVED_EXPORTS
 
     def taken(q: Path) -> bool:
-        return q.exists() or any(q.with_name(q.name + s).exists() if s.startswith("_") else q.with_suffix(s).exists()
-                                 for s in siblings)
+        return used(q) or any(used(q.with_name(q.name + s) if s.startswith("_") else q.with_suffix(s))
+                              for s in siblings)
     if not taken(p):
         return p
     stem, suf = (p.stem, p.suffix) if p.suffix and not p.is_dir() else (p.name, "")
@@ -2491,7 +2491,8 @@ def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
 
 # ---------------------------------------------------------------- 錄音評分
 
-def list_takes(d: Path) -> list[dict]:
+def list_takes(d: Path, scoring=lambda tid: False) -> list[dict]:
+    """scoring(錄音編號)：這次執行的佇列裡還有沒有它的評分工作。"""
     td = d / "takes"
     if not td.exists():
         return []
@@ -2504,7 +2505,8 @@ def list_takes(d: Path) -> list[dict]:
             t["id"] = p.stem   # fork（S3）：id 會被拿來拼 API 網址，用檔名，不用 JSON 裡的
             t.pop("pitch", None)
             # 評分中途程式被關掉：超過 5 分鐘還在「評分中」就標成失敗，讓使用者可以重新評分或刪除
-            if t.get("status") == "scoring" and time.time() - t.get("created", 0) > 300 and not t.get("_job"):
+            # 佇列很長時評分可能排好幾個小時，還在佇列裡的不算失敗
+            if t.get("status") == "scoring" and time.time() - _num(t.get("created")) > 300 and not scoring(p.stem):
                 t["status"], t["error"] = "error", "評分沒有完成（可能是程式被關掉），可以按「重新評分」"
             out.append(t)
         except Exception:
@@ -2703,6 +2705,15 @@ def onset_offset(d: Path, y16: np.ndarray, start: float, speed: float,
         ref = _onset_env(read_audio(lp, sr=PITCH_SR, mono=True), PITCH_SR // 100)
     except Exception:
         return None
+    try:
+        # fork：合唱模式也看合音軌，被分到那裡的句子才對得到。兩軌各自找開口再相加：先混音的話，大聲的合音會蓋掉主唱的開口
+        bp = stem_path(d, "back")
+        if read_meta(d).get("vocal_mode") == "all" and bp.exists():
+            back = _onset_env(read_audio(bp, sr=PITCH_SR, mono=True, fallback=False), PITCH_SR // 100)
+            n = min(len(ref), len(back))
+            ref[:n] += back[:n]
+    except Exception as e:   # 合音軌讀不了：只用主唱軌
+        log_error("onset_offset back", e)
     mine = _onset_env(y16, PITCH_SR // 100)
     if len(mine) < 500 or len(ref) < 500:
         return None
@@ -2767,6 +2778,19 @@ def delete_take_files(td: Path, take_id: str) -> None:
     with _TAKE_LOCK:
         for f in [td / f"{take_id}.json", td / f"{take_id}.wav", *td.glob(f"{take_id}.*.wav")]:
             f.unlink(missing_ok=True)
+
+
+_SCORE_KEEP = ("coach",)   # 評分期間別的工作寫進去的欄位（Claude 練唱建議）：寫回成績時保留最新的
+
+
+def _save_score(td: Path, take_id: str, info: dict, drop: tuple = ()) -> bool:
+    """寫回評分結果：在 _TAKE_LOCK 裡重讀錄音資料，只換掉評分算出來的欄位，評分期間寫進去的建議不被開始時讀的舊資料蓋掉。"""
+    def fn(cur: dict) -> None:
+        keep = {k: cur[k] for k in _SCORE_KEEP if k in cur}
+        cur.update(info, **keep)
+        for k in drop:
+            cur.pop(k, None)
+    return update_take_info(td, take_id, fn, dict(info))
 
 
 def score_take(d: Path, take_id: str, report) -> None:
@@ -2853,7 +2877,7 @@ def score_take(d: Path, take_id: str, report) -> None:
                      "error": "沒有偵測到歌聲" + ("：錄音幾乎沒有聲音，請確認麥克風選對、音量表有動" if peak < 0.02
                                                 else "：這段時間原唱沒有旋律，或沒有唱到")})
         info.pop("pitch", None)
-        atomic_write_text(td / f"{take_id}.json", json.dumps(info, ensure_ascii=False))
+        _save_score(td, take_id, info, drop=("pitch",))
         return
     info.update({
         "offset": round(place_off, 2),
@@ -2872,7 +2896,8 @@ def score_take(d: Path, take_id: str, report) -> None:
         "algo": TAKE_ALGO,
         "key_hint": key_hint,
     })
-    atomic_write_text(td / f"{take_id}.json", json.dumps(info, ensure_ascii=False))
+    if not _save_score(td, take_id, info):
+        return   # 評分期間錄音被刪掉了
     # 對齊位置可能變了：先前做好的人聲暫存（試聽、成品用）要重做
     for old in list(td.glob(f"{take_id}.vocal_*.wav")) + list(td.glob(f"{take_id}.preview.wav")):
         old.unlink(missing_ok=True)
