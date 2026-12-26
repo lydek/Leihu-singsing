@@ -266,6 +266,80 @@ def test_9_model_names_written_only_after_stems_replaced(song, monkeypatch):
     assert (m["vocal_model"], m["karaoke"]) == ("mdx", "old_kara.onnx")
 
 
+# ---------------------------------------------------------------- 10：歌詞背景修正
+
+
+def test_10_fix_hui_library_skips_non_dict_candidates_and_uses_lock(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    (lib / "hui0000009").mkdir(parents=True)
+    data.mkdir()
+    cf = lib / "hui0000009" / "lyrics_candidates.json"
+    cf.write_text(json.dumps(["壞掉的一筆", {"plain": "擠迴路邊"}], ensure_ascii=False), "utf-8")
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    held = []
+    real = P._META_LOCK
+
+    class Lock:
+        def __enter__(self):
+            held.append(1)
+            return real.__enter__()
+
+        def __exit__(self, *a):
+            return real.__exit__(*a)
+    monkeypatch.setattr(P, "_META_LOCK", Lock())
+    B.fix_hui_library()
+    assert json.loads(cf.read_text("utf-8")) == ["壞掉的一筆", {"plain": "擠回路邊"}] and held
+
+
+def test_10_twp_retries_after_truncated_response(app_module, monkeypatch, tmp_path):
+    """回應被截斷（http.client.IncompleteRead，不是 OSError）也是網路問題：下次開程式再試，不記進 seen。"""
+    import http.client
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    (lib / "twi0000001").mkdir(parents=True)
+    (lib / "twi0000001" / "lyrics_candidates.json").write_text("[]", "utf-8")
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    monkeypatch.setattr(P, "log_error", lambda *a, **k: None)
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+
+    def cut(d):
+        raise http.client.IncompleteRead(b"")
+    monkeypatch.setattr(P, "twp_fix_song", cut)
+    B.twp_fix_library()
+    assert json.loads((data / ".twp_fixed.json").read_text("utf-8")) == {"seen": [], "fixed": 0}
+
+
+def test_10_twp_fix_song_skips_write_after_adopting_another_library(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+
+    d = tmp_path / "song"
+    d.mkdir()
+    lrc = d / "lyrics.lrc"
+    lrc.write_text("[00:01.00]開啟視窗\n", "utf-8")
+    monkeypatch.setattr(P, "LIB", tmp_path)
+    monkeypatch.setattr(P, "_applied_candidate", lambda dd: {"id": "lrclib:1"})
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 1)
+
+    def fetch(cand):   # 連網期間換成別的歌曲庫
+        P.STORAGE["adopt_gen"] = 2
+        return "[00:01.00]打开窗口"
+    monkeypatch.setattr(P, "fetch_lyric_by_id", fetch)
+    assert P.twp_fix_song(d) == 0 and lrc.read_text("utf-8") == "[00:01.00]開啟視窗\n"
+
+
 # ---------------------------------------------------------------- 12～14
 
 
@@ -323,6 +397,31 @@ def test_r2_1_spawn_registers_token_before_starting_child(app_module, monkeypatc
     short = _Conn(("hello",))
     pool._hello(short)   # 長度不對：不能丟 IndexError、連線要關
     assert short.closed
+
+
+def test_r2_2_twp_does_not_mark_song_done_when_library_changed_during_fetch(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, other, data = tmp_path / "lib", tmp_path / "other", tmp_path / "data"
+    (lib / "twl0000001").mkdir(parents=True)
+    (lib / "twl0000001" / "lyrics_candidates.json").write_text("[]", "utf-8")
+    other.mkdir()
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+
+    def fix(d):   # 連網期間換了歌曲庫：twp_fix_song 沒寫、回傳 0
+        monkeypatch.setattr(P, "LIB", other)
+        return 0
+    monkeypatch.setattr(P, "twp_fix_song", fix)
+    B.twp_fix_library()
+    assert not (data / ".twp_fixed.json").exists()   # 最後一首也不能記成全部做完
 
 
 def test_r2_3_leadfix_is_submitted_only_inside_writer_slot(queues, app_module, monkeypatch, tmp_path):

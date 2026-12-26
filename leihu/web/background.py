@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import os
 import sys
@@ -102,7 +103,7 @@ def _fix_hui_candidates(raw: str) -> str:
 def fix_hui_library() -> None:
     """2.3.6：舊版把歌詞轉繁體時，會把「回」誤改成「迴」（例如「擠回路邊」→「擠迴路邊」）。
     已經存下來的歌詞和線上歌詞候選改回「回」（「輪迴」「巡迴」這類慣用「迴」的詞不動），做一次就留記號。"""
-    flag = P.DATA / ".hui_fixed"
+    flag = P.DATA / ".hui_fixed"   # fork（S28）：程式自己的資料放 P.DATA，和 .duet_cleaned 一樣
     if flag.exists():
         return
     n = 0
@@ -111,33 +112,17 @@ def fix_hui_library() -> None:
     except OSError:
         return
     for d in dirs:
-        try:
-            changed = False
-            for f in d.glob("lyrics*.lrc"):
-                t = f.read_text("utf-8")
-                if "迴" in t and not P.is_japanese(t):
-                    t2 = P.fix_hui_text(t)
-                    if t2 != t:
-                        P.atomic_write_text(f, t2)
-                        changed = True
-            cf = d / "lyrics_candidates.json"
-            if cf.exists():
-                raw = cf.read_text("utf-8")
-                c = json.loads(raw)
-                hit = False
-                for x in c if isinstance(c, list) else []:
-                    for k in ("synced", "plain", "preview"):
-                        v = x.get(k)
-                        if isinstance(v, str) and "迴" in v and not P.is_japanese(v):
-                            v2 = P.fix_hui_text(v)
-                            if v2 != v:
-                                x[k] = v2
-                                hit = True
-                if hit:
-                    P.atomic_write_text(cf, json.dumps(c, ensure_ascii=False))
-            n += changed
-        except Exception as e:
-            P.log_error("fix_hui_library", e)
+        with P.library_writer():   # fork（69）：搬移中等搬完，再用新的位置
+            d = P.LIB / d.name
+            try:
+                changed = False
+                for f in d.glob("lyrics*.lrc"):
+                    # fork（2.3.6 審查）：和存歌詞的請求一樣在鎖裡讀改寫，不蓋掉剛存的（A2：鎖由 rewrite_text 拿）
+                    changed |= P.rewrite_text(f, _fix_hui_lrc)
+                P.rewrite_text(d / "lyrics_candidates.json", _fix_hui_candidates)
+                n += changed
+            except Exception as e:
+                P.log_error("fix_hui_library", e)
     if n:
         print(f"[lyrics] {n} 首歌的歌詞把誤轉的「迴」改回「回」", flush=True)
     try:
@@ -150,7 +135,7 @@ def twp_fix_library() -> None:
     """2.3.6：11/13 以前抓的線上歌詞，轉繁體時被換成台灣電腦用語（窗口→視窗、打開→開啟、循環→迴圈…）。
     在背景一首一首重新抓當初那份歌詞的原文，只把被改壞的詞改回來。直播中暫停；做完留記號，之後不再跑。
     中途關掉程式，下次從沒做完的繼續。"""
-    flag = P.DATA / ".twp_fixed.json"
+    flag = P.DATA / ".twp_fixed.json"   # fork（S28）：程式自己的資料放 P.DATA，和 .duet_cleaned 一樣
     try:
         st = json.loads(flag.read_text("utf-8")) if flag.exists() else {}
     except Exception:
@@ -161,7 +146,9 @@ def twp_fix_library() -> None:
     _QUEUE_READY.wait()
     time.sleep(60)
     fixed = int(st.get("fixed") or 0)
+    retry = False   # fork（2.3.6 同步審查 P2）：有網路暫時失敗、要下次再試的歌，整輪做完也不能記成完成
     try:
+        lib0 = P.LIB.resolve()
         dirs = sorted(d for d in P.LIB.iterdir() if d.is_dir())
     except OSError:
         return
@@ -170,15 +157,23 @@ def twp_fix_library() -> None:
             continue
         while P.live_status()["hold"]:
             time.sleep(60)
+        if P.LIB.resolve() != lib0:
+            return   # fork（2.3.6 審查）：搬移或換了歌曲庫：手上是舊的清單，下次開程式從沒做完的繼續（不記完成）
         try:
-            if (d / "lyrics_candidates.json").exists() and P.twp_fix_song(d):
+            # fork（69、2.3.6 審查）：寫入者在 twp_fix_song 寫回時才登記，連網那段不佔著；搬移後用新的位置
+            hit = (P.LIB / d.name / "lyrics_candidates.json").exists() and P.twp_fix_song(P.LIB / d.name)
+            if P.LIB.resolve() != lib0:
+                return   # 連網期間換了歌曲庫：twp_fix_song 沒寫，這首不能記成做過（最後一首時也不能記完成）
+            if hit:
                 fixed += 1
                 print(f"[lyrics] 修正舊版轉繁體改壞的用詞：{d.name}", flush=True)
             seen.add(d.name)
-        except OSError as e:
+        except (OSError, http.client.HTTPException) as e:   # fork（2.3.6 審查）：回應被截斷（IncompleteRead）也是網路問題
             P.log_error(f"twp_fix {d.name}", e)   # 網路問題：下次開程式再試這首
             if getattr(e, "code", None) in (400, 404, 410):
                 seen.add(d.name)    # 網站上已經沒有這份歌詞
+            else:
+                retry = True
         except Exception as e:
             P.log_error(f"twp_fix {d.name}", e)
             seen.add(d.name)        # 資料有問題的就跳過，不要每次重試
@@ -188,8 +183,10 @@ def twp_fix_library() -> None:
             except OSError:
                 pass
         time.sleep(0.3)
+    if P.LIB.resolve() != lib0:
+        return
     try:
-        P.atomic_write_text(flag, json.dumps({"done": True, "fixed": fixed}))
+        P.atomic_write_text(flag, json.dumps({"seen": sorted(seen), "fixed": fixed} if retry else {"done": True, "fixed": fixed}))
     except OSError:
         pass
     if fixed:

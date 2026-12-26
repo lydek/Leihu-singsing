@@ -43,6 +43,74 @@ def test_unfinished_scan_waits_while_library_moving(scan, monkeypatch):
     monkeypatch.setitem(P.STORAGE, "moving", False)
     assert B._unfinished_scan(tried) == 2
 
+def test_to_taiwan_only_converts_lines_with_simplified(app_module):
+    """2.3.6 上游：本來就是繁體的行不動（「擠回路邊」不會變「擠迴路邊」）；有簡體字的行才轉，轉出來的「迴」改回「回」。"""
+    import pipeline as P
+
+    assert P.to_taiwan("擠回路邊\n说回来") == "擠回路邊\n說回來"
+    assert P.fix_hui_text("擠迴路邊，輪迴") == "擠回路邊，輪迴"
+
+
+def test_fix_hui_library_uses_data_dir_and_library_writer(app_module, monkeypatch, tmp_path):
+    """fork：記號放 P.DATA（S28，和 .duet_cleaned 一樣）；每首歌在 library_writer 裡處理（69：搬移中等搬完）。"""
+    import contextlib
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    (lib / "hui0000001").mkdir(parents=True)
+    data.mkdir()
+    lrc = lib / "hui0000001" / "lyrics.lrc"
+    lrc.write_text("[00:01.00]擠迴路邊\n[00:02.00]輪迴", "utf-8")
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    held = []
+
+    @contextlib.contextmanager
+    def writer(wait=True):
+        held.append(True)
+        yield
+    monkeypatch.setattr(P, "library_writer", writer)
+    B.fix_hui_library()
+    assert lrc.read_text("utf-8") == "[00:01.00]擠回路邊\n[00:02.00]輪迴"
+    assert held == [True] and (data / ".hui_fixed").exists() and not (P.ROOT / ".hui_fixed").exists()
+
+def test_twp_fix_pairs_restores_words_changed_by_s2twp(app_module):
+    """2.3.6 上游：用原文比對舊轉法（s2twp）和現在的轉法，把「開啟視窗」這類被換掉的詞改回來。"""
+    import pipeline as P
+
+    pairs = P.twp_fix_pairs("[00:01.00]打开窗口")
+    assert P.apply_pairs("[00:01.00]開啟視窗", pairs) == "[00:01.00]打開窗口"
+
+
+def test_twp_fix_library_uses_data_dir(app_module, monkeypatch, tmp_path):
+    """fork：記號放 P.DATA（S28）；用目前的 P.LIB 取每首歌的位置。"""
+    import json
+    import threading
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    for sid in ("twp0000001", "twp0000002"):
+        (lib / sid).mkdir(parents=True)
+        (lib / sid / "lyrics_candidates.json").write_text("[]", "utf-8")
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+    done = []
+    monkeypatch.setattr(P, "twp_fix_song", lambda d: done.append(d) or 1)
+    B.twp_fix_library()
+    assert done == [lib / "twp0000001", lib / "twp0000002"]   # 寫入者在 twp_fix_song 寫回時才登記（2.3.6 審查）
+    assert json.loads((data / ".twp_fixed.json").read_text("utf-8")) == {"done": True, "fixed": 2}
+    assert not (P.ROOT / ".twp_fixed.json").exists()
+
 def test_undo_misplaced_lead_replaces_both_stems_and_marks_stale(app_module, monkeypatch, tmp_path):
     """fork（69、70）：上游 2.3.6 的 undo_misplaced_lead 搬回合音時，和 fix_lead_gaps 一樣先讓 KEY 版本失效、
     標記旋律要重新分析，再兩軌一起換（不是 save_stem 兩次）。"""
@@ -67,3 +135,83 @@ def test_undo_misplaced_lead_replaces_both_stems_and_marks_stale(app_module, mon
     sec = P.undo_misplaced_lead(d)
     assert sec >= 3.5
     assert calls == ["invalidate", ("meta", {"pitch_stale": True}), ("replace", ["back", "lead"]), "invalidate"]
+
+def test_twp_fix_song_keeps_lyrics_saved_while_fetching(app_module, monkeypatch, tmp_path):
+    """2.3.6 同步審查 P1：連網抓原文期間使用者存了歌詞，寫回時要套在新的內容上，不能用連網前讀的蓋掉。"""
+    import contextlib
+
+    import pipeline as P
+
+    d = tmp_path / "song"
+    d.mkdir()
+    lrc = d / "lyrics.lrc"
+    lrc.write_text("[00:01.00]開啟視窗\n", "utf-8")
+    (d / "lyrics_candidates.json").write_text("[]", "utf-8")
+    monkeypatch.setattr(P, "LIB", tmp_path)
+    monkeypatch.setattr(P, "_applied_candidate", lambda dd: {"id": "lrclib:1"})
+    held = []
+
+    @contextlib.contextmanager
+    def writer(wait=True):
+        held.append("in")
+        yield
+    monkeypatch.setattr(P, "library_writer", writer)
+
+    def fetch(cand):   # 等網路的時候，使用者加了一句並儲存（寫入者還沒登記：連網不佔著，2.3.6 審查）
+        assert held == []
+        lrc.write_text("[00:01.00]開啟視窗\n[00:02.00]新加的一句\n", "utf-8")
+        return "[00:01.00]打开窗口"
+    monkeypatch.setattr(P, "fetch_lyric_by_id", fetch)
+    assert P.twp_fix_song(d) == 1
+    assert lrc.read_text("utf-8") == "[00:01.00]打開窗口\n[00:02.00]新加的一句\n" and held == ["in"]
+
+
+def test_twp_fix_library_retries_after_network_error(app_module, monkeypatch, tmp_path):
+    """2.3.6 同步審查 P2：網路暫時失敗的歌下次開程式要再試，整輪做完不能記成完成；下次成功了才記完成。"""
+    import contextlib
+    import json
+    import threading
+    import urllib.error
+
+    import pipeline as P
+    from leihu.web import background as B
+
+    lib, data = tmp_path / "lib", tmp_path / "data"
+    for sid in ("twr0000001", "twr0000002"):
+        (lib / sid).mkdir(parents=True)
+        (lib / sid / "lyrics_candidates.json").write_text("[]", "utf-8")
+    data.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "DATA", data)
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(P, "live_status", lambda *a, **k: {"hold": False})
+    monkeypatch.setattr(P, "log_error", lambda *a, **k: None)
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+    monkeypatch.setattr(P, "library_writer", lambda wait=True: contextlib.nullcontext())
+    tries = []
+
+    def fix(d):
+        tries.append(d.name)
+        if d.name == "twr0000002" and tries.count(d.name) == 1:
+            raise urllib.error.URLError("timed out")
+        return 1
+    monkeypatch.setattr(P, "twp_fix_song", fix)
+    flag = data / ".twp_fixed.json"
+    B.twp_fix_library()
+    assert json.loads(flag.read_text("utf-8")) == {"seen": ["twr0000001"], "fixed": 1}
+    B.twp_fix_library()   # 下次開程式：只試沒成功的那首
+    assert tries == ["twr0000001", "twr0000002", "twr0000002"]
+    assert json.loads(flag.read_text("utf-8")) == {"done": True, "fixed": 2}
+
+
+def test_hui_keeps_s2twp_words_for_twp(app_module):
+    """2.3.6 同步審查：fix_hui_library 先跑，不能把舊版 s2twp 造出來的「迴圈」「遞迴」改成「回圈」「遞回」，
+    留給 twp_fix_library 依原文改回「循環」。"""
+    import pipeline as P
+
+    assert P.fix_hui_text("無限迴圈的愛，遞迴") == "無限迴圈的愛，遞迴"
+    assert P.fix_hui_text("擠迴路邊") == "擠回路邊"
+    pairs = P.twp_fix_pairs("[00:01.00]无限循环的爱")
+    assert P.apply_pairs(P.fix_hui_text("[00:01.00]無限迴圈的愛"), pairs) == "[00:01.00]無限循環的愛"

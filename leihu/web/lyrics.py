@@ -106,8 +106,9 @@ def use_lyrics(sid):
     if not src or not (d / src).exists():
         raise P.UserError("沒有這份歌詞")
     lrc = (d / src).read_text("utf-8")
-    P.atomic_write_text(d / "lyrics.lrc", lrc)
-    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
+        P.atomic_write_text(d / "lyrics.lrc", lrc)
+        P.clear_check(d)
         meta = P.read_meta(d)
         meta["lyrics_source"] = "online" if which == "online" else "whisper"
         meta["lyrics_pending"] = False
@@ -424,7 +425,8 @@ def export_lyrics(sid):
         body = "\n".join(l for l in text.splitlines() if not __import__("re").match(r"^\[(ti|ar|al|re|by|offset|length):", l))
         out = head + body.strip() + "\n"   # 保留逐字時間標記
     elif fmt == "txt":
-        out = "\n".join(l["text"] for l in lines) + "\n"
+        rows = [r for r in map(P.parse_lrc, text.splitlines()) if r]   # fork：沒有時間的句子留在原本的位置，不排到最後
+        out = "\n".join(l["text"] for l in P._in_order(rows)) + "\n"
     else:
         timed = [l for l in lines if l["t"] is not None]
         if not timed:

@@ -37,10 +37,12 @@ import soundfile as sf
 from leihu.lyrics_text import (  # noqa: F401
     _CREDIT,
     _NOISE,
+    LRC_HEAD,
     _norm,
     align_to_recognized,
     clean_lrc,
     fmt_lrc_time,
+    lrc_times,
     lyric_queries,
     parse_lrc,
     similarity,
@@ -1868,6 +1870,9 @@ _SIMP_CACHE: dict = {}
 # 只有這些詞照慣例保留「迴」，其他一律改回原本的「回」
 _HUI_KEEP = ("輪迴", "巡迴", "迂迴", "迴旋", "迴盪", "迴蕩", "迴響", "迴廊", "迴避", "迴轉", "迴紋", "迴腸",
              "千迴百轉", "百轉千迴", "峰迴路轉", "迴光返照", "迴音")
+# fork（2.3.6 同步審查）：「迴圈」「遞迴」是舊版 s2twp 把「循環」「遞歸」換成的電腦用語，不是「回」被改錯。
+# fix_hui_library 開程式就先跑，改成「回圈」「遞回」之後 twp_fix_library 就對不到原文、修不回「循環」
+_HUI_KEEP += ("迴圈", "遞迴")
 
 
 def _s2tw():
@@ -2095,6 +2100,10 @@ def restoring():
         RESTORING.on = False
 
 
+# 這次執行裡每首歌手動儲存歌詞的次數：內容和原本一樣的儲存也要分得出來
+MANUAL_SAVES: dict[str, int] = {}
+
+
 def _read_lyrics(d: Path) -> str:
     try:
         return (d / "lyrics.lrc").read_text("utf-8")
@@ -2107,6 +2116,13 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
         raise UserError("沒有安裝 faster-whisper，無法辨識歌詞")
     from types import SimpleNamespace
     import gpu_worker as G
+    # 工作排入時的歌詞（process_song 帶進來；直接呼叫時看現在）：之後手動儲存過就不覆蓋
+    lrc_before = cfg.get("_lrc_before")
+    if lrc_before is None:
+        lrc_before = _read_lyrics(d)
+    saves_before = cfg.get("_manual_saves")
+    if saves_before is None:
+        saves_before = MANUAL_SAVES.get(d.name, 0)
     report("載入語音辨識模型（第一次會下載）", 0.7)
     y16 = analysis_vocal(d)
     meta0 = read_meta(d)
@@ -2158,10 +2174,12 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
     atomic_write_text(d / "lyrics_auto.lrc", lrc)      # 辨識結果一律保留，之後可以叫出來看
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
         meta = read_meta(d)
-        # 2.4.3：除了「辨識結果」以外的歌詞都是使用者的（含自己調整過的 manual）：重新辨識絕不覆蓋
-        # （以前漏了 manual，〈醉清風〉手動調好的歌詞在重新處理時被辨識結果蓋掉）
-        keep_user = meta.get("lyrics_source") not in (None, "whisper") and (d / "lyrics.lrc").exists() \
-            and (d / "lyrics.lrc").read_text("utf-8").strip()
+        current = _read_lyrics(d)
+        source = meta.get("lyrics_source")
+        # 2.4.3：除了「辨識結果」以外的歌詞都是使用者的（含自己調整過的 manual）：重新辨識絕不覆蓋。
+        # fork：等待期間手動儲存成空的（清空）也算使用者的
+        edited = source == "manual" and (current != lrc_before or MANUAL_SAVES.get(d.name, 0) != saves_before)
+        keep_user = edited or (source not in (None, "whisper") and current.strip())
         notes = [x for x in meta.get("notes", []) if "歌詞" not in x and "辨識" not in x]
         if lang_note:
             notes.append(lang_note + "。")
@@ -2179,7 +2197,7 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
                 atomic_write_text(d / "lyrics.lrc", "")
                 meta["lyrics_source"] = None
             meta["lyrics_unreliable"] = True
-            notes.append("自動辨識的歌詞不夠準確（" + "、".join(q["reasons"]) + "），已先留白。建議用練唱畫面的「搜尋線上歌詞」或匯入歌詞檔。")
+            notes.append("自動辨識的歌詞不夠準確（" + "、".join(q["reasons"]) + "），已先留白。建議用練唱畫面的「換歌詞」找線上歌詞或匯入歌詞檔。")
         meta["notes"] = notes
         meta["steps"]["lyrics"] = True
         meta["language"] = language
@@ -2858,11 +2876,17 @@ except Exception:
 USER_AGENT = "LeihuLiantai/2.4.4.1 (+https://github.com/lydek/Leihu-singsing)"   # HTTP 標頭只能用英文字
 
 
+HTTP_JSON_MAX = 8 << 20   # fork（review-refactor-dimensions.md S7）：線上歌詞、更新資訊的回應最多讀 8 MB，回超大的不會吃光記憶體
+
+
 def _http_json(url: str, headers: dict | None = None, timeout: int = 8):
     import urllib.request
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(headers or {})})
     with urllib.request.urlopen(req, timeout=timeout) as r:
-        return json.loads(r.read().decode("utf-8", "replace"))
+        raw = r.read(HTTP_JSON_MAX + 1)   # fork（S7）
+    if len(raw) > HTTP_JSON_MAX:
+        raise ValueError(f"回應太大（超過 {HTTP_JSON_MAX >> 20} MB）")
+    return json.loads(raw.decode("utf-8", "replace"))
 
 
 def log_error(where: str, err: Exception) -> None:

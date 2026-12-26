@@ -2,6 +2,32 @@
 # pipeline._load_part 把這個檔案載入 pipeline 的命名空間，等於這段程式寫在 pipeline.py 裡；不能單獨 import。
 
 
+def _lrc_rows(lrc: str) -> list[list[dict]]:
+    """fork：每一行有字的歌詞；一行可以有好幾個時間（副歌重複）。"""
+    return [r for r in map(parse_lrc, lrc_times(lrc).splitlines()) if r and r[0]["text"]]
+
+
+def _in_order(rows: list[list[dict]]) -> list[dict]:
+    """fork：照演唱順序排；沒有時間的句子跟在原本的前一句後面（parse_lrc 會把它們全部排到最後）。"""
+    out, prev = [], -1.0
+    for r in rows:
+        prev = prev if r[0]["t"] is None else r[0]["t"]
+        out += [(prev if l["t"] is None else l["t"], l) for l in r]
+    return [l for _, l in sorted(out, key=lambda x: x[0])]
+
+
+def timed_lines(lrc: str) -> list[dict]:
+    """fork：有時間的歌詞的每一句，沒有時間的句子也留著（t 是 None）。時間寫成認不得的格式，
+    或只有不到一半的行有時間（例如只有製作資訊有）：回傳空的，當成沒有時間的歌詞。
+    最前面沒有時間的（歌名、歌手）不算在比例裡：一行原文配一行翻譯的剛好一半，多一行歌名就會不夠；
+    比有時間的行還多就不是歌名，照算。
+    shortcut: 一行原文配兩行沒有時間的（羅馬拼音＋翻譯）還是當成沒有時間，真的有人遇到再改看間隔。"""
+    rows = _lrc_rows(lrc)
+    timed = [i for i, r in enumerate(rows) if r[0]["t"] is not None]
+    lead = timed[0] if timed else 0
+    return _in_order(rows) if 2 * len(timed) >= len(rows) - (lead if lead <= len(timed) else 0) else []
+
+
 def search_lrclib(query: str) -> list[dict]:
     import urllib.parse
     data = _http_json("https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": query}), timeout=12)
@@ -45,19 +71,20 @@ def search_kugou(query: str, limit: int = 5) -> list[dict]:
     """酷狗音樂：先搜尋歌曲，再用歌曲 hash 找歌詞並下載 LRC。"""
     import base64
     import urllib.parse
+    # fork（S7）：krcs、lyrics 改走 HTTPS；mobilecdn.kugou.com 的 HTTPS 憑證不是發給這個主機名稱的（2026-12 實測），只能留 http
     data = _http_json("http://mobilecdn.kugou.com/api/v3/search/song?" +
                       urllib.parse.urlencode({"format": "json", "keyword": query, "page": 1, "pagesize": limit}))
     out = []
     for song in (((data or {}).get("data") or {}).get("info") or [])[:limit]:
         try:
             dur = int(song.get("duration") or 0)
-            cands = _http_json("http://krcs.kugou.com/search?" + urllib.parse.urlencode(
+            cands = _http_json("https://krcs.kugou.com/search?" + urllib.parse.urlencode(
                 {"ver": 1, "man": "yes", "client": "mobi", "keyword": "", "duration": dur * 1000,
                  "hash": song.get("hash", "")})).get("candidates") or []
             if not cands:
                 continue
             c = cands[0]
-            lyr = _http_json("http://lyrics.kugou.com/download?" + urllib.parse.urlencode(
+            lyr = _http_json("https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
                 {"ver": 1, "client": "pc", "id": c["id"], "accesskey": c["accesskey"], "fmt": "lrc", "charset": "utf8"}))
             raw = base64.b64decode(lyr.get("content") or "").decode("utf-8", "replace")
         except Exception as e:
@@ -70,7 +97,7 @@ def search_kugou(query: str, limit: int = 5) -> list[dict]:
         plain = "\n".join(re.sub(r"\[[^\]]*\]", "", l).strip() for l in synced.splitlines()).strip()
         out.append({"source": "酷狗音樂", "id": f"kugou:{song.get('hash')}", "track": track, "artist": artist,
                     "album": song.get("album_name") or "", "duration": dur or None,
-                    "synced": synced if re.search(r"\[\d+:\d+", synced) else "", "plain": plain})
+                    "synced": synced if timed_lines(synced) else "", "plain": plain})
     return out
 
 
@@ -104,13 +131,13 @@ def fetch_lyric_by_id(cand: dict) -> str:
         return clean_lrc((lyr.get("lrc") or {}).get("lyric") or "")
     if src == "kugou":
         dur = int(float(cand.get("duration") or 0))
-        cands = (_http_json("http://krcs.kugou.com/search?" + urllib.parse.urlencode(
+        cands = (_http_json("https://krcs.kugou.com/search?" + urllib.parse.urlencode(
             {"ver": 1, "man": "yes", "client": "mobi", "keyword": "", "duration": dur * 1000, "hash": key})) or {}
         ).get("candidates") or []
         if not cands:
             return ""
         c = cands[0]
-        lyr = _http_json("http://lyrics.kugou.com/download?" + urllib.parse.urlencode(
+        lyr = _http_json("https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
             {"ver": 1, "client": "pc", "id": c["id"], "accesskey": c["accesskey"], "fmt": "lrc", "charset": "utf8"})) or {}
         raw = base64.b64decode(lyr.get("content") or "").decode("utf-8", "replace")
         return clean_lrc(raw, cand.get("track") or "", cand.get("artist") or "")
@@ -174,6 +201,7 @@ def _applied_candidate(d: Path) -> dict | None:
 
 def twp_fix_song(d: Path) -> int:
     """修正一首歌的舊轉法用詞，回傳改了幾處（0 = 不用改／抓不到原文）。"""
+    gen = library_gen()   # fork（2.3.6 審查）：連網期間換成別的歌曲庫，就不寫（同編號的不是這首）
     files = [f for f in (d / "lyrics.lrc", d / "lyrics_online.lrc") if f.exists()]
     texts = {f: f.read_text("utf-8") for f in files}
     if not any(has_tw_terms(t) for t in texts.values()):
@@ -188,21 +216,31 @@ def twp_fix_song(d: Path) -> int:
     if not pairs:
         return 0
     n = 0
-    for f, t in texts.items():
-        t2 = apply_pairs(t, pairs)
-        if t2 != t:
-            n += sum(t.count(a) for a, _ in pairs)
-            atomic_write_text(f, t2)
-    cf = d / "lyrics_candidates.json"
-    try:
-        cands = json.loads(cf.read_text("utf-8"))
-        for c in cands:
-            for k in ("synced", "plain", "preview"):
-                if isinstance(c.get(k), str):
-                    c[k] = apply_pairs(c[k], pairs)
-        atomic_write_text(cf, json.dumps(cands, ensure_ascii=False))
-    except Exception:
-        pass
+    # fork（2.3.6 同步審查 P1）：連網期間使用者或別的工作可能已經存了新的歌詞（存歌詞的地方都在 _META_LOCK 裡寫）。
+    # 寫回時在鎖裡重讀目前的檔案再套用，不用連網前讀的內容蓋掉
+    # fork（2.3.6 審查）：寫入者只包本機讀寫，不包上面的連網（慢網時會拖住搬移、讓切換歌曲庫逾時）；搬移後用新的位置
+    with library_writer_since(gen) as same, _META_LOCK:
+        if not same:
+            return 0
+        d = LIB / d.name
+        for f in (d / "lyrics.lrc", d / "lyrics_online.lrc"):
+            if not f.exists():
+                continue
+            t = f.read_text("utf-8")
+            t2 = apply_pairs(t, pairs)
+            if t2 != t:
+                n += sum(t.count(a) for a, _ in pairs)
+                atomic_write_text(f, t2)
+        cf = d / "lyrics_candidates.json"
+        try:
+            cands = json.loads(cf.read_text("utf-8"))
+            for c in cands:
+                for k in ("synced", "plain", "preview"):
+                    if isinstance(c.get(k), str):
+                        c[k] = apply_pairs(c[k], pairs)
+            atomic_write_text(cf, json.dumps(cands, ensure_ascii=False))
+        except Exception:
+            pass
     return n
 
 
@@ -457,7 +495,7 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
         _lyrics_note(d, None)   # 等搜尋的時候使用者已經自己選好歌詞，不覆蓋
         return
     if not likely:
-        _lyrics_note(d, "沒有找到相符的線上歌詞。" + ("可以在練唱畫面的「搜尋線上歌詞」看看其他候選、" if cands else "可以在練唱畫面")
+        _lyrics_note(d, "沒有找到相符的線上歌詞。" + ("可以在練唱畫面的「換歌詞」看看其他候選、" if cands else "可以在練唱畫面")
                      + "貼上歌詞，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
         return
     c = likely[0]
