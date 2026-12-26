@@ -681,6 +681,21 @@ class Jobs:
                     self.cv.notify_all()
         report.gpu_done = gpu_done
 
+        def stems_done():
+            """這個工作不會再寫分軌了：這首的移調不用等到整個工作結束（stems_busy）。"""
+            with self.cv:
+                if jid in self.state:
+                    self.state[jid]["stems_done"] = True
+        report.stems_done = stems_done
+
+        def others_waiting() -> bool:
+            """fork：有別的工作在排隊：可以分段做的長工作（壓縮整個歌曲庫）用 JobDeferred("waiting") 讓它們先做。"""
+            with self.lock:
+                return any((self.state.get(j) or {}).get("status") == "queued" for j, _ in self.pending)
+        report.others_waiting = others_waiting
+        with self.cv:
+            self.state.get(jid, {}).pop("stems_done", None)   # 讓位後重做：分軌又要重寫
+
         def check(jid=jid):
             """顯示卡子程式在跑、沒有進度回報時，也要能馬上停止／暫停。"""
             st = self.state.get(jid) or {}
@@ -734,4 +749,6 @@ class Jobs:
             with self.cv:
                 self.running.pop(jid, None)
                 (self.state.get(jid) or {}).pop("pause", None)
+                for other in self.running:   # fork（Codex r2-1）：還在跑的那幾首記下「剛剛還有別首一起跑」
+                    (self.state.get(other) or {})["overlap_end"] = time.time()
                 self.cv.notify_all()

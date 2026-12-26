@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import random
 import shutil
+import threading
 import time
 
 import numpy as np
@@ -58,3 +59,117 @@ def test_step_variant_same_files_as_join_all_at_end(song, monkeypatch, tmp_path)
         want = tmp_path / f"{stem}{P.STEM_EXT}"
         P.write_wav(want, P.join_pieces([_fake_piece(y, sr, 2, 1.0, a, b) for a, b in parts], parts, y.shape[1], sr, 1.0), sr)
         assert P.stem_path(vd, stem).read_bytes() == want.read_bytes(), stem
+
+
+def test_step_variant_stopped_midway_is_not_ready(song, monkeypatch):
+    """先做完的軌已經寫檔；最後一段回報進度時按停止，版本不能算完成，下次補做沒寫到的軌。"""
+    import pipeline as P
+
+    monkeypatch.setattr(P, "shift_piece", _fake_piece)
+
+    def report(step, p):
+        if p >= 0.95:
+            raise RuntimeError("stopped")
+
+    with pytest.raises(RuntimeError):
+        P.step_variant(song, 2, 1.0, report)
+    vd = P.variant_dir(song, 2, 1.0)
+    assert not P.variant_ready(song, 2, 1.0)
+    missing = [s for s in P.STEMS if not P.stem_path(vd, s).exists()]
+    assert len(missing) == 1
+    done = []
+    monkeypatch.setattr(P, "shift_piece", lambda *a: done.append(1) or _fake_piece(*a))
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert len(done) == len(P.shift_parts(20 * P.SR + 123, P.SR))   # 只補沒寫到的那一軌
+    assert P.variant_ready(song, 2, 1.0)
+
+
+def test_step_variant_stale_stopped_midway_redoes_all(song, monkeypatch):
+    """已經失效（.stale）的版本重做到一半停止：先寫好的軌也不能讓版本變成有效，下次三軌整份重做。"""
+    import pipeline as P
+
+    monkeypatch.setattr(P, "shift_piece", _fake_piece)
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    vd = P.variant_dir(song, 2, 1.0)
+    (vd / P.VARIANT_STALE).write_text("1", "utf-8")   # 原調分軌換過
+
+    def report(step, p):
+        if p >= 0.95:
+            raise RuntimeError("stopped")
+
+    with pytest.raises(RuntimeError):
+        P.step_variant(song, 2, 1.0, report)
+    assert (vd / P.VARIANT_STALE).exists()
+    assert not P.variant_ready(song, 2, 1.0)
+    done = []
+    monkeypatch.setattr(P, "shift_piece", lambda *a: done.append(1) or _fake_piece(*a))
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert len(done) == len(P.STEMS) * len(P.shift_parts(20 * P.SR + 123, P.SR))
+    assert P.variant_ready(song, 2, 1.0)
+
+
+def _first_stem_gate(song, P, monkeypatch, fail=None):
+    """用內容認出每段是哪一軌；第一軌寫檔之前，其他軌的段落都先等著（最多 5 秒）。
+    fail：這一軌的段落等完之後丟出例外（模擬處理途中出錯）。回傳每次等待是否等到第一軌寫檔。"""
+    first = P.STEMS[0]
+    who = {}
+    for s in P.STEMS:
+        y, _ = sf.read(str(P.stem_path(song, s)), dtype="float32", always_2d=True)
+        who[np.ascontiguousarray(y.T)[:, :16].tobytes()] = s
+    saved = threading.Event()
+    waited = []
+    save = P.save_stem
+
+    def save_stem(base, name, y, sr=P.SR):
+        p = save(base, name, y, sr)
+        if name == first:
+            saved.set()
+        return p
+
+    def piece(y, sr, key, speed, a, b):
+        stem = who[y[:, :16].tobytes()]
+        if stem != first:
+            waited.append(saved.wait(5))
+            if stem == fail:
+                raise RuntimeError("worker failed")
+        return _fake_piece(y, sr, key, speed, a, b)
+
+    monkeypatch.setattr(P, "save_stem", save_stem)
+    monkeypatch.setattr(P, "shift_piece", piece)
+    return waited
+
+
+def test_step_variant_saves_first_stem_before_others_finish(song, monkeypatch):
+    """第一軌的段落做完就寫檔、放掉，不等另外兩軌（改回全部做完才寫檔，其他軌就等不到）。"""
+    import pipeline as P
+
+    waited = _first_stem_gate(song, P, monkeypatch)
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert waited and all(waited)
+    assert P.variant_ready(song, 2, 1.0)
+
+
+def _pool_threads():
+    return {t for t in threading.enumerate() if t.name.startswith("ThreadPoolExecutor")}
+
+
+def test_step_variant_worker_error_after_first_stem_saved(song, monkeypatch):
+    """第一軌已經寫檔後，別軌的某一段出錯：例外傳出去、處理段落的執行緒都結束、版本不算完成；下次只補沒寫到的軌。"""
+    import pipeline as P
+
+    fail = P.STEMS[-1]
+    _first_stem_gate(song, P, monkeypatch, fail=fail)
+    before = _pool_threads()
+    with pytest.raises(RuntimeError, match="worker failed"):
+        P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert not _pool_threads() - before
+    vd = P.variant_dir(song, 2, 1.0)
+    assert P.stem_path(vd, P.STEMS[0]).exists()
+    assert not P.stem_path(vd, fail).exists()
+    assert not P.variant_ready(song, 2, 1.0)
+    missing = [s for s in P.STEMS if not P.stem_path(vd, s).exists()]
+    done = []
+    monkeypatch.setattr(P, "shift_piece", lambda *a: done.append(1) or _fake_piece(*a))
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert len(done) == len(missing) * len(P.shift_parts(20 * P.SR + 123, P.SR))
+    assert P.variant_ready(song, 2, 1.0)

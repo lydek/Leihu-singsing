@@ -213,22 +213,24 @@ def remove_duet_leftovers() -> None:
     except OSError:
         return
     for d in dirs:
-        found = False
-        for f in [*d.glob("male.*"), *d.glob("female.*"), *d.glob("parts.json"), *d.glob("v*/male.*"), *d.glob("v*/female.*")]:
-            try:
-                f.unlink() if f.is_file() else shutil.rmtree(f, ignore_errors=True)
-                found = True
-            except OSError:
-                pass
-        if found and (d / "meta.json").exists():
-            try:
-                with P._META_LOCK:
-                    m = P.read_meta(d)
-                    if "parts_stems" in m:
-                        m.pop("parts_stems", None)
-                        P.write_meta(d, m)
-            except Exception as e:
-                P.log_error("remove_duet_leftovers", e)
+        with P.library_writer():   # fork（69）：搬移中等搬完，再用新的位置
+            d = P.LIB / d.name
+            found = False
+            try:   # fork：只看程式自己的移調版本，使用者放的 v_keep、v2_backup 不碰
+                bases = [d, *P._variant_dirs(d)]
+            except OSError:   # 沒有權限的資料夾
+                continue
+            for f in [*d.glob("parts.json"), *(f for b in bases for n in ("male", "female") for f in b.glob(f"{n}.*"))]:
+                try:
+                    f.unlink() if f.is_file() else shutil.rmtree(f, ignore_errors=True)
+                    found = True
+                except OSError:
+                    pass
+            if found and (d / "meta.json").exists():
+                try:   # A2：鎖由 mutate_meta 拿；沒有這個欄位就不寫
+                    P.mutate_meta(d, lambda m: "parts_stems" in m and (m.pop("parts_stems"), True)[1])
+                except Exception as e:
+                    P.log_error("remove_duet_leftovers", e)
     try:
         flag.write_text("1", "utf-8")
     except OSError:
@@ -246,6 +248,9 @@ def lead_fix_sweep() -> None:
 
 
 _LEAD_TRIED: set = set()   # 這次開程式已經檢查過的（歌, 歌詞時間）：失敗的不要每 5 分鐘重讀一次音檔
+
+
+_PITCH_RETRIED: set[str] = set()   # 這次開程式已經排過補做旋律的歌（pitch_stale）
 
 
 def _busy(sid: str) -> bool:
