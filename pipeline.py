@@ -1741,7 +1741,7 @@ def start_kana_install() -> None:
         if exe.name.lower() == "pythonw.exe" and (exe.parent / "python.exe").exists():
             exe = exe.parent / "python.exe"
         try:
-            r = subprocess.run([str(exe), "-m", "pip", "install", "--disable-pip-version-check", *KANA_PKGS],
+            r = subprocess.run([str(exe), "-m", "pip", "install", "--only-binary=:all:", "--disable-pip-version-check", *KANA_PKGS],
                                capture_output=True, text=True, timeout=1800,
                                creationflags=0x08000000 if sys.platform == "win32" else 0)
             importlib.invalidate_caches()
@@ -2038,11 +2038,6 @@ try:
     ffmpeg_path()
 except Exception:
     traceback.print_exc()
-
-
-# ---------------------------------------------------------------- 線上歌詞搜尋（LRCLIB）
-
-LRCLIB = "https://lrclib.net/api/search"
 
 
 # ---------------------------------------------------------------- 線上歌詞搜尋（LRCLIB）

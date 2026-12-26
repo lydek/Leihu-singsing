@@ -8,7 +8,7 @@ from flask import Blueprint, jsonify, request
 import claude_api as C
 import pipeline as P
 
-from .common import VERSION, _safe_name, jobs, prerender_key
+from .common import VERSION, _safe_name, body_field, jobs, json_body, num_arg, prerender_key
 
 bp = Blueprint("lyrics", __name__)
 
@@ -47,7 +47,7 @@ def get_lyrics(sid):
 @bp.post("/api/furigana")
 def furigana():
     """日文歌詞的假名標音。字典還沒裝好時先在背景安裝，回傳安裝狀態。"""
-    lines = [str(x)[:300] for x in ((request.get_json(force=True) or {}).get("lines") or [])][:500]
+    lines = [str(x)[:300] for x in body_field(json_body(), "lines", list, [])][:500]
     if not P.kana_ready():
         P.start_kana_install()
         return jsonify(state=P.kana_status())
@@ -66,7 +66,7 @@ def set_kana(sid):
     """修改這首歌某個漢字的讀音（每首歌各自記住）；讀音空白＝恢復。
     at：只改這一處（那句歌詞＋第幾次出現＋第幾個字，2.3.3）；沒有 at＝整首歌同字都套用。
     clear_keys：整首套用時，把這個字先前「只改這一處」的設定一起清掉，整首才會一致。"""
-    b = request.get_json(force=True) or {}
+    b = json_body()
     base, reading = str(b.get("base") or "").strip()[:40], str(b.get("reading") or "").strip()[:80]
     at = str(b.get("at") or "")[:600]
     if not base and not at:
@@ -86,7 +86,7 @@ def set_kana(sid):
                 fix[base] = reading
             else:
                 fix.pop(base, None)
-            for k in b.get("clear_keys") or []:   # 這個字先前「只改這一處」的設定（前端算好位置）
+            for k in body_field(b, "clear_keys", list, []):   # 這個字先前「只改這一處」的設定（前端算好位置）
                 pos.pop(str(k), None)
         meta["kana_fix"], meta["kana_at"] = fix, pos
         P.write_meta(d, meta)
@@ -97,7 +97,7 @@ def set_kana(sid):
 def use_lyrics(sid):
     """切換目前使用的歌詞：辨識結果或線上歌詞（兩份各自保存，切換不會互相覆蓋）。"""
     d = P.song_dir(sid)
-    which = (request.get_json(force=True) or {}).get("which")
+    which = body_field(json_body(), "which", str, None)
     src = {"auto": "lyrics_auto.lrc", "online": "lyrics_online.lrc"}.get(which)
     if not src or not (d / src).exists():
         raise P.UserError("沒有這份歌詞")
@@ -339,15 +339,20 @@ def lyrics_candidates(sid):
 @bp.post("/api/songs/<sid>/lyrics/autoshift")
 def lyrics_autoshift(sid):
     """1.6.8：依主唱開口位置，算出目前歌詞整體要移多少秒（由畫面套用）。"""
-    times = (request.get_json(force=True) or {}).get("times") or []
-    sc, off = P.lyrics_shift(P.song_dir(sid), times[:2000])
+    times = body_field(json_body(), "times", list, [])[:2000]
+    times = [None if t is None else num_arg(t, float, "times") for t in times]   # lyrics_shift 會略過 None
+    sc, off = P.lyrics_shift(P.song_dir(sid), times)
     return jsonify(scale=sc, offset=off)
 
 
 @bp.post("/api/songs/<sid>/lyrics/apply")
 def lyrics_apply(sid):
     d = P.song_dir(sid)
-    cand = (request.get_json(force=True) or {}).get("candidate") or {}
+    cand = body_field(json_body(), "candidate", dict, {})
+    for k, kind in (("synced", str), ("plain", str), ("duration", (int, float))):
+        body_field(cand, k, kind, None)   # 只檢查型別：不對丟 400
+    if isinstance(cand.get("duration"), bool):
+        raise P.UserError("duration 格式不正確")
     if not (cand.get("synced") or cand.get("plain")):
         raise P.UserError("這筆歌詞沒有內容")
     lrc, how = P.apply_candidate(d, cand)
@@ -379,11 +384,13 @@ def _srt_time(t: float) -> str:
 @bp.post("/api/songs/<sid>/lyrics/export")
 def export_lyrics(sid):
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
-    fmt = (body.get("fmt") or "lrc").lower()
+    body = json_body()
+    fmt = body_field(body, "fmt", str, "lrc").lower()
     if fmt not in ("lrc", "txt", "srt"):
         raise P.UserError("格式只支援 LRC、TXT、SRT")
     text = body.get("lrc")
+    if text is not None and not isinstance(text, str):
+        raise P.UserError("lrc 格式不正確")
     if text is None:
         p = d / "lyrics.lrc"
         text = p.read_text("utf-8") if p.exists() else ""

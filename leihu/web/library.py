@@ -24,7 +24,9 @@ from .common import (
     _safe_name,
     after_process,
     apply_sheet,
+    body_field,
     jobs,
+    json_body,
     prerender_key,
     queue_fine,
     queue_max,
@@ -78,8 +80,12 @@ def add_song():
     fd, name = tempfile.mkstemp(suffix=Path(f.filename).suffix, dir=P.LIB)
     os.close(fd)  # Windows 上檔案開著就無法搬移
     tmp = Path(name)
-    f.save(tmp)
-    sid = P.new_song(f.filename, tmp)
+    try:
+        f.save(tmp)
+        sid = P.new_song(f.filename, tmp)
+    except BaseException:   # fork：上傳或建立歌曲失敗，不在歌曲庫留下暫存檔（成功時 new_song 已經搬走）
+        tmp.unlink(missing_ok=True)
+        raise
     cat = request.form.get("category") or None
     if cat in P.load_categories():
         P.update_meta(P.song_dir(sid), category=cat)
@@ -134,7 +140,7 @@ def sheet_template():
 @bp.post("/api/youtube/resolve")
 def youtube_resolve():
     """批次匯入：把多行輸入（影片網址、歌單網址、歌手＋歌名）解析成影片清單，讓使用者確認。"""
-    body = request.get_json(force=True) or {}
+    body = json_body()
     lines = body.get("lines") or []
     if not isinstance(lines, list):
         raise P.UserError("格式不正確")
@@ -312,10 +318,10 @@ def dismiss_all_notes():
 @bp.patch("/api/songs/<sid>")
 def rename(sid):
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
+    body = json_body()
     changes = {}
     if "title" in body:
-        title = (body.get("title") or "").strip()
+        title = body_field(body, "title", str, "").strip()
         if not title:
             raise P.UserError("歌名不能是空的")
         changes["title"] = title[:120]
@@ -325,12 +331,19 @@ def rename(sid):
             raise P.UserError("找不到這個分類")
         changes["category"] = cat
     if "artist" in body:
-        changes["artist"] = (body.get("artist") or "").strip()[:80]
+        changes["artist"] = body_field(body, "artist", str, "").strip()[:80]
     if "title" in body:
         changes["title_locked"] = True
     if "key" in body:   # 預設 KEY：打開這首歌時自動切到這個 KEY，並先做好移調版本
-        k = P.parse_key(body.get("key"))
-        changes.update(key=k or 0, key_set_at=time.time())
+        v = body.get("key")
+        if v is None or (isinstance(v, str) and not v.strip()):
+            k = 0   # fork（D1）：null、空白＝清除
+        else:
+            # fork（D1、Codex r4-4）：寫錯的值不再悄悄存成 0；false、[]、{} 原本被 `or ""` 當成空白清掉
+            k = None if isinstance(v, (bool, list, dict)) else P.parse_key(str(v))   # str：數字 0 不能被 `or` 當成空白
+            if k is None:
+                raise P.UserError("KEY 範圍是 ±6")
+        changes.update(key=k, key_set_at=time.time())
     if "lyrics_flag" in body:   # 歌詞待修標記（直播中發現不準先標起來，下播再處理）
         changes["lyrics_flag"] = bool(body.get("lyrics_flag"))
     if "lyrics_language" in body:   # 這首歌的辨識語言；null＝依設定
@@ -352,9 +365,9 @@ def delete_song(sid):
 @bp.post("/api/songs/<sid>/process")
 def reprocess(sid):
     P.song_dir(sid)
-    steps = (request.get_json(force=True) or {}).get("steps") or ["separate", "pitch", "lyrics"]
+    body = json_body()
+    steps = body_field(body, "steps", list, None) or ["separate", "pitch", "lyrics"]
     steps = [s for s in steps if s in ("import", "separate", "pitch", "lyrics")]
-    body = request.get_json(force=True) or {}
     if "vocal_mode" in body:   # 合唱模式：旋律與辨識改用主唱＋合音（多人輪流唱的歌）
         P.update_meta(P.song_dir(sid), vocal_mode="all" if body["vocal_mode"] == "all" else None,
                       vocal_mode_user=True, vocal_mode_auto=None)   # 使用者自己選的：之後不再自動切換
@@ -369,7 +382,7 @@ def reprocess(sid):
 def export_sheet(sid):
     """1.7：把旋律＋歌詞畫成一頁頁的圖片（旋律譜），存到下載資料夾。"""
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
+    body = json_body()
     meta = P.read_meta(d)
     body.setdefault("title", meta.get("title", ""))
     layout = "A4" if body.get("layout") == "a4" else "手機"

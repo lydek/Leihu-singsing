@@ -15,7 +15,7 @@ import exporter as EX  # 2.3.0：匯出歌單、直播歌單回顧
 import hotkeys as HK  # 2.0：自訂全域快捷鍵
 import pipeline as P
 
-from .common import HOST, PORT, _locked
+from .common import HOST, PORT, _locked, body_field, json_body, num_arg
 
 bp = Blueprint("live", __name__)
 
@@ -78,7 +78,7 @@ def hotkeys_get():
 @bp.post("/api/hotkeys")
 @_locked
 def hotkeys_set():
-    combos = (request.get_json(force=True) or {}).get("combos") or {}
+    combos = body_field(json_body(), "combos", dict, {})
     cfg = P.load_config()
     cur = HK.current(cfg)
     for a, v in combos.items():
@@ -88,9 +88,11 @@ def hotkeys_set():
         if v and not HK.parse(v):
             raise P.UserError(f"「{v}」不能當快捷鍵：要加 Ctrl、Alt、Shift 或 Win（F13～F24 可以單獨使用）")
         cur[a] = v
-    used = [v for v in cur.values() if v]
-    if len(used) != len(set(used)):
-        dup = next(v for v in used if used.count(v) > 1)
+    # 比解析後的按鍵，不比字串：「Ctrl+Alt+X」和「Alt+Ctrl+X」是同一組
+    used = [(HK.parse(v) or v, v) for v in cur.values() if v]
+    keys = [k for k, _ in used]
+    if len(keys) != len(set(keys)):
+        dup = next(v for k, v in used if keys.count(k) > 1)
         raise P.UserError(f"「{dup}」設定給了兩個功能，請換一個")
     cfg["hotkeys"] = cur
     P.save_config(cfg)
@@ -101,7 +103,7 @@ def hotkeys_set():
 def hotkeys_pause():
     """設定畫面錄新按鍵時，請桌面程式暫時放開全部快捷鍵（不然按下去會直接觸發，畫面收不到）。"""
     f = P.DATA / ".hotkeys_pause"
-    if (request.get_json(force=True) or {}).get("on"):
+    if json_body().get("on"):
         f.write_text("1", "utf-8")
     else:
         f.unlink(missing_ok=True)
@@ -170,9 +172,9 @@ def _setlist_write(name: str | None, d: dict) -> None:
 @bp.post("/api/setlist/remove")
 def setlist_remove():
     """刪除一場裡勾選的歌（idx：第幾首，從 0 開始）。刪光了就連這一場一起刪。"""
-    b = request.get_json(force=True) or {}
-    name = b.get("file") or None
-    idx = {int(i) for i in (b.get("idx") or []) if str(i).lstrip("-").isdigit()}
+    b = json_body()
+    name = body_field(b, "file", str, None)
+    idx = {int(i) for i in body_field(b, "idx", list, []) if str(i).removeprefix("-").isdecimal()}   # "--1" 之類不算
     if not idx:
         raise P.UserError("請先勾選要刪除的歌")
     with _SETLIST_LOCK:
@@ -190,8 +192,8 @@ def setlist_remove():
 @bp.post("/api/setlist/delete")
 def setlist_delete():
     """刪除整場（本場：清空、不保存；過去的場次：刪掉那個檔案）。"""
-    b = request.get_json(force=True) or {}
-    name = b.get("file") or None
+    b = json_body()
+    name = body_field(b, "file", str, None)   # 不是字串回 400；0、false 也不能當成「本場」清空
     with _SETLIST_LOCK:
         if name:
             _setlist_load(name)
@@ -222,14 +224,14 @@ def setlist_history():
 @bp.post("/api/export/setlist")
 def export_setlist():
     """直播歌單回顧：存成文字檔（YouTube 章節或歌單文字，內容由畫面產生）或 Excel。"""
-    b = request.get_json(force=True) or {}
+    b = json_body()
     with _SETLIST_LOCK:
-        d = _setlist_load(b.get("file") or None)
+        d = _setlist_load(body_field(b, "file", str, None))
     if not d.get("items"):
         raise P.UserError("這一場沒有唱過的歌")
     day = time.strftime("%Y%m%d", time.localtime(d.get("started") or d["items"][0]["t"]))
     if b.get("format") == "xlsx":
-        start = float(b["start"]) if b.get("start") else None
+        start = num_arg(b["start"], float, "開始時間") if b.get("start") else None   # fork（A8）：不是數字回 400
         p = EX.save_download(f"歌單回顧_{day}.xlsx", EX.setlist_xlsx(d["items"], start))
     else:
         text = str(b.get("text") or "")[:200000]
@@ -243,7 +245,7 @@ def export_setlist():
 @bp.post("/api/export/songlist")
 def export_songlist():
     """匯出歌單：網頁（給觀眾看）、Excel，或可以用「批次加入」再匯回的 CSV。存到「下載\雷虎練唱台」並在檔案總管裡顯示。"""
-    b = request.get_json(force=True) or {}
+    b = json_body()
     fmt = b.get("format", "html")
     cat = b.get("category")
     scope = None if not cat or cat == "__all__" else ("" if cat == "__none__" else str(cat))
@@ -270,10 +272,10 @@ def _reveal(p: Path) -> None:
 
 @bp.post("/api/setlist/add")
 def setlist_add():
-    b = request.get_json(force=True) or {}
+    b = json_body()
     now = time.time()
     item = {"t": now, "id": str(b.get("id", ""))[:20], "title": str(b.get("title", ""))[:200],
-            "artist": str(b.get("artist", ""))[:120], "key": int(b.get("key") or 0)}
+            "artist": str(b.get("artist", ""))[:120], "key": num_arg(b.get("key") or 0, int, "KEY")}   # fork（A8）
     try:   # 2.3.0：這首開始唱的時間（畫面送來的是累積播放了幾秒），給 YouTube 章節用
         item["s"] = now - max(0.0, min(600.0, float(b.get("played") or 30)))
     except (TypeError, ValueError):
@@ -310,7 +312,7 @@ def setlist_clear():
 @bp.post("/api/open-overlay")
 def open_overlay():
     """用預設瀏覽器開啟直播歌詞預覽（只允許本機的 /overlay）。"""
-    q = (request.get_json(force=True) or {}).get("query", "")
+    q = body_field(json_body(), "query", str, "")
     import re
     import webbrowser
     if not re.fullmatch(r"[A-Za-z0-9=&%._-]*", q):
@@ -371,7 +373,7 @@ _TCOND = threading.Condition()
 
 @bp.post("/api/timing/state")
 def timing_state_put():
-    body = request.get_json(force=True) or {}
+    body = json_body()
     owner = str(body.pop("owner", ""))[:20]
     if not owner:
         raise P.UserError("缺少 owner")
@@ -389,7 +391,7 @@ def timing_state_put():
 @bp.get("/api/timing/state")
 def timing_state_get():
     owner = request.args.get("owner", "")[:20]
-    after = int(request.args.get("after", 0) or 0)
+    after = num_arg(request.args.get("after", 0) or 0, int, "after")   # fork（A8）
     with _TCOND:
         TIMING["seen"][owner] = time.time()
         _TCOND.wait_for(lambda: TIMING["state"].get(owner, {}).get("seq", 0) > after, timeout=15)
@@ -399,7 +401,7 @@ def timing_state_get():
 
 @bp.post("/api/timing/cmd")
 def timing_cmd_put():
-    body = request.get_json(force=True) or {}
+    body = json_body()
     owner = str(body.get("owner", ""))[:20]
     with _TCOND:
         TIMING["seen"][owner] = time.time()
@@ -412,7 +414,7 @@ def timing_cmd_put():
 @bp.get("/api/timing/cmds")
 def timing_cmds_get():
     owner = request.args.get("owner", "")[:20]
-    after = int(request.args.get("after", -1) or 0)
+    after = num_arg(request.args.get("after", -1) or 0, int, "after")   # fork（A8）
 
     def mine():
         return [c for c in TIMING["cmds"] if c["owner"] == owner and c["seq"] > after]

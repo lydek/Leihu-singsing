@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import threading
@@ -19,7 +20,10 @@ from .common import (
     VERSION,
     _jobs_for_ui,
     _locked,
+    body_field,
     jobs,
+    json_body,
+    num_arg,
     submit_unfinished,
     vjobs,
     yt_submit,
@@ -80,13 +84,10 @@ def remote_open():
     # 避免任何網站趁你開著練唱台時切換歌曲
     if request.headers.get("Origin"):
         abort(403)
-    body = request.get_json(force=True) or {}
-    sid = body.get("id") or ""
+    body = json_body()
+    sid = body_field(body, "id", str, "")
     P.song_dir(sid)
-    try:
-        key = int(body.get("key", 0))
-    except (TypeError, ValueError):
-        raise P.UserError("KEY 格式不正確")
+    key = num_arg(body.get("key", 0), int, "KEY")   # 1e999（inf）也回 400
     if not -6 <= key <= 6:
         raise P.UserError("KEY 範圍是 ±6")
     with _remote_lock:
@@ -130,24 +131,49 @@ def get_config():
     return jsonify(cfg)
 
 
+def _balance(v) -> float | None:
+    """fork：設定畫面填的餘額（美元），空白是清掉。NaN／無限大寫進 config.json 後 GET /api/config 會輸出 NaN，
+    設定畫面打不開；不是數字原本回 500。"""
+    if v in (None, ""):
+        return None
+    try:
+        x = round(float(v), 2)
+    except (TypeError, ValueError, OverflowError):
+        raise P.UserError("餘額格式不正確") from None
+    if not math.isfinite(x):
+        raise P.UserError("餘額格式不正確")
+    return x
+
+
+# fork（review-refactor-dimensions.md S6）：設定頁下拉選單的選項；空字串＝設定檔裡手動填了別的、選單對不到（照舊用預設）。
+# 不收任意的 HF repo、本機路徑：設定 API 被別的網頁打到時（配合 XSS）可以換掉模型來源
+WHISPER_MODELS = ("large-v3-turbo", "large-v3", "medium", "small", "")
+
+
+def _streaming_apps(v) -> list:
+    """fork（S6）：直播軟體的處理程序名稱清單；不是字串清單的話，直播偵測對每個名稱 .lower() 會丟例外。"""
+    if not (isinstance(v, list) and len(v) <= 100 and all(isinstance(n, str) and 0 < len(n) <= 260 for n in v)):
+        raise P.UserError("直播軟體清單格式不正確")
+    return v
+
+
 @bp.post("/api/config")
 @_locked
 def set_config():
-    body = request.get_json(force=True) or {}
+    body = json_body()
     cfg = P.load_config()
     for k in P.DEFAULT_CONFIG:
         if k not in body:
             continue
         if k == "balance_usd":
-            v = body[k]
-            v = None if v in (None, "") else round(float(v), 2)
+            v = _balance(body[k])
             if v != cfg.get("balance_usd"):
                 cfg["balance_usd"], cfg["balance_set_at"] = v, (time.time() if v is not None else None)
             continue
         if k == "balance_set_at":
             continue
         if k == "anthropic_api_key":
-            v = (body[k] or "").strip()
+            v = body_field(body, k, str, "").strip()
             if v == "" or "…" in v:
                 if body.get("clear_key"):
                     cfg[k] = ""
@@ -162,7 +188,7 @@ def set_config():
 @bp.post("/api/jobs/<jid>/move")
 def job_move(jid):
     """調整排隊順序（往前／往後一個）。"""
-    delta = int((request.get_json(force=True) or {}).get("delta") or 0)
+    delta = num_arg(json_body().get("delta") or 0, int, "delta")
     if not jobs.move(jid, delta):
         raise P.UserError("無法移動（可能已經開始處理）")
     return jsonify(ok=True)
@@ -292,7 +318,7 @@ def live_override():
 @bp.post("/api/open-url")
 def open_url():
     """用系統預設瀏覽器開啟開發者頁面（只允許固定的幾個網址）。"""
-    url = (request.get_json(force=True) or {}).get("url", "").rstrip("/")
+    url = body_field(json_body(), "url", str, "").rstrip("/")
     if url not in EXTERNAL_URLS:
         raise P.UserError("不允許開啟這個網址")
     import webbrowser
@@ -304,7 +330,7 @@ def open_url():
 @bp.post("/api/reveal")
 def reveal():
     """在檔案總管裡顯示匯出的檔案（只允許下載資料夾裡的練唱台資料夾）。"""
-    path = Path((request.get_json(force=True) or {}).get("path", "")).resolve()
+    path = Path(body_field(json_body(), "path", str, "")).resolve()
     base = (P.downloads_dir() / P.APP_NAME).resolve()
     if base not in path.parents or not path.exists():
         raise P.UserError("找不到這個檔案")

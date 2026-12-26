@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 import uuid
 
@@ -11,7 +12,7 @@ import claude_api as C
 import pipeline as P
 import share as SH
 
-from .common import _VARIANT_USED, _no_store, _safe_name, jobs, vjobs
+from .common import _VARIANT_USED, _no_store, _safe_name, body_field, jobs, json_body, vjobs
 
 bp = Blueprint("takes", __name__)
 
@@ -24,6 +25,17 @@ def add_take(sid):
     f = request.files.get("file")
     if not f:
         raise P.UserError("沒有收到錄音")
+    # fork（D3）：存錄音檔之前先驗證。不是數字原本回 500，超出範圍照存（之後評分可能除以零）
+    try:
+        start, duration = float(request.form.get("start", 0)), float(request.form.get("duration", 0))
+        key, speed = int(request.form.get("key", 0)), float(request.form.get("speed", 1))
+    except (TypeError, ValueError):
+        raise P.UserError("錄音的開始時間、長度、KEY 或速度格式不正確") from None
+    # start 可以小幅負值：畫面送 播放位置 - 0.06×速度（最小 -0.09），在歌曲開頭錄音就是負的
+    if not (math.isfinite(start) and math.isfinite(duration) and start >= -0.5 and duration >= 0):
+        raise P.UserError("錄音的開始時間或長度不正確")
+    if not -6 <= key <= 6 or not 0.5 <= speed <= 1.5:
+        raise P.UserError("KEY 範圍是 ±6，速度範圍是 50%–150%")
     td = d / "takes"
     td.mkdir(exist_ok=True)
     tid = time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:4]
@@ -57,7 +69,7 @@ def _score(d, tid, report):
 
 def _take_paths(sid, tid):
     d = P.song_dir(sid)
-    if not all(c.isalnum() or c == "-" for c in tid):
+    if not isinstance(tid, str) or not tid or not all(c.isalnum() or c == "-" for c in tid):   # fork（2.3.6 審查）：空的也不行
         abort(404)
     return d, d / "takes" / f"{tid}.json", d / "takes" / f"{tid}.wav"
 
@@ -82,15 +94,19 @@ def rescore_take(sid, tid):
 # ---------------------------------------------------------------- 匯出／分享錄音（1.4）
 
 def _share_opts():
-    b = request.get_json(force=True) or {}
+    b = json_body()
     def num(k, lo, hi):
         try:
-            return max(lo, min(hi, float(b.get(k, 0))))
-        except (TypeError, ValueError):
+            v = float(b.get(k, 0))
+        except (TypeError, ValueError, OverflowError):
             return 0.0
+        return max(lo, min(hi, v)) if math.isfinite(v) else 0.0   # "nan" 夾起來會變成上限
+    reverb = b.get("reverb")
+    fmts = [f for f in body_field(b, "formats", list, ["mp3"]) if isinstance(f, str)]
     return {"vocal_db": num("vocal_db", -40, 12), "back_db": num("back_db", -40, 6), "inst_db": num("inst_db", -40, 6),
-            "reverb": b.get("reverb") if b.get("reverb") in SH.REVERB else "light", "polish": bool(b.get("polish", True)),
-            "formats": [f for f in (b.get("formats") or ["mp3"]) if f in ("mp3", "wav", "mp4", "png")] or ["mp3"],
+            "reverb": reverb if isinstance(reverb, str) and reverb in SH.REVERB else "light", "polish": bool(b.get("polish", True)),
+            # 去掉重複：["png", "png"] 也要走只做成績卡的快速路徑
+            "formats": list(dict.fromkeys(f for f in fmts if f in ("mp3", "wav", "mp4", "png"))) or ["mp3"],
             "range": "take" if b.get("range") == "take" else "full"}
 
 
@@ -150,7 +166,7 @@ def take_vocal(sid, tid, tag):
 @bp.post("/api/songs/<sid>/takes/delete")
 def delete_takes(sid):
     """批次刪除錄音。"""
-    ids = (request.get_json(force=True) or {}).get("ids") or []
+    ids = body_field(json_body(), "ids", list, [])
     n = 0
     for tid in ids:
         _, j, w = _take_paths(sid, str(tid))
@@ -224,8 +240,10 @@ def delete_take(sid, tid):
 @bp.post("/api/songs/<sid>/claude/coach")
 def claude_coach(sid):
     d = P.song_dir(sid)
-    tid = (request.get_json(force=True) or {}).get("take")
-    _, j, _ = _take_paths(sid, tid or "")
+    tid = json_body().get("take")
+    if not isinstance(tid, str) or not tid:   # fork（2.3.6 審查）：沒給或不是字串：照舊回 400，不是 500
+        raise P.UserError("找不到這次錄音")
+    _, j, _ = _take_paths(sid, tid)
     if not j.exists():
         raise P.UserError("找不到這次錄音")
     t = json.loads(j.read_text("utf-8"))

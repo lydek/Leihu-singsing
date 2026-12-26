@@ -110,7 +110,7 @@ def allow_microphone(window, base_url: str, done: list) -> None:
         wv = form.webview
 
         def on_permission(sender, args):
-            if str(args.Uri).startswith(base_url) and args.PermissionKind == CoreWebView2PermissionKind.Microphone:
+            if (str(args.Uri) + "/").startswith(base_url.rstrip("/") + "/") and args.PermissionKind == CoreWebView2PermissionKind.Microphone:
                 args.State = CoreWebView2PermissionState.Allow
 
         def attach():
