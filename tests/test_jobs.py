@@ -6,6 +6,9 @@ step_import 補鎖。D1–D6 是當時的問題編號。
 
 from __future__ import annotations
 
+import json
+import shutil
+
 import pytest
 
 
@@ -21,6 +24,24 @@ def queues(app_module, monkeypatch):
     return common.jobs, common.vjobs
 
 
+@pytest.fixture
+def song(app_module):
+    import pipeline as P
+
+    made = []
+
+    def make(sid: str) -> object:
+        d = P.LIB / sid
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "meta.json").write_text(json.dumps({"id": sid, "title": sid}), "utf-8")
+        made.append(d)
+        return d
+
+    yield make
+    for d in made:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def _running(q, kind: str, sid: str, label: str) -> str:
     jid = q.submit(kind, sid, lambda report: None, label=label)
     with q.lock:
@@ -28,6 +49,94 @@ def _running(q, kind: str, sid: str, label: str) -> str:
         q.state[jid]["status"] = "running"
         q.running[jid] = "gpu"
     return jid
+
+
+# ---------------------------------------------------------------- D2、D4：刪除歌曲
+
+
+@pytest.mark.parametrize("busy", ["jobs", "vjobs"])
+def test_delete_running_song_is_refused_and_queue_untouched(app_module, queues, song, busy):
+    """D2：有工作在執行時刪掉資料夾，那個工作接著會寫出殘缺的 meta.json。28 的 A5：拒絕時排隊中的工作照舊。"""
+    jobs, vjobs = queues
+    d = song("delbusy01")
+    if busy == "jobs":
+        _running(jobs, "process", "delbusy01", "all")
+        waiting = vjobs.submit("variant", "delbusy01", lambda report: None, label="2:1.0")
+    else:
+        _running(vjobs, "variant", "delbusy01", "2:1.0")
+        waiting = jobs.submit("process", "delbusy01", lambda report: None, label="pitch")
+    r = app_module.app.test_client().delete("/api/songs/delbusy01")
+    assert r.status_code == 400
+    assert "正在處理" in r.get_json()["error"]
+    assert d.exists()
+    q = vjobs if busy == "jobs" else jobs
+    assert q.get(waiting)["status"] == "queued"
+
+
+def test_delete_cancels_queued_jobs(app_module, queues, song):
+    """D4：刪掉的歌的排隊工作改成已取消，不再出現在 /api/status 的工作清單。"""
+    jobs, vjobs = queues
+    d = song("delqueue01")
+    a = jobs.submit("process", "delqueue01", lambda report: None, label="all")
+    b = vjobs.submit("variant", "delqueue01", lambda report: None, label="2:1.0")
+    other = jobs.submit("process", "delother01", lambda report: None, label="all")
+    r = app_module.app.test_client().delete("/api/songs/delqueue01")
+    assert r.status_code == 200
+    assert not d.exists()
+    assert jobs.get(a)["status"] == "cancelled"
+    assert vjobs.get(b)["status"] == "cancelled"
+    assert jobs.get(other)["status"] == "queued"  # 別首歌不受影響
+    assert [j["id"] for j in jobs.active() + vjobs.active()] == [other]
+
+
+def test_cancelled_song_jobs_leave_the_queue(app_module, queues, monkeypatch):
+    """Codex r4-1：cancel_song 只改狀態、留在 pending：一小時後 submit 清掉它的 state，
+    order()、active()、upcoming() 丟 KeyError（排在擋住的工作後面時，_next 碰不到它）。"""
+    import pipeline as P
+
+    jobs, _ = queues
+    _running(jobs, "process", "longsong01", "all")
+    jobs.submit("process", "waiting01", lambda report: None, label="all")
+    gone = jobs.submit("process", "deleted01", lambda report: None, label="all")
+    with jobs.lock:
+        jobs.cancel_song("deleted01")
+    assert gone not in [j for j, _ in jobs.pending]
+    t0 = P.time.time()
+    monkeypatch.setattr(P.time, "time", lambda: t0 + 3700)   # 超過一小時再排一個新工作
+    jobs.submit("process", "later01", lambda report: None, label="all")
+    assert gone not in jobs.state
+    assert list(jobs.order()) and jobs.active() and jobs.upcoming("all", 5) == ["waiting01", "later01"]
+
+
+def test_finished_state_still_in_queue_is_not_purged(app_module, queues, monkeypatch):
+    """清一小時前的工作紀錄時，還在 pending 的不清（防其他取消路徑留下同樣的情形）。"""
+    import pipeline as P
+
+    jobs, _ = queues
+    jid = jobs.submit("process", "stuck01", lambda report: None, label="all")
+    jobs.update(jid, status="cancelled")   # update 會補 finished，但沒有從 pending 拿掉
+    t0 = P.time.time()
+    monkeypatch.setattr(P.time, "time", lambda: t0 + 3700)
+    jobs.submit("process", "later02", lambda report: None, label="all")
+    assert jid in jobs.state
+    jobs.order()
+
+
+def test_delete_while_prefetching_is_refused(app_module, queues, song):
+    """28 的 A2：預先下載不是佇列裡的工作，刪掉資料夾後下載會再寫出殘缺的歌。"""
+    import pipeline as P
+
+    d = song("delprefetch1")
+    lock = P._dl_lock("delprefetch1")
+    lock.acquire()
+    try:
+        r = app_module.app.test_client().delete("/api/songs/delprefetch1")
+    finally:
+        lock.release()
+    assert r.status_code == 400
+    assert "下載" in r.get_json()["error"]
+    assert d.exists()
+    assert app_module.app.test_client().delete("/api/songs/delprefetch1").status_code == 200
 
 
 @pytest.mark.parametrize(("kind", "label"), [("process", "pitch"), ("process", "lyrics"), ("process", "pitch,lyrics"),
@@ -46,3 +155,84 @@ def test_queued_stem_job_does_not_block_variant(queues):
     jobs.submit("process", "stemsong01", lambda report: None, label="all")
     x = vjobs.submit("variant", "stemsong01", lambda report: None, label="2:1.0")
     assert vjobs._next(False, 1)[0] == x
+
+
+def test_delete_moves_folder_while_holding_queue_locks(app_module, queues, song, monkeypatch):
+    """Codex r4-2：確認沒有執行中的工作後就放開佇列鎖、再 rmtree：空窗裡新的工作可以開始讀寫刪到一半的歌。
+    改成拿著鎖時先把資料夾移走（新的工作找不到這首歌），rmtree 在鎖外做。"""
+    from leihu.web import library
+
+    jobs, vjobs = queues
+    d = song("delrace001")
+    seen = {}
+    real_replace, real_rmtree = library.os.replace, library.shutil.rmtree
+
+    def replace(a, b):
+        seen["replace_locked"] = jobs.lock.locked() and vjobs.lock.locked()
+        return real_replace(a, b)
+
+    def rmtree(p, **kw):
+        seen["rmtree_locked"] = jobs.lock.locked()
+        return real_rmtree(p, **kw)
+
+    monkeypatch.setattr(library.os, "replace", replace)
+    monkeypatch.setattr(library.shutil, "rmtree", rmtree)
+    r = app_module.app.test_client().delete("/api/songs/delrace001")
+    assert r.status_code == 200 and not d.exists()
+    assert seen == {"replace_locked": True, "rmtree_locked": False}
+    import pipeline as P
+    assert not (P.LIB / ".trash").exists()   # 複審 P3-1：清空就移掉，不會被算成一首歌
+
+
+def test_delete_failure_keeps_queued_jobs(app_module, queues, song, monkeypatch):
+    """Codex r4-3：刪除失敗（檔案被其他程式開著）時，排隊的工作原本已經全部取消、不會恢復。"""
+    from leihu.web import library
+
+    jobs, vjobs = queues
+    d = song("delfail001")
+    a = jobs.submit("process", "delfail001", lambda report: None, label="all")
+    b = vjobs.submit("variant", "delfail001", lambda report: None, label="2:1.0")
+
+    def locked(src, dst):
+        raise PermissionError(32, "另一個程式正在使用此檔案")
+
+    monkeypatch.setattr(library.os, "replace", locked)
+    r = app_module.app.test_client().delete("/api/songs/delfail001")
+    assert r.status_code == 400 and "刪不掉" in r.get_json()["error"]
+    assert d.exists()
+    assert jobs.get(a)["status"] == "queued" and vjobs.get(b)["status"] == "queued"
+
+
+class _StopRun(BaseException):
+    pass
+
+
+def test_run_rewrites_only_live_held_jobs(app_module, monkeypatch):
+    """Codex r4-8、複審 P3-7：走 _run（不是只呼叫 _next）：直播中背景工作被跳過、同時有工作在等分軌時，
+    只有背景工作改成「直播中暫停」，等分軌的說明照留。原本 _run 把所有排隊的工作都改寫。"""
+    import pipeline as P
+
+    q = P.Jobs(live_safe=True, wait_for=lambda st: st.get("song") == "busysong1")
+    wait = q.submit("variant", "busysong1", lambda r: None, label="2:1.0")
+    bg = q.submit("process", "bgsong001", lambda r: None, label="upgrade")
+    monkeypatch.setattr(P, "live_status", lambda cfg=None: {"hold": True, "reason": "偵測到 obs64"})
+
+    def stop(timeout=None):
+        raise _StopRun()
+
+    monkeypatch.setattr(q.cv, "wait", stop)
+    with pytest.raises(_StopRun):
+        q._run()
+    assert q.state[bg]["step"].startswith("直播中暫停（偵測到 obs64）")
+    assert q.state[wait]["step"] == "等這首歌的分軌處理完"
+
+
+def test_delete_twice_says_song_not_found(app_module, queues, song, monkeypatch):
+    """複審 P3-2：同一首歌連按兩次刪除，第二個請求通過 song_dir 時資料夾還在、拿到鎖時已經被移走：
+    原本 os.replace 丟 FileNotFoundError，回「刪不掉這首歌（檔案可能被其他程式開著）」。"""
+    import pipeline as P
+    from leihu.web import library
+
+    monkeypatch.setattr(library.P, "song_dir", lambda sid: P.LIB / sid)   # 模擬通過檢查後才被移走
+    r = app_module.app.test_client().delete("/api/songs/delgone001")
+    assert r.status_code == 400 and r.get_json()["error"] == "找不到這首歌"

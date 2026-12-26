@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 import time
 
 from flask import request
@@ -90,9 +91,11 @@ def queue_fine(sid: str) -> str:
     return jobs.submit("process", sid, run, label="fine")
 
 
-def submit_unfinished(sid: str, steps: list[str], label: str = "") -> str:
+def submit_unfinished(sid: str, steps: list[str], label: str | None = None) -> str:
     """2.3.5：補做沒處理完的歌（分離、旋律），做完如果還沒有歌詞，就上網找歌詞並套用最相符的版本。
-    以前重開練唱台時佇列不會保存，匯入到一半的歌會一直停在「旋律未完成」「無歌詞」。"""
+    以前重開練唱台時佇列不會保存，匯入到一半的歌會一直停在「旋律未完成」「無歌詞」。
+    label（fork，Codex r5-5）：「全部歌曲升級高品質分離」批次排的用 "unfinished"（在 LIVE_BACKGROUND，直播中暫停）；
+    使用者按單首優先處理的照舊用步驟當標籤，直播中照樣做。2.3.6 開程式後自動補排的用 "resume"（上游，同樣直播中暫停）。"""
     proc = P.process_song(sid, steps)
 
     def run(report, sid=sid, proc=proc):
@@ -108,8 +111,29 @@ def submit_unfinished(sid: str, steps: list[str], label: str = "") -> str:
     return jobs.submit("process", sid, run, label=label or ",".join(steps))
 
 
+def resume_steps(meta: dict) -> list[str]:
+    """fork（2.3.6 審查）：自動補做（resume）時，已經用 AI 分離完、只差旋律的歌只補旋律。上游一律重新分離：
+    直播中會用 CPU＋標準模型蓋掉已經做好的高品質分軌。"""
+    st = meta.get("steps") or {}
+    return ["pitch"] if st.get("separate") and meta.get("separation") == "uvr" else ["separate", "pitch"]
+
+
+def unfinished_steps(meta: dict) -> list[str]:
+    """fork（2.3.6 審查）：「全部歌曲升級高品質分離」的補做（unfinished）是要重新分離，但已經用高品質人聲分離模型分離完、
+    只差旋律的歌只補旋律（直播中按優先處理會用 CPU 標準模型重新分離，蓋掉高品質分軌）。"""
+    st = meta.get("steps") or {}
+    done = st.get("separate") and meta.get("separation") == "uvr" and meta.get("vocal_model") == "bs_roformer"
+    return ["pitch"] if done else ["separate", "pitch"]
+
+
+_YT_LOCK = threading.Lock()
+
+
 def yt_submit(sid: str, url: str) -> str:
-    return jobs.submit("process", sid, P.youtube_job(sid, url, after=after_process), label="youtube")
+    # fork：已經排了就用那一份（剛開程式時，背景排回佇列可能先排到剛加入的歌）；查和排在同一把鎖內，同時按兩次也只排一份
+    with _YT_LOCK:
+        return jobs.find("process", sid, "youtube") or jobs.submit(
+            "process", sid, P.youtube_job(sid, url, after=after_process), label="youtube")
 
 
 def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
@@ -146,7 +170,7 @@ def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
 
 
 def _downloading(sid: str) -> bool:
-    return any(j.get("song") == sid and j.get("status") in ("queued", "running") for j in jobs.active())
+    return jobs.song_queued_or_running(sid)   # fork（A7）
 
 
 def queue_max(sid: str) -> str:

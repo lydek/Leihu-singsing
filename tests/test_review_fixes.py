@@ -16,6 +16,37 @@ def client(app_module):
     return app_module.app.test_client()
 
 
+# ---------------------------------------------------------------- 全部暫停時不預先下載
+
+
+def test_prefetcher_idle_while_queue_paused(app_module, monkeypatch):
+    """YouTube 下載是 process 工作，全部暫停時不開始；預先下載原本只看 YT_PAUSE，照樣下載、寫硬碟。"""
+    import pipeline as P
+    from leihu.web import background
+    from leihu.web.common import jobs
+
+    class Stop(BaseException):
+        pass
+
+    slept = []
+
+    def sleep(s):   # 跑完一輪就停
+        slept.append(s)
+        if len(slept) > 1:
+            raise Stop
+
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    got = []
+    monkeypatch.setattr(jobs, "upcoming", lambda label, n: got.append(label) or ["x"])
+    monkeypatch.setattr(P, "prefetch_youtube", lambda sid: got.append(sid))
+    monkeypatch.setitem(P.YT_PAUSE, "on", False)
+    monkeypatch.setattr(jobs, "paused", True)
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # prefetcher 吞例外：出錯不能白過（T9）
+    with pytest.raises(Stop):
+        background.prefetcher()
+    assert got == []
+
+
 # ---------------------------------------------------------------- 4 GB 顯示卡的忙碌門檻
 
 

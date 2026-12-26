@@ -24,7 +24,9 @@ from .common import (
     jobs,
     json_body,
     num_arg,
+    resume_steps,
     submit_unfinished,
+    unfinished_steps,
     vjobs,
     yt_submit,
 )
@@ -241,6 +243,40 @@ def job_cancel(jid):
     return jsonify(ok=True)
 
 
+def _mark_dl_cancelled(sid: str) -> None:
+    try:
+        d = P.song_dir(sid)
+        if not P.read_meta(d).get("steps", {}).get("import"):
+            P.set_dl_state(d, "cancelled")
+    except Exception:
+        pass
+
+
+def _to_front(sid: str, j: dict) -> tuple[str, str] | None:
+    """排隊中的工作移到最前面，回傳 (工作, what)；已經不在排隊就回 None。"""
+    if j.get("label") in ("unfinished", "resume"):   # resume：上游 2.3.6 的自動補排，同樣在 LIVE_BACKGROUND
+        meta = P.read_meta(P.song_dir(sid))
+        steps = resume_steps(meta) if j.get("label") == "resume" else unfinished_steps(meta)
+        jid = _reprioritize_unfinished(sid, j["id"], steps)
+        return (jid, "process") if jid else None
+    return (j["id"], "moved") if jobs.to_front(j["id"]) else None
+
+
+def _reprioritize_unfinished(sid: str, old: str, steps: list[str] | None = None) -> str | None:
+    """fork（複審 P3-4）：「全部歌曲升級高品質分離」排的（和 2.3.6 開程式自動補排的 resume）在 LIVE_BACKGROUND，只移到最前面直播中還是會暫停；
+    取消後改用單首優先處理的步驟標籤重排到最前面（unfinished 一律是分離＋旋律）。已經不在排隊就回 None。"""
+    if not jobs.cancel(old, queued_only=True):   # 剛好開始了就不動
+        if (jobs.get(old) or {}).get("status") == "running":   # Codex r6-2：不能再往下補排一份
+            raise P.UserError("這首正在處理中")
+        return None
+    jid = submit_unfinished(sid, steps or ["separate", "pitch"])
+    jobs.to_front(jid)
+    return jid
+
+
+_PRIORITIZE_LOCK = threading.Lock()   # fork（Codex r6-2）：連按兩次時，第二次要看得到第一次重排的工作
+
+
 @bp.post("/api/songs/<sid>/prioritize")
 def prioritize(sid):
     """2.1.1「優先處理」：這首歌排到處理佇列最前面。
@@ -309,14 +345,23 @@ def yt_unlock():
     return jsonify(ok=True)
 
 
+def _user_paused() -> bool:
+    """fork：使用者要不要全部暫停。搬移歌曲庫時佇列一定停著，那時看設定裡記的。"""
+    return bool(P.load_config().get("queue_paused")) if P.STORAGE.get("held") else jobs.paused
+
+
 @bp.post("/api/jobs/pause-all")
+@_locked   # fork：狀態和設定一起換，搬移結束時才不會只看到換了一半的
 def jobs_pause_all():
     """2.1.1「全部暫停」：處理歌曲的工作都先停（處理中的那首在下一個進度點停下、讓出顯示卡）。
     on 省略時切換。錄音評分、匯出、KEY 轉換照常。"""
-    body = request.get_json(force=True, silent=True) or {}
-    on = body.get("on")
-    on = (not jobs.paused) if on is None else bool(on)
-    jobs.set_paused(on)
+    body = request.get_json(force=True, silent=True)
+    on = body.get("on") if isinstance(body, dict) else None   # 沒有 body、不是物件都當成切換
+    on = (not _user_paused()) if on is None else bool(on)
+    if P.STORAGE.get("held"):   # fork：搬移還沒做完先記著，搬完才照做；現在就繼續的話，排隊的歌會全部排到搬移前面
+        P.save_config({**P.load_config(), "queue_paused": on})
+    else:
+        jobs.set_paused(on)
     return jsonify(paused=on)
 
 

@@ -30,6 +30,17 @@ def song(app_module):
     shutil.rmtree(d, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- 2：自動補做只補沒做的步驟
+
+
+def test_2_resume_only_redoes_pitch_for_separated_songs(app_module):
+    from leihu.web import common
+
+    assert common.resume_steps({"steps": {"separate": True}, "separation": "uvr"}) == ["pitch"]
+    assert common.resume_steps({"steps": {"separate": True}, "separation": "dsp"}) == ["separate", "pitch"]
+    assert common.resume_steps({"steps": {}}) == ["separate", "pitch"]
+
+
 # ---------------------------------------------------------------- 4：LIANTAI_DATA 相對路徑
 
 
@@ -97,3 +108,33 @@ def test_13_writelines_is_stamped(app_module):
     s.writelines(["a\n", "b\n"])
     lines = buf.getvalue().splitlines()
     assert len(lines) == 2 and all(len(x) > 15 and x.endswith(("a", "b")) and x[2] == "-" for x in lines)
+
+
+def test_14_cancelled_queued_jobs_get_finished_time(app_module):
+    import pipeline as P
+
+    q = P.Jobs()
+    a = q.submit("export", SID, lambda r: None)
+    b = q.submit("variant", SID, lambda r: None, label="k1")
+    q.submit("variant", SID, lambda r: None, label="k2")
+    q.cancel(a)
+    q.cancel_queued("variant", SID, keep_label="k2")
+    assert q.state[a].get("finished") and q.state[b].get("finished")
+
+
+def test_r2_4_unfinished_only_redoes_pitch_after_hq_separation(app_module, monkeypatch, tmp_path):
+    """「全部歌曲升級高品質分離」是要重新分離，但已經用高品質人聲分離模型分離完、只差旋律的只補旋律；舊的標準模型照樣重新分離。"""
+    import pipeline as P
+    from leihu.web import background as B
+    from leihu.web import common
+
+    hq = {"steps": {"separate": True}, "separation": "uvr", "vocal_model": "bs_roformer"}
+    assert common.unfinished_steps(hq) == ["pitch"]
+    assert common.unfinished_steps({**hq, "vocal_model": "mdx"}) == ["separate", "pitch"]
+    assert common.unfinished_steps({"steps": {}}) == ["separate", "pitch"]
+    sent = []
+    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, label=None: sent.append((steps, label)))
+    monkeypatch.setattr(P, "song_dir", lambda sid: tmp_path)
+    monkeypatch.setattr(P, "read_meta", lambda d: hq)
+    B._resubmit("unf0000009", "unfinished")
+    assert sent == [(["pitch"], "unfinished")]

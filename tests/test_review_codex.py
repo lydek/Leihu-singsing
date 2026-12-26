@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+import threading
 
 import numpy as np
 import pytest
@@ -69,6 +70,56 @@ def test_n2_adopting_the_same_library_keeps_the_queue(queues, monkeypatch, app_m
     monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(P.LIB)})
     assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
     assert queues.state[reprocess]["status"] == "queued"
+
+
+# ---------------------------------------------------------------- 第 3 輪
+
+
+def _recognition(monkeypatch, P, during=lambda: None):
+    import gpu_worker as G
+
+    def call(*a, **k):
+        during()
+        return {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [], "lang": "zh",
+                "lang_note": "", "language": "zh"}
+
+    monkeypatch.setattr(G, "call", call)
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
+
+
+def test_n1_job_restored_after_restart_keeps_manual_lyrics(song, queues, monkeypatch, app_module):
+    """重開後不知道手動歌詞是不是排入之後存的：一律保留（辨識結果另存，可以切換）。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    mine = "[00:01.00]重開前改的"
+    (song / "lyrics.lrc").write_text(mine, "utf-8")
+    P.update_meta(song, lyrics_source="manual", steps={"import": True, "lyrics": True})
+    monkeypatch.setattr(B, "QUEUE_FILE", song / "queue.json")
+    monkeypatch.setattr(B, "_QUEUE_READY", threading.Event())
+    (song / "queue.json").write_text(json.dumps([{"song": SID, "label": "lyrics"}]), "utf-8")
+    B.restore_queue()
+    _recognition(monkeypatch, P)
+    monkeypatch.setattr(P, "search_lyrics_later", lambda *a, **k: None)
+    _, fn = queues.pending[0]
+    fn(lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == mine
+    assert "辨識" in (song / "lyrics_auto.lrc").read_text("utf-8")
+    assert not getattr(P.RESTORING, "on", False)
+
+
+def test_n1_resumed_downloads_are_marked_as_restored(monkeypatch, app_module):
+    import pipeline as P
+    from leihu.web import background as B
+
+    seen = []
+    monkeypatch.setattr(P, "pending_downloads", lambda: [{"id": "x", "dl_state": "queued", "source_url": "u"}])
+    monkeypatch.setattr(B, "yt_submit", lambda *a: seen.append(getattr(P.RESTORING, "on", False)))
+    B.resume_downloads()
+    assert seen == [True]
+    assert not getattr(P.RESTORING, "on", False)
 
 
 def _unsafe_rmdirs(nsi: str) -> list[str]:

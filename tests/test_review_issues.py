@@ -135,3 +135,19 @@ def test_f3_r3_setlist_files_that_are_not_setlists(setlist, app_module, body):
     assert client.get(f"/api/setlist?file={old}").status_code == 400
     assert client.post("/api/export/setlist", json={"file": old}).status_code == 400
     assert client.post("/api/setlist/clear").status_code == 200
+
+
+# ---------------------------------------------------------------- B2：設定檔讀改寫共用一把鎖
+
+
+def test_b2_every_config_rewrite_holds_the_config_lock(monkeypatch, app_module):
+    import pipeline as P
+    from leihu.web import common
+
+    held = []
+    monkeypatch.setattr(P, "save_config", lambda cfg: held.append(P.CONFIG_LOCK._is_owned()))
+    q = P.Jobs()
+    q.set_paused(True)
+    app_module.app.test_client().post("/api/yt-unlock")
+    assert common._SETTINGS_LOCK is P.CONFIG_LOCK
+    assert held == [True, True]

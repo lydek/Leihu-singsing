@@ -1,0 +1,111 @@
+"""上游 2.4.4 同步：新行為和 fork 的調整（docs/refactor-port-plan.md 3.21「v2.4.4 同步」）。"""
+
+from __future__ import annotations
+
+import json
+import shutil
+import threading
+import time
+
+import pytest
+
+SID = "upstr24401"
+
+
+@pytest.fixture
+def P(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+
+    monkeypatch.setattr(P, "_SONG_CACHE", {})
+    monkeypatch.setattr(P, "_SONG_CACHE_NEW", 0)
+    monkeypatch.setattr(P, "SONG_CACHE_FILE", tmp_path / "cache.json")
+    return P
+
+
+@pytest.fixture
+def song(P):
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {"import": True, "separate": True}}), "utf-8")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def bg(app_module, monkeypatch):
+    from leihu.web import background
+
+    monkeypatch.setattr(background, "_LEAD_TRIED", set())
+    monkeypatch.setattr(background, "_VARIANT_USED", {})
+    monkeypatch.setattr(background.time, "sleep", lambda s: None)
+    # 不看這台電腦有沒有開直播程式：hold 時掃描會一直等，上面的 sleep 又不等，會空轉停不下來
+    monkeypatch.setattr(background.P, "live_status", lambda *a: {"hold": False})
+    return background
+
+
+def test_restore_skips_songs_already_queued(app_module, monkeypatch, P):
+    from leihu.web import background
+
+    sent = []
+    monkeypatch.setattr(P, "pending_downloads", lambda: [{"id": i, "dl_state": "queued", "source_url": "u"} for i in ("aaaaaa", "bbbbbb")])
+    monkeypatch.setattr(background, "yt_submit", lambda sid, url: sent.append(sid))
+    monkeypatch.setattr(background.jobs, "song_queued_or_running", lambda sid, **k: sid == "aaaaaa")
+    background.resume_downloads()
+    assert sent == ["bbbbbb"]
+
+
+def test_same_download_requested_twice_at_once_is_queued_once(app_module, monkeypatch):
+    from leihu.web import common
+
+    queued = []
+
+    def find(kind, sid, label=""):
+        hit = queued[0] if queued else None
+        time.sleep(0.05)   # 沒有鎖的話，兩邊都會在對方排進去之前查完
+        return hit
+
+    monkeypatch.setattr(common.jobs, "find", find)
+    monkeypatch.setattr(common.jobs, "submit", lambda *a, **k: queued.append(f"j{len(queued)}") or queued[-1])
+    ts = [threading.Thread(target=common.yt_submit, args=(SID, "u")) for _ in range(2)]
+    for x in ts:
+        x.start()
+    for x in ts:
+        x.join()
+    assert queued == ["j0"]
+
+
+@pytest.fixture
+def queue(bg, monkeypatch, tmp_path):
+    """真的佇列（只排隊不執行）和空的 queue.json；回傳（佇列, 存檔）。"""
+    q = bg.jobs
+    monkeypatch.setattr(q, "state", {})
+    monkeypatch.setattr(q, "pending", [])
+    monkeypatch.setattr(q, "running", {})
+    monkeypatch.setattr(bg, "QUEUE_FILE", tmp_path / "queue.json")
+    monkeypatch.setattr(bg, "_QUEUE_READY", threading.Event())
+    return q, lambda *items: bg.QUEUE_FILE.write_text(json.dumps([{"song": s, "label": x} for s, x in items]), "utf-8")
+
+
+def test_restore_queue_ignores_jobs_the_user_cancelled(song, bg, queue):
+    """取消了的工作還沒被移出佇列：不能當成使用者排過，不然上次的工作就永久不見了。"""
+    q, save = queue
+    save((SID, "upgrade"))
+    assert q.cancel(q.submit("process", SID, lambda r: None, label="separate,pitch"))
+    bg.restore_queue()
+    assert list(bg._active_labels(SID).values()) == ["upgrade"]
+
+
+def test_restore_queue_sees_jobs_queued_while_restoring(song, bg, queue, monkeypatch):
+    q, save = queue
+    save(("upstr24402", "upgrade"), (SID, "separate,pitch,lyrics"), (SID, "separate,pitch"), ("upstr24403", "upgrade"))
+    real = bg._resubmit
+
+    def resubmit(sid, label):
+        if sid == "upstr24402":   # 排回第一首時，使用者按了最後一首
+            q.submit("process", "upstr24403", lambda r: None, label="separate,pitch")
+        else:
+            real(sid, label)
+    monkeypatch.setattr(bg, "_resubmit", resubmit)
+    bg.restore_queue()
+    assert list(bg._active_labels("upstr24403").values()) == ["separate,pitch"]
+    assert list(bg._active_labels(SID).values()) == ["separate,pitch,lyrics", "separate,pitch"]   # 上次就有的兩種都排回
