@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
 
@@ -95,6 +96,130 @@ def G(app_module, monkeypatch):
 
     monkeypatch.setattr(G.CURRENT, "check", None, raising=False)
     return G
+
+
+def test_r1_hello_is_sent_only_after_pipeline_imports(G, monkeypatch):
+    """import pipeline 失敗的子程序不能先報到，主程式才會當成啟動失敗、改用 CPU 備援。"""
+    import multiprocessing.connection
+    import sys
+
+    from leihu import logstamp
+
+    sent = []
+
+    class Conn:
+        def send(self, msg):
+            sent.append(msg)
+
+    monkeypatch.setattr(multiprocessing.connection, "Client", lambda *a, **k: Conn())
+    monkeypatch.setattr(G, "_watch_parent", lambda pid: None)
+    monkeypatch.setattr(logstamp, "install", lambda: None)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+    monkeypatch.setitem(sys.modules, "pipeline", None)   # import pipeline 丟 ImportError
+    with pytest.raises(ImportError):
+        G.serve("addr", "00", 1)
+    assert sent == []
+
+
+class _Conn:
+    def __init__(self, send=None, recv=None):
+        self.send_error, self.recv_error = send, recv
+
+    def send(self, msg):
+        if self.send_error:
+            raise self.send_error
+
+    def poll(self, t):
+        return True
+
+    def recv(self):
+        raise self.recv_error
+
+    def close(self):
+        pass
+
+
+class _Proc:
+    pid = 999999
+    returncode = 3
+    _handle = 0
+
+    def __init__(self):
+        self.killed = False
+        self.stdin = io.BytesIO()   # S8：authkey 從標準輸入傳
+
+    def poll(self):
+        return 3 if self.killed else None
+
+    def wait(self, timeout=None):
+        return 3
+
+    def kill(self):
+        self.killed = True
+
+
+@pytest.mark.parametrize("conn", [_Conn(send=BrokenPipeError(232, "pipe")), _Conn(recv=EOFError())])
+def test_r1_dead_worker_reports_exit_reason(G, monkeypatch, conn):
+    pool = G.Pool()
+    w = G._Worker(_Proc(), conn, 999999)
+    monkeypatch.setattr(pool, "_acquire", lambda: w)
+    monkeypatch.setattr(pool, "_drop", lambda worker: None)
+    with pytest.raises(RuntimeError, match="意外結束（代碼 3）"):
+        pool.call("probe")
+
+
+class _Cancelled(Exception):
+    pass
+
+
+def _cancel():
+    raise _Cancelled()
+
+
+def test_r2_waiting_for_a_free_worker_can_be_cancelled(G, monkeypatch):
+    pool = G.Pool()
+    pool.started = True
+    pool.starting = G.MAX_WORKERS
+    monkeypatch.setattr(G.CURRENT, "check", _cancel)
+    monkeypatch.setattr(pool.cv, "wait", lambda t=None: pytest.fail("沒有檢查停止就開始等"))
+    with pytest.raises(_Cancelled):
+        pool._acquire()
+
+
+def test_r2_waiting_for_spawn_can_be_cancelled_and_kills_child(G, monkeypatch):
+    import types
+
+    pool = G.Pool()
+    pool.listener = types.SimpleNamespace(address="addr")
+    proc = _Proc()
+    monkeypatch.setattr(G.subprocess, "Popen", lambda *a, **k: proc)
+    monkeypatch.setattr(G, "_bind_to_job", lambda p: None)
+    monkeypatch.setattr(G, "_kill_tree", lambda p: None)
+    monkeypatch.setattr(G, "SPAWN_TIMEOUT", 5.0)
+    monkeypatch.setattr(G.CURRENT, "check", _cancel)
+    with pytest.raises(_Cancelled):
+        pool._spawn()
+    assert proc.killed
+
+
+def test_n3_worker_that_starts_during_shutdown_is_discarded(G, monkeypatch):
+    pool = G.Pool()
+    pool.started = True
+    made = []
+
+    def spawn():
+        w = G._Worker(_Proc(), _Conn(), 999999)
+        w.kill = lambda w=w: setattr(w.proc, "killed", True)
+        made.append(w)
+        if len(made) == 1:
+            pool.shutdown()   # 啟動途中搬移歌曲庫
+        return w
+
+    monkeypatch.setattr(pool, "_spawn", spawn)
+    got = pool._acquire()
+    assert got is made[1]
+    assert made[0].proc.killed
+    assert pool.workers == [made[1]]
 
 
 # ---------------------------------------------------------------- F2、F3、R3、L4：檔案與匯入

@@ -54,6 +54,35 @@ def test_4_desktop_resolves_relative_data_dir_before_chdir(tmp_path):
     assert Path(out.read_text("utf-8")) == (tmp_path / "rel-data").resolve()
 
 
+# ---------------------------------------------------------------- 5、11：gpu_worker
+
+
+class _Conn:
+    def __init__(self, msg):
+        self.msg, self.closed = msg, False
+
+    def recv(self):
+        if isinstance(self.msg, Exception):
+            raise self.msg
+        return self.msg
+
+    def close(self):
+        self.closed = True
+
+
+def test_5_hello_after_spawn_gave_up_is_closed(app_module):
+    """取消、逾時之後才來的報到、格式不對、收不到的：沒人會領，連線要關、不留在 hello。"""
+    import gpu_worker as G
+
+    pool = G.Pool.__new__(G.Pool)
+    pool.cv, pool.hello, pool.waiting = threading.Condition(), {}, {"tok1"}
+    late, bad, broken, ok = _Conn(("hello", 1, "old")), _Conn(("x",)), _Conn(EOFError()), _Conn(("hello", 2, "tok1"))
+    for c in (late, bad, broken, ok):
+        pool._hello(c)
+    assert late.closed and bad.closed and broken.closed and not ok.closed
+    assert pool.hello == {"tok1": (2, ok)}
+
+
 # ---------------------------------------------------------------- 顯示卡一次做幾個工作
 
 
@@ -120,6 +149,31 @@ def test_14_cancelled_queued_jobs_get_finished_time(app_module):
     q.cancel(a)
     q.cancel_queued("variant", SID, keep_label="k2")
     assert q.state[a].get("finished") and q.state[b].get("finished")
+
+# ---------------------------------------------------------------- 第 2 輪（對 3f54e49 的審查）
+
+
+def test_r2_1_spawn_registers_token_before_starting_child(app_module, monkeypatch):
+    """子程式報到得比 _spawn 登記還快時不能被 _hello 當成沒人要的關掉：開子程式之前就要登記；開不起來時要拿掉。"""
+    import types
+
+    import gpu_worker as G
+
+    pool = G.Pool.__new__(G.Pool)
+    pool.cv, pool.hello, pool.waiting = threading.Condition(), {}, set()
+    pool.listener, pool.authkey, pool.cpu, pool.label = types.SimpleNamespace(address=("127.0.0.1", 1)), b"k", False, "測試"
+    seen = []
+
+    def popen(*a, **k):
+        seen.append(set(pool.waiting))
+        raise OSError("開不起來")
+    monkeypatch.setattr(G.subprocess, "Popen", popen)
+    with pytest.raises(OSError):
+        pool._spawn()
+    assert len(seen[0]) == 1 and pool.waiting == set()
+    short = _Conn(("hello",))
+    pool._hello(short)   # 長度不對：不能丟 IndexError、連線要關
+    assert short.closed
 
 
 def test_r2_4_unfinished_only_redoes_pitch_after_hq_separation(app_module, monkeypatch, tmp_path):
