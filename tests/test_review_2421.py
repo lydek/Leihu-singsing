@@ -6,6 +6,7 @@ from __future__ import annotations
 import importlib.util
 import io
 import os
+import shutil
 import subprocess
 import sys
 import types
@@ -13,6 +14,8 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 @pytest.fixture
@@ -109,6 +112,21 @@ def test_t_whisper_cpu_default_precision_still_falls_back_to_int8(monkeypatch, c
     run, built, calls = _whisper_stub(monkeypatch, "out of memory", device="cpu", compute_type="float32")
     run()
     assert built and built[0]["compute_type"] == "int8" and [c[0] for c in calls] == ["gpu", "cpu"]
+
+
+# ---------------------------------------------------------------- installer.detect_gpu
+
+
+@pytest.fixture
+def installer(tmp_path, monkeypatch):
+    shutil.copy2(ROOT / "installer.py", tmp_path / "installer.py")
+    spec = importlib.util.spec_from_file_location("installer_2421", tmp_path / "installer.py")
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    monkeypatch.setattr(mod, "say", lambda *a, **k: None)
+    monkeypatch.setattr(mod, "_smi_candidates", lambda: [])
+    yield mod
+    mod.LOG.close()
 
 
 # ---------------------------------------------------------------- _sample_gpu_load
@@ -552,6 +570,14 @@ def test_claude_summary_non_finite_numbers_stay_valid_json(app_module, monkeypat
     assert s["total"]["calls"] == 1 and s["balance"] is None
     json.dumps(s, allow_nan=False)   # 前端 JSON.parse 讀得懂
     assert C.session_cost() == 0.5   # /api/status 每秒呼叫：不能丟例外，只算格式正確的那筆   # 前端 JSON.parse 讀得懂
+
+
+def test_installer_powershell_timeout_returns_empty(installer, monkeypatch):
+    def run(*a, **k):
+        raise subprocess.TimeoutExpired("powershell", k.get("timeout"))
+
+    monkeypatch.setattr(installer.subprocess, "run", run)
+    assert installer.powershell("Get-CimInstance Win32_VideoController") == ""
 
 
 @pytest.mark.parametrize("url, body", [

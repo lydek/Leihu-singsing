@@ -5,7 +5,7 @@
 
 做的事：
   1. 關閉正在執行的雷虎練唱台
-  2. 偵測 NVIDIA 顯示卡，安裝相符的 PyTorch（CUDA 12.8／12.6 或 CPU 版）
+  2. 偵測 NVIDIA 或支援的 AMD 顯示卡，安裝相符的 PyTorch（CUDA 12.8／12.6、ROCm 或 CPU 版）
   3. 安裝其餘套件，並固定 ONNX Runtime 1.22（CUDA 12）
   4. 清掉舊版殘留檔案，檢查每個元件都能正常載入
   5. 預先下載 AI 模型
@@ -102,8 +102,7 @@ def progress(frac: float, detail: str = "") -> None:
         pass
 
 
-def step(n: int, total: int, title: str) -> None:
-    say(f"\n[{n}/{total}] {title}")
+RUN_TIMEOUT = 7200   # fork（O21）：pip 等子程序的整體逾時（秒）。PyTorch 約 2.8 GB，慢的網路也要留足時間
 
 
 def run(args: list[str], quiet: bool = True, on_line=None) -> int:
@@ -112,24 +111,47 @@ def run(args: list[str], quiet: bool = True, on_line=None) -> int:
                PIP_NO_WARN_SCRIPT_LOCATION="1")
     p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", env=env)
-    for line in p.stdout:
-        line = line.rstrip()
-        LOG.write("  " + line + "\n")
-        if on_line:
-            on_line(line)
-        if not quiet or line.startswith("ERROR"):
-            say("  " + line[:150])
-    return p.wait()
+    import threading
+    timed_out = []
+
+    def kill():   # 網路卡住時不會永遠停在這裡：逾時就連同子程序一起結束
+        timed_out.append(True)
+        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+    timer = threading.Timer(RUN_TIMEOUT, kill)
+    timer.daemon = True
+    timer.start()
+    try:
+        for line in p.stdout:
+            line = line.rstrip()
+            LOG.write("  " + line + "\n")
+            if on_line:
+                on_line(line)
+            if not quiet or line.startswith("ERROR"):
+                say("  " + line[:150])
+        code = p.wait()
+    finally:
+        timer.cancel()
+    if timed_out:
+        say(f"  ! 執行超過時間限制，已停止：{' '.join(args[:4])}")
+        return code or 1
+    return code
 
 
 def pip(*args: str, on_line=None) -> int:
     return run([str(PY), "-m", "pip", *args], on_line=on_line)
 
 
-def powershell(script: str) -> str:
+def powershell(script: str, **env: str) -> str:
+    """env：傳給腳本的值（腳本裡用 $env:名稱 讀）。路徑一律這樣傳，不嵌進腳本字串（fork，38：
+    路徑含「'」時腳本會語法錯誤，也能被注入指令）。"""
     enc = base64.b64encode(script.encode("utf-16-le")).decode()
-    r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
-                        "-EncodedCommand", enc], capture_output=True, text=True, encoding="utf-8", errors="replace")
+    try:
+        r = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass",
+                            "-EncodedCommand", enc], capture_output=True, text=True, encoding="utf-8", errors="replace",
+                           env=dict(os.environ, **env), timeout=120)
+    except subprocess.TimeoutExpired:   # WMI 卡住時不讓安裝程式一直停著：當成沒有輸出（找不到程序／顯示卡）
+        LOG.write("powershell timeout\n")
+        return ""
     return r.stdout.strip()
 
 
@@ -158,8 +180,10 @@ def stop_app() -> None:
         "$all = Get-CimInstance Win32_Process;"
         "$keep = @(); $p = %d; while ($p) { $keep += $p; $p = ($all | Where-Object ProcessId -eq $p).ParentProcessId; if ($keep.Count -gt 8) { break } };"
         "$all | Where-Object { ($_.Name -like 'python*.exe') -and ($keep -notcontains $_.ProcessId) -and "
-        "($_.ExecutablePath -like '%s*') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }"
-        % (os.getpid(), str(Path(sys.prefix))))
+        # fork（38）：路徑用環境變數傳、用 StartsWith 比對。嵌進單引號字串時路徑含「'」會語法錯誤，-like 還會把 [ ] 當萬用字元
+        "$_.ExecutablePath -and $_.ExecutablePath.StartsWith($env:LEIHU_PREFIX, [StringComparison]::OrdinalIgnoreCase) }"
+        " | ForEach-Object { Stop-Process -Id $_.ProcessId -Force; $_.ProcessId }"
+        % os.getpid(), LEIHU_PREFIX=str(Path(sys.prefix)) + os.sep)
     if out:
         say(f"  已關閉正在執行的雷虎練唱台（{out.count(chr(10)) + 1} 個程序）")
         time.sleep(2)
@@ -289,6 +313,18 @@ def _sha(path: Path) -> str:
     return h.hexdigest()
 
 
+def _part_complete(e: Exception, have: int, tmp: Path, sha256: str, last: bool) -> bool:
+    """fork：下載失敗後要不要直接用 .part。上次中斷在改名前、.part 已經下載完時，從檔尾續傳會回 416：
+    核對正確就用（回 True）；不正確就刪掉，下次從頭下載。最後一次還是失敗就丟出原本的錯誤。"""
+    if have and getattr(e, "code", None) == 416:
+        if not sha256 or _sha(tmp) == sha256:
+            return True
+        tmp.unlink(missing_ok=True)
+    if last:
+        raise e
+    return False
+
+
 def download(url: str, dest: Path, sha256: str = "", label: str = "", part: tuple[float, float] = (0, 1)) -> Path:
     """下載檔案並更新進度條；中斷過的檔案會從斷點續傳，下載完核對 SHA-256。"""
     import urllib.request
@@ -318,17 +354,23 @@ def download(url: str, dest: Path, sha256: str = "", label: str = "", part: tupl
                         frac = done / total if total else 0
                         progress(part[0] + (part[1] - part[0]) * frac,
                                  f"{label} {_fmt_mb(done)}/{_fmt_mb(total)}  {speed / 1e6:.1f} MB/s")
+                if total and done < total:   # 伺服器提早結束連線：當成網路錯誤，下一輪從斷點續傳
+                    raise OSError("連線中斷")
             break
         except Exception as e:
             LOG.write(f"download {url} attempt {attempt + 1}: {e}\n")
-            if attempt == 3:
-                raise
+            if _part_complete(e, have, tmp, sha256, last=attempt == 3):
+                break
             time.sleep(3)
     if sha256 and _sha(tmp) != sha256:
         tmp.unlink(missing_ok=True)
         raise RuntimeError(f"{dest.name} 下載不完整（檢查碼不符），請重新執行安裝")
     tmp.replace(dest)
     return dest
+
+
+class NoChecksum(RuntimeError):
+    """PyTorch 套件清單沒有檢查碼。pip 用同一份清單，也沒辦法核對，所以不能改走 pip。"""
 
 
 def _wheel_links(tag: str) -> list[tuple[str, str, str]]:
@@ -344,7 +386,9 @@ def _wheel_links(tag: str) -> list[tuple[str, str, str]]:
         m = re.search(r'href="([^"]*' + re.escape(fname) + r')(?:#sha256=([0-9a-f]{64}))?"', html)
         if not m:
             raise RuntimeError(f"清單裡找不到 {fname}")
-        out.append((urllib.parse.urljoin(index, m.group(1)), urllib.parse.unquote(fname), m.group(2) or ""))
+        if not m.group(2):   # 沒有檢查碼：直接下載和 pip 都沒辦法核對，停止安裝（O13）
+            raise NoChecksum(f"清單裡的 {fname} 沒有檢查碼")
+        out.append((urllib.parse.urljoin(index, m.group(1)), urllib.parse.unquote(fname), m.group(2)))
     return out
 
 
@@ -373,6 +417,30 @@ def check_gpu_kernels(tag: str) -> str:
     return tag
 
 
+def _verified_links(tag: str) -> list[tuple[str, str, str]]:
+    """套件清單（含檢查碼）。連不上重試 3 次；沒有檢查碼（NoChecksum）不重試。"""
+    for attempt in range(3):
+        try:
+            return _wheel_links(tag)
+        except NoChecksum:
+            raise
+        except Exception as e:
+            LOG.write(f"wheel links {tag} attempt {attempt + 1}: {e}\n")
+            if attempt == 2:
+                raise
+            time.sleep(3)
+    raise AssertionError("unreachable")
+
+
+def _download_wheels(links: list[tuple[str, str, str]]) -> list[Path]:
+    files = []
+    for i, (url, fname, sha) in enumerate(links):
+        # torch 本體佔了絕大部分，給它進度條的 85%
+        part = (0, 0.85) if i == 0 else (0.85 + 0.05 * (i - 1), 0.85 + 0.05 * i)
+        files.append(download(url, DL / fname, sha, fname.split("-")[0], part))
+    return files
+
+
 def install_torch(tag: str) -> bool:
     want = {k: f"{v}+{tag}" for k, v in TORCH.items()}
     have = installed_versions()
@@ -383,21 +451,26 @@ def install_torch(tag: str) -> bool:
             return True
         say("  PyTorch 檔案不完整（可能是上次安裝中斷），重新安裝…")
     say(f"  下載 PyTorch {TORCH['torch']}（{tag}）{'，約 2.8 GB' if tag != 'cpu' else '，約 200 MB'}…")
-    files = []
     try:
-        links = _wheel_links(tag)
-        for i, (url, fname, sha) in enumerate(links):
-            # torch 本體佔了絕大部分，給它進度條的 85%
-            part = (0, 0.85) if i == 0 else (0.85 + 0.05 * (i - 1), 0.85 + 0.05 * i)
-            files.append(download(url, DL / fname, sha, fname.split("-")[0], part))
+        links = _verified_links(tag)
+    except Exception as e:   # O13：拿不到含檢查碼的清單，直接下載和 pip 都沒辦法核對：停止
+        say(f"  ! 取得 PyTorch 套件清單失敗（{e}），沒有檢查碼就不安裝。請確認網路連線後重新執行")
+        return False
+    try:
+        files = _download_wheels(links)
     except Exception as e:
-        say(f"  直接下載失敗（{e}），改由 pip 下載…")
+        say(f"  直接下載失敗（{e}），改由 pip 下載（核對同樣的檢查碼）…")
         files = []
     progress(0.95, "安裝 PyTorch 套件")
     if files:
         code = pip("install", "--force-reinstall", "--no-deps", *map(str, files))
     else:
-        code = pip("install", "--force-reinstall", "--no-deps", *[f"{k}=={v}" for k, v in TORCH.items()],
+        # O13：pip 預設遇到沒有檢查碼的連結也會安裝，所以用清單的檢查碼加 --require-hashes
+        req = DL / f"torch-{tag}-hashes.txt"
+        req.parent.mkdir(parents=True, exist_ok=True)
+        req.write_text("".join(f"{k}=={v}+{tag} --hash=sha256:{sha}\n"
+                               for (k, v), (_, _, sha) in zip(TORCH.items(), links, strict=True)), "utf-8")
+        code = pip("install", "--force-reinstall", "--no-deps", "--require-hashes", "-r", str(req),
                    "--index-url", f"https://download.pytorch.org/whl/{tag}",
                    on_line=lambda l: progress(0.5, l.strip()[:46]) if "Downloading" in l else None)
     if code and tag == "cu128":
@@ -496,8 +569,9 @@ CHECKS = [   # (名稱, 檢查程式, 壞掉時要重裝的套件)
     ("音高分析", "import torchcrepe; print('ok')", ["torchcrepe"]),
     ("視窗介面", "import webview; print('ok')", ["pywebview", "pythonnet"]),
     ("日文假名標音", "import sudachipy, sudachidict_small; print('ok')", ["sudachipy", "sudachidict_small"]),
-    ("程式本體", "import app; print(app.VERSION)", ["flask", "numpy", "scipy", "soundfile", "librosa", "pedalboard",
-                                                     "opencc-python-reimplemented", "anthropic", "imageio-ffmpeg"]),
+    # fork（7b-1、2.3.6 審查）：讀音訊直接用 soxr（leihu/audio_io.py），import app 不會載入，另外檢查
+    ("程式本體", "import app, soxr; print(app.VERSION)", ["flask", "numpy", "scipy", "soundfile", "soxr", "librosa", "pedalboard",
+                                                           "opencc-python-reimplemented", "anthropic", "imageio-ffmpeg"]),
 ]
 
 

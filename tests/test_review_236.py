@@ -184,6 +184,16 @@ def test_11_cpu_fallback_uses_the_reason_read_with_the_check(app_module, monkeyp
     assert got == ["DLL 載入失敗"]
 
 
+# ---------------------------------------------------------------- 6：安裝檢查
+
+
+def test_6_installer_checks_soxr():
+    import installer
+
+    body = next(c for c in installer.CHECKS if c[0] == "程式本體")
+    assert "soxr" in body[1] and "soxr" in body[2]
+
+
 # ---------------------------------------------------------------- 顯示卡一次做幾個工作
 
 
