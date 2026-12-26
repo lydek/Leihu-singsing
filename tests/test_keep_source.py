@@ -251,6 +251,23 @@ def test_storage_never_counts_or_deletes_the_source(P, kept):
     assert _names(kept) == ["source.opus"]
 
 
+@pytest.mark.parametrize("source", ["complete", "cut", "unreadable"])
+def test_leftover_original_goes_only_when_the_source_is_good(P, kept, source):
+    """匯入時沒刪掉的 original.*（被別的程式佔住）：「壓縮分軌」確認原曲和三軌都完整才刪。"""
+    P.separate_dsp(kept, _quiet)
+    if source == "cut":
+        sf.write(kept / "source.opus", _tone()[:48000], 48000, format="OGG", subtype="OPUS")   # 3 秒剩 1 秒
+    elif source == "unreadable":
+        (kept / "source.opus").write_bytes(b"x")
+    (kept / "original.webm.part").write_bytes(b"x" * 1000)
+    assert P.storage_report()["removable"] == 1000
+    P.compact_song(kept)
+    if source == "complete":
+        assert _names(kept) == ["source.opus"] and P.storage_report()["removable"] == 0
+    else:
+        assert _names(kept) == ["original.webm.part", "source.opus"]
+
+
 # ---------------------------------------------------------------- YouTube
 
 

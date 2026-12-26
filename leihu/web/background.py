@@ -209,7 +209,7 @@ def remove_duet_leftovers() -> None:
             except OSError:
                 pass
     try:
-        dirs = [d for d in P.LIB.iterdir() if d.is_dir()]
+        dirs = [d for d in P.LIB.iterdir() if d.is_dir() and P._SONG_ID_RE.fullmatch(d.name.lower())]   # fork：使用者放的備份不碰
     except OSError:
         return
     for d in dirs:

@@ -710,17 +710,23 @@ class Jobs:
         G.CURRENT.cpu_fallback = None   # fork（第 7 批）：gpu_worker 改用 CPU 處理程式時記下原因
         try:
             fn(report)
-            self.update(jid, status="done", step="完成", progress=1.0)
+            st = self.state.get(jid) or {}   # fork：工作自己回報到 100% 的那句是結果（省下多少、哪幾首要再壓縮一次），留著
+            self.update(jid, status="done", step=st.get("step") if st.get("progress") == 1 else "完成", progress=1.0)
         except JobDeferred as e:
-            paused = bool(e.args) and e.args[0] == "paused"
+            why = e.args[0] if e.args else ""
+            paused = why == "paused"
+            on_cancel = getattr(fn, "on_cancel", None)   # 只有工作自己帶的（auto_align）；submit 另外給的，工作結束時自己會做
             with self.cv:
                 self.state[jid].pop("pause", None)
-                self.state[jid].update(status="queued", progress=0.0,
-                                       step="已全部暫停，繼續後重新開始這首" if paused else "直播中暫停，結束後重新開始")
-                if paused:
-                    self.pending.insert(0, (jid, fn))   # 繼續處理時先做這首
-                else:
-                    self.pending.append((jid, fn))
+                stopped = self._stopped(jid, on_cancel)   # fork：讓位的同時按了停止，不排回佇列
+                if not stopped:
+                    self.state[jid].update(status="queued", progress=0.0,
+                                           step={"paused": "已全部暫停，繼續後重新開始這首", "waiting": "先做其他工作，之後接著做"}
+                                           .get(why, "直播中暫停，結束後重新開始"))
+                    if paused:
+                        self.pending.insert(0, (jid, fn))   # 繼續處理時先做這首
+                    else:
+                        self.pending.append((jid, fn))
             free_gpu()
         except JobCancelled:
             self.update(jid, status="cancelled", step="已取消")

@@ -6,7 +6,7 @@ import threading
 import time
 from pathlib import Path
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 import pipeline as P
 
@@ -24,12 +24,17 @@ def storage():
 
 @bp.post("/api/storage/compact")
 def storage_compact():
-    """把舊歌曲的 WAV 分軌轉成 FLAC（無損）、刪掉不需要的原始檔。排進處理佇列，和處理歌曲不會同時進行。"""
+    """壓縮還沒壓縮過的分軌（三軌降位元，有損）、刪掉不需要的原始檔。排進處理佇列，和處理歌曲不會同時進行。
+    以前同一個請求是無損轉換：要明確帶 reduce_stems，更新前就開著的舊頁面才不會沒有警告就變成有損。"""
+    b = request.get_json(force=True, silent=True)   # 舊頁面不帶內容：也要看得到下面的說明，不是「請求失敗」
+    if not isinstance(b, dict) or b.get("reduce_stems") is not True:
+        return jsonify(error="壓縮分軌無法復原，請重新整理頁面後再按一次"), 400
     j = jobs.find("process", "", "compact")
     if j:
         return jsonify(job=j)
-    busy = lambda sid: any(x.get("song") == sid and x.get("status") in ("queued", "running") for x in vjobs.active())
-    jid = jobs.submit("process", "", lambda report: P.compact_library(report, busy), label="compact")
+    busy = vjobs.song_queued_or_running   # fork（A7）：這首有 KEY 轉換排隊中或執行中就先不壓縮
+    before: dict = {}
+    jid = jobs.submit("process", "", lambda report: P.compact_library(report, busy, before), label="compact")
     return jsonify(job=jid)
 
 

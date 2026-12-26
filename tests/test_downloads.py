@@ -299,6 +299,20 @@ def test_resume_clears_pause_of_running_job(app_module):
     assert not q.get(jid).get("pause")
 
 
+def test_deferred_job_with_cancel_is_not_requeued(app_module):
+    """讓位的同時按了停止：照停止處理，不排回佇列重跑。"""
+    import pipeline as P
+
+    def fn(report):
+        raise P.JobDeferred("paused")
+
+    q = P.Jobs()
+    jid = _running_job(q, fn, cancel=True)
+    q._work(jid, fn)
+    assert q.get(jid)["status"] == "cancelled"
+    assert all(j != jid for j, _ in q.pending)
+
+
 def test_youtube_deferral_keeps_cancelled_state(app_module, monkeypatch):
     """YouTube 下載讓位途中按了停止：停止的路由已經標成已取消，不能再改回排隊下載
     （否則歌名停在「排隊下載」，重開程式還會自動重新下載）。"""
