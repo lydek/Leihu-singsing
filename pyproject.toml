@@ -1,0 +1,97 @@
+# 開發與 CI 用的環境定義（uv）。使用者端仍以 requirements-win.txt 安裝，這裡不影響安裝程式。
+# 兩邊都有的套件版本必須相同，tests/test_requirements_sync.py 會檢查。
+[project]
+name = "leihu-singsing"
+version = "0"   # 不使用：程式版本以 VERSION 檔為準，發佈時不用改這裡
+requires-python = "==3.11.*"
+
+[dependency-groups]
+# requirements-win.txt 扣掉推論（torch 系列、onnxruntime、audio-separator、faster-whisper、
+# ctranslate2、torchcrepe、onnx2torch-py313）和視窗（pywebview、pythonnet）的套件
+test = [
+    "pytest>=8",
+    "hypothesis>=6",   # 只在開發、CI 用，不放 requirements-win.txt，所以不釘版本
+    "coverage>=7",
+    "flask==3.1.3",
+    "numpy==2.4.6",
+    "scipy==1.17.1",
+    "soundfile==0.14.0",
+    "soxr==1.1.0",
+    "librosa==0.11.0",
+    "audioread==3.1.0",
+    "numba==0.68.0",
+    "llvmlite==0.50.0",
+    "pedalboard==0.9.26",
+    "opencc-python-reimplemented==0.1.7",
+    "anthropic==1.13.0",
+    "imageio-ffmpeg==0.6.0",
+    "yt-dlp",
+    "pillow==11.3.0",
+    "sudachipy==0.7.0",
+    "sudachidict_small==20261015",
+    "taibun==1.1.8",
+]
+# 前端煙霧測試（tests/e2e/）：只在開發、CI 用。第一次先 uv run --group e2e playwright install chromium，
+# 之後 uv run --group e2e pytest -m e2e
+e2e = [
+    "playwright>=1.50",
+]
+
+[tool.uv]
+package = false
+default-groups = ["test"]
+# 程式只支援 Windows（ctypes.windll、具名 mutex 等），lock 只解 Windows 的套件
+environments = ["sys_platform == 'win32'"]
+
+[tool.pytest.ini_options]
+pythonpath = ["."]
+testpaths = ["tests"]
+markers = [
+    "models: 需要模型（torch、onnxruntime 與模型檔），用 uv run pytest -m models 手動跑",
+    "upstream: 和上游 tag 的差分測試（需要 git tag），用 uv run pytest -m upstream 手動跑",
+    "e2e: 前端煙霧測試（Playwright＋Chromium，dependency group e2e），用 uv run pytest -m e2e 跑",
+]
+# tests/private 放本機資料（匯出的基準版程式碼含它自己的測試）；
+# test_contract_snapshot：快照是用有推論套件的內嵌 Python 錄的，uv 環境比不起來；改用 tests/contract/check_snapshot.py
+addopts = "-m 'not models and not upstream and not e2e' --ignore=tests/private --deselect tests/contract/test_contract.py::test_contract_snapshot"
+
+# 覆蓋率（只看報告，不設門檻）：uv run coverage run -m pytest，再 uv run coverage report 或 uv run coverage html
+# 子程式（gpu_worker 等）跑的程式不會算進去
+[tool.coverage.run]
+source = ["."]
+# part.py：tests/test_pipeline_split.py 用這個不存在的檔名編譯測試用程式，不排除的話報告會找不到原始檔而失敗
+omit = ["tests/*", "models/*", "logs/*", "part.py"]
+
+[tool.coverage.report]
+skip_empty = true
+sort = "Cover"
+
+# 靜態檢查與格式化：uvx ruff check . / uvx ruff format .
+[tool.ruff]
+target-version = "py311"
+line-length = 120
+extend-exclude = ["tests/private", "models", "logs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "C4", "S", "C901", "RUF"]
+ignore = [
+    "E501",                         # 行長交給 ruff format
+    "RUF001", "RUF002", "RUF003",   # 中文全形標點（，：（））不是誤植
+    "S603", "S607",                 # subprocess 以 list 呼叫 ffmpeg 等外部程式是預期用法
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]   # pytest 用 assert
+# 拆檔方式一：pipeline.py 和 _load_part 載入的檔案共用命名空間，ruff 看不到彼此的名稱。
+# 這幾個檔案的未定義名稱改由 tests/test_pipeline_split.py 用 symtable 檢查（函式裡的筆誤也抓得到）。每搬一個檔案就登記一行
+# pipeline.py 另外排除 F401、F811：import 留在 pipeline.py、只有分出去的檔案用到時會誤報；改由
+# test_shared_namespace_imports_used_and_names_unique 檢查。轉出用的 import 照舊寫 noqa: F401（那個測試靠它分辨），
+# 排除 F401 後 ruff 會說這些 noqa 沒用（RUF100），所以 RUF100 也排除（拆檔前 pipeline.py 沒有 RUF100）
+"pipeline.py" = ["F821", "F401", "F811", "RUF100"]
+"leihu/core/jobs.py" = ["F821"]
+"leihu/core/separation.py" = ["F821"]
+"leihu/core/process.py" = ["F821"]
+"leihu/core/youtube.py" = ["F821"]
+"leihu/core/batch_import.py" = ["F821"]
+"leihu/core/lyrics_search.py" = ["F821"]
+"leihu/core/voice_align.py" = ["F821"]
