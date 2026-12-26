@@ -2,15 +2,32 @@
 
 from __future__ import annotations
 
+import json
+import shutil
 import subprocess
 import sys
 import threading
 import types
 from pathlib import Path
 
+import numpy as np
 import pytest
+from test_upstream_235 import N
 
 ROOT = Path(__file__).resolve().parents[1]
+SID = "rev2360001"
+
+
+@pytest.fixture
+def song(app_module):
+    import pipeline as P
+
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "steps": {"import": True}}), "utf-8")
+    P.save_stem(d, "mix", np.full((2, N), 0.3, np.float32))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- 4：LIANTAI_DATA 相對路徑
@@ -58,3 +75,13 @@ def test_small_cards_run_one_gpu_task_at_a_time(app_module, monkeypatch, big, mo
     for t in ts:
         t.join(10)
     assert len(peak) == 2 and max(peak) == most
+
+
+# ---------------------------------------------------------------- 12～14
+
+
+def test_12_empty_or_non_string_take_id(song, app_module):
+    c = app_module.app.test_client()
+    assert c.post(f"/api/songs/{SID}/takes/delete", json={"ids": [""]}).status_code == 404
+    r = c.post(f"/api/songs/{SID}/claude/coach", json={"take": 5})
+    assert r.status_code == 400 and r.get_json()["error"] == "找不到這次錄音"

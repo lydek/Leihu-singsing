@@ -20,6 +20,48 @@ def P(app_module, monkeypatch, tmp_path):
     return P
 
 
+def test_hotkey_duplicate_compares_parsed_keys(P, client):
+    import hotkeys as HK
+
+    a, b = HK.ACTION_IDS[:2]
+    r = client.post("/api/hotkeys", json={"combos": {a: "Ctrl+Alt+X", b: "Alt+Ctrl+X"}})
+    assert r.status_code == 400 and "設定給了兩個功能" in r.get_json()["error"]
+    assert not P.CONFIG_PATH.exists()   # 沒有存進設定
+
+
+def test_key_speed_overflow_is_400(app_module):
+    import pipeline as P
+    from leihu.web.common import _key_speed
+
+    with (app_module.app.test_request_context(method="POST", data='{"key": 1e999}', content_type="application/json"),
+          pytest.raises(P.UserError)):
+        _key_speed()
+
+
+# ---------------------------------------------------------------- Codex 審查（第 1 輪）
+
+
+@pytest.fixture
+def song(P, monkeypatch, tmp_path):
+    import json
+
+    lib = tmp_path / "lib"
+    d = lib / "rv2421song"
+    d.mkdir(parents=True)
+    (d / "meta.json").write_text(json.dumps({"id": d.name, "title": "t", "steps": {}, "lyrics_source": "whisper"}), "utf-8")
+    monkeypatch.setattr(P, "LIB", lib)
+    return d
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/youtube/batch", {"items": [1]}),
+    ("/api/setlist/remove", {"idx": 5}),
+    ("/api/furigana", {"lines": 5}),
+])
+def test_more_field_types_are_400(P, client, song, url, body):
+    assert client.post(url, json=body).status_code == 400
+
+
 @pytest.mark.parametrize("combo, ok", [
     ("Ctrl+A", True), ("F13", True), ("A", False), ("Ctrl+Ctrl+A", False),
     ("Hyper+A", False), ("", False), (None, False), (" Ctrl + F5 ", True),
@@ -33,6 +75,43 @@ def test_hotkeys_parse(combo, ok):
 def test_set_config_unchanged_value_always_accepted(P, client):
     P.save_config(dict(P.load_config(), karaoke_model="old-model.onnx"))   # 舊版留下、現在不在清單裡的值
     assert client.post("/api/config", json={"karaoke_model": "old-model.onnx"}).status_code == 200
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/open-overlay", {"query": 5}),
+    ("/api/remote/open", {"id": ["x"]}),
+    ("/api/remote/open", {"id": "rv2421song", "key": 1e999}),   # JSON 讀成 inf：int() 丟 OverflowError
+    ("/api/reveal", {"path": 5}),
+    ("/api/songs/rv2421song/takes/delete", {"ids": 5}),
+    ("/api/songs/rv2421song/lyrics/use", {"which": ["auto"]}),
+    ("/api/songs/rv2421song/lyrics/export", {"fmt": 5}),
+])
+def test_review2_field_types_are_400(P, client, song, url, body):
+    r = client.post(url, json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
+
+
+def test_apply_sheet_ignores_non_text_category(P, song):
+    from leihu.web.common import apply_sheet
+
+    apply_sheet(song.name, {"category": ["JP"]})
+    assert ["JP"] not in P.load_categories() and P.read_meta(song).get("category") is None
+    apply_sheet(song.name, {"category": "  日文  "})
+    assert "日文" in P.load_categories() and P.read_meta(song)["category"] == "日文"
+
+
+def test_share_opts_types_and_duplicates(P, app_module):
+    from leihu.web import takes
+
+    with app_module.app.test_request_context(method="POST", json={"reverb": [], "formats": ["png", "png"]}):
+        o = takes._share_opts()
+    assert o["reverb"] == "light" and o["formats"] == ["png"]
+    with app_module.app.test_request_context(method="POST", json={"vocal_db": "nan", "back_db": 10**400}):
+        o = takes._share_opts()
+    assert o["vocal_db"] == 0.0 and o["back_db"] == 0.0   # nan 夾起來會變成上限 +12 dB；超大整數 OverflowError
+    with (app_module.app.test_request_context(method="POST", json={"formats": 123}),
+          pytest.raises(P.UserError)):
+        takes._share_opts()
 
 
 # ---------------------------------------------------------------- 全專案 Codex 審查

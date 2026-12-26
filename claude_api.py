@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 import threading
 import time
@@ -60,10 +61,24 @@ def record(model: str, usage, purpose: str, song: str) -> dict:
         data = _load()
         data["calls"].append(entry)
         data["calls"] = data["calls"][-2000:]
-        tmp = USAGE_PATH.with_name(USAGE_PATH.name + ".tmp")   # 已經在 _lock 裡，同一時間只有一個人寫
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), "utf-8")
-        tmp.replace(USAGE_PATH)
+        try:   # fork：/api/status 每秒讀這個檔，Windows 上取代可能撞到；重試後仍失敗只記 log，回覆照常交給使用者
+            P.atomic_write_text(USAGE_PATH, json.dumps(data, ensure_ascii=False, indent=1))
+        except OSError as e:
+            P.log_error("usage.json 寫入失敗，這次的用量沒有記錄", e)
     return entry
+
+
+def _num(v) -> bool:
+    # 手改的 usage.json 可能有 NaN／Infinity：算進去會讓 /api/status 回非標準 JSON，前端解析失敗
+    # 量級設上限：超大整數和 float 相加會 OverflowError，幾筆很大的加起來會變成 inf（NaN 比大小也是 False）。
+    # 時間（epoch 秒）、token 數、美元都遠小於 1e15
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and abs(v) < 1e15
+
+
+def _good(calls) -> list:
+    """唯讀的統計只用格式正確的紀錄：手改或舊版留下的壞紀錄跳過，不讓 /api/status 變 500。"""
+    return [c for c in calls if isinstance(c, dict) and _num(c.get("time")) and _num(c.get("input_tokens"))
+            and _num(c.get("output_tokens")) and (c.get("cost_usd") is None or _num(c.get("cost_usd")))]
 
 
 def _sum(calls) -> dict:
@@ -87,10 +102,16 @@ def summary() -> dict:
         "balance": None,
     }
     bal, since = cfg.get("balance_usd"), cfg.get("balance_set_at")
-    if bal not in (None, "") and since:
+    try:   # 設定檔手改成非數字：當成沒填餘額
+        bal = float(bal) if bal not in (None, "") and _num(since) else None
+        if bal is not None and not math.isfinite(bal):   # "NaN"、"Infinity" 也 float 得出來
+            bal = None
+    except (TypeError, ValueError, OverflowError):
+        bal = None
+    if bal is not None:
         spent = _sum([c for c in calls if c["time"] >= since])["cost_usd"]
-        out["balance"] = {"entered_usd": float(bal), "entered_at": since, "spent_since_usd": spent,
-                          "estimated_usd": round(float(bal) - spent, 4)}
+        out["balance"] = {"entered_usd": bal, "entered_at": since, "spent_since_usd": spent,
+                          "estimated_usd": round(bal - spent, 4)}
     return out
 
 

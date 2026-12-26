@@ -1,6 +1,7 @@
 """路由共用的狀態與函式：版本、埠號、設定檔鎖、處理佇列、移調與下載排程、檔名。"""
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -124,7 +125,9 @@ def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
             ch.update(key=k, key_set_at=time.time())
     if info.get("lang") in ("zh", "ja", "en", "ko", "yue"):
         ch["lyrics_language"] = info["lang"]
-    cat = batch_cat or (info.get("category") if not meta.get("category") else None)
+    raw = info.get("category")   # 表單來的分類：只收文字，長度同新增分類（存進 categories.json 的非文字會讓歌單匯出 500）
+    sheet_cat = raw.strip()[:30] if isinstance(raw, str) and raw.strip() else None
+    cat = batch_cat or (sheet_cat if not meta.get("category") else None)
     if cat:
         with _SETTINGS_LOCK:
             cats = P.load_categories()
@@ -164,13 +167,46 @@ def queue_max(sid: str) -> str:
     return jobs.submit("process", sid, run, label="max")
 
 
+def num_arg(value, cast, what: str):
+    """fork（A8）：請求裡的數字用這個轉；不是數字丟 UserError（400，說哪個欄位），不是 500。
+    不加全域的 ValueError → 400：程式自己的 ValueError 會被說成使用者輸入錯誤。"""
+    try:
+        v = cast(value)
+    except (TypeError, ValueError, OverflowError):
+        raise P.UserError(f"{what} 格式不正確") from None
+    if isinstance(v, float) and not math.isfinite(v):   # "nan"、"inf" 轉得成 float，之後算時間才炸成 500
+        raise P.UserError(f"{what} 格式不正確")
+    return v
+
+
+def json_body() -> dict:
+    """請求的 JSON 物件；送來的是陣列、字串之類丟 UserError（400），不是到 .get 才炸成 500。"""
+    b = request.get_json(force=True)
+    if b is None:   # JSON 的 null：和沒有欄位一樣
+        return {}
+    if not isinstance(b, dict):   # 先判斷再補 {}：不然 []、false、0、"" 會被 `or {}` 當成空物件放行
+        raise P.UserError("請求格式不正確")
+    return b
+
+
+def body_field(body: dict, key: str, kind, default):
+    """JSON 欄位：沒有或空值用 default；型別不對丟 UserError（400）。kind 同 isinstance 的第二個參數。"""
+    v = body.get(key)
+    if v is None or v == "":
+        return default
+    if not isinstance(v, kind):
+        raise P.UserError(f"{key} 格式不正確")
+    return v
+
+
 # ---------------------------------------------------------------- 音訊與移調
 
 def _key_speed():
     try:
-        key = int(request.args.get("key", request.json.get("key", 0) if request.is_json else 0))
-        speed = float(request.args.get("speed", request.json.get("speed", 1) if request.is_json else 1))
-    except (TypeError, ValueError):
+        body = json_body() if request.is_json else {}
+        key = int(request.args.get("key", body.get("key", 0)))
+        speed = float(request.args.get("speed", body.get("speed", 1)))
+    except (TypeError, ValueError, OverflowError):   # OverflowError：key=1e999（JSON 讀成 inf）
         raise P.UserError("KEY 或速度格式不正確")
     if not -6 <= key <= 6 or not 0.5 <= speed <= 1.5:
         raise P.UserError("KEY 範圍是 ±6，速度範圍是 50%–150%")

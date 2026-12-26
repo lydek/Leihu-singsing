@@ -4,10 +4,17 @@
 from __future__ import annotations
 
 import json
+import pathlib
 import subprocess
 from types import SimpleNamespace
 
 import pytest
+
+
+@pytest.fixture
+def client(app_module):
+    return app_module.app.test_client()
+
 
 # ---------------------------------------------------------------- 4 GB 顯示卡的忙碌門檻
 
@@ -42,6 +49,48 @@ def test_large_card_threshold_unchanged(monkeypatch):
     assert _drive_total(monkeypatch, 6144, [(2000, 10)]) == [False]
 
 
+# ---------------------------------------------------------------- usage.json 寫不進去
+
+
+def _fail_replace(monkeypatch, target, times):
+    real = pathlib.Path.replace
+    left = [times]
+
+    def replace(self, dst):
+        if pathlib.Path(dst) == target and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "檔案被其他程式開著")
+        return real(self, dst)
+
+    monkeypatch.setattr(pathlib.Path, "replace", replace)
+
+
+def test_usage_record_retries_when_file_is_busy(tmp_path, monkeypatch):
+    """/api/status 每秒讀 usage.json：Windows 上剛好撞到時取代失敗。原本沒重試，直接丟出（已計費卻回 500）。"""
+    import claude_api as C
+
+    monkeypatch.setattr(C, "USAGE_PATH", tmp_path / "usage.json")
+    _fail_replace(monkeypatch, tmp_path / "usage.json", 2)
+    usage = SimpleNamespace(input_tokens=10, output_tokens=5)
+    entry = C.record("claude-sonnet-4-5", usage, "align", "t")
+    assert json.loads((tmp_path / "usage.json").read_text("utf-8"))["calls"] == [entry]
+
+
+def test_usage_record_write_failure_still_returns_entry(tmp_path, monkeypatch):
+    """一直寫不進去：記在 log，回覆照常交給使用者。"""
+    import claude_api as C
+    import pipeline as P
+
+    monkeypatch.setattr(C, "USAGE_PATH", tmp_path / "usage.json")
+    _fail_replace(monkeypatch, tmp_path / "usage.json", 99)
+    logged = []
+    monkeypatch.setattr(P, "log_error", lambda where, e: logged.append(type(e).__name__))
+    entry = C.record("claude-sonnet-4-5", SimpleNamespace(input_tokens=1, output_tokens=1), "align", "t")
+    assert entry["input_tokens"] == 1
+    assert logged == ["PermissionError"]
+    assert not list(tmp_path.glob("*.tmp"))
+
+
 # ================================================================ 第二輪審查（2026-11-24）
 
 
@@ -72,3 +121,20 @@ def test_youtube_pause_puts_download_back_in_queue(app_module, monkeypatch):
         assert P.read_meta(d).get("dl_state") == "queued"
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_add_song_failure_removes_temp_file(client, monkeypatch):
+    """上傳後建立歌曲失敗，原本暫存檔留在歌曲庫資料夾。"""
+    import io
+
+    import pipeline as P
+
+    def new_song(name, path):
+        raise P.UserError("讀不到這個音訊檔")
+
+    monkeypatch.setattr(P, "new_song", new_song)
+    before = {p.name for p in P.LIB.iterdir()}
+    r = client.post("/api/songs", data={"file": (io.BytesIO(b"x" * 100), "a.mp3")},
+                    content_type="multipart/form-data")
+    assert r.status_code == 400
+    assert {p.name for p in P.LIB.iterdir()} == before

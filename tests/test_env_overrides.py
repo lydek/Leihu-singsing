@@ -133,3 +133,13 @@ def test_no_spawn_logs_instead_of_opening(app_module):
 
     assert c.post("/api/open-overlay", json={"query": "a=1"}).status_code == 200
     assert _spawn_log(P)[-1] == {"kind": "browser", "target": f"http://127.0.0.1:{app_module.PORT}/overlay?a=1"}
+
+
+def test_hotkey_files_follow_data(app_module):
+    import pipeline as P
+
+    c = app_module.app.test_client()
+    assert c.post("/api/hotkeys/pause", json={"on": True}).status_code == 200
+    assert (P.DATA / ".hotkeys_pause").exists()
+    assert c.post("/api/hotkeys/pause", json={"on": False}).status_code == 200
+    assert not (P.DATA / ".hotkeys_pause").exists()
