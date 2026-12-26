@@ -4,7 +4,11 @@ yt-dlp 路徑裡的 %、分類名稱截斷、快捷鍵重複、請求格式錯�
 from __future__ import annotations
 
 import subprocess
+import sys
+import types
+from pathlib import Path
 
+import numpy as np
 import pytest
 
 
@@ -31,6 +35,65 @@ def test_ensure_lib_default_creates_parents(P, monkeypatch, tmp_path):
     monkeypatch.setattr(P, "LIB", lib)
     P.ensure_lib()
     assert lib.is_dir()
+
+
+# ---------------------------------------------------------------- gpu_worker.t_whisper
+
+
+def _whisper_stub(monkeypatch, err: str, device: str = "cuda", compute_type: str = "float16"):
+    import gpu_worker as G
+    from leihu import rocm
+
+    built, calls = [], []
+
+    class GpuModel:
+        model = types.SimpleNamespace(unload_model=lambda: None, device=device, compute_type=compute_type)
+
+        def transcribe(self, y, **kw):
+            calls.append(("gpu", kw))
+            raise RuntimeError(err)
+
+    class CpuModel(GpuModel):
+        def transcribe(self, y, **kw):
+            calls.append(("cpu", kw))
+            return [], types.SimpleNamespace(language="zh")
+
+    monkeypatch.setattr(rocm, "active", lambda: False)
+    monkeypatch.setitem(sys.modules, "faster_whisper",
+                        types.SimpleNamespace(WhisperModel=lambda *a, **k: built.append(k) or CpuModel()))
+    stub = types.SimpleNamespace(_whisper_model=lambda cfg, **k: GpuModel(), pick_language=lambda *a: ("zh", ""),
+                                 PITCH_SR=16000, MODELS=Path("models"), _collect_words=lambda *a: [])
+    run = lambda: G.t_whisper(stub, lambda *a: None, np.zeros(16000, np.float32), {}, "", False)  # noqa: E731
+    return run, built, calls
+
+
+def test_t_whisper_cpu_fallback_uses_same_params(monkeypatch, capsys):
+    run, built, calls = _whisper_stub(monkeypatch, "CUDA failed with error cublas64_12.dll not found")
+    run()
+    assert built and built[0]["device"] == "cpu"
+    (_, gpu_kw), (_, cpu_kw) = calls
+    assert cpu_kw == gpu_kw   # 退回 CPU 也用 500 ms 的靜音切句、beam_size=5
+    assert cpu_kw["vad_parameters"] == {"min_silence_duration_ms": 500} and cpu_kw["beam_size"] == 5
+
+
+def test_t_whisper_non_gpu_error_is_not_rerun_on_cpu(monkeypatch):
+    run, built, calls = _whisper_stub(monkeypatch, "Invalid input features shape")
+    with pytest.raises(RuntimeError, match="Invalid input"):
+        run()
+    assert built == [] and [c[0] for c in calls] == ["gpu"]
+
+
+def test_t_whisper_already_cpu_int8_is_not_rerun(monkeypatch):
+    run, built, calls = _whisper_stub(monkeypatch, "out of memory", device="cpu", compute_type="int8_float32")
+    with pytest.raises(RuntimeError, match="out of memory"):
+        run()
+    assert built == [] and [c[0] for c in calls] == ["gpu"]   # 本來就是 CPU int8：不重載同一個模型再跑
+
+
+def test_t_whisper_cpu_default_precision_still_falls_back_to_int8(monkeypatch, capsys):
+    run, built, calls = _whisper_stub(monkeypatch, "out of memory", device="cpu", compute_type="float32")
+    run()
+    assert built and built[0]["compute_type"] == "int8" and [c[0] for c in calls] == ["gpu", "cpu"]
 
 
 # ---------------------------------------------------------------- _sample_gpu_load

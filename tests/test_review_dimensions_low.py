@@ -2,7 +2,49 @@
 
 from __future__ import annotations
 
+import threading
+
 import pytest
+
+# ---- S8：子程式連回主程式用的 authkey 不放在命令列（同一使用者的其他程式讀得到命令列） ----
+
+def test_worker_authkey_is_not_on_the_command_line(app_module, monkeypatch):
+    import subprocess
+
+    import gpu_worker as G
+
+    cmds = []
+    real = subprocess.Popen
+
+    class Spy(real):
+        def __init__(self, args, *a, **k):
+            cmds.append(args)
+            super().__init__(args, *a, **k)
+
+    monkeypatch.setattr(subprocess, "Popen", Spy)
+    from multiprocessing.connection import Listener
+
+    pool = G.Pool(cpu=True, notorch=True)   # 不載 torch，開得快
+    # 不呼叫 pool._start()：它開的接線、回收執行緒不會結束，還會登記 atexit；這裡只接這一個子程式報到
+    pool.listener = Listener(authkey=pool.authkey)
+    accept = threading.Thread(target=lambda: pool._hello(pool.listener.accept()), daemon=True)
+    accept.start()
+    try:
+        w = pool._spawn()   # 真的開一個子程式：authkey 從標準輸入傳過去，它要連得回來
+        try:
+            assert w.alive()
+        finally:
+            w.kill()
+    finally:
+        pool.listener.close()
+    accept.join(5)
+    assert not accept.is_alive()
+    spawns = [c for c in cmds if c[1:2] == ["-c"]]   # 結束子程式時還會開 taskkill
+    assert len(spawns) == 1
+    line = subprocess.list2cmdline(spawns[0])
+    assert "gpu_worker.serve(" in line   # tests/numeric/sandbox.py 靠這串字找出子程式的命令
+    assert pool.authkey.hex() not in line
+
 
 # ---- A6、A7：web 層不直接讀佇列的內部欄位；「這首歌有工作」的幾種意思各有名字 ----
 

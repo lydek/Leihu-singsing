@@ -187,6 +187,8 @@ def t_probe(P, progress):
             info["cc"] = torch.cuda.get_device_capability(0)[0]
             info["name"] = torch.cuda.get_device_name(0)
             info["vram"] = int(torch.cuda.get_device_properties(0).total_memory)   # 顯示卡記憶體總量（位元組）
+            from leihu import rocm
+            rocm.log_devices(torch)   # fork（8c）：ROCm 時列出所有顯示卡
         except Exception:
             pass
     return info
@@ -242,9 +244,13 @@ def t_pitch(P, progress, y16, cfg: dict, strict: bool):
     return P._track_pitch_local(y16, cfg, strict)
 
 
-def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool) -> dict:
+def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom: bool = False,
+              cpu_int8: bool = False) -> dict:
+    """raise_oom（fork，Codex r2-3）：主程式正和別首重疊處理時為真：顯示卡記憶體不夠直接丟出去，交給佇列一次一首重做，
+    不在這裡改用 CPU 重跑（佇列才知道要降低同時處理的數量）。其他 CUDA 錯誤照舊改用 CPU。
+    cpu_int8（fork，8c）：ROCm 的顯示卡子程式丟 CpuWhisperNeeded、改派過來時直接用 CPU int8（同原本的退回）。"""
     progress("載入語音辨識模型（第一次會下載）", 0.7)
-    model = P._whisper_model(cfg)
+    model = P._whisper_model(cfg, raise_oom=raise_oom, cpu_int8=cpu_int8)
     try:
         progress("判斷歌詞語言", 0.74)
         lang, lang_note = P.pick_language(model, y16, want, per_song)
@@ -256,9 +262,19 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool) -> dict:
         try:
             segs, info = model.transcribe(y16, **kw)
             words = P._collect_words(segs, len(y16) / P.PITCH_SR, progress, stats)
-        except RuntimeError:
+        except RuntimeError as e:
+            msg = str(e).lower()
+            if raise_oom and "out of memory" in msg:
+                raise
+            m = model.model
+            if getattr(m, "device", None) == "cpu" and str(getattr(m, "compute_type", "")).startswith("int8"):
+                raise   # 本來就是 CPU int8：重載同一個模型再跑也不會好（CPU 預設精度照舊退回 int8 再試）
+            if not any(k in msg for k in ("cuda", "cublas", "cudnn", "hip", "rocm", "rocblas", "miopen", ".dll", "out of memory")):
+                raise   # 不是顯示卡的問題：用 CPU 重跑一次 large-v3-turbo 也不會好，只是多等
             # 例如有顯示卡但缺 CUDA 函式庫：改用 CPU 重跑
             traceback.print_exc()
+            from leihu import rocm
+            rocm.guard_cpu_whisper()   # fork（8c）：ROCm 時不在載過 torch 的行程裡用 CPU，丟出去由主程式改派
             from faster_whisper import WhisperModel
             try:
                 model.model.unload_model()
@@ -299,8 +315,12 @@ def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu:
 TASKS = {"probe": t_probe, "separate": t_separate, "pitch": t_pitch, "whisper": t_whisper, "mms": t_mms}
 
 
-def serve(address, authkey_hex: str, parent_pid: int) -> None:
-    """子程式進入點。"""
+def serve(address, authkey_hex: str | None, parent_pid: int, token: str = "") -> None:
+    """子程式進入點。authkey_hex 是 None 時從標準輸入讀第一行（fork：不放在命令列）。"""
+    if authkey_hex is None:
+        authkey_hex = sys.stdin.readline().strip()   # fork（review-refactor-dimensions.md S8）
+    from leihu import rocm
+    rocm.worker_setup()   # fork（8c）：ROCm 的 CTranslate2 設定、不載 torch 的子程式擋掉 torch；要在下一行之前
     # CTranslate2 預設會把用過的顯示卡記憶體留著重複用；改成用完就還（要在載入 ctranslate2 之前設定）
     os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cuda_malloc_async")
     from multiprocessing.connection import Client
@@ -311,6 +331,8 @@ def serve(address, authkey_hex: str, parent_pid: int) -> None:
     logstamp.install()   # fork：子程式直接寫 app.log，不經過伺服器的 sys.stdout，要自己加時間
     import pipeline as P
     P.IN_WORKER = True
+    # import 成功才報到：失敗的子程式要讓主程式當成啟動失敗（有原因、會改用 CPU 備援）
+    conn.send(("hello", os.getpid(), token))
     if os.environ.get("LEIHU_CPU_WORKER"):
         try:
             import torch
@@ -337,7 +359,8 @@ def serve(address, authkey_hex: str, parent_pid: int) -> None:
             res = TASKS[name](P, progress, *args, **kw)
             out = ("ok", res)
         except BaseException as e:   # noqa: BLE001  任何錯誤都要回報給主程式
-            traceback.print_exc()
+            if not isinstance(e, rocm.CpuWhisperNeeded):   # fork（8c）：改派的訊號，主程式會記一行，不是錯誤
+                traceback.print_exc()
             out = ("err", type(e).__name__, str(e))
         finally:
             _cleanup()
@@ -471,6 +494,7 @@ def _win_kill(pid: int) -> None:
 
 
 class Pool:
+    notorch = False   # 類別預設值：測試用 Pool.__new__ 建的也有
 
     def __init__(self, cpu: bool = False, notorch: bool = False):
         self.cpu = cpu   # True：只用 CPU 的處理程式（直播中用，完全不碰顯示卡）
@@ -538,6 +562,8 @@ class Pool:
         if self.cpu:   # 看不到顯示卡：PyTorch、ONNX 都改用 CPU；只用一半的核心，留給直播軟體
             half = str(max(1, (os.cpu_count() or 2) // 2))
             env.update(CUDA_VISIBLE_DEVICES="-1", OMP_NUM_THREADS=half, MKL_NUM_THREADS=half, LEIHU_CPU_WORKER="1")
+        if self.notorch:
+            env["LEIHU_NO_TORCH"] = "1"
         out = None
         try:
             sys.stdout.flush()
@@ -651,14 +677,24 @@ class Pool:
             self.cv.notify_all()
 
     def _reaper(self) -> None:
+        from leihu import rocm
         while True:
             time.sleep(3)
             old = []
+            # fork（8c 決定 5）：ROCm 的顯示卡處理程式閒置 10 分鐘才結束（直播中照 30 秒）。在鎖外問：
+            # live_status 可能要掃描程式清單好幾秒，鎖著會擋住派工和 shutdown。死掉的先移出名單（查詢時派工才看得到空位）；
+            # 只回收第一次就閒置超過 30 秒的（兩次之間才跨過的留到下一輪，否則沒問過直播狀態就用 30 秒收掉）
             with self.cv:
-                for w in list(self.workers):
-                    if not w.alive():
-                        self.workers.remove(w)
-                    elif not w.busy and time.time() - w.last > IDLE_EXIT:
+                alive = [w for w in self.workers if w.alive()]
+                if len(alive) < len(self.workers):
+                    self.workers = alive
+                    self.cv.notify_all()   # 等空位的派工不用等到下一次每秒重查
+                now = time.time()
+                due = [w for w in self.workers if not w.busy and now - w.last > IDLE_EXIT]
+            limit = IDLE_EXIT if self.cpu or not due else max(IDLE_EXIT, rocm.idle_exit(IDLE_EXIT))
+            with self.cv:
+                for w in due:
+                    if w in self.workers and not w.busy and time.time() - w.last > limit:
                         self.workers.remove(w)
                         old.append(w)
             for w in old:
@@ -740,6 +776,12 @@ class Pool:
 
 POOL = Pool()
 CPU_POOL = Pool(cpu=True)   # 2.3.2：直播中用的 CPU 處理程式
+WHISPER_CPU_POOL = Pool(cpu=True, notorch=True)   # fork（8c）：ROCm 時 CPU 的歌詞辨識（不載 torch，避開 OpenMP 衝突）
+
+
+def _cpu_pool(name: str) -> Pool:
+    from leihu import rocm
+    return WHISPER_CPU_POOL if name == "whisper" and rocm.active() else CPU_POOL
 
 
 _BROKEN = {"until": 0.0, "why": ""}
@@ -776,19 +818,41 @@ class _gate:
         return False
 
 
-def _local(name: str, *args, progress=None, **kw):
-    """備援：在主程式裡直接做（會載入 CUDA，顯示卡記憶體要等練唱台關掉才會完全還）。"""
-    import pipeline as P
-    print(f"[gpu] {name} 改在主程式裡執行（{_BROKEN['why']}）", flush=True)
-    return TASKS[name](P, progress or (lambda s, p: None), *args, **kw)
-
-
 def broken_info() -> dict | None:
     """fork（第 7 批）：顯示卡處理程式開不起來、暫時改用 CPU 處理程式的期間（到什麼時候、原因）；不在期間是 None。
     /api/status 用，狀態列顯示。"""
     if time.time() < _BROKEN["until"]:
         return {"until": _BROKEN["until"], "why": _BROKEN["why"]}
     return None
+
+
+def _cpu_fallback(name: str, args: tuple, progress, kw: dict, why: str):
+    """fork（第 7 批）：顯示卡處理程式開不起來時交給 CPU 處理程式，不在伺服器裡做
+    （原本的 _local 會讓伺服器載入 torch、CUDA）。CPU 處理程式也開不起來就讓這首失敗，錯誤訊息是真正的原因。
+    CURRENT.cpu_fallback 記下原因，佇列做完這首後寫進歌曲的說明（Jobs._work）。
+    why 由呼叫端傳入（fork，2.3.6 審查：在這裡重讀 _BROKEN，10 分鐘到期那一刻別的執行緒剛好清掉，會讀到空的）。"""
+    print(f"[gpu] {name} 交給 CPU 處理程式（顯示卡處理程式無法啟動：{why}）", flush=True)
+    try:
+        res = _cpu_pool(name).call(name, *args, progress=progress, low=True, **kw)
+    except GpuStalled:
+        raise   # CPU 處理程式開起來了、只是沒有回應：照一般的卡住處理
+    except WorkerFailed as e:
+        traceback.print_exc()
+        raise _unavailable(f"顯示卡和 CPU 處理程式都無法啟動：{e}（顯示卡處理程式：{why}）") from e
+    CURRENT.cpu_fallback = why   # Agy 審查 2：CPU 真的做完才記（失敗的那首不寫「改用 CPU 處理」）
+    return res
+
+
+def _cpu_call(name: str, args: tuple, progress, kw: dict):
+    """直播中直接用 CPU 處理程式（call 的 cpu=True）。開不起來也是處理程式開不起來的錯誤（第 7 批），這首直接失敗、
+    顯示原因；開起來但沒有回應照一般的卡住處理。"""
+    try:
+        return _cpu_pool(name).call(name, *args, progress=progress, low=True, **kw)
+    except GpuStalled:
+        raise
+    except WorkerFailed as e:
+        traceback.print_exc()
+        raise _unavailable(f"CPU 處理程式無法啟動：{e}") from e
 
 
 def _unavailable(msg: str):
@@ -806,18 +870,29 @@ def call(name: str, *args, progress=None, cpu: bool = False, **kw):
     顯示卡運算會被擠到幾乎停住，實測分離一首卡在 2% 好幾分鐘）。
     顯示卡處理程式開不起來時交給 CPU 處理程式（fork，第 7 批），接下來 10 分鐘也先不開，避免每首都等一次。"""
     if cpu:
-        return CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
+        return _cpu_call(name, args, progress, kw)
     low = False
     try:
         import pipeline as P
         low = bool(P.live_status()["hold"])
     except Exception:
         pass
-    if time.time() < _BROKEN["until"]:
-        return _local(name, *args, progress=progress, **kw)
+    until, why = _BROKEN["until"], _BROKEN["why"]   # fork（2.3.6 審查）：一次讀出來，下面判斷和原因用同一份
+    if until and time.time() >= until:
+        print("[gpu] 10 分鐘到了，重新試著開顯示卡處理程式", flush=True)
+        _BROKEN.update(until=0.0, why="")
+    elif time.time() < until:
+        return _cpu_fallback(name, args, progress, kw, why)
     try:
         with _gate(progress):
             return POOL.call(name, *args, progress=progress, low=low, **kw)
+    except RemoteError as e:
+        if name != "whisper" or e.kind not in ("CpuWhisperNeeded", "NoGpuCt2"):
+            raise
+        # fork（8c）：ROCm 的顯示卡子程式不能在 CPU 上辨識（leihu/rocm.py）：交給不載 PyTorch 的處理程式。
+        # 顯示卡失敗後的退回用 CPU int8（同原本）；看不到顯示卡（NoGpuCt2）照一般 CPU 流程
+        print(f"[gpu] {name}：{e.msg}", flush=True)
+        return _cpu_call(name, args, progress, {**kw, "cpu_int8": True} if e.kind == "CpuWhisperNeeded" else kw)
     except GpuStalled as e:
         print(f"[gpu] {e}", flush=True)
         try:
@@ -827,9 +902,10 @@ def call(name: str, *args, progress=None, cpu: bool = False, **kw):
             pass
         if name == "pitch":
             print("[gpu] 顯示卡太忙，音高分析改用 CPU 處理", flush=True)
-            return CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
+            return _cpu_call(name, args, progress, kw)   # fork（2.3.6 審查）：CPU 處理程式也開不起來時用統一的錯誤
         raise   # separate：由 pipeline 改用 CPU＋標準模型重做；其他工作直接回報失敗
     except WorkerFailed as e:   # 子程式根本開不起來：交給 CPU 處理程式
         traceback.print_exc()
         _BROKEN.update(until=time.time() + 600, why=str(e))
-        return _local(name, *args, progress=progress, **kw)
+        print(f"[gpu] 顯示卡處理程式無法啟動，接下來 10 分鐘的工作改交給 CPU 處理程式：{e}", flush=True)
+        return _cpu_fallback(name, args, progress, kw, str(e))
