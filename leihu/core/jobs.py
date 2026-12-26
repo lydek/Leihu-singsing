@@ -384,6 +384,9 @@ class Jobs:
     def _next(self, hold: bool, slots: int):
         """挑下一個要做的工作。直播中跳過背景工作，先做使用者在等的（例如直播中匯入的歌）。
         回傳 (jid, fn, 只剩直播中暫停的工作)。"""
+        if self.frozen:   # fork（69）：搬移歌曲庫中
+            return None, None, False
+        held = False   # fork（Codex r4-8）：真的有工作因為直播被跳過，才回報「只剩直播中暫停的工作」
         for n, (jid, fn) in enumerate(self.pending):
             st = self.state.get(jid) or {}
             if st.get("status") == "cancelled":
@@ -595,6 +598,12 @@ class Jobs:
         if on_cancel:
             self._on_cancel[jid] = on_cancel
         return False
+
+    def freeze(self, on: bool) -> None:
+        """fork（69）：搬移歌曲庫時不開始新的工作（已經在跑的照常做完）。"""
+        with self.cv:
+            self.frozen = on
+            self.cv.notify_all()
 
     def position(self, jid: str) -> int:
         """前面還有幾個工作。"""

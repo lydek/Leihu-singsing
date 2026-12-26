@@ -95,6 +95,16 @@ def test_n1_saving_the_same_manual_text_again_is_still_protected(song, monkeypat
     assert (song / "lyrics.lrc").read_text("utf-8") == mine
 
 
+def test_n2_queued_song_jobs_do_not_follow_into_another_library(queues, monkeypatch, app_module, tmp_path):
+    import pipeline as P
+
+    reprocess = queues.submit("process", SID, lambda r: None, label="all")
+    other = queues.submit("kana", "", lambda r: None)
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert (queues.state[reprocess]["status"], queues.state[other]["status"]) == ("cancelled", "queued")
+
+
 def test_n2_adopting_the_same_library_keeps_the_queue(queues, monkeypatch, app_module):
     import pipeline as P
 
@@ -152,6 +162,34 @@ def test_n1_resumed_downloads_are_marked_as_restored(monkeypatch, app_module):
     B.resume_downloads()
     assert seen == [True]
     assert not getattr(P.RESTORING, "on", False)
+
+
+def test_n2_cancelled_jobs_leave_the_saved_queue_at_once(song, queues, monkeypatch, app_module, tmp_path):
+    """背景每 3 秒才存一次佇列：換庫後馬上關掉，舊工作不能從 queue.json 在新庫復活。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    ready = threading.Event()
+    ready.set()
+    monkeypatch.setattr(B, "QUEUE_FILE", tmp_path / "queue.json")
+    monkeypatch.setattr(B, "_QUEUE_READY", ready)
+    queues.submit("process", SID, lambda r: None, label="all")
+    B.save_queue()
+    assert json.loads(B.QUEUE_FILE.read_text("utf-8")) == [{"song": SID, "label": "all"}]
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert json.loads(B.QUEUE_FILE.read_text("utf-8")) == []
+
+
+def test_b4_switching_library_cancels_the_old_downloads_on_disk(song, queues, monkeypatch, app_module, tmp_path):
+    import pipeline as P
+
+    P.update_meta(song, source_url="https://www.youtube.com/watch?v=x", dl_state="queued", steps={})
+    queues.submit("process", SID, lambda r: None, label="youtube")
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    meta = json.loads((song / "meta.json").read_text("utf-8"))
+    assert (meta["dl_state"], meta.get("dl_cancelled")) == ("cancelled", True)
 
 
 def _unsafe_rmdirs(nsi: str) -> list[str]:

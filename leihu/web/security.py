@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import sys
 
-from flask import Blueprint, abort, current_app, jsonify, request
+from flask import Blueprint, abort, current_app, g, jsonify, request
 from werkzeug.exceptions import HTTPException
 
 import pipeline as P
@@ -57,8 +57,21 @@ def _local_only():
         # 2.3.0 搬移歌曲庫中：會寫進歌曲庫的操作先擋住（不然搬完會少掉這段時間的修改）
         if request.path in YT_GATED and not P.load_config().get("yt_enabled"):
             raise P.UserError("這個功能尚未開啟")
-        if P.STORAGE["moving"] and request.method != "GET" and request.path.startswith(MOVE_BLOCK):
-            raise P.UserError("正在搬移歌曲庫，搬完才能操作歌曲（大約幾分鐘，進度在處理清單）")
+        # fork（69）：搬移開始前已經進來的寫入請求算寫入者，搬移等它們做完才複製；搬移中進來的照舊擋住
+        if request.path.startswith(MOVE_BLOCK):
+            w = P.library_writer(wait=False)
+            w.__enter__()   # 搬移中丟 UserError
+            if request.path.endswith(LONG_READS):   # fork：只連網、最後才寫的長請求不佔整段，寫回時才登記
+                w.__exit__(None, None, None)
+            else:
+                g.library_writer = w
+
+
+@bp.teardown_app_request
+def _library_writer_done(_exc):
+    w = g.pop("library_writer", None)
+    if w is not None:
+        w.__exit__(None, None, None)
 
 
 # 2.3.1：YouTube 下載、歌單批次匯入要先開啟（點左上標題五下）才能用
@@ -66,3 +79,5 @@ YT_GATED = ("/api/youtube", "/api/youtube/resolve", "/api/youtube/batch", "/api/
 
 
 MOVE_BLOCK = ("/api/songs", "/api/youtube", "/api/batch", "/api/upgrade", "/api/categories", "/api/sheet")
+# fork：解析網址、讀歌單（不寫歌曲庫）、Claude 對時與練唱建議（等回覆 10–60 秒，handler 寫回時自己登記）
+LONG_READS = ("/api/youtube/resolve", "/api/youtube/sheet", "/claude/align", "/claude/coach")

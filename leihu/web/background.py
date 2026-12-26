@@ -33,7 +33,8 @@ def prefetcher() -> None:
             if P.YT_PAUSE["on"] or jobs.paused:   # fork：全部暫停時 YouTube 下載也停，預先下載跟著停
                 continue
             for sid in jobs.upcoming("youtube", 2):
-                P.prefetch_youtube(sid)
+                with P.library_writer():   # fork（69）：搬移中等搬完（下載會寫進歌曲資料夾）
+                    P.prefetch_youtube(sid)
         except Exception as e:
             P.log_error("prefetcher", e)
 
@@ -375,29 +376,9 @@ def unfinished_sweep() -> None:
 
 
 def _unfinished_scan(tried: set) -> int:
-    with jobs.lock:   # 排隊中、處理中，或這次開程式被按過停止的：不自動排
-        busy = {j.get("song") for j in jobs.state.values()
-                if j.get("status") in ("queued", "running", "cancelled") or j.get("cancel")}
-    todo = []
-    for s in P.list_songs():
-        sid = s["id"]
-        st = s.get("steps") or {}
-        if sid in tried or sid in busy or not st.get("import"):
-            continue
-        if st.get("separate") and st.get("pitch"):
-            continue
-        if s.get("dl_state") or s.get("dl_cancelled"):
-            continue   # 下載排隊中、失敗、被取消的：照原本的下載流程
-        todo.append(s)
-    todo.sort(key=lambda m: m.get("created") or 0)
-    for s in todo:
-        tried.add(s["id"])
-        submit_unfinished(s["id"], ["separate", "pitch"], label="resume")   # 背景工作：直播中暫停
-    if todo:
-        print(f"[job] {len(todo)} 首音檔已下載但還沒處理完的歌，已自動排進佇列："
-              + "、".join((m.get("title") or m["id"]) for m in todo[:10])
-              + ("…" if len(todo) > 10 else ""), flush=True)
-    return len(todo)
+    # fork（6b、2.3.6 審查）：搬移、切換歌曲庫中不排新工作，下一輪再看；登記成寫入者，檢查到排完之間不會開始搬移
+    with P.library_write_slot() as w:
+        return _unfinished_scan_now(tried) if w else 0
 
 
 def _unfinished_scan_now(tried: set) -> int:
@@ -465,13 +446,15 @@ def loudness_backfill() -> None:
     for d in dirs:
         while any(j["status"] == "running" for j in jobs.active() + vjobs.active()):
             time.sleep(30)
-        try:
-            meta = P.read_meta(d)
-            if meta.get("steps", {}).get("separate") and not meta.get("combo_lufs"):
-                P.measure_stem_loudness(d)
-                time.sleep(1)
-        except Exception as e:
-            P.log_error("loudness_backfill", e)
+        with P.library_writer():   # fork（69）：搬移中等搬完，再用新的位置
+            try:
+                d = P.LIB / d.name
+                meta = P.read_meta(d)
+                if meta.get("steps", {}).get("separate") and not meta.get("combo_lufs"):
+                    P.measure_stem_loudness(d)
+            except Exception as e:
+                P.log_error("loudness_backfill", e)
+        time.sleep(1)
 
 
 # ---------------------------------------------------------------- 佇列跨重開保存（2.3.3）

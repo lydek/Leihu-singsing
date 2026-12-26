@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import shutil
 
 import numpy as np
@@ -27,6 +28,51 @@ def song(app_module):
 
 def _meta(d):
     return json.loads((d / "meta.json").read_text("utf-8"))
+
+
+# ---------------------------------------------------------------- B1：讀不到的檔案要中止搬移
+
+
+@pytest.fixture
+def move(tmp_path, monkeypatch, app_module):
+    import pipeline as P
+
+    lib, tgt = tmp_path / "lib", tmp_path / "new"
+    (lib / "x").mkdir(parents=True)
+    (lib / "x" / "f.bin").write_bytes(b"abc")
+    tgt.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    saved = []
+    monkeypatch.setattr(P, "save_config", lambda cfg: saved.append(cfg))
+    monkeypatch.setattr(P, "_apply_storage", lambda: None)
+    return lib, tgt, saved
+
+
+def test_b1_unlistable_folder_aborts_move(move, monkeypatch):
+    import pipeline as P
+
+    lib, tgt, saved = move
+    real = os.scandir
+
+    def scandir(p="."):
+        if os.fspath(p) == os.fspath(lib / "x"):
+            raise PermissionError(13, "denied", os.fspath(p))
+        return real(p)
+
+    monkeypatch.setattr(os, "scandir", scandir)
+    with pytest.raises(P.UserError, match="讀不到"):
+        P.move_storage(str(tgt), ["library"], lambda *a: None)
+    assert saved == []
+
+
+def test_b1_unstatable_file_aborts_move(move, monkeypatch):
+    import pipeline as P
+
+    lib, tgt, saved = move
+    monkeypatch.setattr(os, "walk", lambda src, **kw: [(str(lib), [], ["gone.bin"])])
+    with pytest.raises(P.UserError, match="讀不到"):
+        P.move_storage(str(tgt), ["library"], lambda *a: None)
+    assert saved == []
 
 
 # ---------------------------------------------------------------- N1：辨識完成不能蓋掉等待期間儲存的手動歌詞
@@ -222,6 +268,43 @@ def test_n3_worker_that_starts_during_shutdown_is_discarded(G, monkeypatch):
     assert pool.workers == [made[1]]
 
 
+# ---------------------------------------------------------------- B4、B5、F6：YouTube 預先下載
+
+
+@pytest.fixture
+def queued(song, app_module):
+    import pipeline as P
+
+    P.update_meta(song, source_url="https://www.youtube.com/watch?v=x", dl_state="queued", steps={})
+    return song
+
+
+# ---------------------------------------------------------------- M3、N2、N4：佇列
+
+
+@pytest.fixture
+def queues(monkeypatch, app_module):
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    return common.jobs, common.vjobs
+
+
+def test_n2_adopting_another_library_cancels_queued_take_jobs(queues, monkeypatch, app_module):
+    import pipeline as P
+
+    jobs, _ = queues
+    old = [jobs.submit("take", SID, lambda r: None, label="t1"), jobs.submit("export", SID, lambda r: None)]
+    keep = jobs.submit("kana", "", lambda r: None)   # 不屬於任何一首歌
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert [jobs.state[j]["status"] for j in old] == ["cancelled", "cancelled"]
+    assert jobs.state[keep]["status"] == "queued"
+
+
 # ---------------------------------------------------------------- F2、F3、R3、L4：檔案與匯入
 
 
@@ -260,6 +343,26 @@ def test_f3_r3_setlist_files_that_are_not_setlists(setlist, app_module, body):
     assert client.get(f"/api/setlist?file={old}").status_code == 400
     assert client.post("/api/export/setlist", json={"file": old}).status_code == 400
     assert client.post("/api/setlist/clear").status_code == 200
+
+
+def test_l2_coach_reply_does_not_overwrite_a_rescore(song, monkeypatch, app_module):
+    import claude_api as C
+
+    td = song / "takes"
+    td.mkdir()
+    take = {"id": "t1", "status": "done", "acc": 0.1, "mean": 0.0, "spread": 0.0, "key": 0, "speed": 1.0, "lines": []}
+    (td / "t1.json").write_text(json.dumps(take), "utf-8")
+    (td / "t1.wav").write_bytes(b"x")
+
+    def ask_text(*a, **k):
+        (td / "t1.json").write_text(json.dumps(dict(take, acc=0.9)), "utf-8")   # 等回覆時重新評分完成
+        return "建議", {}
+
+    monkeypatch.setattr(C, "ask_text", ask_text)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
+    assert r.status_code == 200
+    saved = json.loads((td / "t1.json").read_text("utf-8"))
+    assert (saved["acc"], saved["coach"]) == (0.9, "建議")
 
 
 # ---------------------------------------------------------------- B2：設定檔讀改寫共用一把鎖

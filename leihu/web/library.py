@@ -78,7 +78,7 @@ def add_song():
     f = request.files.get("file")
     if not f or not f.filename:
         raise P.UserError("沒有收到檔案")
-    P.LIB.mkdir(exist_ok=True)
+    P.ensure_lib()
     fd, name = tempfile.mkstemp(suffix=Path(f.filename).suffix, dir=P.LIB)
     os.close(fd)  # Windows 上檔案開著就無法搬移
     tmp = Path(name)
@@ -274,22 +274,24 @@ def _refresh_loudness(sid: str) -> None:
 
 @bp.get("/api/songs/<sid>")
 def song(sid):
-    d = P.song_dir(sid)
-    meta = P.read_meta(d)
-    if time.time() - (meta.get("last_opened") or 0) > 3600:   # 記下最近開過的時間（大量重新處理時常唱的先做）
-        meta = P.update_meta(d, last_opened=time.time())
-    if any(P.is_info_note(x) for x in meta.get("notes", [])):   # 2.4.1：打開練唱後，「已自動…」的說明就收掉
-        P.dismiss_notes(d, info_only=True)
+    # fork（70）：搬移中只讀，下面這些補寫到舊位置，搬完就不見了（下次開啟再補）；沒在搬移時登記成寫入者
+    with P.library_write_slot() as w:
+        d = P.song_dir(sid)
         meta = P.read_meta(d)
-    if "acapella" not in meta and P.stem_path(d, "inst").exists() and P.stem_path(d, "lead").exists():
-        meta = P.update_meta(d, acapella=P.is_acapella(d))   # 舊歌曲補上清唱判斷
-    if meta.get("lufs") is None and meta.get("steps", {}).get("import"):
-        meta = P.measure_loudness(d)   # 舊歌曲第一次開啟時補量響度（約 1 秒）
-    if meta.get("steps", {}).get("separate"):
-        if not meta.get("combo_lufs"):
-            meta = P.measure_stem_loudness(d)   # 各音軌組合的響度（只算一次）
-        else:
-            _refresh_loudness(sid)   # 分軌後來變過：先用原本的數字開歌，在背景重算，不讓使用者等
+        if w and time.time() - (meta.get("last_opened") or 0) > 3600:   # 記下最近開過的時間（大量重新處理時常唱的先做）
+            meta = P.update_meta(d, last_opened=time.time())
+        if w and any(P.is_info_note(x) for x in meta.get("notes", [])):   # 2.4.1：打開練唱後，「已自動…」的說明就收掉
+            P.dismiss_notes(d, info_only=True)
+            meta = P.read_meta(d)
+        if w and "acapella" not in meta and P.stem_path(d, "inst").exists() and P.stem_path(d, "lead").exists():
+            meta = P.update_meta(d, acapella=P.is_acapella(d))   # 舊歌曲補上清唱判斷
+        if w and meta.get("lufs") is None and meta.get("steps", {}).get("import"):
+            meta = P.measure_loudness(d)   # 舊歌曲第一次開啟時補量響度（約 1 秒）
+        if w and meta.get("steps", {}).get("separate"):
+            if not meta.get("combo_lufs"):
+                meta = P.measure_stem_loudness(d)   # 各音軌組合的響度（只算一次）
+            else:
+                _refresh_loudness(sid)   # 分軌後來變過：先用原本的數字開歌，在背景重算，不讓使用者等
     meta["norm_gain_db"] = P.norm_gain_db(meta)
     meta["norm_target"] = P.TARGET_LUFS
     meta["norm_range"] = [P.NORM_MIN_DB, P.NORM_MAX_DB]
@@ -445,7 +447,7 @@ def variant(sid):
     label = f"{key}:{speed}"
     vjobs.cancel_queued("variant", sid, label)   # 連按時，中間不要的 KEY 不用再算
     jid = vjobs.find("variant", sid, label) or vjobs.submit(
-        "variant", sid, lambda report: P.step_variant(d, key, speed, report), label=label)
+        "variant", sid, lambda report: P.step_variant(P.song_dir(sid), key, speed, report), label=label)  # 開始時才取路徑（搬移歌曲庫）
     return jsonify(ready=False, job=jid)
 
 

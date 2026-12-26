@@ -127,6 +127,28 @@ def test_usage_record_write_failure_still_returns_entry(tmp_path, monkeypatch):
     assert not list(tmp_path.glob("*.tmp"))
 
 
+# ---------------------------------------------------------------- 搬移核對失敗
+
+
+def test_move_verify_failure_removes_every_copy(tmp_path, monkeypatch, app_module):
+    """核對總大小失敗時原本只刪當下那一項：先複製好的 library 留在新位置，重試同一個位置被擋（已經有檔案）。"""
+    import pipeline as P
+
+    lib, models, tgt = tmp_path / "lib", tmp_path / "models", tmp_path / "new"
+    for d in (lib, models):
+        (d / "x").mkdir(parents=True)
+        (d / "x" / "f.bin").write_bytes(b"abc")
+    tgt.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "MODELS", models)
+    real = P.dir_size
+    monkeypatch.setattr(P, "dir_size", lambda p: (0, 0) if p == tgt / "models" else real(p))
+    with pytest.raises(P.UserError, match="核對失敗"):
+        P.move_storage(str(tgt), ["library", "models"], lambda *a: None)
+    assert not (tgt / "library").exists()
+    assert not (tgt / "models").exists()
+
+
 # ================================================================ 第二輪審查（2026-11-24）
 
 

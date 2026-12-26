@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import re
 import threading
+from pathlib import Path
 
 import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
 
 # ---- S8：子程式連回主程式用的 authkey 不放在命令列（同一使用者的其他程式讀得到命令列） ----
 
@@ -91,6 +96,16 @@ def test_touched_songs_and_order(q):
     assert jobs.any_running()
     jobs.running.clear()
     assert not jobs.any_running()
+
+
+def test_web_layer_does_not_read_queue_internals():
+    """A6：web 層只用 Jobs 的方法；拿 lock 做跨佇列互斥（刪除歌曲）是刻意的，不算。"""
+    hits = []
+    for p in (ROOT / "leihu" / "web").glob("*.py"):
+        for n, line in enumerate(p.read_text(encoding="utf-8").splitlines(), 1):
+            if re.search(r"\b(?:jobs|vjobs)\.(?:state|running|pending)\b", line):
+                hits.append(f"{p.name}:{n}: {line.strip()}")
+    assert hits == []
 
 
 @pytest.fixture
