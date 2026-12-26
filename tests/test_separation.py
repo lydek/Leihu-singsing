@@ -561,6 +561,17 @@ def test_hq_still_downloading_keeps_live_redo_mark(song, fake_sep, monkeypatch, 
     assert P._HQ_FAIL == {"vocal": 0, "kara": 0}
 
 
+def test_ai_separation_forgets_applied_back_ranges(song, fake_sep, monkeypatch):
+    """2.4.3：換上新分軌之前清掉「已套用的合音段落」，不然重新分離後 apply_back_ranges 會以為搬過了。"""
+    import pipeline as P
+
+    _overlapping(monkeypatch, False)
+    P.update_meta(song, back_ranges_done=[[1.0, 2.0]], back_ranges_v=1)
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert P.read_meta(song)["back_ranges_done"] == []
+    assert P.read_meta(song)["back_ranges_v"] is None   # 2.4.4：套用前中斷的話，背景掃描會補做
+
+
 def test_vocal_out_of_memory_does_not_disable_the_hq_model(song, fake_sep, monkeypatch):
     """人聲分離顯示卡記憶體不夠：這首改用標準模型，但不計次（計滿兩次高品質會停用到重開）；和主唱分離一樣。"""
     import pipeline as P

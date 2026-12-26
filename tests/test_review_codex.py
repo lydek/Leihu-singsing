@@ -120,6 +120,20 @@ def test_b4_requeue_reads_and_writes_under_one_lock(song, monkeypatch):
     assert held == [True]
 
 
+def test_n4_lead_fix_stops_blocking_key_changes_before_pitch(song, monkeypatch):
+    import pipeline as P
+
+    seen = []
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: seen.append("fix") or 1.0)
+    monkeypatch.setattr(P, "step_pitch", lambda *a: seen.append("pitch"))
+
+    def report(*a):
+        pass
+    report.stems_done = lambda: seen.append("done")
+    P.lead_fix_job(SID)(report)
+    assert seen == ["fix", "done", "pitch"]
+
+
 # ---------------------------------------------------------------- 第 2 輪
 
 

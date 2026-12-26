@@ -723,18 +723,26 @@ def _lead_gap_gain(lead_m: np.ndarray, back_m: np.ndarray, sr: int,
     return g, sec, stats
 
 
-def lead_gap_check(d: Path, lead_m: np.ndarray, back_m: np.ndarray, sr: int):
-    """_lead_gap_gain，但避開使用者指定為合音的段落：那幾段主唱本來就該沒聲音，不能當成「主唱被分到合音」搬回去
-    （〈醉清風〉的男聲 RAP 就這樣被搬回主唱過）。"""
-    rs = _back_ranges(d)
-    spans = [(a, b) for a, b in _lyric_spans(d) if not any(a < z and b > st for st, z in rs)]
+def lead_gap_check(d: Path, lead_m: np.ndarray, back_m: np.ndarray, sr: int) -> tuple[np.ndarray | None, float, dict]:
+    """fork：_lead_gap_gain 加上使用者指定當合音的段落（back_ranges）。判斷前先把這些段落在兩軌都當成沒聲音
+    （直接改傳進來的兩個陣列）：主唱本來就是空的，不能算成「主唱被分到合音」，也不能帶著旁邊真正的和聲一起搬。"""
+    ranges = _back_ranges(read_meta(d))
+    cut = [slice(max(0, int(a * sr)), max(0, int(b * sr))) for a, b in ranges]
+    for s in cut:
+        lead_m[s] = 0
+        back_m[s] = 0
+    # 大半在指定段落裡的句子不逐句檢查：露在段落外的句尾也是合音，不能只憑那一點就判斷主唱整句不見
+    spans = [(st, en) for st, en in _lyric_spans(d) or []
+             if sum(max(0.0, min(en, b) - max(st, a)) for a, b in ranges) <= (en - st) / 2]
     g, sec, stats = _lead_gap_gain(lead_m, back_m, sr, spans)
-    if g is not None and rs:
-        for a, b in rs:
-            g[max(0, int(a * sr)):max(0, int(b * sr))] = 0.0
-        sec = float((g > 0.5).sum()) / sr
-        if sec < 1.0:
-            return None, 0.0, stats
+    if g is not None and cut:
+        for s in cut:   # 接縫的淡入淡出、整句搬都會蓋到段落裡面，這裡再清一次
+            g[s] = 0
+        sec = float((g > 0).sum()) / sr
+        if sec < 1.0:   # 剩不到 1 秒：和 _lead_gap_gain 一樣不搬（不重寫兩軌、不作廢 KEY 版本）；先比較再四捨五入，0.96 秒不會進位成 1.0
+            g, sec = None, 0.0
+        else:
+            sec = round(sec, 1)
     return g, sec, stats
 
 
@@ -746,6 +754,12 @@ def _split_text(weak: int, auto: bool) -> str:
             "可以試「重新分離… → 高品質分離」；多人輪流唱的歌可以選「合唱歌分離」")
 
 
+def user_vocal_mode(meta: dict) -> bool:
+    """使用者自己選過一般歌／合唱歌。fork（2.4.0 審查 B）：2.3.x 以前選的只留下 vocal_mode 這個 key（值是 "all" 或 null，
+    沒有 vocal_mode_user），也算；自動切換的有 vocal_mode_auto，不算。"""
+    return bool(meta.get("vocal_mode_user")) or ("vocal_mode" in meta and not meta.get("vocal_mode_auto"))
+
+
 def _split_note(d: Path, stats: dict) -> bool:
     """很多句「主唱比合音小很多」：2.3.7 起直接改用合唱模式（主唱＋合音一起分析旋律），不用使用者自己去按。
     使用者自己選過一般歌／合唱歌的不動。回傳這次有沒有自動切到合唱模式（有的話要重新分析旋律）。"""
@@ -754,10 +768,14 @@ def _split_note(d: Path, stats: dict) -> bool:
         meta = read_meta(d)
         notes = [x for x in meta.get("notes", []) if SPLIT_NOTE not in x]
         if stats["lines"] >= 6 and stats["weak"] >= max(3, 0.25 * stats["lines"]):
-            if not meta.get("vocal_mode_user") and meta.get("vocal_mode") != "all":
+            if not user_vocal_mode(meta) and meta.get("vocal_mode") != "all":
                 meta["vocal_mode"] = "all"
                 meta["vocal_mode_auto"] = True
                 meta["group_auto_pending"] = True   # 下一次分析旋律時用合唱模式（step_pitch 清掉）
+                if (meta.get("steps") or {}).get("pitch"):
+                    # fork（2.4.0 審查 A）：旋律要用合唱模式重新分析。標 pitch_stale，工作沒跑完就關程式或失敗時，
+                    # 背景掃描的補做旋律會接續（leadfix 不進佇列保存）
+                    meta["pitch_stale"] = True
                 switched = True
             notes.append(_split_text(stats["weak"], bool(meta.get("vocal_mode_auto"))))
         meta["notes"] = notes
@@ -787,8 +805,18 @@ def fix_lead_gaps(d: Path) -> float:
     lead, back = lead[..., :n], back[..., :n]
     g, sec, stats = lead_gap_check(d, lead.mean(axis=0), back.mean(axis=0), SR)
     if g is not None:
-        save_stem(d, "lead", lead + back * g)
-        save_stem(d, "back", back * (1 - g))
+        # fork（69、70）：改分軌之前先標記：舊的 KEY 版本是用修正前的分軌做的、旋律要重新分析（step_pitch 做完才清）。
+        # 換分軌途中失敗或被關掉，最多多做一次 KEY 版本和旋律，不會把舊的當成有效
+        invalidate_variants(d)
+        update_meta(d, pitch_stale=True)
+        # 原地運算省一份整首暫存；back *= 1 - g 和 back * (1 - g) 逐位元相同（back -= back * g 不同）
+        lead += back * g
+        back *= 1 - g
+        meta = read_meta(d)   # 搬回主唱的地方可能在已經取消的合音段裡：之後再指定同一段要能重新搬
+        now = _back_ranges(meta)
+        update_meta(d, back_ranges_done=[r for r in _back_ranges(meta, "back_ranges_done") if r in now])
+        _replace_stems(d, {"lead": lead, "back": back})   # 兩軌一起換
+        invalidate_variants(d)   # 換的期間做好的 KEY 版本（移調在換之前就開始了）也是舊的
         print(f"[separate] 主唱有 {sec:.0f} 秒（{stats['moved_lines']} 句歌詞）被分到合音，已搬回主唱", flush=True)
     _split_note(d, stats)
     update_meta(d, lead_fix=LEAD_FIX_V, lead_fix_sec=round(sec, 1), lead_fix_lrc=_lrc_stamp(d))
@@ -802,7 +830,7 @@ def undo_misplaced_lead(d: Path) -> float:
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
     if not lp.exists() or not bp.exists():
         return 0.0
-    lead, back = read_audio(lp), read_audio(bp)
+    lead, back = read_audio(lp, fallback=False), read_audio(bp, fallback=False)   # fork（70）：讀自己的分軌不退回 audioread
     n = min(lead.shape[-1], back.shape[-1])
     lead, back = lead[..., :n], back[..., :n]
     H = SR // 10
@@ -833,8 +861,13 @@ def undo_misplaced_lead(d: Path) -> float:
         return 0.0
     fade = np.convolve(blk, np.ones(3) / 3, "same")
     g = np.interp(np.arange(n), np.arange(F) * H + H / 2, fade).astype(np.float32)
-    save_stem(d, "back", back + lead * g)
-    save_stem(d, "lead", lead * (1 - g))
+    # fork（69、70）：和 fix_lead_gaps 一樣，先標記舊的 KEY 版本失效、旋律要重新分析，再兩軌一起換
+    invalidate_variants(d)
+    update_meta(d, pitch_stale=True)
+    back += lead * g   # 原地運算，和 fix_lead_gaps 一樣逐位元相同
+    lead *= 1 - g
+    _replace_stems(d, {"back": back, "lead": lead})
+    invalidate_variants(d)
     print(f"[separate] {d.name}：{sec:.0f} 秒沒有歌詞的段落之前被搬到主唱，已搬回合音", flush=True)
     return sec
 
@@ -845,8 +878,12 @@ def lead_fix_job(song_id: str, after=None):
     def run(report):
         d = song_dir(song_id)
         report("檢查主唱有沒有被分到合音", 0.05)
+        # fork（69）：上次分軌改了、旋律還沒分析完就停止的，這次就算沒有要搬的也重新分析旋律
         undone = undo_misplaced_lead(d)
-        if fix_lead_gaps(d) > 0 or undone > 0 or read_meta(d).get("group_auto_pending"):
+        moved = fix_lead_gaps(d)
+        getattr(report, "stems_done", lambda: None)()   # 之後只分析旋律
+        meta = read_meta(d)
+        if moved > 0 or undone > 0 or meta.get("pitch_stale") or meta.get("group_auto_pending"):
             step_pitch(d, load_config(), report)
             if after:
                 after(song_id)
@@ -1193,6 +1230,7 @@ def separate_dsp(d: Path, report) -> None:
     br = librosa.istft(mb * R, hop_length=H, length=n)
     back = np.stack([bl, br])
     inst = mix - lead[None, :] - back
+    update_meta(d, back_ranges_done=[], back_ranges_v=None)   # fork：新的分軌還沒套用過合音段落（中斷了由背景掃描補做）
     save_stem(d, "lead", np.stack([lead, lead]))
     save_stem(d, "back", back)
     save_stem(d, "inst", inst)
@@ -1275,49 +1313,65 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
 BACK_RANGES_V = 1   # 沒有這個記號的歌：2.4.3 以前指定的段落可能被自動檢查搬回主唱過，要重新套用一次
 
 
-def _back_ranges(d: Path) -> list[tuple[float, float]]:
-    """使用者指定「整段當合音」的段落（meta["back_ranges"]）。"""
-    out = []
-    for r in read_meta(d).get("back_ranges") or []:
-        try:
-            a, b = float(r[0]), float(r[1])
-        except (TypeError, ValueError, IndexError):
-            continue
-        if b > a:
-            out.append((a, b))
-    return out
+def range_num(x) -> bool:
+    """合音段落的秒數：API 和讀 meta.json 用同一個規則。True、False 在 Python 也是 int，不算數字。"""
+    return isinstance(x, (int, float)) and not isinstance(x, bool) and abs(x) <= 1e9
 
 
-def apply_back_ranges(d: Path) -> bool:
-    """2.4.3：使用者指定「這段整段當合音」（meta["back_ranges"] = [[開始秒, 結束秒], ...]）：
-    主唱軌在這段的聲音全部搬到合音軌。例如〈醉清風〉男聲 RAP：卡拉OK（伴奏＋合音）要聽得到、主唱軌和旋律線不要有。
-    每次重新分離後都會自動再做一次。"""
-    rs = _back_ranges(d)
-    if not rs:
-        return False
-    lp, bp = stem_path(d, "lead"), stem_path(d, "back")
-    if not lp.exists():
-        return False
-    lead, sr = sf.read(str(lp), always_2d=True)
-    back = sf.read(str(bp), always_2d=True)[0] if bp.exists() else np.zeros_like(lead)
-    n = min(len(lead), len(back))
-    lead, back = lead[:n], back[:n]
-    mask = np.zeros(n)
-    fade = int(0.08 * sr)
-    for a, b in rs:
-        i, j = max(0, int(float(a) * sr)), min(n, int(float(b) * sr))
+def _back_ranges(meta: dict, key: str = "back_ranges") -> list[tuple[float, float]]:
+    raw = meta.get(key)
+    # fork：接用的歌曲庫裡型別不一定對，不是兩個數字的段落略過，不要讓分離、對齊整個失敗
+    return [(float(r[0]), float(r[1])) for r in (raw if isinstance(raw, list) else [])
+            if isinstance(r, (list, tuple)) and len(r) == 2 and all(map(range_num, r))]
+
+
+def _back_mask(ranges: list[tuple[float, float]], n: int) -> np.ndarray:
+    """每個樣本要搬到合音的比例（0～1），每段頭尾 0.08 秒淡入淡出。"""
+    mask = np.zeros(n, np.float32)
+    fade = int(0.08 * SR)
+    for a, b in ranges:
+        i, j = max(0, int(a * SR)), min(n, int(b * SR))
         if j <= i:
             continue
-        m = np.ones(j - i)
+        m = np.ones(j - i, np.float32)
         f = min(fade, (j - i) // 2)
         if f:
             m[:f] = np.linspace(0, 1, f)
             m[-f:] = np.linspace(1, 0, f)
         mask[i:j] = np.maximum(mask[i:j], m)
-    moved = lead * mask[:, None]
-    save_stem(d, "back", (back + moved).T, sr)
-    save_stem(d, "lead", (lead - moved).T, sr)
-    update_meta(d, back_ranges_v=BACK_RANGES_V)
+    return mask
+
+
+def apply_back_ranges(d: Path) -> bool:
+    """2.4.3：使用者指定「這段整段當合音」（meta["back_ranges"] = [[開始秒, 結束秒], ...]）：
+    主唱軌在這段的聲音全部搬到合音軌。例如〈醉清風〉男聲 RAP：卡拉OK（伴奏＋合音）要聽得到、主唱軌和旋律線不要有。
+    每次重新分離後都會自動再做一次。
+    fork：目前的分軌已經搬過的段落記在 meta["back_ranges_done"]（重新分離時清掉），重送同樣的設定、工作中斷後重跑
+    都不會把淡入淡出的地方再搬一次。
+    shortcut: 換完分軌、還沒記下之前被強制關閉，重跑時淡入淡出處會多搬一次；要完全避免得把分軌和 meta 一起換。"""
+    meta = read_meta(d)
+    rs, done = _back_ranges(meta), _back_ranges(meta, "back_ranges_done")
+    if all(r in done for r in rs):
+        if meta.get("back_ranges") and meta.get("back_ranges_v") != BACK_RANGES_V:
+            update_meta(d, back_ranges_v=BACK_RANGES_V)   # fork：早就搬好了，記下來，背景掃描不用每次開程式再排一次
+        return False
+    lp, bp = stem_path(d, "lead"), stem_path(d, "back")
+    if not lp.exists():
+        return False
+    lead = read_audio(lp, fallback=False)   # fork（70）：讀自己的分軌不退回 audioread
+    back = read_audio(bp, fallback=False) if bp.exists() else np.zeros_like(lead)
+    n = min(lead.shape[-1], back.shape[-1])
+    lead, back = lead[..., :n], back[..., :n]
+    done += [r for r in rs if r not in done]
+    old, new = _back_mask(_back_ranges(meta, "back_ranges_done"), n), _back_mask(done, n)
+    # 目前的主唱是原本的 (1 - old) 倍，要變成 (1 - new) 倍
+    moved = lead * np.divide(new - old, 1 - old, out=np.zeros_like(old), where=old < 1)
+    # fork（69、70）：和主唱補回一樣，改分軌前先讓 KEY 版本失效、標記旋律待重做，兩軌一起換
+    invalidate_variants(d)
+    update_meta(d, pitch_stale=True)
+    _replace_stems(d, {"lead": lead - moved, "back": back + moved})
+    update_meta(d, back_ranges_done=done, back_ranges_v=BACK_RANGES_V)
+    invalidate_variants(d)   # 換的期間做好的 KEY 版本也是舊的
     print(f"[separate] {d.name}：{len(rs)} 段指定為合音，主唱搬到合音軌", flush=True)
     return True
 
@@ -1327,9 +1381,9 @@ def back_ranges_job(song_id: str, after=None):
     def run(report):
         d = song_dir(song_id)
         report("把指定的段落搬到合音", 0.1)
-        if apply_back_ranges(d):
-            for old in [*d.glob("v_*"), *d.glob("v2_*")]:
-                shutil.rmtree(old, ignore_errors=True)   # 移調、變速的舊版本要重做
+        applied = apply_back_ranges(d)
+        getattr(report, "stems_done", lambda: None)()   # 之後只分析旋律
+        if applied or read_meta(d).get("pitch_stale"):
             step_pitch(d, load_config(), report)
             if after:
                 after(song_id)

@@ -49,6 +49,68 @@ def test_write_wav_same_bytes_as_before(app_module, tmp_path, monkeypatch, ext, 
     assert sum(rows) == n and max(rows, default=0) <= 1000   # 分塊寫入：改回整首 np.clip 一次寫就抓得到
 
 
+# ---------------------------------------------------------------- 主唱補回
+
+N = 8 * 44100   # undo_misplaced_lead 至少要 5 秒
+
+
+@pytest.fixture
+def lead_back(app_module, tmp_path):
+    import pipeline as P
+
+    d = tmp_path / "song"
+    d.mkdir()
+    rng = np.random.default_rng(0)
+    lead = (0.3 * rng.standard_normal((2, N))).astype(np.float32)
+    back = (0.2 * rng.standard_normal((2, N))).astype(np.float32)
+    back[:, 2 * 44100:5 * 44100] = 0.0   # undo_misplaced_lead：合音完全無聲、又不在歌詞裡的 3 秒
+    P.save_stem(d, "lead", lead)
+    P.save_stem(d, "back", back)
+    return d
+
+
+def _capture(monkeypatch, P):
+    got = {}
+    monkeypatch.setattr(P, "invalidate_variants", lambda d: None)
+    monkeypatch.setattr(P, "update_meta", lambda d, **kw: None)
+    monkeypatch.setattr(P, "_split_note", lambda d, stats: None)
+    monkeypatch.setattr(P, "_replace_stems", lambda d, stems: got.update({k: v.copy() for k, v in stems.items()}))
+    return got
+
+
+def _same_bits(a, b):
+    return a.dtype == b.dtype and a.shape == b.shape and np.array_equal(a.view(np.uint32), b.view(np.uint32))
+
+
+def test_fix_lead_gaps_in_place_matches_old_formula(lead_back, monkeypatch):
+    import pipeline as P
+
+    g = np.linspace(0, 1, N, dtype=np.float32) ** 0.7   # 各種中間值，捨入才會有差別
+    monkeypatch.setattr(P, "_lead_gap_gain", lambda lead, back, sr, spans: (g, 3.0, {"moved_lines": 1, "weak": 0}))
+    got = _capture(monkeypatch, P)
+    lead = P.read_audio(P.stem_path(lead_back, "lead"), fallback=False)
+    back = P.read_audio(P.stem_path(lead_back, "back"), fallback=False)
+    assert P.fix_lead_gaps(lead_back) == 3.0
+    assert _same_bits(got["lead"], lead + back * g)
+    assert _same_bits(got["back"], back * (1 - g))
+    assert not _same_bits(back * (1 - g), back - back * g)   # 用 back -= back * g 就不會逐位元相同
+
+
+def test_undo_misplaced_lead_in_place_matches_old_formula(lead_back, monkeypatch):
+    import pipeline as P
+
+    seen = []
+    interp = np.interp
+    monkeypatch.setattr(np, "interp", lambda *a, **k: seen.append(interp(*a, **k)) or seen[-1])   # 記下函式裡算出的 g
+    got = _capture(monkeypatch, P)
+    lead = P.read_audio(P.stem_path(lead_back, "lead"), fallback=False)
+    back = P.read_audio(P.stem_path(lead_back, "back"), fallback=False)
+    assert P.undo_misplaced_lead(lead_back) >= 1.0
+    g = seen[-1].astype(np.float32)
+    assert _same_bits(got["back"], back + lead * g)
+    assert _same_bits(got["lead"], lead * (1 - g))
+
+
 # ---------------------------------------------------------------- step_variant
 
 SID = "membatch1"

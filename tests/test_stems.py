@@ -40,6 +40,27 @@ def _level(P, d, name):
     return round(float(P.read_audio(P.stem_path(d, name)).mean()), 2)
 
 
+def _fake_gap(monkeypatch, P):
+    """_lead_gap_gain 判定一半的合音要搬回主唱。"""
+    monkeypatch.setattr(P, "_lead_gap_gain", lambda lead, back, sr, spans: (np.full(N, 0.5, np.float32), 12.0,
+                                                                           {"moved_lines": 2, "weak": False}))
+    monkeypatch.setattr(P, "_split_note", lambda d, stats: None)
+
+
+# ---------------------------------------------------------------- KEY 版本跟著失效
+
+
+def test_lead_fix_invalidates_key_versions(song, monkeypatch):
+    """主唱補回改了分軌：舊的 KEY 版本是用修正前的分軌做的，之後移調、匯出不能再用。"""
+    import pipeline as P
+
+    _fake_gap(monkeypatch, P)
+    assert P.variant_ready(song, 2, 1.0)
+    assert P.fix_lead_gaps(song) > 0
+    assert not P.variant_ready(song, 2, 1.0)
+    assert P.read_meta(song).get("pitch_stale") is True
+
+
 def test_undeletable_key_version_is_marked_stale(song, monkeypatch, app_module):
     """Windows 上檔案正在被讀時資料夾刪不掉：留記號，variant_ready、音訊路由不把它當成有效版本，step_variant 整份重做。"""
     import pipeline as P
@@ -61,6 +82,28 @@ def test_undeletable_key_version_is_marked_stale(song, monkeypatch, app_module):
     assert not (vd / P.VARIANT_STALE).exists()
     assert P.variant_ready(song, 2, 1.0)
     assert _level(P, vd, "lead") == 0.1  # 用的是現在的原調分軌
+
+
+# ---------------------------------------------------------------- 兩軌一起換
+
+
+def test_lead_fix_replaces_both_stems_or_neither(song, monkeypatch):
+    """主唱、合音分開存時，第二軌失敗會留下一新一舊；要一起換，失敗就換回原本的。"""
+    import pipeline as P
+
+    _fake_gap(monkeypatch, P)
+    real = P.write_wav
+
+    def write_wav(path, *a):
+        if path.name.startswith("back"):
+            raise OSError("磁碟滿了")
+        real(path, *a)
+
+    monkeypatch.setattr(P, "write_wav", write_wav)
+    with pytest.raises(OSError):
+        P.fix_lead_gaps(song)
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.1, 0.2)
+    assert not list(song.glob("*.tmp.*")) and not list(song.glob("*.bak"))
 
 
 def test_replace_stems_restores_on_failed_swap(song, monkeypatch):
@@ -114,6 +157,44 @@ def test_step_pitch_clears_pitch_stale(song, monkeypatch):
     assert "pitch_stale" not in P.read_meta(song)
 
 
+def test_lead_fix_job_redoes_pitch_when_stale(song, monkeypatch):
+    """上次搬回主唱後還沒分析完旋律就停止：這次就算沒有要搬的，也要重新分析旋律。"""
+    import pipeline as P
+
+    P.update_meta(song, pitch_stale=True)
+    done = []
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: 0.0)
+    monkeypatch.setattr(P, "step_pitch", lambda d, cfg, report: done.append(d))
+    P.lead_fix_job(SID)(lambda *a: None)
+    assert done == [song]
+
+
+@pytest.mark.parametrize("checked", [True, False])
+def test_background_retries_stale_pitch_once(song, monkeypatch, app_module, checked):
+    """背景檢查遇到旋律待重做的歌排一次工作補做；同一次開程式不會一直重排。
+    checked=False：主唱補回也還沒檢查過（lead_fix_needed 為真），補做失敗後不能繞去一般檢查又排一次。"""
+    import pipeline as P
+    from leihu.web import background, common
+
+    extra = {"lead_fix": P.LEAD_FIX_V, "lead_fix_lrc": P._lrc_stamp(song)} if checked else {}
+    P.update_meta(song, pitch_stale=True, **extra)
+    monkeypatch.setattr(background, "_PITCH_RETRIED", set())
+    monkeypatch.setattr(common.jobs, "state", {})
+    monkeypatch.setattr(common.jobs, "pending", [])
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    monkeypatch.setattr(background.time, "sleep", lambda s: None)
+    monkeypatch.setitem(P.STORAGE, "moving", False)   # sleep 換掉了：別的測試留下 moving 會變成無限迴圈
+    monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(song)])
+    monkeypatch.setattr(P, "_lead_gap_gain", lambda *a: (np.ones(10), 5.0, {"moved_lines": 1, "weak": False}))
+    background._lead_fix_scan()
+    assert [j["label"] for j in common.jobs.state.values()] == ["leadfix"]
+    common.jobs.state.clear()
+    common.jobs.pending.clear()
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外：出錯不能白過（T9）
+    background._lead_fix_scan()   # 補做失敗了：pitch_stale 還在
+    assert common.jobs.state == {}
+
+
 def test_background_skips_stale_pitch_without_stems(song, monkeypatch, app_module):
     """還沒分離完的新歌（匯入時分離失敗）不用補旋律，不要每次開程式都排一個會失敗的工作。"""
     import pipeline as P
@@ -131,6 +212,25 @@ def test_background_skips_stale_pitch_without_stems(song, monkeypatch, app_modul
     assert common.jobs.state == {}
 
 
+# ---------------------------------------------------------------- Codex 審查補的情境
+
+
+def test_lead_fix_marks_before_replacing(song, monkeypatch):
+    """換分軌途中失敗（或換完後清理舊 WAV 失敗）也不能跳過標記：KEY 版本失效、旋律待重做要在改分軌之前記下。"""
+    import pipeline as P
+
+    _fake_gap(monkeypatch, P)
+
+    def boom(*a, **k):
+        raise OSError("換到一半失敗")
+
+    monkeypatch.setattr(P, "_replace_stems", boom)
+    with pytest.raises(OSError):
+        P.fix_lead_gaps(song)
+    assert not P.variant_ready(song, 2, 1.0)
+    assert P.read_meta(song).get("pitch_stale") is True
+
+
 def test_step_separate_marks_before_writing(song, monkeypatch):
     """分離中途失敗：分軌可能已經寫了一部分，也要先標記。"""
     import pipeline as P
@@ -144,6 +244,27 @@ def test_step_separate_marks_before_writing(song, monkeypatch):
         P.step_separate(song, {}, lambda *a: None)
     assert not P.variant_ready(song, 2, 1.0)
     assert P.read_meta(song).get("pitch_stale") is True
+
+
+def test_invalidate_raises_when_it_cannot_mark(song, monkeypatch):
+    """資料夾刪不掉、記號也寫不進去：不能把舊版本當成有效，主唱補回要在改分軌之前停下。"""
+    import pathlib
+
+    import pipeline as P
+
+    _fake_gap(monkeypatch, P)
+    monkeypatch.setattr(P.shutil, "rmtree", lambda *a, **k: None)
+    real = pathlib.Path.write_text
+
+    def write_text(self, *a, **k):
+        if self.name == P.VARIANT_STALE:
+            raise PermissionError("磁碟滿了")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "write_text", write_text)
+    with pytest.raises(OSError):
+        P.fix_lead_gaps(song)
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.1, 0.2)
 
 
 def test_replace_stems_keeps_backup_when_restore_fails(song, monkeypatch):

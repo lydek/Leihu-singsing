@@ -219,6 +219,35 @@ def test_7_cancel_mark_skipped_after_adopting_another_library(app_module, monkey
     assert marked == ["b"]
 
 
+def test_7_lead_fix_scan_stops_when_library_changed_while_waiting(app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    calls = {"n": 0}
+
+    def hold(*a, **k):   # 第一次：直播中、等的期間換了歌曲庫
+        calls["n"] += 1
+        if calls["n"] == 1:
+            monkeypatch.setattr(P, "LIB", tmp_path)
+            return {"hold": True}
+        return {"hold": False}
+    monkeypatch.setattr(P, "list_songs", lambda: [{"id": sid, "pitch_stale": True, "steps": {"separate": True}}
+                                                  for sid in ("lfx0000009", "lfx0000010")])
+    monkeypatch.setattr(P, "usage_score", lambda m, sl: 0)
+    monkeypatch.setattr(P, "live_status", hold)
+    monkeypatch.setattr(B, "_setlist_read", lambda: {"items": []})
+    monkeypatch.setattr(B.time, "sleep", lambda s: None)
+    monkeypatch.setattr(B, "_PITCH_RETRIED", set())   # 已經補做過的歌會被跳過，少一首就測不到掃描這一層有沒有停
+    monkeypatch.setitem(P.STORAGE, "moving", False)   # sleep 換掉了：別的測試留下 moving 會變成無限迴圈
+    monkeypatch.setattr(B.jobs, "submit", lambda *a, **k: pytest.fail("舊的清單不能排到新的歌曲庫"))
+    # _lead_fix_scan 會吞掉所有例外再記錄：假的函式出錯時不能讓測試白過（review-refactor-dimensions.md T9）
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))
+    B._lead_fix_scan()
+    # 等到直播結束（第二次不 hold）才發現換了歌曲庫，整輪停下、下一輪重掃：不會再去等第二首
+    # （_submit_leadfix 自己也會擋，只看有沒有排工作分不出掃描這一層有沒有停）
+    assert calls["n"] == 2
+
+
 # ---------------------------------------------------------------- 9：分離失敗時 meta 不能先記成新模型
 
 
@@ -294,6 +323,21 @@ def test_r2_1_spawn_registers_token_before_starting_child(app_module, monkeypatc
     short = _Conn(("hello",))
     pool._hello(short)   # 長度不對：不能丟 IndexError、連線要關
     assert short.closed
+
+
+def test_r2_3_leadfix_is_submitted_only_inside_writer_slot(queues, app_module, monkeypatch, tmp_path):
+    import pipeline as P
+    from leihu.web import background as B
+
+    jobs, _ = queues
+    monkeypatch.setattr(P, "lead_fix_job", lambda sid, after=None: lambda r: None)
+    lib0 = P.LIB.resolve()
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    assert not B._submit_leadfix("lfx0000001", lib0)   # 搬移、切換中
+    monkeypatch.setitem(P.STORAGE, "moving", False)
+    assert not B._submit_leadfix("lfx0000001", tmp_path)   # 歌曲庫已經換了
+    assert B._submit_leadfix("lfx0000001", lib0)
+    assert [jobs.state[j]["label"] for j, _ in jobs.pending] == ["leadfix"]
 
 
 def test_r2_4_unfinished_only_redoes_pitch_after_hq_separation(app_module, monkeypatch, tmp_path):
