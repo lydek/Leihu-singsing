@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -343,6 +345,19 @@ def test_step_lyrics_saves_words_on_every_path(app_module, lyr_song, monkeypatch
     assert json.loads((lyr_song / P.WORDS_FILE).read_text("utf-8")) == [[1.0, 2.0, "辨識"]]
     if path != "unreliable":
         assert (lyr_song / "lyrics.lrc").read_text("utf-8") == "[00:01.00]使用者的歌詞\n"
+
+
+# 前端
+
+
+CSS = (Path(__file__).resolve().parents[1] / "static" / "style.css").read_text("utf-8")
+
+
+def test_toast_is_above_fine_tune_window():
+    """逐字微調視窗蓋滿整個畫面（.ft z-index 60）：toast 要在上面，存檔失敗的提示才看得到。"""
+    def z(sel):
+        return int(re.search(rf"^{re.escape(sel)} \{{[^}}]*?z-index: (\d+)", CSS, re.M | re.S)[1])
+    assert z(".toast") > z(".ft")
 
 
 @pytest.mark.parametrize("body", [{}, {"texts": "已自動"}, {"texts": [1]}, ["已自動"]])
