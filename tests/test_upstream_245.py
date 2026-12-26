@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
 import threading
 import time
 
@@ -312,3 +313,39 @@ def test_production_credits_are_not_aligned(line, credit):
     import mms_align as M
 
     assert M.is_credit(line) is credit
+
+
+def _line(li, t, width, text="重複的句子"):
+    n = len(text)
+    return [{"line": li, "pos": p, "text": c, "start": t + width * p / (n - 1), "end": t + width * p / (n - 1) + 0.1, "ctc": 0.6, "nlet": 2,
+             "reasons": []} for p, c in enumerate(text)]
+
+
+def test_repeated_line_squeezed_into_half_the_time_is_flagged(tmp_path):
+    """歌詞多寫了一段、這版沒唱：同一句在別處好好的，這裡擠成不到一半的時間。"""
+    import mms_align as M
+
+    units = _line(0, 10, 3.0) + _line(1, 20, 0.6) + _line(2, 30, 2.8) + _line(3, 40, 0.6, "只有一次的")
+    M.refine(units, tmp_path, [])
+    assert {u["line"] for u in units if "這版可能沒唱這句" in u["reasons"]} == {1}
+    assert next(u for u in units if u["line"] == 1)["conf"] == 0.4
+
+
+def test_align_ignores_online_times_beyond_the_audio(monkeypatch, tmp_path):
+    import types
+
+    import mms_align as M
+
+    monkeypatch.setitem(sys.modules, "torch", types.SimpleNamespace(cuda=types.SimpleNamespace(is_available=lambda: False)))
+    for name in ("ensure_pypinyin", "ensure_model", "refine", "cost_in_silence"):
+        monkeypatch.setattr(M, name, lambda *a, **k: None)
+    monkeypatch.setattr(M, "load_vocal", lambda *a: np.zeros(M.SR * 30, np.float32))
+    monkeypatch.setattr(M, "emissions", lambda *a, **k: (None, 0.02))
+    monkeypatch.setattr(M, "_taiwanese", lambda: None)
+    monkeypatch.setattr(M, "force_align", lambda *a, **k: _units([1.0]))
+    seen = []
+    monkeypatch.setattr(M, "align_with_hints", lambda run, hints, total: seen.append((hints, total)) or (run(None), 0.0, 0.0))
+    M.align(tmp_path, ["一", "二", "混音工程師：某"], tmp_path, [], hints={"0": 1, "1": 29.5, "2": 3})
+    assert seen == [({0: 1.0}, 30.0)]
+    M.align(tmp_path, ["一"], tmp_path, [], hints={"0": 40})   # 全部超出：等於沒有參考
+    assert len(seen) == 1
