@@ -289,6 +289,17 @@ def test_m4_out_path_keeps_dots(app_module):
     assert base.with_suffix(".mp3").name == "S.H.mp3"  # 原本的寫法：S.H.E 的每首歌、每次錄音都撞名、互相覆寫
 
 
+# ---------------------------------------------------------------- O12：模型設定檔釘版本、核對檢查碼
+
+
+def test_o12_model_configs_are_pinned_and_checked(app_module):
+    import pipeline as P
+
+    for name, (size, sha, urls) in {**P.MODEL_DATA, P._HQ_YAML: P.MODEL_FILES[P._HQ_YAML]}.items():
+        assert size and len(sha or "") == 64, f"{name} 沒有大小或檢查碼"
+        assert not any("/main/" in u or "@main/" in u for u in urls), f"{name} 抓的是會變動的 main 分支"
+
+
 def test_o12_fetch_file_rejects_wrong_checksum(tmp_path, monkeypatch, app_module):
     import pipeline as P
 
@@ -298,3 +309,76 @@ def test_o12_fetch_file_rejects_wrong_checksum(tmp_path, monkeypatch, app_module
     assert not (tmp_path / "a.json").exists()
     P.fetch_file(["http://x/a.json"], tmp_path / "a.json", 8, hashlib.sha256(b"tampered").hexdigest())
     assert (tmp_path / "a.json").read_bytes() == b"tampered"
+
+
+def test_o12_model_data_download_passes_checksum(tmp_path, monkeypatch, app_module):
+    import pipeline as P
+
+    calls = {}
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+    monkeypatch.setattr(P, "fetch_file", lambda urls, p, size=None, sha256=None: calls.update({p.name: (size, sha256)}))
+    P.ensure_model_data()
+    assert calls == {name: (size, sha) for name, (size, sha, _) in P.MODEL_DATA.items()}
+
+
+def test_o12_existing_model_data_is_verified(tmp_path, monkeypatch, app_module):
+    import pipeline as P
+
+    def sha(b):
+        return hashlib.sha256(b).hexdigest()
+
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+    monkeypatch.setattr(P, "MODEL_DATA", {"ok.json": (2, sha(b"{}"), ["u"]), "old.json": (2, sha(b"[]"), ["u"])})
+    (tmp_path / "uvr").mkdir()
+    (tmp_path / "uvr" / "ok.json").write_bytes(b"{}")
+    (tmp_path / "uvr" / "old.json").write_bytes(b"{}")  # 能解析，但不是釘住的內容（例如舊版從 main 抓的）
+    calls = []
+    monkeypatch.setattr(P, "fetch_file", lambda urls, p, size=None, sha256=None: calls.append((p.name, p.exists())))
+    P.ensure_model_data()
+    assert calls == [("old.json", False)]  # 只重抓不符的那個，抓之前先刪掉
+
+    monkeypatch.setattr(P, "fetch_file", lambda *a, **k: _raise(OSError("檢查碼不符")))
+    with pytest.raises(P.UserError):  # 下載失敗就停止，不交給 audio-separator 從 main 下載
+        P.ensure_model_data()
+
+
+def test_o12_small_config_file_is_checked_by_sha(tmp_path, monkeypatch, app_module):
+    import pipeline as P
+
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+    (tmp_path / "uvr").mkdir()
+    body = b"model: a\n"
+    files = {"c.yaml": (len(body), hashlib.sha256(body).hexdigest(), ["u"])}
+    (tmp_path / "uvr" / "c.yaml").write_bytes(body)
+    assert P._files_ready(files)
+    (tmp_path / "uvr" / "c.yaml").write_bytes(b"model: b\n")  # 同樣大小、內容不同
+    assert not P._files_ready(files)
+    assert (tmp_path / "uvr" / "c.yaml").exists()  # 唯讀：狀態輪詢會呼叫，不刪檔
+
+    # 重抓在 ensure_model（模型鎖裡）：大小對但內容不符的先刪掉，fetch_file 才不會因為大小相同就略過
+    monkeypatch.setattr(P, "MODEL_FILES", files)
+    monkeypatch.setattr(P, "ensure_model_data", lambda: None)
+    calls = []
+    monkeypatch.setattr(P, "fetch_file", lambda urls, p, size, sha, progress=None: calls.append(p.exists()))
+    P.ensure_model("c.yaml")
+    assert calls == [False]
+    (tmp_path / "uvr" / "c.yaml").write_bytes(body)
+    P.ensure_model("c.yaml")
+    assert calls == [False]  # 內容相符就不重抓
+
+
+def test_files_ready_when_file_disappears(tmp_path, monkeypatch, app_module):
+    import pipeline as P
+
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+    (tmp_path / "uvr").mkdir()
+    (tmp_path / "uvr" / "c.yaml").write_bytes(b"x")
+    real = Path.stat
+
+    def stat(self, *a, **k):  # 存在檢查之後、讀大小時剛好被 ensure_model 刪掉
+        if self.name == "c.yaml":
+            raise FileNotFoundError(self)
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "stat", stat)
+    assert P._files_ready({"c.yaml": (1, None, ["u"])}) is False  # 當成還沒好，/api/status 不會 500

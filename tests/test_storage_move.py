@@ -280,6 +280,17 @@ def test_adopt_waits_for_running_variant(queues, monkeypatch, app_module):
     assert not P.STORAGE["moving"]
 
 
+def test_no_background_model_download_while_moving(moving, monkeypatch):
+    """搬移中不開始背景下載模型：下載完的檔案會留在舊位置。"""
+    import pipeline as P
+
+    started = []
+    monkeypatch.setattr(P, "NO_BACKGROUND", False)
+    monkeypatch.setattr(P.threading, "Thread", lambda *a, **k: started.append(1) or pytest.fail("不應該開始下載"))
+    P.start_hq_download()
+    assert started == []
+
+
 # ---------------------------------------------------------------- Codex 審查補的情境
 
 
@@ -355,6 +366,28 @@ def test_startup_recheck_cleanup_waits_for_move(song, moving, waits):
     P.STORAGE["moving"] = False
     t.join(10)
     assert not t.is_alive()
+
+
+def test_move_rechecks_model_download_when_it_starts(queues, monkeypatch, app_module, tmp_path):
+    """搬移排隊期間開始了背景下載模型：真正開始搬時要再檢查，不能漏掉下載中的模型。"""
+    import pipeline as P
+
+    jobs, _ = queues
+    before = P.load_config()
+    called = []
+    monkeypatch.setattr(P, "move_storage", lambda target, what, report: called.append(what) or {})
+    try:
+        r = app_module.app.test_client().post("/api/storage/move",
+                                              json={"target": str(tmp_path / "new"), "models": True})
+        (_, fn), = jobs.pending
+        monkeypatch.setitem(P.HQ_DL, "state", "downloading")   # 排隊期間開始下載
+        with pytest.raises(P.UserError, match="下載"):
+            fn(lambda *a: None)
+        assert called == []
+        assert r.status_code == 200
+    finally:
+        jobs.paused = False
+        P.save_config(before)
 
 
 def test_resume_while_a_move_ends_is_kept(queues, app_module, tmp_path, monkeypatch):
