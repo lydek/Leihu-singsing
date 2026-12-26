@@ -42,3 +42,28 @@ def test_unfinished_scan_waits_while_library_moving(scan, monkeypatch):
     assert B._unfinished_scan(tried) == 0 and sent == [] and tried == set()
     monkeypatch.setitem(P.STORAGE, "moving", False)
     assert B._unfinished_scan(tried) == 2
+
+def test_undo_misplaced_lead_replaces_both_stems_and_marks_stale(app_module, monkeypatch, tmp_path):
+    """fork（69、70）：上游 2.3.6 的 undo_misplaced_lead 搬回合音時，和 fix_lead_gaps 一樣先讓 KEY 版本失效、
+    標記旋律要重新分析，再兩軌一起換（不是 save_stem 兩次）。"""
+    import numpy as np
+
+    import pipeline as P
+
+    d = tmp_path / "song"
+    d.mkdir()
+    n = 10 * P.SR
+    rng = np.random.default_rng(0)
+    lead = (0.3 * rng.standard_normal((2, n))).astype(np.float32)
+    back = (0.05 * rng.standard_normal((2, n))).astype(np.float32)
+    back[:, 2 * P.SR:6 * P.SR] = 0.0   # 以前被整段搬到主唱、合音完全無聲的 4 秒（沒有歌詞）
+    P.save_stem(d, "lead", lead)
+    P.save_stem(d, "back", back)
+    calls = []
+    monkeypatch.setattr(P, "invalidate_variants", lambda dd: calls.append("invalidate"))
+    monkeypatch.setattr(P, "update_meta", lambda dd, **kw: calls.append(("meta", kw)))
+    monkeypatch.setattr(P, "_replace_stems", lambda dd, stems: calls.append(("replace", sorted(stems))))
+    monkeypatch.setattr(P, "save_stem", lambda *a, **k: calls.append("save_stem"))
+    sec = P.undo_misplaced_lead(d)
+    assert sec >= 3.5
+    assert calls == ["invalidate", ("meta", {"pitch_stale": True}), ("replace", ["back", "lead"]), "invalidate"]

@@ -626,9 +626,27 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None) -> tuple[li
     return out, check
 
 
-def save_check(d: Path, check: list[dict], lines: list[str]) -> None:
+def save_check(d: Path, check: list[dict], lines: list[str]) -> bool:
+    """回傳有沒有存到。fork：寫不進去（被防毒、雲端同步開著）只記錄、不丟例外：這時歌詞已經換好，
+    不能因此回報失敗、丟掉 Claude 對齊已經付費的結果。上一份清單是舊歌詞的，盡量刪掉。"""
     import mms_align as M
-    atomic_write_text(d / CHECK_FILE, json.dumps({"v": M.CHECK_V, "lines": check, "texts": lines}, ensure_ascii=False))
+    try:
+        atomic_write_text(d / CHECK_FILE, json.dumps({"v": M.CHECK_V, "lines": check, "texts": lines}, ensure_ascii=False))
+        return True
+    except OSError as e:
+        log_error("save_check", e)
+        with contextlib.suppress(OSError):
+            (d / CHECK_FILE).unlink(missing_ok=True)
+        return False
+
+
+def clear_check(d: Path) -> None:
+    """fork：換整份歌詞，上一份的「需檢查」清單不算數。檔案被別的程式（防毒、雲端同步）開著刪不掉時
+    改寫成空清單（會重試），還是不行就只記錄。"""
+    try:
+        (d / CHECK_FILE).unlink(missing_ok=True)
+    except OSError:
+        save_check(d, [], [])
 
 
 def local_align_job(song_id: str, lines: list[str]):

@@ -1,6 +1,7 @@
 """啟動時開的背景工作（app.main 啟動；契約沙盒從 app 模組替換掉）。"""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import sys
@@ -258,10 +259,40 @@ def _busy(sid: str) -> bool:
     return jobs.song_queued_or_running(sid, kind="process", skip_cancelling=True)   # fork（A7）
 
 
+def _submit_leadfix(sid: str, lib0, job=None) -> bool:
+    """fork（2.3.6 審查）：排主唱補回（job：改排別的工作，例如重新套用合音段落）。登記成寫入者再排：搬移、切換歌曲庫中，或歌曲庫已經換了（手上是舊的清單）就不排。"""
+    with P.library_write_slot() as w:
+        if not w or P.LIB.resolve() != lib0:
+            return False
+        jobs.submit("process", sid, (job or P.lead_fix_job)(sid, after=prerender_key), label="leadfix")
+        return True
+
+
+def _submit_auto_group(sid: str, lib0) -> bool:
+    """2.3.7 舊歌改用合唱模式、排重新分析旋律。fork：和 _submit_leadfix 一樣登記成寫入者再改 meta.json、排工作（69、2.3.6 審查）。"""
+    with P.library_write_slot() as w:
+        if not w or P.LIB.resolve() != lib0:
+            return False
+        try:
+            d = P.song_dir(sid)
+        except P.UserError:
+            return False   # fork（2.4.0 審查 E）：等直播的期間歌被刪了：跳過這首，不中斷整輪掃描
+        if not P.auto_group_old(d):
+            return False
+        jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
+        return True
+
+
 def _lead_fix_scan() -> None:
     try:
-        with _SETLIST_LOCK:
+        sl = set()
+        with _SETLIST_LOCK, contextlib.suppress(P.UserError):   # fork：只用來排順序，歌單檔暫時讀不到也照做
             sl = {i.get("id") for i in _setlist_read()["items"]}
+        lib0 = P.LIB.resolve()
+        if ("lib", lib0) not in _LEAD_TRIED:   # fork：換了歌曲庫：編號相同的歌（備份）要重新檢查
+            _LEAD_TRIED.clear()
+            _PITCH_RETRIED.clear()
+            _LEAD_TRIED.add(("lib", lib0))
         songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))
         for s in songs:
             # 2.4.4：指定為合音的段落（例如男聲 RAP）以前可能被下面的檢查搬回主唱：重新套用一次
@@ -279,19 +310,39 @@ def _lead_fix_scan() -> None:
                     and s.get("steps", {}).get("pitch") and not P.lead_fix_needed(s):
                 while P.live_status()["hold"] or P.STORAGE.get("moving"):
                     time.sleep(30)
-                if not any(jobs.find("process", s["id"], lb) for lb in ("upgrade", "max", "fine", "all", "youtube", "leadfix", "resume")) \
-                        and P.auto_group_old(P.song_dir(s["id"])):
-                    jobs.submit("process", s["id"], P.process_song(s["id"], ["pitch"]), label="leadfix")
+                if P.LIB.resolve() != lib0:
+                    return   # fork：等的期間搬移或換了歌曲庫，下一輪重新掃
+                if not _busy(s["id"]) and _submit_leadfix(s["id"], lib0, P.back_ranges_job):
+                    _LEAD_TRIED.add(("ranges", s["id"]))
+                continue
+            # fork（69、70）：分軌改了、旋律還沒重新分析就停止的歌，排一次工作補做（同一次開程式只排一次，避免一直失敗一直重排）
+            if s.get("pitch_stale") and s.get("id") in _PITCH_RETRIED:
+                continue   # 這次開程式已經補做過一次（失敗了）：不再走下面的一般檢查一直重排
+            stale = s.get("pitch_stale") and (s.get("steps") or {}).get("separate")   # 沒分離完的新歌不用補旋律
+            # 2.3.7：以前只留「可以開合唱模式」提醒的歌，直接改用合唱模式重新分析旋律（背景、直播中暫停）
+            if (not stale and (s.get("split_suspect") or 0) >= 3 and s.get("vocal_mode") != "all" and not P.user_vocal_mode(s)
+                    and s.get("steps", {}).get("pitch") and not P.lead_fix_needed(s)):
+                while P.live_status()["hold"] or P.STORAGE.get("moving"):
+                    time.sleep(30)
+                if P.LIB.resolve() != lib0:
+                    return   # fork：等的期間搬移或換了歌曲庫，下一輪重新掃
+                if not _busy(s["id"]) and _submit_auto_group(s["id"], lib0):
                     time.sleep(0.5)
                 continue
-            if not P.lead_fix_needed(s):
+            if not stale and not P.lead_fix_needed(s):
                 continue
             while P.live_status()["hold"] or P.STORAGE.get("moving"):
                 time.sleep(30)
+            if P.LIB.resolve() != lib0:
+                return   # fork（2.3.6 審查）：等的期間搬移或換了歌曲庫：手上是舊的清單，下一輪重新掃
             sid = s["id"]
-            if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube", "leadfix", "resume")):
+            if _busy(sid):   # fork（2.3.6 審查）：任何排隊中、處理中的處理工作都算（原本列標籤，漏了步驟標籤）
                 continue
-            d = P.song_dir(sid)
+            if stale:
+                if _submit_leadfix(sid, lib0):
+                    _PITCH_RETRIED.add(sid)
+                continue
+            d = P.LIB / sid   # fork：不用 song_dir，掃描期間歌被刪了不中斷整輪
             try:   # 歌詞還在調整中（10 分鐘內改過）：等改完再檢查一次就好，不要每改一次就重讀整首音檔
                 if s.get("lead_fix") == P.LEAD_FIX_V and time.time() - (d / "lyrics.lrc").stat().st_mtime < 600:
                     continue
@@ -300,7 +351,6 @@ def _lead_fix_scan() -> None:
             mark = (sid, P._lrc_stamp(d))
             if mark in _LEAD_TRIED:
                 continue
-            _LEAD_TRIED.add(mark)
             if (s.get("lead_fix") or 0) < 3 and (s.get("lead_fix_sec") or 0) > 0:
                 # 2.3.6：以前搬過的歌，先檢查有沒有把沒歌詞的間奏、尾奏誤搬到主唱（背景、直播中暫停）
                 jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
@@ -320,7 +370,6 @@ def _lead_fix_scan() -> None:
                     jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
             else:
                 print(f"[separate] {s.get('title') or sid}：主唱約 {sec:.0f} 秒被分到合音，排入背景修正", flush=True)
-                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
             time.sleep(0.5)
     except Exception as e:
         P.log_error("lead_fix_sweep", e)
@@ -408,6 +457,26 @@ def _unfinished_scan_now(tried: set) -> int:
               + "、".join((m.get("title") or m["id"]) for m in todo[:10])
               + ("…" if len(todo) > 10 else ""), flush=True)
     return len(todo)
+
+
+def _lead_gap(sid: str) -> float | None:
+    """只讀檔判斷主唱有沒有被分到合音。沒有的直接記下已檢查（2.3.7：自動改用合唱模式時排重新分析旋律）、回傳 None；有的回傳要搬幾秒；讀不了回傳 None。"""
+    with P.library_writer():   # fork（69）：會寫 meta.json；搬移中等搬完再用新的位置
+        try:
+            d = P.song_dir(sid)
+            lead = P.read_audio(P.stem_path(d, "lead"), sr=P.PITCH_SR, mono=True, fallback=False)
+            back = P.read_audio(P.stem_path(d, "back"), sr=P.PITCH_SR, mono=True, fallback=False)
+            g, sec, stats = P.lead_gap_check(d, lead, back, P.PITCH_SR)
+            if g is None:
+                switched = P._split_note(d, stats)
+                P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d))
+                if switched and (P.read_meta(d).get("steps") or {}).get("pitch"):   # 2.3.7：自動改用合唱模式，重新分析旋律
+                    jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
+                return None
+            return sec
+        except Exception as e:
+            P.log_error("lead_fix_sweep", e)
+            return None
 
 
 def live_light_upgrade() -> None:

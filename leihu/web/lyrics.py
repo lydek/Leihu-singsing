@@ -296,8 +296,15 @@ def align_check_resolve(sid):
 def set_back_ranges(sid):
     """2.4.3：指定哪幾段整段當合音（例如男聲 RAP），馬上套用到目前的分軌並重新分析旋律；之後重新分離也會自動套用。"""
     d = P.song_dir(sid)
-    rs = (request.get_json(force=True) or {}).get("ranges") or []
-    rs = [[round(float(a), 2), round(float(b), 2)] for a, b in rs if float(b) > float(a)]
+    # fork：格式不對回 400，不是 500
+    raw = body_field(json_body(), "ranges", list, [])
+    if len(raw) > 200 or any(not isinstance(r, list) or len(r) != 2 for r in raw):
+        raise P.UserError("ranges 格式不正確")
+    # True、False 轉得成 1.0、0.0：保留原樣，讓 range_num 擋下
+    rs = [[x if isinstance(x, bool) else round(num_arg(x, float, "ranges"), 2) for x in r] for r in raw]
+    if not all(P.range_num(x) for r in rs for x in r):
+        raise P.UserError("ranges 格式不正確")
+    rs = [r for r in rs if r[1] > r[0]]
     P.update_meta(d, back_ranges=rs)
 
     jid = jobs.submit("process", sid, P.back_ranges_job(sid, after=prerender_key), label="pitch")
