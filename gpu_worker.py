@@ -217,8 +217,50 @@ def _no_ort_arena(on: bool):
         ort.InferenceSession = orig   # 子程式還會處理別的工作：只影響這次載入的模型
 
 
+def _tap_demix(mi, tap) -> None:
+    """fork（兩模型平均）：寫檔前經手模型算出的（人聲, 伴奏）。audio-separator 寫檔時才把每一軌各自壓到峰值 0.9，
+    在這裡平均，音量處理就和單一模型完全一樣。"""
+    if mi.primary_stem_name.lower() != "vocals":
+        raise RuntimeError(f"分離模型的主要分軌不是人聲：{mi.primary_stem_name}")
+    demix = mi.demix
+
+    def tapped(*a, **kw):
+        d = demix(*a, **kw)
+        v, i = mi.primary_stem_name, mi.secondary_stem_name
+        d[v], d[i] = tap(d[v], d[i])
+        return d
+    mi.demix = tapped
+
+
 def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autocast: bool,
                label: str, start: float, span: float, lean: bool = False) -> list[str]:
+    parts = getattr(P, "HQV_PARTS", {}).get(model)
+    if not parts:
+        return _separate_one(P, progress, model, inp, out, overlap, autocast, label, start, span, lean)
+    # fork：兩個模型依序各分一次（前一個放掉才載入下一個，顯示卡記憶體峰值不變），第二個寫出兩者平均。
+    # 進度分配照實測時間（ep317 約六成）
+    first: list = []
+
+    def keep(vocals, inst):
+        first.extend((vocals.copy(), inst.copy()))   # 寫檔時的壓音量會就地改陣列
+        return vocals, inst
+
+    def mean(vocals, inst):   # 就地算、算完就放掉：5 分鐘的歌一份 212 MB，寫檔時不用再多留一份
+        v, i = first
+        first.clear()
+        v += vocals
+        v *= 0.5
+        i += inst
+        i *= 0.5
+        return v, i
+    for p in _separate_one(P, progress, parts[0], inp, out, overlap, autocast, f"{label}（1／2）", start, span * 0.6, lean, keep):
+        Path(p).unlink(missing_ok=True)   # 第一個模型寫出的分軌用不到，長歌一對好幾百 MB
+    return _separate_one(P, progress, parts[1], inp, out, overlap, autocast, f"{label}（2／2）",
+                         start + span * 0.6, span * 0.4, lean, mean)
+
+
+def _separate_one(P, progress, model: str, inp: str, out: str, overlap: int, autocast: bool,
+                  label: str, start: float, span: float, lean: bool = False, tap=None) -> list[str]:
     try:
         import torch  # noqa: F401  先載入 PyTorch 的 CUDA 函式庫，ONNX 會沿用同一份
     except Exception:
@@ -229,6 +271,9 @@ def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autoca
                     # 高品質模型（Roformer）每一段音訊預設重複算 4 次再平均；2 次的結果幾乎一樣，時間約省一半
                     mdxc_params={"segment_size": 256, "override_model_segment_size": False, "batch_size": None,
                                  "overlap": overlap, "pitch_shift": 0})
+    from leihu import directml   # fork（第 8 批）：DirectML 實驗開關，預設關
+    if model.lower().endswith(".onnx") and (prov := directml.providers(getattr(sep, "onnx_execution_provider", None))):
+        sep.onnx_execution_provider = prov
     # 2.3.5：audio-separator 模型載入失敗時會直接 sys.exit(1)，錯誤只剩「SystemExit: 1」看不出原因。
     # 把它的錯誤訊息收起來，改丟一般的錯誤，主程式才能改用標準模型、也能在歌曲清單上顯示真正的原因
     import logging
@@ -242,19 +287,33 @@ def t_separate(P, progress, model: str, inp: str, out: str, overlap: int, autoca
     logging.getLogger("audio_separator").addHandler(grab)
     try:
         try:
+            if model == P.HQ_VOCAL_ANVUEW:   # audio-separator 的名單裡沒有這個模型：直接給檔案和設定檔（pipeline.ensure_model 已經下載、核對過）
+                sep.download_model_files = lambda name: (name, "MDXC", name, str(P.MODELS / "uvr" / name), P._HQ_VOCAL_ANVUEW_YAML)
             with _no_ort_arena(lean):
                 sep.load_model(model_filename=model)
         except SystemExit:
             why = next((e for e in errs if e.startswith("Error:") or "Failed" in e), errs[0] if errs else "")
             raise RuntimeError(f"模型載入失敗（{model}）：{why[:300] or '原因不明'}") from None
+        if tap:
+            _tap_demix(sep.model_instance, tap)
         with P._sep_progress(label, progress, start, span):
             outs = sep.separate(inp)
         return [str(p) for p in P._outputs(outs, Path(out))]
+    except SystemExit as e:
+        # fork（9e53d67）：分離途中（不是載入模型）又被 sys.exit 時，真正的錯誤留在 __context__
+        cause = e.__context__ or e
+        _sep_diag(P, model)
+        raise RuntimeError(f"{type(cause).__name__}: {cause}") from cause
+    except Exception:
+        _sep_diag(P, model)   # fork（9e53d67）
+        raise
     finally:
         logging.getLogger("audio_separator").removeHandler(grab)
         # 確實刪掉模型與 ONNX session（ONNX Runtime 的顯示卡記憶體池要 session 被刪掉才會還）
         mi = getattr(sep, "model_instance", None)
         if mi is not None:
+            if tap:
+                vars(mi).pop("demix", None)   # _tap_demix 掛上的函式指回 mi，不拿掉要等 gc 才放掉
             for a in ("model_run", "model", "model_instance"):
                 try:
                     setattr(mi, a, None)

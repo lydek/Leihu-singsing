@@ -175,6 +175,40 @@ def test_rerun_after_yield_does_not_reimport(P, song, monkeypatch):
     assert (len(imports), len(separations)) == (1, 2) and _names(song) == ["source.opus"]
 
 
+# ---------------------------------------------------------------- 重新分離
+
+
+def test_separation_and_its_fallback_get_decoded_audio(P, kept, monkeypatch):
+    """高品質失敗、改用標準模型時會清空暫存資料夾：要重新解碼，不然標準模型也找不到檔案。"""
+    seen = []
+
+    def _separate(model, inp, tmp, *a, **k):
+        seen.append((inp.suffix, sf.info(str(inp)).frames))
+        if model == P.HQ_VOCAL:
+            raise RuntimeError("bad model")
+        out = []
+        for kind in ("Vocals", "Instrumental"):
+            out.append(tmp / f"{model}_{len(seen)}_({kind}).wav")
+            sf.write(str(out[-1]), np.full((SEC * P.SR, 2), 0.1, np.float32), P.SR)
+        return out
+
+    monkeypatch.setattr(P, "_separate", _separate)
+    monkeypatch.setattr(P, "ensure_model", lambda name, progress=None: None)
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: P.HQ_VOCAL)
+    monkeypatch.setattr(P, "karaoke_model", lambda cfg: cfg["karaoke_model"])
+    monkeypatch.setattr(P, "_autocast_ok", lambda: False)
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: 0.0)
+    monkeypatch.setattr(P, "harmony_ratio", lambda d: None)
+    monkeypatch.setattr(P, "_HQ_FAIL", {"vocal": 0, "kara": 0})
+    monkeypatch.setattr(P, "_check_model_file", lambda name: None)
+    monkeypatch.setattr(P, "_model_file_ok", lambda path, size, sha: True)
+    P.separate_uvr(kept, {"separation_model": "std_vocal.onnx", "karaoke_model": "std_kara.onnx"}, _quiet)
+    n = P.read_audio(kept / "source.opus").shape[1]
+    assert seen[:2] == [(".flac", n), (".flac", n)] and len(seen) == 3
+    assert all(sf.info(str(P.stem_path(kept, s))).frames == n for s in P.STEMS)
+    assert _names(kept) == ["source.opus"] and not (kept / "_sep").exists()
+
+
 def test_cut_off_decode_does_not_replace_the_stems(P, kept, tmp_path, monkeypatch):
     """ffmpeg 解碼到一半失敗不會報錯，只會變短：重新分離（和聲像分離備援）要停下來，完整的分軌還在。"""
     P.separate_dsp(kept, _quiet)

@@ -232,6 +232,24 @@ def test_whisper_model_from_the_settings_page_is_accepted(cfg_client, value):
     assert saved[-1]["whisper_model"] == value   # 空字串：設定檔裡手動填了別的，下拉選單對不到時送出的值（照舊用預設）
 
 
+@pytest.mark.parametrize("value", ["openai/whisper-large-v3", "C:/models/evil", "../x", 3, None, ["small"]])
+def test_whisper_model_outside_the_list_is_rejected(cfg_client, value):
+    client, saved = cfg_client
+    r = client.post("/api/config", json={"whisper_model": value})
+    assert r.status_code == 400 and "歌詞辨識模型" in r.get_json()["error"] and saved == []
+
+
+def test_streaming_apps_must_be_a_list_of_names(cfg_client):
+    client, saved = cfg_client
+    ok = ["obs64.exe", "VTube Studio.exe"]
+    assert client.post("/api/config", json={"streaming_apps": ok}).status_code == 200
+    assert saved[-1]["streaming_apps"] == ok
+    for bad in ("obs64.exe", [1], [None], [""], ["x" * 261], ["a.exe"] * 101, {"a": 1}):
+        r = client.post("/api/config", json={"streaming_apps": bad})
+        assert r.status_code == 400 and "直播軟體" in r.get_json()["error"], bad
+    assert len(saved) == 1
+
+
 # ---- S2：大模型檔（.ckpt、.onnx）每次執行第一次用之前核對 SHA-256，不只看大小 ----
 
 @pytest.fixture

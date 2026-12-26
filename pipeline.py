@@ -162,6 +162,7 @@ STEMS = ("lead", "back", "inst")
 
 DEFAULT_CONFIG = {
     "separation_model": "UVR-MDX-NET-Inst_HQ_3.onnx",
+    "hq_vocal_model": "ep317",   # fork：高品質人聲分離用哪個模型：ep317（BS-Roformer）；anvuew（較小、較快）；average（兩個平均，較乾淨較慢），見 leihu/core/separation.py 的 HQ_VOCALS
     "vocal_quality": "auto",   # 人聲／伴奏分離：auto：有顯示卡用高品質（BS-Roformer，乾淨很多但慢一倍）；standard；high
     "pause_while_streaming": True,   # 偵測到直播軟體（OBS、VTube Studio…）或直播模式開著時，暫停背景的分離、辨識
     "parallel_separation": False,
@@ -182,7 +183,7 @@ DEFAULT_CONFIG = {
     "audio_out": "",   # 音樂輸出裝置名稱；空字串＝系統預設
     "monitor_out": "",   # 「原唱只給我聽」時，自己聽的裝置（耳機）名稱
     "font": "huninn",   # 介面與歌詞字體：huninn（內建 jf open 粉圓）／kai（楷書）／sans（黑體）
-    "pitch_model": "auto",
+    "pitch_model": "auto",   # 旋律分析：auto：CREPE（有顯示卡用 full，沒有用 tiny）；full；tiny；urktv（fork）：ONNX，只用 CPU
     "claude_model": "claude-sonnet-5-5",
     "anthropic_api_key": "",
     "balance_usd": None,
@@ -2730,7 +2731,9 @@ def score_take(d: Path, take_id: str, report) -> None:
     info = json.loads((td / f"{take_id}.json").read_text("utf-8"))
     report("分析你的錄音", 0.2)
     y16 = read_audio(td / f"{take_id}.wav", sr=PITCH_SR, mono=True)
-    mine = track_pitch(y16, strict=True)
+    cfg = load_config()
+    _fetch_pitch_model(cfg, report)
+    mine = track_pitch(y16, cfg, strict=True)
     ref, _ = load_pitch(d)
     key = int(info.get("key", 0))
     speed = float(info.get("speed", 1.0))
