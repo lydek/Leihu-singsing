@@ -123,14 +123,26 @@ _SETLIST_LOCK = threading.Lock()
 SETLIST_GAP = 6 * 3600   # 距離上一首超過 6 小時就當成新的一場
 
 
+def _is_setlist(d) -> bool:
+    return isinstance(d, dict) and isinstance(d.get("items"), list)
+
+
 def _setlist_read() -> dict:
     try:
         d = json.loads(SETLIST_PATH.read_text("utf-8"))
-        if isinstance(d.get("items"), list):
+        if _is_setlist(d):
             return d
-    except (OSError, ValueError):
+    except (FileNotFoundError, ValueError):
         pass
+    except OSError as e:   # 檔案在但暫時讀不到（被別的程式鎖住）：當成空的話，接著存檔會蓋掉這一場
+        raise P.UserError("歌單檔暫時讀不到，請再試一次") from e
     return {"started": None, "items": []}
+
+
+def _setlist_save_current(d: dict) -> None:
+    # 壞掉的 setlist.json 讀起來是空歌單，直接寫會蓋掉原本的場次：先改名保留（防止資料遺失）
+    P.keep_corrupt(SETLIST_PATH, _is_setlist)
+    P.atomic_write_text(SETLIST_PATH, json.dumps(d, ensure_ascii=False))
 
 
 def _setlist_archive(d: dict) -> None:
@@ -150,9 +162,12 @@ def _setlist_load(name: str | None) -> dict:
     if not re.fullmatch(r"\d{8}-\d{6}\.json", name or ""):
         raise P.UserError("找不到這一場")
     try:
-        return json.loads((SETLIST_DIR / name).read_text("utf-8"))
+        d = json.loads((SETLIST_DIR / name).read_text("utf-8"))
     except (OSError, ValueError):
         raise P.UserError("找不到這一場")
+    if not _is_setlist(d):
+        raise P.UserError("這一場的歌單檔壞掉了，讀不出來")
+    return d
 
 
 @bp.get("/api/setlist")
@@ -166,7 +181,7 @@ def _setlist_write(name: str | None, d: dict) -> None:
         _setlist_load(name)   # 檢查檔名
         P.atomic_write_text(SETLIST_DIR / name, json.dumps(d, ensure_ascii=False))
     else:
-        P.atomic_write_text(SETLIST_PATH, json.dumps(d, ensure_ascii=False))
+        _setlist_save_current(d)
 
 
 @bp.post("/api/setlist/remove")
@@ -199,7 +214,7 @@ def setlist_delete():
             _setlist_load(name)
             (SETLIST_DIR / name).unlink(missing_ok=True)
         else:
-            P.atomic_write_text(SETLIST_PATH, json.dumps({"started": None, "items": []}))
+            _setlist_save_current({"started": None, "items": []})
     return jsonify(ok=True)
 
 
@@ -215,6 +230,8 @@ def setlist_history():
             for p in sorted(SETLIST_DIR.glob("*.json"), reverse=True)[:60]:
                 try:
                     d = json.loads(p.read_text("utf-8"))
+                    if not _is_setlist(d):
+                        continue
                     out.append({"file": p.name, "started": d.get("started") or d["items"][0]["t"], "count": len(d["items"])})
                 except (OSError, ValueError, KeyError, IndexError):
                     continue
@@ -297,7 +314,7 @@ def setlist_add():
                     P.write_meta(sd, m)
             except Exception:
                 pass   # 歌曲已刪除或編號不對：只記在歌單裡
-        P.atomic_write_text(SETLIST_PATH, json.dumps(d, ensure_ascii=False))
+        _setlist_save_current(d)
     return jsonify(ok=True)
 
 
@@ -305,7 +322,7 @@ def setlist_add():
 def setlist_clear():
     with _SETLIST_LOCK:
         _setlist_archive(_setlist_read())   # 清空前先存起來，之後還能回顧
-        P.atomic_write_text(SETLIST_PATH, json.dumps({"started": None, "items": []}))
+        _setlist_save_current({"started": None, "items": []})
     return jsonify(ok=True)
 
 

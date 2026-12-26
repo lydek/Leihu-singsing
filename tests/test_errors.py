@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import io
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 
@@ -224,3 +226,135 @@ def test_origin_check_without_port_when_port_80(client, monkeypatch, port, origi
     monkeypatch.setattr(security, "PORT", port)
     r = client.post("/api/jobs/nojob/cancel", headers={"Origin": origin})
     assert (r.status_code != 403) is ok
+
+
+def test_interrupted_take_upload_leaves_no_file(client, song, monkeypatch):
+    """錄音存到一半失敗（磁碟滿、連線中斷）：不留下畫面上看不到的 .wav。"""
+    from werkzeug.datastructures import FileStorage
+
+    def save(self, dst, buffer_size=16384):
+        Path(dst).write_bytes(b"RIFF")
+        raise OSError(28, "No space left on device")
+    monkeypatch.setattr(FileStorage, "save", save)
+    r = client.post(f"/api/songs/{SID}/takes", data={"file": (io.BytesIO(b"RIFF"), "a.wav")}, content_type="multipart/form-data")
+    assert r.status_code == 500
+    assert list((song / "takes").iterdir()) == []
+
+
+def test_take_without_its_info_is_not_left_behind(client, song, monkeypatch):
+    """錄音檔存好了、資料（.json）寫不進去：清單只看 .json，留著的 .wav 畫面上看不到。"""
+    import pipeline as P
+
+    real = P.atomic_write_text
+    def write(p, *a, **k):
+        if p.parent.name == "takes":
+            raise OSError(28, "No space left on device")
+        return real(p, *a, **k)
+    monkeypatch.setattr(P, "atomic_write_text", write)
+    post = lambda: client.post(f"/api/songs/{SID}/takes", data={"file": (io.BytesIO(b"RIFF"), "a.wav")}, content_type="multipart/form-data")   # noqa: E731
+    assert post().status_code == 500
+    assert list((song / "takes").iterdir()) == []
+    unlink, logged = Path.unlink, []
+    monkeypatch.setattr(P, "log_error", lambda where, e: logged.append(e.errno))
+    monkeypatch.setattr(Path, "unlink", lambda self, **k: (_ for _ in ()).throw(PermissionError(13, "x")) if self.suffix == ".wav" else unlink(self, **k))
+    assert post().status_code == 500 and logged == [28]   # 防毒鎖住、刪不掉：記下來的還是磁碟滿
+
+
+def test_config_that_cannot_be_read_for_a_moment(app_module, monkeypatch, tmp_path):
+    """設定檔暫時被別的程式鎖住：沿用上次讀到的，不要變回預設值。"""
+    import pipeline as P
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"font": "mine"}', "utf-8")
+    monkeypatch.setattr(P, "CONFIG_PATH", cfg)
+    assert P.load_config()["font"] == "mine"
+    real = Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "x")) if self == cfg else real(self, *a, **k))
+    assert P.load_config()["font"] == "mine"
+    with monkeypatch.context() as m:   # 連檔案在不在都查不到
+        m.setattr(Path, "exists", lambda self: (_ for _ in ()).throw(PermissionError(13, "x")))
+        assert P.load_config()["font"] == "mine"
+    P.save_config({"font": "new", "library_dir": str(tmp_path / "lib")})   # 存過之後：沿用的是剛存的，不是更早讀到的（不然清掉的金鑰會回來）
+    assert P.load_config()["font"] == "new"
+    for k in ("LIB", "MODELS"):
+        monkeypatch.setattr(P, k, getattr(P, k))
+    P._apply_storage()   # 搬移剛存好新位置就被鎖住：照樣換過去
+    assert tmp_path / "lib" == P.LIB
+
+
+def test_first_config_read_waits_for_the_lock(app_module, monkeypatch, tmp_path):
+    """還沒讀到過就被鎖住：等一下再試，不能拿預設值接著存檔、蓋掉原本的設定。"""
+    import pipeline as P
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"font": "mine"}', "utf-8")
+    monkeypatch.setattr(P, "CONFIG_PATH", cfg)
+    real, locked = Path.read_text, [1, 1]
+
+    def read(self, *a, **k):
+        if self == cfg and locked:
+            locked.pop()
+            raise PermissionError(13, "x")
+        return real(self, *a, **k)
+    monkeypatch.setattr(Path, "read_text", read)
+    assert P.load_config()["font"] == "mine"
+
+
+@pytest.mark.parametrize("when", ["reading", "remembering"])
+def test_config_saved_while_it_is_being_read(app_module, monkeypatch, tmp_path, when):
+    """讀到舊內容、還沒記下來的時候存了新的，接著檔案被鎖住：沿用的是剛存的。"""
+    import threading
+
+    import pipeline as P
+
+    saves: list[threading.Thread] = []
+
+    def save() -> None:
+        if not saves:
+            saves.append(threading.Thread(target=P.save_config, args=({"font": "new"},)))
+            saves[0].start()
+            saves[0].join(0.5)
+
+    class Seen(dict):   # 第二次 get 是「中間有沒有存過」的檢查：檢查完、寫進去之前存
+        n = 0
+
+        def get(self, *a):
+            v = dict.get(self, *a)
+            self.n += 1
+            if when == "remembering" and self.n == 2:
+                save()
+            return v
+    monkeypatch.setattr(P, "_CONFIG_SEEN", Seen())
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text('{"font": "old"}', "utf-8")
+    monkeypatch.setattr(P, "CONFIG_PATH", cfg)
+    real, reads = Path.read_text, []
+
+    def read(self, *a, **k):
+        if self != cfg:
+            return real(self, *a, **k)
+        reads.append(1)
+        if len(reads) > 1:
+            raise PermissionError(13, "x")
+        text = real(self, *a, **k)
+        if when == "reading":
+            save()
+        return text
+    monkeypatch.setattr(Path, "read_text", read)
+    P.load_config()
+    saves[0].join(10)
+    assert P.load_config()["font"] == "new"
+
+
+def test_setlist_that_cannot_be_read_is_not_overwritten(client, monkeypatch, tmp_path):
+    """歌單檔暫時讀不到：這次不記，不能當成空歌單接著存檔，蓋掉這一場。"""
+    from leihu.web import live
+
+    f = tmp_path / "setlist.json"
+    f.write_text('{"started": 1, "items": [{"t": 1, "title": "舊的"}]}', "utf-8")
+    monkeypatch.setattr(live, "SETLIST_PATH", f)
+    before, real = f.read_bytes(), Path.read_text
+    monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "x")) if self == f else real(self, *a, **k))
+    assert client.post("/api/setlist/add", json={"id": SID, "title": "新的"}).status_code == 400
+    assert f.read_bytes() == before

@@ -20,6 +20,30 @@ def P(app_module, monkeypatch, tmp_path):
     return P
 
 
+# ---------------------------------------------------------------- 歌曲庫不在
+
+
+def test_ensure_lib_default_creates_parents(P, monkeypatch, tmp_path):
+    lib = tmp_path / "a" / "b" / "library"
+    monkeypatch.setattr(P, "DEFAULT_LIB", lib)
+    monkeypatch.setattr(P, "LIB", lib)
+    P.ensure_lib()
+    assert lib.is_dir()
+
+
+# ---------------------------------------------------------------- 分類、快捷鍵
+
+
+def test_category_name_truncated_before_duplicate_check(P, client, monkeypatch, tmp_path):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    assert client.post("/api/categories", json={"action": "add", "name": "甲" * 40}).status_code == 200
+    r = client.post("/api/categories", json={"action": "add", "name": "甲" * 30 + "乙"})
+    assert r.status_code == 400 and "已經有這個分類" in r.get_json()["error"]
+    assert P.load_categories() == ["甲" * 30]
+
+
 def test_hotkey_duplicate_compares_parsed_keys(P, client):
     import hotkeys as HK
 
@@ -77,6 +101,22 @@ def test_set_config_unchanged_value_always_accepted(P, client):
     assert client.post("/api/config", json={"karaoke_model": "old-model.onnx"}).status_code == 200
 
 
+def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, tmp_path):
+    import json
+
+    import claude_api as C
+
+    good = {"time": C.SESSION_START + 1, "input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
+    p = tmp_path / "usage.json"
+    p.write_text(json.dumps({"calls": [good, {"time": "x"}, 5, dict(good, cost_usd="?")]}), "utf-8")
+    monkeypatch.setattr(C, "USAGE_PATH", p)
+    monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": "abc", "balance_set_at": 1.0})
+    s = C.summary()
+    assert s["total"]["calls"] == 1 and s["balance"] is None
+    monkeypatch.setattr(C.P, "load_config", lambda: {"balance_usd": "5", "balance_set_at": 1.0})
+    assert C.summary()["balance"]["estimated_usd"] == 4.5
+
+
 @pytest.mark.parametrize("url, body", [
     ("/api/open-overlay", {"query": 5}),
     ("/api/remote/open", {"id": ["x"]}),
@@ -91,6 +131,14 @@ def test_review2_field_types_are_400(P, client, song, url, body):
     assert r.status_code == 400, r.get_data(as_text=True)
 
 
+def test_repair_meta_bad_escapes_keep_raw_text(P, tmp_path):
+    d = tmp_path / "rv2421song"
+    d.mkdir()
+    text = '{"title": "壞掉\\x的\n歌名", "artist": "a\\qb", "steps": {'
+    meta = P._repair_meta(d, text, ValueError("x"))
+    assert meta["title"] == "壞掉\\x的\n歌名" and meta["artist"] == "a\\qb"
+
+
 def test_apply_sheet_ignores_non_text_category(P, song):
     from leihu.web.common import apply_sheet
 
@@ -98,6 +146,13 @@ def test_apply_sheet_ignores_non_text_category(P, song):
     assert ["JP"] not in P.load_categories() and P.read_meta(song).get("category") is None
     apply_sheet(song.name, {"category": "  日文  "})
     assert "日文" in P.load_categories() and P.read_meta(song)["category"] == "日文"
+
+
+def test_category_order_dedupes_and_checks_type(P, client, song):
+    P.save_categories(["a", "b", "c"])
+    assert client.post("/api/categories", json={"action": "order", "order": 5}).status_code == 400
+    r = client.post("/api/categories", json={"action": "order", "order": ["c", "c", ["x"], "a"]})
+    assert r.get_json() == ["c", "a", "b"]
 
 
 def test_share_opts_types_and_duplicates(P, app_module):
@@ -128,3 +183,12 @@ def test_timing_alive_only_counts_the_timing_window(P, client, monkeypatch):
     client.get("/api/timing/state?owner=w1&after=0")   # 調整視窗來讀
     live.TIMING["cmds"].append({"seq": 2, "owner": "w1", "cmd": {}})
     assert client.get("/api/timing/cmds?owner=w1&after=1").get_json()["alive"] is True
+
+
+@pytest.mark.parametrize("cfg", ["[]", "null", '{"library_dir": 123, "models_dir": ["x"]}'])
+def test_apply_storage_survives_wrong_config_types(P, monkeypatch, cfg):
+    monkeypatch.setattr(P, "LIB", P.LIB)
+    monkeypatch.setattr(P, "MODELS", P.MODELS)
+    P.CONFIG_PATH.write_text(cfg, "utf-8")
+    P._apply_storage()   # 模組載入時就跑：丟例外的話伺服器起不來
+    assert P.LIB == P.DEFAULT_LIB and P.MODELS == P.DEFAULT_MODELS

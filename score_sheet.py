@@ -289,4 +289,4 @@ def SH_time(t: float) -> str:
 
 
 def safe_name(s: str) -> str:
-    return (re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", s).strip(" .") or "旋律譜")[:60]
+    return (re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', " ", s).strip(" .") or "旋律譜")[:60]   # 控制字元 Windows 檔名也不能用

@@ -37,6 +37,7 @@ from .common import (
 from .live import _SETLIST_LOCK, _setlist_read
 
 bp = Blueprint("library", __name__)
+_TRASH_LOCK = threading.Lock()   # fork（複審 P3-2）：同時刪兩首歌時不互相 rmtree、誤報刪不掉
 
 
 @bp.post("/api/youtube/resume")
@@ -461,36 +462,36 @@ def categories():
 @bp.post("/api/categories")
 @_locked
 def edit_categories():
-    body = request.get_json(force=True) or {}
-    act, name, new = body.get("action"), (body.get("name") or "").strip(), (body.get("new") or "").strip()
-    cats = P.load_categories()
+    body = json_body()
+    act, name, new = body.get("action"), body_field(body, "name", str, "").strip(), body_field(body, "new", str, "").strip()
+    cats = P.load_categories(strict=True)
     if act == "add":
+        name = name[:30]   # 先截斷再查重複：不然超過 30 字的兩個名稱截斷後會變成重複的分類
         if not name:
             raise P.UserError("分類名稱不能是空的")
         if name in cats:
             raise P.UserError("已經有這個分類")
-        cats.append(name[:30])
+        cats.append(name)
     elif act == "rename":
+        new = new[:30]
         if name not in cats or not new:
             raise P.UserError("找不到這個分類")
         if new in cats:
             raise P.UserError("已經有這個分類")
-        cats[cats.index(name)] = new[:30]
-        for m in P.list_songs():
-            if m.get("category") == name:
-                P.update_meta(P.song_dir(m["id"]), category=new[:30])
+        cats[cats.index(name)] = new
     elif act == "delete":
         if name in cats:
             cats.remove(name)
-        for m in P.list_songs():   # 歌曲不會刪掉，只是變成未分類
-            if m.get("category") == name:
-                P.update_meta(P.song_dir(m["id"]), category=None)
-    elif act == "order":
-        order = [c for c in body.get("order") or [] if c in cats]
+    elif act == "order":   # 重複的名稱只留一個，不然會寫出重複的分類
+        order = [c for c in dict.fromkeys(x for x in body_field(body, "order", list, []) if isinstance(x, str)) if c in cats]
         cats = order + [c for c in cats if c not in order]
     else:
         raise P.UserError("不支援的操作")
     P.save_categories(cats)
+    if act in ("rename", "delete"):   # 清單存好才改歌曲，存不了時什麼都不變。刪除分類：歌曲不會刪掉，只是變成未分類
+        for m in P.list_songs():
+            if m.get("category") == name:
+                P.update_meta(P.song_dir(m["id"]), category=new if act == "rename" else None)
     return jsonify(cats)
 
 

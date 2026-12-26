@@ -99,16 +99,26 @@ UI_PREFS = P.DATA / "ui_prefs.json"   # fork：上游寫在 ROOT，跟著 S28 �
 UI_PREF_KEYS = {"masterVol", "micGain", "lastVol"}
 
 
+def _ui_prefs_read() -> dict:
+    """fork：沒有檔案、內容壞掉是空的；讀不到要報錯，不能當成空的（前端讀出待唱清單、改完整份存回，會把清單清掉）。"""
+    try:
+        d = json.loads(UI_PREFS.read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    except OSError as e:
+        raise P.UserError(f"{UI_PREFS.name} 讀不到（{e}）") from e
+    return d if isinstance(d, dict) else {}   # 內容是 [] 或 null 時 cur[k] = v 會丟 TypeError，設定再也存不了
+
+
 @bp.get("/api/ui-prefs")
+@_locked   # fork：別的視窗正在存檔時讀，Windows 會回 PermissionError
 def ui_prefs_get():
     """2.3.4：介面的音量設定（主音量、麥克風增益、各音軌音量），開程式時沿用上次關閉時的值。"""
-    try:
-        return jsonify(json.loads(UI_PREFS.read_text("utf-8")))
-    except Exception:
-        return jsonify({})
+    return jsonify(_ui_prefs_read())
 
 
 @bp.post("/api/ui-prefs")
+@_locked   # fork：同時拖多個音量拉桿時，讀改寫不互相蓋掉
 def ui_prefs_set():
     b = request.get_json(force=True) or {}
     try:
@@ -118,6 +128,7 @@ def ui_prefs_set():
     for k, v in b.items():
         if k in UI_PREF_KEYS:
             cur[k] = v
+    P.keep_corrupt(UI_PREFS, lambda d: isinstance(d, dict))   # 壞掉的讀起來是空的，直接存會蓋掉待唱清單和直播歌詞樣式
     P.atomic_write_text(UI_PREFS, json.dumps(cur, ensure_ascii=False))
     return jsonify(ok=True)
 
@@ -289,6 +300,7 @@ EXTERNAL_URLS = ("https://www.twitch.tv/leihustore", "https://github.com/lydek/L
 
 
 @bp.post("/api/yt-unlock")
+@_locked   # fork：和 set_config 共用設定鎖，讀改寫 config.json 不互相蓋掉
 def yt_unlock():
     """開啟 YouTube 下載與歌單批次匯入（存在設定檔裡，之後更新版本也維持開啟）。"""
     cfg = P.load_config()

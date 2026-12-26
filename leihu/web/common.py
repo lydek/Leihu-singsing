@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import math
 import os
-import threading
 import time
 
 from flask import request
@@ -16,7 +15,7 @@ VERSION = "2.4.4.1"   # fork：上游版本＋第 4 段 fork 序號
 HOST, PORT = "127.0.0.1", int(os.environ.get("LIANTAI_PORT", "8765"))
 
 
-_SETTINGS_LOCK = threading.Lock()   # 設定檔、分類清單：讀出→修改→存回 之間不讓別的請求插進來
+_SETTINGS_LOCK = P.CONFIG_LOCK   # 設定檔、分類清單：讀出→修改→存回 之間不讓別的請求插進來
 
 
 def _locked(fn):
@@ -33,6 +32,9 @@ jobs = P.Jobs(live_safe=True, pipeline=True)   # 分離、分析、辨識：直�
 
 
 vjobs = P.Jobs()   # 移調／變速另外排隊：不會被分軌、評分卡住，也不會卡住它們
+# fork（D6）：同一首歌正在重寫分軌時，這首的移調先等（不然會讀到寫到一半的分軌）
+
+
 UI_QUEUE_SHOWN = 30
 
 
@@ -129,10 +131,13 @@ def apply_sheet(sid: str, info: dict, batch_cat: str | None = None) -> None:
     sheet_cat = raw.strip()[:30] if isinstance(raw, str) and raw.strip() else None
     cat = batch_cat or (sheet_cat if not meta.get("category") else None)
     if cat:
-        with _SETTINGS_LOCK:
-            cats = P.load_categories()
-            if cat not in cats:
-                P.save_categories(cats + [cat])
+        try:
+            with _SETTINGS_LOCK:
+                cats = P.load_categories(strict=True)
+                if cat not in cats:
+                    P.save_categories(cats + [cat])
+        except (P.UserError, OSError) as e:   # fork：分類清單存不了，歌曲照樣匯入、記著分類；停在這裡會留下沒排到下載的歌
+            P.log_error("分類清單沒有存到", e)
         ch["category"] = cat
     if ch:
         P.update_meta(d, **ch)
@@ -222,9 +227,14 @@ def _no_store(resp):
     return resp
 
 
+_RESERVED_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
 def _safe_name(name: str) -> str:
     import re
-    name = re.sub(r'[\\/:*?"<>|\r\n\t]+', " ", name).strip(" .") or "歌詞"
+    name = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f]+', " ", name).strip(" .") or "歌詞"   # 控制字元 Windows 檔名也不能用
+    if name.split(".")[0].rstrip().upper() in _RESERVED_NAMES:   # Windows 裝置名稱（加副檔名的 CON.lrc 也不行）：前面加底線
+        name = "_" + name
     return name[:80]
 
 

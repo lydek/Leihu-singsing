@@ -94,18 +94,52 @@ NO_SPAWN = os.environ.get("LIANTAI_NO_SPAWN") == "1"
 DEFAULT_LIB, DEFAULT_MODELS = LIB, MODELS
 
 
+_CONFIG_SEEN: dict = {}   # fork：設定檔路徑 → 上次讀到、存進去的內容
+_SEEN_LOCK = threading.Lock()
+
+
+def _config_text() -> str:
+    """fork：暫時讀不到（防毒、備份程式鎖住）：用上次的內容，不要突然變回預設值、換了歌曲庫位置；還沒讀到過就等一下再試。"""
+    for wait in (0.1, 0.3, 0.6, 0):
+        seen = _CONFIG_SEEN.get(CONFIG_PATH)
+        try:
+            text = CONFIG_PATH.read_text("utf-8")
+            with _SEEN_LOCK:
+                if _CONFIG_SEEN.get(CONFIG_PATH) is seen:   # 讀的時候剛好存了新的：讀到的可能是舊的，不要蓋掉
+                    _CONFIG_SEEN[CONFIG_PATH] = text
+            return text
+        except FileNotFoundError:
+            return "{}"
+        except OSError:
+            if seen is not None:
+                break
+            time.sleep(wait)
+    return _CONFIG_SEEN.get(CONFIG_PATH, "{}")
+
+
 def _apply_storage() -> None:
     """2.3.0：歌曲庫、模型可以搬到別的位置（設定裡的 library_dir／models_dir；空的＝程式資料夾裡）。"""
     global LIB, MODELS
     try:
-        c = json.loads(CONFIG_PATH.read_text("utf-8"))
+        c = json.loads(_config_text())
     except Exception:
         c = {}
-    LIB = Path(c["library_dir"]) if c.get("library_dir") else DEFAULT_LIB
-    MODELS = Path(c["models_dir"]) if c.get("models_dir") else DEFAULT_MODELS
+    if not isinstance(c, dict):   # 手改成 [] 或 null：模組載入時就丟例外，伺服器起不來、也進不了設定修正
+        c = {}
+    LIB = Path(c["library_dir"]) if isinstance(c.get("library_dir"), str) and c["library_dir"] else DEFAULT_LIB
+    MODELS = Path(c["models_dir"]) if isinstance(c.get("models_dir"), str) and c["models_dir"] else DEFAULT_MODELS
 
 
 _apply_storage()
+
+
+def ensure_lib() -> None:
+    """寫進歌曲庫前確認資料夾在。預設位置不在就建；自訂位置（例如外接硬碟）不在就報錯，
+    不悄悄建出空的歌曲庫，設定畫面的 library_missing 會提示接上磁碟或換位置。"""
+    if LIB == DEFAULT_LIB:
+        LIB.mkdir(parents=True, exist_ok=True)
+    elif not LIB.is_dir():
+        raise UserError(f"找不到歌曲庫資料夾 {LIB}：外接硬碟請先接上，或到設定換位置")
 
 
 def spawned(kind: str, target: str) -> bool:
@@ -159,21 +193,54 @@ if sys.platform == "win32":
 class UserError(Exception):
     """可直接顯示給使用者的錯誤。"""
 
+
+# ---------------------------------------------------------------- 設定
+
+# config.json 的讀→改→存都要拿這把鎖（HTTP、佇列、搬移歌曲庫各自讀改寫，會互相蓋掉）
+CONFIG_LOCK = threading.RLock()
+
 def load_config() -> dict:
     cfg = dict(DEFAULT_CONFIG)
-    if CONFIG_PATH.exists():
-        try:
-            cfg.update(json.loads(CONFIG_PATH.read_text("utf-8")))
-        except Exception:
-            pass
+    try:
+        cfg.update(json.loads(_config_text()))
+    except Exception:
+        pass
     # 2.3.7：分離品質不再讓使用者選：有顯示卡用高品質，沒有顯示卡自動用標準（分離時會顯示原因）。
     # 舊設定存的「標準」「高品質」一律當「自動」；直播輕量、最高品質重做這些程式內部的覆寫不受影響
     cfg["vocal_quality"] = cfg["karaoke_quality"] = "auto"
     return cfg
 
 
+def keep_corrupt(path: Path, valid) -> None:
+    """要覆寫 path 之前呼叫（防止資料遺失）：內容壞掉時改名成 <檔名>.<時間>.bad 保留；
+    檔案在但讀不到（例如被其他程式鎖住）時丟 UserError，不覆寫。不存在就什麼都不做。"""
+    try:
+        raw = path.read_bytes()
+    except FileNotFoundError:
+        return
+    except OSError as e:
+        raise UserError(f"{path.name} 讀不到，這次沒有存檔（{e}）") from e
+    try:
+        ok = valid(json.loads(raw.decode("utf-8")))   # UnicodeDecodeError、JSONDecodeError 都是 ValueError
+    except ValueError:
+        ok = False
+    if not ok:
+        bad = path.with_name(f"{path.name}.{time.strftime('%Y%m%d-%H%M%S')}-{uuid.uuid4().hex[:6]}.bad")
+        try:
+            path.replace(bad)
+        except OSError as e:
+            raise UserError(f"{path.name} 內容壞掉、無法改名保留，這次沒有存檔（{e}）") from e
+        # 不記內容：config.json 裡有 API 金鑰
+        log_error(f"{path.name} 內容壞掉，已改名保留成 {bad.name}", ValueError("內容不是有效的 JSON 或格式不對"))
+
+
 def save_config(cfg: dict) -> None:
-    atomic_write_text(CONFIG_PATH, json.dumps(cfg, ensure_ascii=False, indent=2))
+    # 壞掉的 config.json 讀起來是預設值，直接存會蓋掉原本的金鑰與設定：先改名保留
+    keep_corrupt(CONFIG_PATH, lambda d: isinstance(d, dict))
+    text = json.dumps(cfg, ensure_ascii=False, indent=2)
+    atomic_write_text(CONFIG_PATH, text)
+    with _SEEN_LOCK:
+        _CONFIG_SEEN[CONFIG_PATH] = text   # fork：不然下次讀不到時會拿到清除金鑰、搬移歌曲庫之前的設定
 
 
 def module_status() -> dict:
@@ -336,7 +403,21 @@ def song_dir(song_id: str) -> Path:
 # meta.json 會被好幾個執行緒同時讀寫（處理佇列、預先下載、背景歌詞搜尋、網頁請求）。
 # 同時寫入同一個暫存檔會把兩份內容疊在一起，留下壞掉的 JSON，整個歌曲庫就讀不出來；
 # 所以讀寫都排隊進行，每次寫入也用自己的暫存檔。
+# fork（review-refactor-dimensions.md A2）鎖序：library_writer()／library_write_slot() 在外，_META_LOCK、_TAKE_LOCK 在內。
+# 反過來（拿著這兩把等登記成寫入者）會和搬移、接用互等。pipeline 以外用 mutate_meta、rewrite_text、update_take_info，不直接拿
 _META_LOCK = threading.RLock()
+
+
+def _retry_locked(fn) -> None:
+    """Windows 上檔案剛好被別的程式（防毒、雲端同步、其他讀取）開著時，取代、重新開檔會失敗；稍等重試幾次。"""
+    for i in range(6):
+        try:
+            fn()
+            return
+        except PermissionError:
+            if i == 5:
+                raise
+            time.sleep(0.05 * (i + 1))
 
 
 def _replace_retry(src: Path, dst: Path) -> None:
@@ -409,8 +490,13 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
             return meta
     except Exception:
         pass
+    def jstr(raw: str) -> str:   # 撈到的字串裡有沒跳脫的換行、錯的反斜線時 json.loads 會失敗：用原字
+        try:
+            return str(json.loads(f'"{raw}"'))
+        except ValueError:
+            return raw
     m = re.search(r'"title"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
-    title = json.loads(f'"{m.group(1)}"') if m else f"（資料損壞的歌曲 {d.name}）"
+    title = jstr(m.group(1)) if m else f"（資料損壞的歌曲 {d.name}）"
     has = lambda n: any((d / f"{n}{e}").exists() for e in (".flac", ".wav"))
     meta = {"id": d.name, "title": title[:120], "created": d.stat().st_mtime, "duration": None,
             "steps": {"import": has("mix"), "separate": has("lead") and has("back") and has("inst"),
@@ -420,7 +506,7 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
     for key in ("source_url", "artist"):   # 能找到的欄位盡量救回來（還沒下載的歌靠 source_url 才能接著下載）
         m = re.search(rf'"{key}"\s*:\s*"((?:[^"\\]|\\.)*)"', text)
         if m:
-            meta[key] = json.loads(f'"{m.group(1)}"')
+            meta[key] = jstr(m.group(1))
     m = re.search(r'"key"\s*:\s*(-?\d+)', text)
     if m and -6 <= int(m.group(1)) <= 6:
         meta["key"] = int(m.group(1))
@@ -441,6 +527,30 @@ def update_meta(d: Path, **kw) -> dict:
         meta.update(kw)
         write_meta(d, meta)
         return meta
+
+
+def mutate_meta(d: Path, fn) -> dict:
+    """fork（A2）：在 _META_LOCK 裡讀出 meta、交給 fn 就地修改再寫回；fn 回傳 False 就不寫。
+    fn 也在鎖裡，可以順便寫這首歌的其他檔案（例如歌詞和來源一起換）。meta.json 不在（歌剛被刪）時 fn 收到 {}。"""
+    with _META_LOCK:
+        meta = read_meta(d)
+        if fn(meta) is not False:
+            write_meta(d, meta)
+        return meta
+
+
+def rewrite_text(path: Path, fn) -> bool:
+    """fork（A2）：在 _META_LOCK 裡讀出這首歌的文字檔（歌詞、候選），fn 回傳新內容；有變才寫回，回傳有沒有寫。
+    和存歌詞的請求同一把鎖，不會蓋掉剛存的。檔案不在回傳 False。"""
+    with _META_LOCK:
+        if not path.exists():
+            return False
+        t = path.read_text("utf-8")
+        t2 = fn(t)
+        if t2 == t:
+            return False
+        atomic_write_text(path, t2)
+        return True
 
 
 _SONG_CACHE: dict = {}   # 歌曲編號 → (檔案時間, 整理好的資料)
@@ -1415,6 +1525,13 @@ def lyric_quality(stats: list, words: list, d: Path, lines: list) -> dict:
     return q
 
 
+def _read_lyrics(d: Path) -> str:
+    try:
+        return (d / "lyrics.lrc").read_text("utf-8")
+    except FileNotFoundError:
+        return ""
+
+
 def step_lyrics(d: Path, cfg: dict, report) -> None:
     if not module_status()["whisper"]:
         raise UserError("沒有安裝 faster-whisper，無法辨識歌詞")
@@ -1918,6 +2035,48 @@ def onset_offset(d: Path, y16: np.ndarray, start: float, speed: float,
 TOL_FRAMES = 10   # 評分的時間容錯：±0.1 秒
 
 
+# fork（M7）：錄音的寫入和刪除共用一把鎖。評分、Claude 建議、試聽處理期間錄音被刪掉時，
+# 寫回會留下孤兒檔（錄音清單裡出現沒有錄音檔的紀錄）。運算在鎖外做完，鎖內只確認錄音還在、寫檔。
+_TAKE_LOCK = threading.RLock()
+
+
+def write_take_info(td: Path, take_id: str, info: dict) -> bool:
+    """寫回錄音資料；錄音已經被刪掉就不寫，回傳 False。"""
+    with _TAKE_LOCK:
+        if not (td / f"{take_id}.wav").exists():
+            return False
+        atomic_write_text(td / f"{take_id}.json", json.dumps(info, ensure_ascii=False))
+        return True
+
+
+def update_take_info(td: Path, take_id: str, fn, default: dict) -> bool:
+    """fork（A2）：在 _TAKE_LOCK 裡重讀錄音資料、交給 fn 就地修改再寫回（期間可能重新評分過，不用舊資料蓋掉）；
+    讀不到就改用 default。錄音已經被刪掉就不寫，回傳 False。"""
+    with _TAKE_LOCK:
+        try:
+            info = json.loads((td / f"{take_id}.json").read_text("utf-8"))
+        except (OSError, ValueError):
+            info = default
+        fn(info)
+        return write_take_info(td, take_id, info)
+
+
+def write_take_audio(td: Path, take_id: str, path: Path, y, sr: int) -> bool:
+    """寫試聽用的暫存人聲或混音；錄音已經被刪掉就不寫，回傳 False。"""
+    with _TAKE_LOCK:
+        if not (td / f"{take_id}.wav").exists():
+            return False
+        write_wav(path, y, sr)
+        return True
+
+
+def delete_take_files(td: Path, take_id: str) -> None:
+    """刪除一次錄音的資料、錄音檔和試聽用的暫存人聲、混音。"""
+    with _TAKE_LOCK:
+        for f in [td / f"{take_id}.json", td / f"{take_id}.wav", *td.glob(f"{take_id}.*.wav")]:
+            f.unlink(missing_ok=True)
+
+
 def score_take(d: Path, take_id: str, report) -> None:
     td = d / "takes"
     info = json.loads((td / f"{take_id}.json").read_text("utf-8"))
@@ -2079,15 +2238,20 @@ def _cats_path() -> Path:
     return LIB / "categories.json"   # 歌曲庫可以搬家：每次用目前的位置
 
 
-def load_categories() -> list[str]:
+def load_categories(strict: bool = False) -> list[str]:
+    """strict：要改完存回去的用。檔案在但讀不到時報錯，不能當成空的。"""
     try:
         return [c for c in json.loads(_cats_path().read_text("utf-8")) if isinstance(c, str)]
-    except Exception:
+    except Exception as e:
+        if strict and isinstance(e, OSError) and not isinstance(e, FileNotFoundError):
+            raise UserError(f"{_cats_path().name} 讀不到（{e}）") from e
         return []
 
 
 def save_categories(cats: list[str]) -> None:
-    LIB.mkdir(exist_ok=True)
+    ensure_lib()
+    # 壞掉的 categories.json 讀起來是空清單，直接存會蓋掉原本的分類：先改名保留
+    keep_corrupt(_cats_path(), lambda d: isinstance(d, list))
     atomic_write_text(_cats_path(), json.dumps(cats, ensure_ascii=False))
 
 
