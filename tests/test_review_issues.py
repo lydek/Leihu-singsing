@@ -432,6 +432,23 @@ def test_n4_key_change_waits_only_while_stems_are_written(queues, app_module):
     assert seen == [True, False]
 
 
+# ---------------------------------------------------------------- L6：解除安裝只刪自己放的檔案
+
+
+def test_l6_installer_deletes_only_its_own_files():
+    """不能用萬用字元刪安裝資料夾裡的 *.py、*.txt、*.html；打包進去的程式檔要逐一列在刪除清單。"""
+    import re
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    nsi = (root / "installer" / "leihu.nsi").read_text("utf-8")
+    assert not re.search(r'Delete "\$INSTDIR\\(\*|requirements\*)', nsi)
+    build = (root / "installer" / "build.sh").read_text("utf-8")
+    cp = next(line for line in build.splitlines() if line.startswith("cp ../app.py"))
+    for name in re.findall(r"\.\./([\w-]+\.(?:py|txt))", cp):
+        assert f'Delete "$INSTDIR\\{name}"' in nsi, name
+
+
 # ---------------------------------------------------------------- F2、F3、R3、L4：檔案與匯入
 
 

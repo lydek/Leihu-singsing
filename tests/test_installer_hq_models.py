@@ -5,6 +5,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import re
 import shutil
 import sys
 import types
@@ -102,3 +103,19 @@ def test_hq_download_failure_does_not_fail_install(installer, monkeypatch):
     installer.state["ok"] = False
     installer.prefetch_models("cu128")   # 不丟例外：開程式後照舊在背景下載
     assert installer.state["progress"][-1] == 1
+
+
+def test_hq_models_flag_flows_from_nsis_to_installer():
+    nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
+    ps1 = (ROOT / "setup" / "install.ps1").read_text("utf-8-sig")
+    assert re.search(r"(?m)^Page custom HqModelsPage HqModelsLeave", nsi)
+    init = re.search(r"(?ms)^Function \.onInit$(.*?)^FunctionEnd", nsi).group(1)
+    assert re.search(r'(?m)^\s*StrCpy \$HqModels "1"', init)   # 預設勾選；靜默安裝也照預設
+    leave = re.search(r"(?ms)^Function HqModelsLeave$(.*?)^FunctionEnd", nsi).group(1)
+    assert "${NSD_GetState} $HqCheck" in leave and 'StrCpy $HqModels "0"' in leave   # 取消勾選要記下來
+    assert re.search(r"(?m)^\s*\$\{NSD_OnBack\} HqModelsLeave", nsi)   # 按「上一步」再回來不會又勾回去
+    assert re.search(r'-HqModels"', nsi) and re.search(r'install\.ps1" -AppDir "\$INSTDIR"\$1', nsi)
+    assert "[switch]$HqModels" in ps1
+    # 修復捷徑不帶：修復時不多下載 1.5 GB，開程式後照舊在背景下載
+    assert not [ln for ln in nsi.splitlines() if "CreateShortCut" in ln and "HqModels" in ln]
+    assert re.search(r'\$HqModels\) \{ \$args2 \+= @\("--hq-models"\)', ps1)

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import importlib.metadata as md
 import importlib.util
+import re
 import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -23,6 +25,15 @@ def installer(tmp_path, monkeypatch):
     (tmp_path / "sp").mkdir()
     yield mod
     mod.LOG.close()
+
+
+def test_every_top_level_module_is_packed_and_uninstalled():
+    """最外層新增一支 .py：安裝檔要帶（不然裝好的程式打不開），解除安裝和全新重裝要刪（project-audit-2.4.4.2.md M11）。"""
+    out = subprocess.run(["git", "ls-files", ":(glob)*.py"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    names = set(out.split())
+    assert "app.py" in names
+    assert set(re.findall(r"\.\./(\w+\.py)\b", (ROOT / "installer" / "build.sh").read_text("utf-8"))) == names
+    assert set(re.findall(r'Delete "\$INSTDIR\\(\w+\.py)"', (ROOT / "installer" / "leihu.nsi").read_text("utf-8"))) == names
 
 
 class _Dist:
