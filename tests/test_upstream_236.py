@@ -43,6 +43,62 @@ def test_unfinished_scan_waits_while_library_moving(scan, monkeypatch):
     monkeypatch.setitem(P.STORAGE, "moving", False)
     assert B._unfinished_scan(tried) == 2
 
+
+@pytest.fixture
+def queue(app_module, monkeypatch):
+    """佇列換成空的；兩首存在的歌。"""
+    import json
+    import shutil
+
+    import pipeline as P
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    ids = ["que0000001", "que0000002"]
+    for sid in ids:
+        (P.LIB / sid).mkdir(parents=True, exist_ok=True)
+        (P.LIB / sid / "meta.json").write_text(json.dumps({"id": sid, "steps": {"import": True}}), "utf-8")
+    yield common.jobs, ids
+    for sid in ids:
+        shutil.rmtree(P.LIB / sid, ignore_errors=True)
+
+
+def test_resume_and_unfinished_survive_restart(queue):
+    """上游 2.3.6 的 resume（開程式後自動補排）和 fork 的 unfinished（全部歌曲升級高品質分離，Codex r5-5）都是背景工作：
+    直播中暫停；關程式時存進佇列快照（2.3.6 同步審查：上游的 _restorable 漏了 resume），重開排回來標籤照舊。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    jobs, (a, b) = queue
+    assert {"resume", "unfinished"} <= P.LIVE_BACKGROUND
+    jobs.submit("process", a, lambda r: None, label="resume")
+    jobs.submit("process", b, lambda r: None, label="unfinished")
+    snap = B._queue_snapshot()
+    assert snap == [{"song": a, "label": "resume"}, {"song": b, "label": "unfinished"}]
+    jobs.pending.clear()
+    jobs.state.clear()   # 當成重開練唱台：從快照排回去
+    for it in snap:
+        B._resubmit(it["song"], it["label"])
+    assert [jobs.state[j]["label"] for j, _ in jobs.pending] == ["resume", "unfinished"]
+
+
+def test_prioritize_queued_resume_runs_while_live(queue):
+    """2.3.6 同步審查（複審 P3-4 的同一種情況）：直播中對自動補排的 resume 按「優先處理」，
+    要取消後用步驟標籤重排，不能只移到最前面、直播中照樣暫停。"""
+    jobs, (a, _) = queue
+    import app
+
+    old = jobs.submit("process", a, lambda r: None, label="resume")
+    r = app.app.test_client().post(f"/api/songs/{a}/prioritize")
+    assert r.status_code == 200 and r.get_json()["what"] == "process"
+    new = r.get_json()["job"]
+    assert jobs.state[old]["status"] == "cancelled" and jobs.state[new]["label"] == "separate,pitch"
+    jid, _, _ = jobs._next(hold=True, slots=1)
+    assert jid == new   # 直播中照樣開始
+
 def test_to_taiwan_only_converts_lines_with_simplified(app_module):
     """2.3.6 上游：本來就是繁體的行不動（「擠回路邊」不會變「擠迴路邊」）；有簡體字的行才轉，轉出來的「迴」改回「回」。"""
     import pipeline as P

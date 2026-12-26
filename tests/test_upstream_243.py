@@ -120,6 +120,24 @@ def test_back_ranges_rejects_bad_input(song, client, ranges):
     assert "back_ranges" not in P.read_meta(song)
 
 
+def test_back_ranges_job_counts_as_writing_stems_and_is_restored(song, client, monkeypatch):
+    import pipeline as P
+    from leihu.web import background, common
+
+    seen = []
+    monkeypatch.setattr(common.jobs, "submit", lambda kind, sid, fn, label=None, **k: seen.append((kind, sid, label)) or "j1")
+    r = client.post(f"/api/songs/{SID}/back-ranges", json={"ranges": [[5, 6], [3, 3], ["1", "2.5"]]})
+    assert r.get_json() == {"job": "j1", "ranges": [[5.0, 6.0], [1.0, 2.5]]}
+    assert P.read_meta(song)["back_ranges"] == [[5.0, 6.0], [1.0, 2.5]]
+    assert seen == [("process", SID, "back")]
+    monkeypatch.setattr(common.jobs, "state", {"j": {"song": SID, "status": "running", "kind": "process", "label": "back"}})
+    assert common.jobs.stems_busy(SID) is True
+    assert background._restorable("back") is True
+    monkeypatch.setattr(common.jobs, "find", lambda *a: None)
+    background._resubmit(SID, "back")
+    assert seen[-1] == ("process", SID, "back")
+
+
 def test_align_check_resolve_drops_only_that_line(song, client):
     import pipeline as P
 

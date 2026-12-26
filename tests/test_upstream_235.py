@@ -156,6 +156,54 @@ def test_fine_job_keeps_live_light_on_fallback(song, monkeypatch, fail, keep):
     assert bool(P.read_meta(song).get("live_light")) is keep
 
 
+class _Stop(BaseException):
+    pass
+
+
+def _upgrade_once(monkeypatch, disabled_at_schedule: bool, disabled_at_run: bool):
+    """跑一輪 live_light_upgrade：回傳排了幾個工作、排進去的工作執行時有沒有真的處理。"""
+    import pipeline as P
+    from leihu.web import background as B
+    from leihu.web import common as C
+
+    sleeps = []
+
+    def sleep(s):
+        sleeps.append(s)
+        if len(sleeps) > 1:   # 第一次是開程式後的等待，第二次是一輪結束
+            raise _Stop()
+
+    state = {"disabled": disabled_at_schedule}
+    submitted, ran = [], []
+    monkeypatch.setattr(B.time, "sleep", sleep)
+    monkeypatch.setattr(P, "load_config", lambda: {})
+    monkeypatch.setattr(P, "live_status", lambda cfg: {"hold": False})
+    monkeypatch.setattr(P, "hq_models_ready", lambda cfg: True)
+    monkeypatch.setattr(P, "hq_disabled", lambda cfg: state["disabled"])
+    monkeypatch.setattr(P, "list_songs", lambda: [{"id": SID, "live_light": True}])
+    monkeypatch.setattr(P, "process_song", lambda sid, steps: lambda report: ran.append(sid))
+    monkeypatch.setattr(C, "prerender_key", lambda sid: None)
+    monkeypatch.setattr(B.jobs, "find", lambda *a: None)
+    monkeypatch.setattr(B.jobs, "submit", lambda kind, sid, fn, label: submitted.append(fn))
+    monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # live_light_upgrade 吞例外：出錯不能白過（T9）
+    with pytest.raises(_Stop):
+        B.live_light_upgrade()
+    state["disabled"] = disabled_at_run
+    for fn in submitted:
+        fn(lambda *a: None)
+    return len(submitted), ran
+
+
+@pytest.mark.parametrize(("at_schedule", "at_run", "want"), [
+    (False, False, (1, [SID])),   # 高品質可用：照常補做
+    (True, True, (0, [])),        # 高品質這次執行已停用：不排（原本每次開程式都整批用標準模型重做）
+    (False, True, (1, [])),       # 排隊期間停用了：執行時跳過，標記留著
+])
+def test_live_light_upgrade_skips_when_hq_disabled(app_module, monkeypatch, at_schedule, at_run, want):
+    """複審 P2-1：高品質一直失敗的電腦上，live_light_upgrade 不要每次開程式都把所有 live_light 的歌用標準模型重做。"""
+    assert _upgrade_once(monkeypatch, at_schedule, at_run) == want
+
+
 def test_bad_model_resets_only_its_own_download_state(app_module, monkeypatch, tmp_path):
     """r5-1：主唱模型檢出壞掉時，人聲模型的下載還在跑：只重設主唱的狀態，人聲照樣是 downloading（搬移才會等它）。"""
     import pipeline as P
@@ -210,6 +258,48 @@ def test_redo_all_includes_recently_failed_song(library_songs):
     assert [jobs.state[j]["song"] for j, _ in jobs.pending] == [queued, failed]
 
 
+def test_redo_all_unfinished_pauses_while_live(library_songs, monkeypatch):
+    """r5-5：全部歌曲升級高品質分離批次補做的工作（原本標籤 separate,pitch）不在 LIVE_BACKGROUND，直播中照樣開始；
+    改用 unfinished 標籤，直播中跳過、重開後也照樣是 unfinished。單首優先處理照舊直播中也做。"""
+    import pipeline as P
+    from leihu.web import background, common
+
+    jobs, (a, b) = library_songs
+    import app
+
+    app.app.test_client().post("/api/upgrade-separation")
+    labels = [jobs.state[j]["label"] for j, _ in jobs.pending]
+    assert labels == ["unfinished", "unfinished"]
+    assert "unfinished" in P.LIVE_BACKGROUND
+    jid, _fn, only_held = jobs._next(hold=True, slots=1)
+    assert jid is None and only_held is True        # 直播中：兩個都跳過
+    assert background._restorable("unfinished")
+    jobs.pending.clear()
+    jobs.state.clear()   # 當成重開練唱台：佇列是空的，從 queue.json 排回去
+    background._resubmit(a, "unfinished")
+    assert [jobs.state[j]["label"] for j, _ in jobs.pending] == ["unfinished"]
+    common.submit_unfinished(b, ["separate", "pitch"])   # 單首優先處理：標籤照舊
+    assert jobs.state[jobs.pending[-1][0]]["label"] == "separate,pitch"
+
+
+def test_prioritize_queued_unfinished_runs_while_live(library_songs):
+    """複審 P3-4：直播中對已經被「全部歌曲升級高品質分離」排進去的歌按「優先處理」，原本只移到最前面、標籤仍是
+    unfinished，直播中照樣跳過。改成取消後用步驟標籤重排。"""
+    jobs, (_, b) = library_songs
+    import app
+
+    client = app.app.test_client()
+    client.post("/api/upgrade-separation")
+    old = next(j for j, _ in jobs.pending if jobs.state[j]["song"] == b)
+    r = client.post(f"/api/songs/{b}/prioritize")
+    assert r.status_code == 200 and r.get_json()["what"] == "process"
+    new = r.get_json()["job"]
+    assert jobs.state[old]["status"] == "cancelled"
+    assert jobs.state[new]["label"] == "separate,pitch"
+    jid, _, _ = jobs._next(hold=True, slots=1)
+    assert jid == new   # 直播中照樣開始
+
+
 def test_reprioritize_leaves_started_job_alone(library_songs):
     """複審 P3-4：取消 unfinished 工作時它剛好開始了，不能把執行中的工作停掉、也不重排。"""
     import pipeline as P
@@ -221,3 +311,59 @@ def test_reprioritize_leaves_started_job_alone(library_songs):
     with pytest.raises(P.UserError, match="正在處理中"):   # Codex r6-2：也不能往下補排一份
         system._reprioritize_unfinished(b, jid)
     assert jobs.state[jid]["status"] == "running" and not jobs.state[jid].get("cancel")
+
+
+def test_double_prioritize_makes_one_replacement(library_songs, monkeypatch):
+    """Codex r6-2：連按兩次優先處理：第一次取消 unfinished、還沒重排時第二次進來看不到工作，又補排一份，
+    同一首歌排了兩個 separate,pitch。"""
+    import threading
+
+    import app
+    from leihu.web import system
+
+    jobs, (_, b) = library_songs
+    app.app.test_client().post("/api/upgrade-separation")
+    entered, go = threading.Event(), threading.Event()
+    real = system.submit_unfinished
+
+    def slow_submit(sid, steps, label=None):
+        entered.set()
+        go.wait(2)   # 第一次取消舊的、還沒重排
+        return real(sid, steps, label)
+
+    monkeypatch.setattr(system, "submit_unfinished", slow_submit)
+    codes = []
+
+    def press():
+        codes.append(app.app.test_client().post(f"/api/songs/{b}/prioritize").status_code)
+
+    t1 = threading.Thread(target=press)
+    t1.start()
+    assert entered.wait(2)
+    t2 = threading.Thread(target=press)
+    t2.start()
+    t2.join(0.3)
+    go.set()
+    t1.join(5)
+    t2.join(5)
+    mine = [j for j in jobs.state.values() if j["song"] == b and j["status"] == "queued"]
+    assert codes == [200, 200] and [j["label"] for j in mine] == ["separate,pitch"]
+
+
+def test_prioritize_started_between_check_and_cancel(library_songs, monkeypatch):
+    """Codex r6-2：看的時候還在排隊、取消前剛好開始了：回「這首正在處理中」，不能再補排一份。"""
+    import app
+    from leihu.web import system
+
+    jobs, (_, b) = library_songs
+    app.app.test_client().post("/api/upgrade-separation")
+    real_cancel = jobs.cancel
+
+    def cancel(jid, queued_only=False):
+        jobs.state[jid]["status"] = "running"   # 佇列剛好開始做
+        return real_cancel(jid, queued_only=queued_only)
+
+    monkeypatch.setattr(system.jobs, "cancel", cancel)
+    r = app.app.test_client().post(f"/api/songs/{b}/prioritize")
+    assert r.status_code == 400 and r.get_json()["error"] == "這首正在處理中"
+    assert [j["label"] for j in jobs.state.values() if j["song"] == b] == ["unfinished"]

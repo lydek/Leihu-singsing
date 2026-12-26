@@ -113,6 +113,28 @@ def queue(bg, monkeypatch, tmp_path):
     return q, lambda *items: bg.QUEUE_FILE.write_text(json.dumps([{"song": s, "label": x} for s, x in items]), "utf-8")
 
 
+@pytest.mark.parametrize(("mine", "saved", "again"), [
+    ("separate,pitch", "resume", False),
+    ("separate,pitch,lyrics", "upgrade", False),
+    ("max", "upgrade", False),              # 再用一般設定分離一次會蓋掉高品質的結果
+    ("max", "separate,pitch,lyrics", False),
+    ("fine", "upgrade", False),
+    ("separate,pitch", "all", True),        # 少了歌詞：照排
+    ("back", "separate,pitch", True),       # 使用者排的是別的事：不能漏掉上次的
+    ("unfinished", "separate,pitch", True),   # 可能只補旋律
+    ("separate,pitch", "fine", True),
+    ("upgrade", "pitch", True),             # 高品質停用時 upgrade 不會做：不能因為它漏掉旋律
+    ("separate,pitch", "separate,", False),   # 存檔裡格式不對的標籤：認得的步驟已經包含就不重做
+])
+def test_restore_queue_skips_work_the_user_already_queued(song, bg, queue, mine, saved, again):
+    q, save = queue
+    save((SID, saved))
+    q.submit("process", SID, lambda r: None, label=mine)
+    bg.restore_queue()
+    assert list(bg._active_labels(SID).values()) == [mine] + ([saved] if again else [])
+    assert bg._QUEUE_READY.is_set()
+
+
 def test_restore_queue_ignores_jobs_the_user_cancelled(song, bg, queue):
     """取消了的工作還沒被移出佇列：不能當成使用者排過，不然上次的工作就永久不見了。"""
     q, save = queue

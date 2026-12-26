@@ -96,6 +96,20 @@ def test_2_resume_only_redoes_pitch_for_separated_songs(app_module):
     assert common.resume_steps({"steps": {}}) == ["separate", "pitch"]
 
 
+def test_2_unfinished_scan_and_prioritize_use_resume_steps(queues, monkeypatch, app_module, song):
+    """已經用 AI 分離完、只差旋律：自動補排和直播中按「優先處理」都只補旋律，不能重新分離（直播中會用 CPU 標準模型蓋掉）。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    P.update_meta(song, steps={"import": True, "separate": True}, separation="uvr")
+    steps = []
+    monkeypatch.setattr(P, "process_song", lambda sid, st: steps.append(list(st)) or (lambda r: None))
+    monkeypatch.setattr(P, "list_songs", lambda: [P.read_meta(song)])
+    assert B._unfinished_scan(set()) == 1 and steps == [["pitch"]]
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/prioritize")
+    assert r.status_code == 200 and steps == [["pitch"], ["pitch"]]
+
+
 # ---------------------------------------------------------------- 4：LIANTAI_DATA 相對路徑
 
 
@@ -246,6 +260,31 @@ def test_7_lead_fix_scan_stops_when_library_changed_while_waiting(app_module, mo
     # 等到直播結束（第二次不 hold）才發現換了歌曲庫，整輪停下、下一輪重掃：不會再去等第二首
     # （_submit_leadfix 自己也會擋，只看有沒有排工作分不出掃描這一層有沒有停）
     assert calls["n"] == 2
+
+
+def test_7_live_light_scan_waits_while_moving(app_module, monkeypatch):
+    import pipeline as P
+    from leihu.web import background as B
+
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    monkeypatch.setattr(P, "list_songs", lambda: pytest.fail("搬移、切換中不掃"))
+    B._live_light_scan(set())
+
+
+def test_8_live_light_skips_song_with_any_queued_process_job(queues, monkeypatch, app_module):
+    """已經有自動補做（resume）或步驟標籤的工作在排：不能再排一次高品質重做。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    jobs, _ = queues
+    jobs.submit("process", "lll0000001", lambda r: None, label="resume")
+    jobs.submit("process", "lll0000002", lambda r: None, label="separate,pitch")
+    monkeypatch.setattr(P, "list_songs", lambda: [{"id": "lll0000001", "live_light": True},
+                                                  {"id": "lll0000002", "live_light": True},
+                                                  {"id": "lll0000003", "live_light": True}])
+    monkeypatch.setattr(P, "process_song", lambda sid, st: lambda r: None)
+    B._live_light_scan(set())
+    assert [jobs.state[j]["song"] for j, _ in jobs.pending if jobs.state[j]["label"] == "upgrade"] == ["lll0000003"]
 
 
 # ---------------------------------------------------------------- 9：分離失敗時 meta 不能先記成新模型

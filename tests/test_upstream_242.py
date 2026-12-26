@@ -8,6 +8,8 @@ import shutil
 import pytest
 
 SID = "upstr24201"
+INFO = "已自動套用線上歌詞（歌／歌手，相似度 90%）。"
+WARN = "主唱和合音可能沒分好"
 
 
 def heard(d, lines=("第一句", "第二句")):
@@ -29,6 +31,18 @@ def claude_reply(lines=("第一句", "第二句")):
         out.append({"sung": True, "anchors": [[k + 1, n + k + 1] for k in range(len(line))], "start": None})
         n += len(line)
     return {"lines": out, "notes": ""}
+
+
+@pytest.fixture
+def song(app_module):
+    import pipeline as P
+
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {"import": True},
+                                             "last_opened": 9e12, "notes": [INFO, WARN]}, ensure_ascii=False), "utf-8")
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- 2.4.2：本機逐字對齊、Claude 只判斷句子位置
@@ -231,6 +245,16 @@ def test_ensure_words_prechecks_and_raise_oom(app_module, tmp_path, monkeypatch)
     monkeypatch.setattr(G, "call", lambda *a, **k: seen.update(k) or {"words": [{"word": "字", "start": 1.0, "end": 1.2}]})
     P.ensure_words(d, {}, lambda *a: None)
     assert seen["raise_oom"] is True and json.loads((d / P.WORDS_FILE).read_text("utf-8")) == [[1.0, 1.2, "字"]]
+
+
+def test_align_job_does_not_block_key_and_speed_changes(app_module, monkeypatch):
+    """L：對齊歌詞不寫分軌，移調、變速不用等它（fork D6 的 stems_busy）。"""
+    from leihu.web import common
+
+    monkeypatch.setattr(common.jobs, "state", {"j": {"song": SID, "status": "running", "kind": "process", "label": "align"}})
+    assert common.jobs.stems_busy(SID) is False
+    monkeypatch.setattr(common.jobs, "state", {"j": {"song": SID, "status": "running", "kind": "process", "label": "separate"}})
+    assert common.jobs.stems_busy(SID) is True
 
 
 @pytest.mark.parametrize("path", ["unreliable", "keep_user", "keep_manual"])

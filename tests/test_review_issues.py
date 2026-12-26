@@ -413,6 +413,25 @@ def test_n2_adopting_another_library_cancels_queued_take_jobs(queues, monkeypatc
     assert jobs.state[keep]["status"] == "queued"
 
 
+def test_n4_key_change_waits_only_while_stems_are_written(queues, app_module):
+    import pipeline as P
+
+    seen = []
+    q = P.Jobs()
+
+    def fn(report):
+        seen.append(q.stems_busy(SID))
+        report.stems_done()
+        seen.append(q.stems_busy(SID))
+
+    jid = q.submit("process", SID, fn, label="all")
+    q.pending.clear()
+    q.running[jid] = "gpu"
+    q.state[jid]["status"] = "running"
+    q._work(jid, fn)
+    assert seen == [True, False]
+
+
 # ---------------------------------------------------------------- F2、F3、R3、L4：檔案與匯入
 
 

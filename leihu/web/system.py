@@ -16,21 +16,7 @@ from flask import Blueprint, abort, current_app, jsonify, request, send_from_dir
 import claude_api as C
 import pipeline as P
 
-from .common import (
-    RELEASES_URL,
-    VERSION,
-    _jobs_for_ui,
-    _locked,
-    body_field,
-    jobs,
-    json_body,
-    num_arg,
-    resume_steps,
-    submit_unfinished,
-    unfinished_steps,
-    vjobs,
-    yt_submit,
-)
+from .common import RELEASES_URL, VERSION, _jobs_for_ui, _locked, body_field, jobs, json_body, num_arg, resume_steps, submit_unfinished, submit_upgrade, unfinished_steps, vjobs, yt_submit
 from .update import UPDATE
 
 bp = Blueprint("system", __name__)
@@ -350,15 +336,26 @@ _PRIORITIZE_LOCK = threading.Lock()   # fork（Codex r6-2）：連按兩次時�
 @bp.post("/api/songs/<sid>/prioritize")
 def prioritize(sid):
     """2.1.1「優先處理」：這首歌排到處理佇列最前面。
-    已經在排隊 → 移到最前面；還沒排（沒下載完、沒分離完、旋律沒分析完、還沒升級高品質）→ 補排並放最前面。"""
+    已經在排隊 → 移到最前面；還沒排（沒下載完、沒分離完、旋律沒分析完、還沒升級高品質分離）→ 補排並放最前面。"""
+    with _PRIORITIZE_LOCK:
+        return _prioritize(sid)
+
+
+def _prioritize(sid):
     d = P.song_dir(sid)
     meta = P.read_meta(d)
     mine = [j for j in jobs.active() if j.get("song") == sid and j.get("kind") == "process"]
-    if any(j["status"] == "running" for j in mine):
-        raise P.UserError("這首正在處理中")
-    for j in mine:
-        if j["status"] == "queued" and jobs.to_front(j["id"]):
-            return jsonify(job=j["id"], what="moved")
+
+    def moved_to_front(js):
+        if any(j["status"] == "running" for j in js):
+            raise P.UserError("這首正在處理中")
+        for j in js:
+            moved = _to_front(sid, j) if j["status"] == "queued" else None
+            if moved:
+                return jsonify(job=moved[0], what=moved[1])
+    # fork：歌詞自動對齊不算：分離、旋律、升級還沒排的照樣補排
+    if r := moved_to_front([j for j in mine if j.get("label") != "align"]):
+        return r
     st = meta.get("steps") or {}
     if not st.get("import"):
         url = meta.get("source_url")
@@ -375,9 +372,11 @@ def prioritize(sid):
         jid = submit_unfinished(sid, steps)
         what = "process"
     elif meta.get("separation") == "uvr" and meta.get("vocal_model") != "bs_roformer" \
-            and P.hqv_ready() and P.vocal_model(P.load_config()) == P.HQ_VOCAL:
-        jid = jobs.submit("process", sid, P.process_song(sid, ["separate", "pitch"]), label="upgrade")
+            and P.hqv_ready() and P.vocal_model(P.load_config()) in P.HQV_SETS:
+        jid = submit_upgrade(sid)
         what = "upgrade"
+    elif r := moved_to_front(mine):
+        return r
     else:
         raise P.UserError("這首已經處理完成，不需要再處理")
     jobs.to_front(jid)
