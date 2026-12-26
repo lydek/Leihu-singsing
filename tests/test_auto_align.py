@@ -922,7 +922,7 @@ def test_leftover_noise_is_silence_when_singing_is_rare():
 
 @pytest.mark.parametrize(("level", "flagged"), [(0.1, [False, True]), (0.002, [False, True])])
 def test_a_quiet_track_does_not_flag_every_line(monkeypatch, tmp_path, level, flagged):
-    """「主唱聲音很小」和這首歌的大聲處比：整軌很小聲的歌不能每句都標，真的沒聲音的句子照標。"""
+    """「這裡幾乎沒有人聲」和這首歌的大聲處比：整軌很小聲的歌不能每句都標，真的沒聲音的句子照標。"""
     import numpy as np
 
     import mms_align as M
@@ -932,7 +932,7 @@ def test_a_quiet_track_does_not_flag_every_line(monkeypatch, tmp_path, level, fl
     monkeypatch.setattr(M, "_rms", lambda d, name: lead.copy() if name == "lead" else np.zeros(1000))
     units = [{"line": i, "pos": 0, "text": "愛", "start": 1.0 + 6 * i, "end": 1.5 + 6 * i, "ctc": 0.5, "nlet": 2, "reasons": []} for i in (0, 1)]
     M.refine(units, tmp_path, [])
-    assert ["主唱聲音很小" in u["reasons"] for u in units] == flagged
+    assert ["這裡幾乎沒有人聲" in u["reasons"] for u in units] == flagged
 
 
 def test_align_uses_the_silence_cost(monkeypatch, tmp_path):

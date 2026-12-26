@@ -385,7 +385,7 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool, raise_oom:
         del model
 
 
-def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu: bool = False) -> list:
+def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu: bool = False, hints=None) -> list:
     """2.5.0 歌詞逐字強制對齊（MMS）。"""
     import mms_align as M
     d = Path(song_dir)
@@ -398,7 +398,7 @@ def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu:
         pass
     try:
         return M.align(d, lines, P.MODELS, notes, back_ranges=back_ranges, skip=skip, progress=progress,
-                       device="cpu" if cpu else None, furigana=P.furigana)
+                       device="cpu" if cpu else None, furigana=P.furigana, hints=hints)
     finally:
         M._MODEL.clear()   # fork：和其他工作一樣做完就放掉模型（1.2 GB），不然接著分離可能顯示卡記憶體不夠
 
