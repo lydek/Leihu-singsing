@@ -319,12 +319,9 @@ def _lead_fix_scan() -> None:
                     return
                 if _busy(s["id"]) or _resume_align(s["id"], lib0):   # 還在處理的下一輪再看
                     continue
-                _LEAD_TRIED.add(("ranges", s["id"]))
-                jobs.submit("process", s["id"], P.back_ranges_job(s["id"], after=prerender_key), label="leadfix")
-                continue
-            # 2.3.7：以前只留「可以開合唱模式」提醒的歌，直接改用合唱模式重新分析旋律（背景、直播中暫停）
-            if (s.get("split_suspect") or 0) >= 3 and s.get("vocal_mode") != "all" and not s.get("vocal_mode_user") \
-                    and s.get("steps", {}).get("pitch") and not P.lead_fix_needed(s):
+            # 2.4.4：指定為合音的段落（例如男聲 RAP）以前可能被下面的檢查搬回主唱：重新套用一次
+            if (s.get("back_ranges") and s.get("back_ranges_v") != P.BACK_RANGES_V and (s.get("steps") or {}).get("separate")
+                    and ("ranges", s["id"]) not in _LEAD_TRIED):
                 while P.live_status()["hold"] or P.STORAGE.get("moving"):
                     time.sleep(30)
                 if P.LIB.resolve() != lib0:
@@ -370,22 +367,15 @@ def _lead_fix_scan() -> None:
                 continue
             if (s.get("lead_fix") or 0) < 3 and (s.get("lead_fix_sec") or 0) > 0:
                 # 2.3.6：以前搬過的歌，先檢查有沒有把沒歌詞的間奏、尾奏誤搬到主唱（背景、直播中暫停）
-                jobs.submit("process", sid, P.lead_fix_job(sid, after=prerender_key), label="leadfix")
+                if _submit_leadfix(sid, lib0):
+                    _LEAD_TRIED.add(mark)
                 time.sleep(0.5)
                 continue
-            try:
-                lead = P.read_audio(P.stem_path(d, "lead"), sr=P.PITCH_SR, mono=True)
-                back = P.read_audio(P.stem_path(d, "back"), sr=P.PITCH_SR, mono=True)
-                g, sec, stats = P.lead_gap_check(d, lead, back, P.PITCH_SR)
-            except Exception as e:
-                P.log_error("lead_fix_sweep", e)
-                continue
-            if g is None:
-                switched = P._split_note(d, stats)
-                P.update_meta(d, lead_fix=P.LEAD_FIX_V, lead_fix_sec=0, lead_fix_lrc=P._lrc_stamp(d))
-                if switched and s.get("steps", {}).get("pitch"):
-                    jobs.submit("process", sid, P.process_song(sid, ["pitch"]), label="leadfix")
-            else:
+            sec = _lead_gap(sid)
+            if sec is None:
+                _LEAD_TRIED.add(mark)
+            elif _submit_leadfix(sid, lib0):   # fork：真的排進去才算試過（搬移中沒排成的下一輪再來）
+                _LEAD_TRIED.add(mark)
                 print(f"[separate] {s.get('title') or sid}：主唱約 {sec:.0f} 秒被分到合音，排入背景修正", flush=True)
             time.sleep(0.5)
     except Exception as e:
@@ -399,8 +389,10 @@ def storage_cleaner() -> None:
     while True:
         try:
             _clean_library()
-            P.list_songs()
-            P.save_song_cache()
+            with P.library_write_slot() as w:   # fork：存到一半不能換歌曲庫（舊清單會記成新歌曲庫的）
+                if w:
+                    P.list_songs()
+                    P.save_song_cache()
         except Exception as e:
             P.log_error("storage_cleaner", e)
         time.sleep(600)
@@ -409,19 +401,27 @@ def storage_cleaner() -> None:
 def _clean_library() -> int:
     idle = 12 * 3600 if P.live_status()["hold"] else 1800
     freed = n = 0
+    if not P.LIB.is_dir():   # fork：歌曲庫在沒接上的外接硬碟
+        return 0
+    lib0 = P.LIB.resolve()
     for d in list(P.LIB.iterdir()):
-        if P.STORAGE.get("moving"):
-            break
-        if not d.is_dir() or not (d / "meta.json").exists():
-            continue
-        busy = {j.get("song") for j in jobs.active() + vjobs.active() if j["status"] in ("queued", "running")}
-        if d.name in busy:
-            continue
-        try:
-            got = P.clean_song(d, _VARIANT_USED.get(d.name, 0.0), idle)
-        except Exception as e:
-            P.log_error(f"clean {d.name}", e)
-            continue
+        with P.library_write_slot() as w:   # fork（69）：會刪檔：登記成寫入者，搬移不會在刪到一半時開始
+            if not w or P.LIB.resolve() != lib0:
+                break
+            # fork：不是歌曲編號的資料夾（使用者自己放的備份）不碰，和 list_songs 一樣
+            if not d.is_dir() or not P._SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists():
+                continue
+            sid = d.name.lower()   # fork：佇列和 _VARIANT_USED 用小寫編號登記
+            if any(q.song_queued_or_running(sid) for q in (jobs, vjobs)):
+                continue
+            if jobs.stems_busy(""):   # fork：正在壓縮分軌（沒有登記歌曲編號）；它的暫存檔沿用原檔的修改時間，會被當成過期
+                break
+            try:
+                with P.COMPACT_LOCK:   # fork：上面檢查完才開始的壓縮
+                    got = P.clean_song(d, lambda sid=sid: _VARIANT_USED.get(sid, 0.0), idle)
+            except Exception as e:
+                P.log_error(f"clean {d.name}", e)
+                continue
         if got:
             freed += got
             n += 1

@@ -130,6 +130,20 @@ def scan(app_module, monkeypatch, tmp_path):
     return B, P, st
 
 
+def test_lead_fix_scan_auto_groups_old_songs_as_writer(scan):
+    """fork：上游 2.4.0「舊歌改用合唱模式」照 fork 的掃描結構：登記成寫入者之後才改 meta、排工作，
+    排隊中或處理中的歌（任何標籤）、使用者選過的（含 2.3.x 留下的 vocal_mode，審查 B）、旋律要補做的不走這條。"""
+    B, _, st = scan
+    st["songs"] = [{"id": "grp0000001", **BASE},
+                   {"id": "grp0000002", **BASE, "vocal_mode_user": True},
+                   {"id": "grp0000003", **BASE},   # 處理中
+                   {"id": "grp0000004", **BASE, "pitch_stale": True},
+                   {"id": "grp0000005", **BASE, "vocal_mode": None}]   # 2.3.x 按過「改回只用主唱」
+    B._lead_fix_scan()
+    assert st["events"] == ["enter", ("group", "grp0000001"), ("submit", "grp0000001", ("grp0000001", ["pitch"]), "leadfix"), "exit",
+                            "enter", ("submit", "grp0000004", "grp0000004", "leadfix"), "exit"]
+
+
 def test_lead_fix_scan_auto_group_skips_without_writer_slot(scan):
     """審查 D：搬移、切換歌曲庫中拿不到寫入者登記：不改 meta、不排工作。"""
     B, _, st = scan
@@ -145,6 +159,14 @@ def test_lead_fix_scan_stops_when_library_changes_while_waiting(scan, monkeypatc
     monkeypatch.setattr(B.time, "sleep", lambda s: monkeypatch.setattr(P, "LIB", tmp_path / "other"))
     B._lead_fix_scan()
     assert st["events"] == []
+
+
+def test_lead_fix_scan_skips_song_deleted_while_waiting(scan):
+    """審查 E：等直播的期間歌被刪了：跳過這首，後面的歌照常處理（原本整輪掃描中斷）。"""
+    B, _, st = scan
+    st["songs"], st["missing"] = [{"id": "grp0000001", **BASE}, {"id": "grp0000006", **BASE}], {"grp0000001"}
+    B._lead_fix_scan()
+    assert ("group", "grp0000006") in st["events"] and ("group", "grp0000001") not in st["events"]
 
 
 def test_lead_gap_queues_pitch_when_switched_to_group_mode(app_module, monkeypatch, tmp_path):

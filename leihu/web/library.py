@@ -282,17 +282,24 @@ def mixdown(sid):
 
 
 _LOUD_BUSY: set = set()
+_LOUD_LOCK = threading.Lock()
 
 
 def _refresh_loudness(sid: str) -> None:
     d = P.song_dir(sid)
-    if sid in _LOUD_BUSY or P.read_meta(d).get("combo_lufs_sig") == P._stems_sig(d):
+    if P.read_meta(d).get("combo_lufs_sig") == P._stems_sig(d):
         return
-    _LOUD_BUSY.add(sid)
+    with _LOUD_LOCK:   # fork：同時開兩次也只算一次
+        if sid in _LOUD_BUSY:
+            return
+        _LOUD_BUSY.add(sid)
 
     def run():
         try:
-            P.measure_stem_loudness(d)
+            with P.library_writer():   # fork（69）：會寫 meta.json；搬移中等搬完，用新的位置
+                P.measure_stem_loudness(P.song_dir(sid))
+        except P.UserError:
+            pass   # 等的期間歌被刪了
         finally:
             _LOUD_BUSY.discard(sid)
     threading.Thread(target=run, daemon=True, name="loudness-refresh").start()

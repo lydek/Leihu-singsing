@@ -729,6 +729,48 @@ def test_save_stem_leaves_no_temp_file_when_disk_is_full(P, song, monkeypatch):
     assert not list(song.glob("*.tmp.*"))
 
 
+def test_cleaner_waits_for_compact(app_module, P, song, monkeypatch):
+    """壓縮的暫存檔沿用幾個月前的修改時間：定期清理不能把它當成過期的刪掉。"""
+    from leihu.web import background as B
+
+    tmp = song / "lead.tmp.flac"
+    tmp.write_bytes(b"x")
+    os.utime(tmp, (1, 1))
+    st = {"id": "c1", "kind": "process", "song": "", "label": "compact", "status": "running", "created": 0.0}
+    monkeypatch.setitem(B.jobs.state, "c1", st)
+    B._clean_library()
+    assert tmp.exists()
+    st["status"] = "queued"   # 還在排隊（例如直播中暫停）：清理照常，不然會整晚停著
+    B._clean_library()
+    assert not tmp.exists()
+
+
+def test_cleaner_and_compact_never_touch_a_song_together(app_module, P, song, monkeypatch):
+    """清理檢查完「沒有在壓縮」之後壓縮才開始：等這首壓縮完才清，不能刪掉正在寫的暫存檔。"""
+    import threading
+
+    from leihu.web import background as B
+
+    kept = []
+
+    def compact(d, *a):
+        tmp = d / "lead.tmp.flac"
+        tmp.write_bytes(b"x")
+        os.utime(tmp, (1, 1))
+        t = threading.Thread(target=B._clean_library, daemon=True)   # 這裡沒有登記壓縮工作，同「剛檢查完」
+        t.start()
+        t.join(0.5)
+        kept.append((tmp.exists(), t))
+        tmp.unlink(missing_ok=True)
+        return 0
+
+    monkeypatch.setattr(P, "compact_song", compact)
+    P.compact_library(lambda *a: None)
+    for _, t in kept:
+        t.join(10)
+    assert kept and all(there for there, _ in kept) and not any(t.is_alive() for _, t in kept)
+
+
 @pytest.mark.parametrize("case", ["convert", "duplicate", "original", "import"])
 def test_nothing_is_deleted_before_the_new_file_is_on_disk(P, song, monkeypatch, case):
     """新檔還沒真的寫進磁碟就刪另一份，這時斷電會兩份都沒了。"""
