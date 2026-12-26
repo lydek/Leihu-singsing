@@ -156,6 +156,29 @@ def test_n4_lead_fix_stops_blocking_key_changes_before_pitch(song, monkeypatch):
     assert seen == ["fix", "done", "pitch"]
 
 
+# ---------------------------------------------------------------- L1：取消、失敗的匯出要放掉檔名
+
+
+@pytest.mark.parametrize("how", ["cancel", "fail"])
+def test_l1_name_is_released_when_export_does_not_happen(song, queues, app_module, monkeypatch, how):
+    import pipeline as P
+
+    for stem in P.STEMS:
+        P.save_stem(song, stem, np.zeros((2, N), np.float32))
+    monkeypatch.setattr(P, "RESERVED_EXPORTS", set())
+    client = app_module.app.test_client()
+    r = client.post(f"/api/songs/{SID}/mixdown", json={"vol": {}}).get_json()
+    assert len(P.RESERVED_EXPORTS) == 1
+    if how == "cancel":
+        assert queues.cancel(r["job"])
+    else:
+        monkeypatch.setattr(P, "variant_ready", lambda *a: False)
+        _, fn = queues.pending[0]
+        with pytest.raises(P.UserError):
+            fn(lambda *a: None)
+    assert P.RESERVED_EXPORTS == set()  # noqa: SIM300  RESERVED_EXPORTS 是大寫命名的可變集合，不是常數
+
+
 # ---------------------------------------------------------------- 第 2 輪
 
 
@@ -200,6 +223,18 @@ def test_b4_pause_of_a_real_download_keeps_a_later_cancel(song, monkeypatch, app
         P.youtube_job(SID, "u")(lambda *a: None)
     meta = json.loads((song / "meta.json").read_text("utf-8"))
     assert (meta["dl_state"], meta.get("dl_cancelled")) == ("cancelled", True)
+
+
+def test_l1_deleting_the_song_releases_its_export_name(song, queues, app_module, monkeypatch):
+    import pipeline as P
+
+    for stem in P.STEMS:
+        P.save_stem(song, stem, np.zeros((2, N), np.float32))
+    monkeypatch.setattr(P, "RESERVED_EXPORTS", set())
+    client = app_module.app.test_client()
+    assert client.post(f"/api/songs/{SID}/mixdown", json={"vol": {}}).status_code == 200
+    assert client.delete(f"/api/songs/{SID}").status_code == 200
+    assert P.RESERVED_EXPORTS == set()  # noqa: SIM300  RESERVED_EXPORTS 是大寫命名的可變集合，不是常數
 
 
 def test_n2_queued_song_jobs_do_not_follow_into_another_library(queues, monkeypatch, app_module, tmp_path):

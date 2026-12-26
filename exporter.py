@@ -4,6 +4,7 @@ from __future__ import annotations
 import html
 import io
 import json
+import re
 import time
 import zipfile
 from pathlib import Path
@@ -121,11 +122,11 @@ chips(); render();
 
 def songlist_html(rows: list[dict], title: str, show_key: bool) -> str:
     data = [{"title": r["title"], "artist": r["artist"], "category": r["category"], "key": r["key"]} for r in rows]
-    js = json.dumps(data, ensure_ascii=False).replace("</", "<\\/")
-    return (_PAGE.replace("__TITLE__", html.escape(title))
-            .replace("__DATE__", time.strftime("%Y/%m/%d"))
-            .replace("__KEY__", "true" if show_key else "false")
-            .replace("__DATA__", js))
+    js = json.dumps(data, ensure_ascii=False).replace("<", "\\u003c")   # 字串裡的 < 都跳脫：</script>、<!-- 都關不掉 script
+    # 一次換完：分開 replace 的話，標題裡的「__DATA__」會在下一步被換成整份資料
+    sub = {"TITLE": html.escape(title), "DATE": time.strftime("%Y/%m/%d"),
+           "KEY": "true" if show_key else "false", "DATA": js}
+    return re.sub(r"__(TITLE|DATE|KEY|DATA)__", lambda m: sub[m.group(1)], _PAGE)
 
 
 # ---------------------------------------------------------------- Excel（.xlsx，不需要額外套件）
@@ -144,7 +145,8 @@ def xlsx(sheet: str, header: list[str], rows: list[list], widths: list[int]) -> 
         st = f' s="{style}"' if style else ""
         if isinstance(v, (int, float)) and not isinstance(v, bool):
             return f'<c r="{ref}"{st}><v>{v}</v></c>'
-        return f'<c r="{ref}" t="inlineStr"{st}><is><t xml:space="preserve">{escape(str(v or ""))}</t></is></c>'
+        text = re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ufffe\uffff]", "", str(v or ""))   # XML 1.0 不允許的字元：Excel 會說檔案損毀
+        return f'<c r="{ref}" t="inlineStr"{st}><is><t xml:space="preserve">{escape(text)}</t></is></c>'
     out = []
     for ri, r in enumerate([header] + rows, start=1):
         cs = "".join(cell(f"{_col(ci)}{ri}", v, 1 if ri == 1 else 0) for ci, v in enumerate(r))
@@ -264,11 +266,15 @@ def save_download(name: str, data: bytes | str) -> Path:
     base.mkdir(parents=True, exist_ok=True)
     p = base / name
     n = 2
-    while p.exists():
-        p = base / f"{Path(name).stem} ({n}){Path(name).suffix}"
-        n += 1
-    if isinstance(data, str):
-        p.write_text(data, "utf-8-sig")
-    else:
-        p.write_bytes(data)
-    return p
+    while True:   # 用 x 模式建檔：兩個請求同時匯出同名檔，不會先後寫進同一個檔案
+        try:
+            if isinstance(data, str):
+                with open(p, "x", encoding="utf-8-sig") as f:
+                    f.write(data)
+            else:
+                with open(p, "xb") as f:
+                    f.write(data)
+            return p
+        except FileExistsError:
+            p = base / f"{Path(name).stem} ({n}){Path(name).suffix}"
+            n += 1

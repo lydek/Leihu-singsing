@@ -326,6 +326,22 @@ def test_replace_stems_ignores_old_wav_cleanup_failure(song, monkeypatch):
     assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
 
 
+def test_queued_mixdown_checks_stale_when_it_runs(song, monkeypatch, app_module):
+    """mixdown 送出時 KEY 版本還有效，排在重新分離後面；執行時已經失效，不能匯出舊分軌。"""
+    import pipeline as P
+    from leihu.web import common
+
+    monkeypatch.setattr(common.jobs, "state", {})
+    monkeypatch.setattr(common.jobs, "pending", [])
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/mixdown?key=2&speed=1", json={})
+    assert r.status_code == 200
+    (_, fn), = common.jobs.pending
+    monkeypatch.setattr(P.shutil, "rmtree", lambda *a, **k: None)
+    P.invalidate_variants(song)
+    with pytest.raises(P.UserError, match="過期"):
+        fn(lambda *a: None)
+
+
 def test_fine_job_keeps_live_light_when_gpu_stalls(song, monkeypatch):
     """精細分離（高品質模型都在時等於補做）中途改用 CPU 標準模型：不算補做完成。"""
     import pipeline as P

@@ -13,6 +13,7 @@ import sys
 import threading
 import time
 
+import numpy as np
 import pytest
 
 # ---------------------------------------------------------------- S8：yt-dlp
@@ -118,6 +119,20 @@ def test_kill_tree_does_not_wait_for_a_stuck_taskkill(app_module, monkeypatch, b
         assert time.time() - t0 < 5 and p.poll() is not None
     finally:
         p.kill()
+
+
+def test_stuck_ffmpeg_is_ended(app_module):
+    """ffmpeg 轉檔卡住：逾時就結束，不會一直占著佇列。"""
+    import inspect
+
+    import pipeline as P
+    import share
+
+    t0 = time.time()
+    with pytest.raises(P.UserError, match="太久"):
+        share._run([sys.executable, "-c", "import time; time.sleep(60)"], timeout=1)
+    assert time.time() - t0 < 20
+    assert inspect.signature(share._run).parameters["timeout"].default == 900   # 呼叫端都沒給：預設要有上限
 
 
 def test_s8_cancel_while_ytdlp_is_silent(fake_ytdlp, monkeypatch):
@@ -355,6 +370,47 @@ def test_youtube_deferral_keeps_cancelled_state(app_module, monkeypatch):
         assert P.read_meta(d).get("dl_state") == "cancelled"
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- 匯出影片中途停止
+
+
+def test_export_video_cancel_stops_ffmpeg_and_removes_partial(tmp_path, monkeypatch, app_module):
+    import soundfile as sf
+
+    import pipeline as P
+    import share as SH
+
+    if not P.ffmpeg_path():
+        pytest.skip("沒有 ffmpeg")
+
+    class Painter:
+        def __init__(self, *a):
+            pass
+
+        def frame(self, t):
+            return np.zeros((SH.H, SH.W, 3), dtype=np.uint8)
+
+    procs = []
+    real_popen = subprocess.Popen
+
+    def popen(*a, **k):
+        procs.append(real_popen(*a, **k))
+        return procs[-1]
+
+    def report(step, p):
+        raise P.JobCancelled()
+
+    audio = tmp_path / "a.wav"
+    sf.write(str(audio), np.zeros((44100 * 2, 2), dtype=np.float32), 44100)
+    out = tmp_path / "out.mp4"
+    monkeypatch.setattr(SH, "VideoPainter", Painter)
+    monkeypatch.setattr(SH, "set_font_family", lambda *a: None)
+    monkeypatch.setattr(SH.subprocess, "Popen", popen)
+    with pytest.raises(P.JobCancelled):
+        SH.export_video(tmp_path, {}, {"dur": 2.0}, "t", audio, out, report)
+    assert procs and procs[0].poll() is not None
+    assert not out.exists()
 
 
 def test_queue_survives_an_exception_in_its_loop(app_module, monkeypatch):

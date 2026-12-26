@@ -518,6 +518,44 @@ def test_l2_coach_reply_does_not_overwrite_a_rescore(song, monkeypatch, app_modu
     assert (saved["acc"], saved["coach"]) == (0.9, "建議")
 
 
+def test_l5_ffmpeg_error_is_reported_when_its_pipe_breaks(tmp_path, monkeypatch, app_module):
+    """Windows 寫進已經結束的子程序丟 OSError 22，不是 BrokenPipeError。"""
+    import io
+
+    import pipeline as P
+    import share as SH
+
+    class Stdin:
+        def write(self, b):
+            raise OSError(22, "Invalid argument")
+
+        def close(self):
+            raise OSError(22, "Invalid argument")
+
+    class Proc:
+        stdin, stderr = Stdin(), io.BytesIO(b"No space left on device")
+
+        def wait(self):
+            return 1
+
+        def poll(self):
+            return 1
+
+    class Painter:
+        def __init__(self, *a):
+            pass
+
+        def frame(self, t):
+            return np.zeros((2, 2, 3), np.uint8)
+
+    monkeypatch.setattr(SH, "VideoPainter", Painter)
+    monkeypatch.setattr(SH, "set_font_family", lambda *a: None)
+    monkeypatch.setattr(SH, "_ffmpeg", lambda: "ffmpeg")
+    monkeypatch.setattr(SH.subprocess, "Popen", lambda *a, **k: Proc())
+    with pytest.raises(P.UserError, match="No space left"):
+        SH.export_video(tmp_path, {}, {"dur": 1.0}, "t", tmp_path / "a.wav", tmp_path / "o.mp4", lambda *a: None)
+
+
 # ---------------------------------------------------------------- B2：設定檔讀改寫共用一把鎖
 
 

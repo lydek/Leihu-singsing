@@ -35,6 +35,30 @@ def song(app_module):
     shutil.rmtree(d, ignore_errors=True)
 
 
+# ---------------------------------------------------------------- 匯出歌單：標題直接當檔名
+
+
+@pytest.mark.parametrize("title", ["2026/11 歌單", "KTV: 歌單", "../../escape", "///"])
+def test_songlist_title_is_a_safe_file_name(client, monkeypatch, title):
+    """標題有 / : 時 Windows 存檔丟 OSError（500），../ 會寫到「下載\\雷虎練唱台」外面。"""
+    import exporter as EX
+    import pipeline as P
+    from leihu.web import live
+
+    monkeypatch.setattr(EX, "song_rows", lambda scope, ready_only=True: [{}])
+    monkeypatch.setattr(EX, "songlist_html", lambda rows, t, show_key: f"<h1>{t}</h1>")
+    monkeypatch.setattr(live, "_reveal", lambda p: None)
+    r = client.post("/api/export/songlist", json={"format": "html", "title": title})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    p = pathlib.Path(r.get_json()["path"])
+    try:
+        assert p.parent == P.downloads_dir() / P.APP_NAME
+        assert not set(p.name) & set('\\/:*?"<>|')   # 冒號在 NTFS 會寫成替代資料流，使用者只看到空檔
+        assert p.read_text("utf-8-sig") == f"<h1>{title}</h1>"   # 網頁裡的標題照使用者打的
+    finally:
+        p.unlink(missing_ok=True)
+
+
 # ---------------------------------------------------------------- 全部暫停時不預先下載
 
 

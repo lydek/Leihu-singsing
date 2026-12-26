@@ -373,9 +373,19 @@ def cuda_ok() -> bool:
     return _CUDA_OK
 
 
+# ---------------------------------------------------------------- 檔案
+
+# 已經排進佇列、檔案還沒寫出來的匯出檔名：排隊可能很久，同名的第二個匯出不能拿到同一個名字
+EXPORT_LOCK = threading.Lock()
+RESERVED_EXPORTS: set[Path] = set()
+
+
 def unique_path(p: Path, siblings: tuple[str, ...] = ()) -> Path:
     """2.3.3：下載資料夾裡已經有同名的檔案（或資料夾）時，改成「名稱 (2)」「名稱 (3)」…，不覆蓋、也不會因為
     舊檔正被播放器開著而匯出失敗。siblings：同一次匯出會一起產生的其他副檔名（例如 .mp3、.mp4），一起避開。"""
+    def used(q: Path) -> bool:
+        return q.exists() or q in RESERVED_EXPORTS
+
     def taken(q: Path) -> bool:
         return q.exists() or any(q.with_name(q.name + s).exists() if s.startswith("_") else q.with_suffix(s).exists()
                                  for s in siblings)
