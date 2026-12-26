@@ -14,10 +14,15 @@ import sys
 import threading
 import time
 import traceback
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+# S28：相對路徑的 LIANTAI_DATA 先照啟動時的工作目錄轉成絕對路徑寫回（fork，2.3.6 審查：原本在 chdir 之後才轉，
+# 變成相對於程式資料夾），伺服器（cwd 是 ROOT）繼承後才對得上
+if os.environ.get("LIANTAI_DATA"):
+    os.environ["LIANTAI_DATA"] = str(Path(os.environ["LIANTAI_DATA"]).resolve())
 os.chdir(ROOT)
 (ROOT / "logs").mkdir(exist_ok=True)
 _log = open(ROOT / "logs" / "desktop.log", "a", encoding="utf-8", buffering=1)
@@ -120,8 +125,13 @@ def running_instance(port: int) -> bool:
     """同一台電腦上已經有練唱台在跑，就共用它的伺服器，避免兩份同時搶顯示卡。"""
     try:
         import json
-        data = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2).read())
-        return os.path.normcase(data.get("root", "")) == os.path.normcase(str(ROOT))   # 必須是同一份安裝
+        r = urllib.request.urlopen(f"http://127.0.0.1:{port}/api/status", timeout=2)
+        root = json.loads(r.read()).get("root", "")
+        # 同一份安裝、同一個資料夾（LIANTAI_DATA）；舊版伺服器沒有這個標頭，資料就在程式資料夾
+        other = urllib.parse.unquote(r.headers.get("X-Leihu-Data") or "") or root
+        mine = Path(os.environ.get("LIANTAI_DATA") or ROOT).resolve()
+        return (os.path.normcase(root) == os.path.normcase(str(ROOT))
+                and os.path.normcase(other) == os.path.normcase(str(mine)))
     except Exception:
         return False
 
@@ -178,8 +188,10 @@ class Api:
 
 # 全域快捷鍵（練唱台不在最前面也能用，Stream Deck／巨集鍵盤可以直接綁）。
 # 按鍵定義在 hotkeys.py；設定改了（config.json）或設定畫面正在錄新按鍵時，會自動重新註冊，不用重開
-HOTKEY_STATUS = ROOT / "hotkeys_status.json"
-HOTKEY_PAUSE = ROOT / ".hotkeys_pause"
+# S28：和 pipeline.DATA 同一個規則（伺服器的環境變數由這裡傳下去，兩邊一定對得上；相對路徑在檔案開頭已經轉好）
+DATA = Path(os.environ["LIANTAI_DATA"]) if os.environ.get("LIANTAI_DATA") else ROOT
+HOTKEY_STATUS = DATA / "hotkeys_status.json"
+HOTKEY_PAUSE = DATA / ".hotkeys_pause"
 
 
 def global_hotkeys(window) -> None:
@@ -198,7 +210,7 @@ def global_hotkeys(window) -> None:
 
     def register():
         try:
-            cfg = json.loads((ROOT / "config.json").read_text("utf-8"))
+            cfg = json.loads((DATA / "config.json").read_text("utf-8"))
         except (OSError, ValueError):
             cfg = {}
         ok, failed = [], []
@@ -231,7 +243,7 @@ def global_hotkeys(window) -> None:
         if now - last > 0.4:
             last = now
             try:
-                cfg_m = (ROOT / "config.json").stat().st_mtime_ns
+                cfg_m = (DATA / "config.json").stat().st_mtime_ns
             except OSError:
                 cfg_m = 0
             try:   # 設定畫面正在錄新按鍵：暫時放開全部快捷鍵，按下的組合才傳得到畫面（兩分鐘後自動恢復）

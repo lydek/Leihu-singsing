@@ -59,6 +59,8 @@ def new_youtube_song(url: str, title: str = "") -> str:
 
 
 def _upgrade_ytdlp() -> None:
+    if NO_BACKGROUND:
+        return
     import subprocess
     subprocess.run([sys.executable, "-m", "pip", "install", "-U", "yt-dlp", "--disable-pip-version-check"],
                    capture_output=True, timeout=300)

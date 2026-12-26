@@ -73,7 +73,8 @@ def _download_and_install() -> None:
     try:
         folder = Path(tempfile.gettempdir()) / "LeihuLiantai-update"
         folder.mkdir(exist_ok=True)
-        exe, part = folder / a["name"], folder / (a["name"] + ".part")
+        name = Path(a["name"]).name   # 檔名來自 GitHub 回應：去掉路徑，不寫到暫存資料夾外面
+        exe, part = folder / name, folder / (name + ".part")
         h, got = hashlib.sha256(), 0
         req = urllib.request.Request(a["url"], headers={"User-Agent": P.USER_AGENT})
         with urllib.request.urlopen(req, timeout=30) as r, open(part, "wb") as f:
@@ -91,10 +92,15 @@ def _download_and_install() -> None:
         # /S＝安靜模式（沿用已下載的套件與模型，只更新需要的部分）；/D 一定要放最後、不能加引號
         cmd = f'"{exe}" /S /D={P.ROOT}'
         flags = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP：程式關閉時安裝檔不會跟著結束
+        if P.spawned("installer", cmd):
+            return
         try:
-            subprocess.Popen(cmd, creationflags=flags | 0x01000000, close_fds=True)   # CREATE_BREAKAWAY_FROM_JOB
+            proc = subprocess.Popen(cmd, creationflags=flags | 0x01000000, close_fds=True)   # CREATE_BREAKAWAY_FROM_JOB
         except OSError:
-            subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+            proc = subprocess.Popen(cmd, creationflags=flags, close_fds=True)
+        # 安裝檔會先關掉這個程式：等得到它結束，就是沒有裝成。不改回來的話，到重開之前都不能再更新或搬移歌曲庫
+        proc.wait()
+        raise P.UserError("安裝沒有完成，請再試一次，或到下載頁手動下載安裝檔")
     except Exception as e:
         UPDATE.update(state="error", error=str(e) if isinstance(e, P.UserError) else f"更新失敗：{e}")
         P.log_error("update", e)

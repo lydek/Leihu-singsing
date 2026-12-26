@@ -7,6 +7,7 @@ import sys
 import threading
 import time
 from pathlib import Path
+from urllib.parse import quote
 
 from flask import Blueprint, abort, current_app, jsonify, request, send_from_directory
 
@@ -54,12 +55,15 @@ def status():
     live = P.live_status(cfg)
     live["holding"] = jobs.holding
     live["paused"] = jobs.paused
-    return jsonify(version=VERSION, root=str(P.ROOT), modules=mods, cuda_note=P.CUDA_NOTE, hq=hq,
+    resp = jsonify(version=VERSION, root=str(P.ROOT), modules=mods, cuda_note=P.CUDA_NOTE, hq=hq,
                    vram=(P.gpu_info(block=False) or {}).get("vram"), parallel_ok=P.parallel_ok(),
                    hq_model=P.HQ_KARAOKE, hqv=hqv, live=live, yt=bool(cfg.get("yt_enabled")),
                    claude_ready=bool(cfg.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY")),
                    session_cost=C.summary()["session"]["cost_usd"],
                    remote=dict(REMOTE), yt_pause=dict(P.YT_PAUSE), update=dict(UPDATE), **_jobs_for_ui())
+    # 桌面版用來分辨同一份程式、不同資料夾的伺服器（放標頭：不改回應內容的格式）
+    resp.headers["X-Leihu-Data"] = quote(str(P.DATA.resolve()))
+    return resp
 
 
 # 遠端開歌：本機的其他程式（例如點歌系統）請練唱畫面打開某首歌並切到指定 KEY。
@@ -90,7 +94,7 @@ def remote_open():
         return jsonify(seq=REMOTE["seq"])
 
 
-UI_PREFS = P.ROOT / "ui_prefs.json"
+UI_PREFS = P.DATA / "ui_prefs.json"   # fork：上游寫在 ROOT，跟著 S28 放使用者資料夾
 UI_PREF_KEYS = {"masterVol", "micGain", "lastVol"}
 
 
@@ -292,7 +296,8 @@ def open_url():
     if url not in EXTERNAL_URLS:
         raise P.UserError("不允許開啟這個網址")
     import webbrowser
-    webbrowser.open(url)
+    if not P.spawned("browser", url):
+        webbrowser.open(url)
     return jsonify(ok=True)
 
 
@@ -304,7 +309,9 @@ def reveal():
     if base not in path.parents or not path.exists():
         raise P.UserError("找不到這個檔案")
     import subprocess
-    if sys.platform == "win32":
+    if P.spawned("reveal", str(path)):
+        pass
+    elif sys.platform == "win32":
         subprocess.Popen(["explorer", "/select,", str(path)])
     elif sys.platform == "darwin":
         subprocess.Popen(["open", "-R", str(path)])

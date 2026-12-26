@@ -76,7 +76,7 @@ def watch_parent() -> None:
 def fix_hui_library() -> None:
     """2.3.6：舊版把歌詞轉繁體時，會把「回」誤改成「迴」（例如「擠回路邊」→「擠迴路邊」）。
     已經存下來的歌詞和線上歌詞候選改回「回」（「輪迴」「巡迴」這類慣用「迴」的詞不動），做一次就留記號。"""
-    flag = P.ROOT / ".hui_fixed"
+    flag = P.DATA / ".hui_fixed"
     if flag.exists():
         return
     n = 0
@@ -124,7 +124,7 @@ def twp_fix_library() -> None:
     """2.3.6：11/13 以前抓的線上歌詞，轉繁體時被換成台灣電腦用語（窗口→視窗、打開→開啟、循環→迴圈…）。
     在背景一首一首重新抓當初那份歌詞的原文，只把被改壞的詞改回來。直播中暫停；做完留記號，之後不再跑。
     中途關掉程式，下次從沒做完的繼續。"""
-    flag = P.ROOT / ".twp_fixed.json"
+    flag = P.DATA / ".twp_fixed.json"
     try:
         st = json.loads(flag.read_text("utf-8")) if flag.exists() else {}
     except Exception:
@@ -174,7 +174,7 @@ def remove_duet_leftovers() -> None:
     """1.7.0 測試版的「男女對唱」已經拿掉：清掉它留下的模型（約 530 MB）、每首歌的男聲／女聲軌與聲部標記。
     只需要做一次，做完留一個記號，之後啟動不用再掃整個歌曲庫。"""
     import shutil
-    flag = P.ROOT / ".duet_cleaned"
+    flag = P.DATA / ".duet_cleaned"
     if flag.exists():
         return
     for pat in ("model_chorus_bs_roformer_ep_267_sdr_24.1275.ckpt*", "config_chorus_male_female_bs_roformer.yaml*"):
@@ -422,10 +422,10 @@ def loudness_backfill() -> None:
 
 
 # ---------------------------------------------------------------- 佇列跨重開保存（2.3.3）
-# 佇列只存在記憶體裡：以前重開練唱台，還在排的匯入、精細處理、最高品質、重新處理都會不見，
+# 佇列只存在記憶體裡：以前重開練唱台，還在排的匯入、精細分離、高品質分離、重新處理都會不見，
 # 歌曲停在「旋律未完成」或一直顯示「排隊中」。現在每 3 秒把排隊中的工作（歌曲＋種類）存到檔案，
-# 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質本來就會自己接續，不在這裡。
-QUEUE_FILE = P.ROOT / "queue.json"
+# 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質分離本來就會自己接續，不在這裡。
+QUEUE_FILE = P.DATA / "queue.json"   # fork（S28）：使用者資料放 DATA；沒設 LIANTAI_DATA 時和上游一樣是程式資料夾
 _QUEUE_READY = threading.Event()
 
 

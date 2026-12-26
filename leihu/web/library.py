@@ -125,7 +125,7 @@ def sheet_template():
     out = P.downloads_dir() / P.APP_NAME / "歌單範本.csv"
     out.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(P.ROOT / "static" / "song-list-template.csv", out)
-    if sys.platform == "win32":
+    if sys.platform == "win32" and not P.spawned("reveal", str(out)):
         import subprocess
         subprocess.Popen(["explorer", "/select,", str(out)])
     return jsonify(path=str(out))
