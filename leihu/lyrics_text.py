@@ -1,14 +1,15 @@
 """歌詞文字處理：LRC／SRT 轉換、清理、搜尋關鍵字、繁簡轉換、相似度、對到辨識結果（從 pipeline.py 原封搬出；pipeline 轉出同樣的名稱）。"""
 from __future__ import annotations
 
+import functools
 import re
+import unicodedata
 from pathlib import Path
 
 
 def fmt_lrc_time(t: float) -> str:
-    t = max(0.0, t)
-    m = int(t // 60)
-    return f"{m:02d}:{t - m * 60:05.2f}"
+    m, cs = divmod(round(max(0.0, t) * 100), 6000)   # 先四捨五入到 0.01 秒再進位分鐘，59.996 秒才不會變成 00:60.00
+    return f"{m:02d}:{cs / 100:05.2f}"
 
 
 def parse_lrc(text: str) -> list[dict]:
@@ -25,6 +26,18 @@ def parse_lrc(text: str) -> list[dict]:
             lines.append({"t": int(mm) * 60 + float(ss), "text": body})
     timed = sorted([l for l in lines if l["t"] is not None], key=lambda l: l["t"])
     return timed + [l for l in lines if l["t"] is None]
+
+
+def lrc_times(text: str) -> str:
+    """fork：[分:秒:百分秒] 是常見的寫法，換成認得的 [分:秒.百分秒]。
+    換完每句平均不到 0.5 秒的，其實是 [時:分:秒]：不換，當成沒有時間；只有一個時間的分不出來，也不換。"""
+    # 時間裡的全形數字換成半形：Python 的 \d 認得，前端的不認得，會變成沒有時間
+    text = re.sub(r"[\[<]\d+:[\d:.]*[\]>]", lambda m: unicodedata.normalize("NFKC", m[0]), text)
+    fixed = re.sub(r"\[(\d+):([0-5]?\d):(\d{2,3})\]", r"[\1:\2.\3]", text)
+    if fixed == text:
+        return text
+    t = sorted(l["t"] for l in parse_lrc(fixed) if l["t"] is not None)
+    return fixed if len(t) > 1 and t[-1] - t[0] >= 0.5 * (len(t) - 1) else text
 
 
 def to_lrc(lines: list[dict]) -> str:
@@ -67,19 +80,32 @@ def lyric_queries(meta: dict) -> list[str]:
     return uniq[:3]
 
 
-def to_simplified(text: str) -> str:
+@functools.cache
+def _t2s():
+    """OpenCC 每次建立都要讀字典檔：建一次就重複用。沒裝或設定檔都讀不到時回 None。"""
     try:
         from opencc import OpenCC
     except ImportError:
-        return text
+        return None
     for conf in ("t2s", "t2s.json"):
         try:
-            return OpenCC(conf).convert(text)
+            return OpenCC(conf)
         except Exception:
             continue
-    return text
+    return None
+
+
+def to_simplified(text: str) -> str:
+    cc = _t2s()
+    try:
+        return cc.convert(text) if cc else text
+    except Exception:
+        return text
 _CREDIT = re.compile(r"^\s*(作词|作曲|编曲|作詞|編曲|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|混音|录音|錄音|和声|和聲|"
                      r"吉他|贝斯|貝斯|鼓|弦乐|弦樂|出品|发行|發行|OP|SP|Lyrics|Composer|Arranger|Producer)\s*[:：]", re.I)
+
+
+LRC_HEAD = re.compile(r"^\[(ti|ar|al|by|offset|length|re|id|hash|sign|qq|total):", re.I)
 
 
 def clean_lrc(text: str, track: str = "", artist: str = "") -> str:
@@ -98,10 +124,9 @@ def clean_lrc(text: str, track: str = "", artist: str = "") -> str:
         if len(sides) != 2:
             return False
         return any(q and ((T and (q in T or T in q)) or (A and (q in A or A in q))) for q in map(n, sides))
-    for line in (text or "").splitlines():
+    for line in lrc_times(text or "").splitlines():
         body = re.sub(r"\[[^\]]*\]", "", line).strip()
-        if not body or _CREDIT.match(body) or body in title_lines or title_line(body) or \
-                re.match(r"^\[(ti|ar|al|by|offset|length|re|id|hash|sign|qq|total):", line, re.I):
+        if not body or _CREDIT.match(body) or body in title_lines or title_line(body) or LRC_HEAD.match(line):
             continue
         out.append(line.strip())
     return "\n".join(out)

@@ -216,6 +216,16 @@ def _recognition(monkeypatch, P, during=lambda: None):
     monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
 
 
+def test_n1_clearing_lyrics_during_recognition_is_kept(song, monkeypatch, app_module):
+    import pipeline as P
+
+    (song / "lyrics.lrc").write_text("[00:01.00]舊的", "utf-8")
+    client = app_module.app.test_client()
+    _recognition(monkeypatch, P, lambda: client.put(f"/api/songs/{SID}/lyrics", json={"lrc": ""}))
+    P.step_lyrics(song, {}, lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == ""
+
+
 def test_n1_job_restored_after_restart_keeps_manual_lyrics(song, queues, monkeypatch, app_module):
     """重開後不知道手動歌詞是不是排入之後存的：一律保留（辨識結果另存，可以切換）。"""
     import pipeline as P
