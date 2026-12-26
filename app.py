@@ -11,6 +11,7 @@ import threading
 import webbrowser
 
 import pipeline as P
+from leihu import logstamp
 from leihu.web import create_app
 from leihu.web.background import (
     fix_hui_library,
@@ -38,7 +39,11 @@ app = create_app()
 
 
 def main():
-    P.LIB.mkdir(exist_ok=True)
+    logstamp.install()   # fork：app.log 每一行加時間
+    try:   # 歌曲庫在沒接上的外接硬碟時照常啟動，設定畫面會提示（library_missing）
+        P.ensure_lib()
+    except P.UserError as e:
+        print(e, flush=True)
     watch_parent()
 
     def restore():   # 要讀整個歌曲庫，放背景做，畫面不用等它
