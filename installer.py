@@ -23,12 +23,31 @@ import sys
 import time
 from pathlib import Path
 
+# fork（8c）：沒經過 install.ps1（它設 PYTHONIOENCODING=utf-8）而輸出被導向時，繁中 Windows 用 cp950，
+# 進度列的「░」會 UnicodeEncodeError 讓安裝中止；印不出來的字改成「?」
+for _s in (sys.stdout, sys.stderr):
+    if hasattr(_s, "reconfigure"):
+        _s.reconfigure(errors="replace")
+
 ROOT = Path(__file__).resolve().parent
 PY = Path(sys.executable).with_name("python.exe")
 PYW = Path(sys.executable).with_name("pythonw.exe")
 SP = Path(sys.prefix) / "Lib" / "site-packages"
 (ROOT / "logs").mkdir(exist_ok=True)
 LOG = open(ROOT / "logs" / "install.log", "a", encoding="utf-8", buffering=1)
+if str(ROOT) not in sys.path:   # 內嵌 Python 的 ._pth 不一定會加腳本所在的資料夾
+    sys.path.insert(0, str(ROOT))
+from leihu import rocm, rocm_install  # noqa: E402  fork（8c、8d）：AMD 顯示卡加速（ROCm）
+
+
+class _Self:
+    """rocm_install 用：讀這個模組目前的函式（直接執行時模組名稱是 __main__，測試會換掉其中幾個）。"""
+
+    def __getattr__(self, name):
+        return globals()[name]
+
+
+_SELF = _Self()
 
 TORCH = {"torch": "2.11.0", "torchaudio": "2.11.0", "torchvision": "0.26.0"}
 ORT_VERSION = "1.22.0"
@@ -155,10 +174,14 @@ def powershell(script: str, **env: str) -> str:
     return r.stdout.strip()
 
 
-def probe(code: str, timeout: int = 90) -> tuple[bool, str]:
-    """另開程序執行一小段檢查；逾時就連同子程序一起結束。"""
-    env = dict(os.environ, PYTHONIOENCODING="utf-8")
-    p = subprocess.Popen([str(PY), "-c", f"import sys; sys.path.insert(0, r'{ROOT}')\n" + code],
+def probe(code: str, *args, timeout: int = 90, mask: bool = True) -> tuple[bool, str]:
+    """另開程序執行一小段檢查；逾時就連同子程序一起結束。
+    fork（M3）：路徑一律用 argv 傳，不嵌進程式碼字串（使用者名稱含「'」時會 SyntaxError，也能被注入程式碼）：
+    子程序的 sys.argv[1] 固定是 ROOT，args 從 sys.argv[2] 開始。
+    fork（8d）：mask 時子程序只看得到選擇檔記的 AMD 顯示卡（rocm.visible_env）；偵測顯示卡時不遮。"""
+    env = dict(os.environ, PYTHONIOENCODING="utf-8", **(rocm.visible_env() if mask else {}))
+    p = subprocess.Popen([str(PY), "-c", "import sys; sys.path.insert(0, sys.argv[1])\n" + code,
+                          str(ROOT), *map(str, args)],
                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", env=env)
     try:
@@ -224,7 +247,18 @@ def _wmi_nvidia() -> tuple[str, float | None]:
 def detect_gpu() -> tuple[str, str]:
     """回傳 (PyTorch 套件來源標籤, 說明)。偵測過程全部寫進 install.log。"""
     forced = next((a.split("=", 1)[1] for a in sys.argv if a.startswith("--gpu=")), "")
+    if forced == "rocm":   # fork（8c）：AMD 顯示卡加速
+        return rocm_install.select(_SELF)
+    if not forced and rocm_install.chosen():   # 選了之後更新沿用
+        tag, why = rocm_install.select(_SELF)
+        if tag != "cpu":
+            return tag, why
+        LOG.write(f"上次選了 ROCm，這次不能用：{why}；改偵測 NVIDIA 顯示卡\n")   # 例如換成 NVIDIA 卡
     if forced in ("cu128", "cu126", "cpu"):
+        if forced == "cpu":
+            rocm_install.opt_out()   # 8d：之後不自動裝 ROCm
+        else:
+            rocm_install.remember(False)
         return forced, f"依指定安裝 {forced} 版"
     gpu, cuda, driver, cap = "", None, None, None
     for exe in _smi_candidates():
@@ -262,8 +296,8 @@ def detect_gpu() -> tuple[str, str]:
             break
     if not gpu:   # 找不到 nvidia-smi 或它執行失敗：改看 Windows 的顯示卡清單
         gpu, driver = _wmi_nvidia()
-    if not gpu:
-        return "cpu", "沒有偵測到 NVIDIA 顯示卡，安裝 CPU 版（處理會比較慢）"
+    if not gpu:   # fork（8d）：沒有 NVIDIA 時，支援的 AMD 獨立顯示卡自動裝 ROCm 版
+        return rocm_install.auto(_SELF) or ("cpu", "沒有偵測到 NVIDIA 或支援的 AMD 顯示卡，安裝 CPU 版（處理會比較慢）")
     if cuda is None and driver:
         cuda = _driver_to_cuda(driver)
     say(f"  偵測到 {gpu}（驅動 {driver or '版本不明'}，支援 CUDA {'%d.%d' % cuda if cuda else '不明'}"
@@ -401,8 +435,9 @@ GPU_TEST = ("import torch; assert torch.cuda.is_available(), 'CUDA 無法使用'
             "x = torch.ones(64, device='cuda'); print(torch.cuda.get_device_name(0), float((x * 2).sum()))")
 
 
-def check_gpu_kernels(tag: str) -> str:
-    """實際在顯示卡上跑一個小運算。這張卡不被這個版本支援（no kernel image）時，改裝 12.6 版，再不行就改 CPU 版。"""
+def check_gpu_kernels(tag: str) -> str | None:
+    """實際在顯示卡上跑一個小運算。這張卡不被這個版本支援（no kernel image）時，改裝 12.6 版，再不行就改 CPU 版。
+    fork（8c）：改裝也失敗時回傳 None（原本回傳原來的 tag：torch 已經移除了，main 卻照樣往下裝、寫完成標記）。"""
     while tag != "cpu":
         ok, out = probe(GPU_TEST)
         if ok:
@@ -410,9 +445,11 @@ def check_gpu_kernels(tag: str) -> str:
             return tag
         nxt = "cu126" if tag == "cu128" else "cpu"
         say(f"  ! 顯示卡運算測試失敗（{out[:160]}），改裝{'CUDA 12.6 版' if nxt == 'cu126' else ' CPU 版'}…")
+        if tag == "rocm":
+            rocm_install.mark_failed()   # 下次修復不再自動試 ROCm（ROCm 套件由 install_torch("cpu") 移除）
         pip("uninstall", "-y", *TORCH)
         if not install_torch(nxt):
-            return tag
+            return None
         tag = nxt
     return tag
 
@@ -442,6 +479,11 @@ def _download_wheels(links: list[tuple[str, str, str]]) -> list[Path]:
 
 
 def install_torch(tag: str) -> bool:
+    # fork（8c）：換成其他版本前先移除 ROCm 的東西（-Gpu cpu 不會經過 check_gpu_kernels；中斷的安裝可能只剩一部分）
+    if tag != "rocm" and rocm_install.leftovers(SP) and not rocm_install.uninstall(_SELF):
+        return False   # 沒清乾淨就不往下裝、不寫完成標記
+    if tag == "rocm":
+        return rocm_install.install(_SELF)
     want = {k: f"{v}+{tag}" for k, v in TORCH.items()}
     have = installed_versions()
     if all(have.get(k) == v for k, v in want.items()):
@@ -521,8 +563,14 @@ def install_packages(tag: str) -> bool:
         return False
     pip("install", "-U", "yt-dlp")   # YouTube 常改版，下載工具保持最新
     # faster-whisper 會帶進 CPU 版 onnxruntime；換成固定版本（顯示卡用 CUDA 12 版）
-    pkg = "onnxruntime-gpu" if tag != "cpu" else "onnxruntime"
-    pip("uninstall", "-y", "onnxruntime", "onnxruntime-gpu")
+    return install_ort(tag)
+
+
+def install_ort(tag: str) -> bool:
+    """fork（第 8 批）：三個 onnxruntime 套件都裝在同一個 onnxruntime 資料夾，先全部移除再裝，不會混裝。
+    沒有 NVIDIA 時裝 DirectML 版：CPU 的輸出和 CPU 版逐位元相同，設定 LEIHU_DIRECTML=1 才會用顯示卡。"""
+    pkg = "onnxruntime-gpu" if tag in ("cu128", "cu126") else "onnxruntime-directml"   # 8c：rocm 也裝 DirectML 版
+    pip("uninstall", "-y", "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml")
     return pip("install", "--force-reinstall", "--no-deps", f"{pkg}=={ORT_VERSION}") == 0
 
 
@@ -534,12 +582,14 @@ def clean_stale() -> None:
         for f in dist.files or []:
             owned.add((SP / f).resolve())
     removed = 0
-    for top in ("torch", "torchvision", "torchaudio", "onnxruntime", "nvidia"):
+    # fork（8c）：ROCm 的頂層資料夾換回 CPU 後沒有套件擁有，和 nvidia 一樣照清
+    always = ("nvidia", *rocm_install.TOPS)
+    for top in ("torch", "torchvision", "torchaudio", "onnxruntime", *always):
         d = SP / top
         if not d.exists():
             continue
         root = d.resolve()
-        if top != "nvidia" and not any(root in o.parents for o in owned):
+        if top not in always and not any(root in o.parents for o in owned):
             continue
         for f in d.rglob("*"):
             if f.is_file() and "__pycache__" not in f.parts and f.resolve() not in owned:
@@ -598,14 +648,23 @@ def verify(tag: str) -> bool:
             else:
                 pip("install", "--force-reinstall", "--no-deps", *_pinned(fix))
                 if name == "人聲分離":
-                    pkg = "onnxruntime-gpu" if tag != "cpu" else "onnxruntime"
-                    pip("install", "--force-reinstall", "--no-deps", f"{pkg}=={ORT_VERSION}")
+                    install_ort(tag)
             ok, out = probe(code)
         say(f"  {'✓' if ok else '✗'} {name}：{out}")
         ok_all &= ok or name == "視窗介面"
+    if tag == "rocm" and not rocm_install.needs_ct2():   # fork（8d）：CTranslate2 沒有編這個架構
+        say("  - 歌詞辨識（顯示卡）：這張顯示卡沒有 ROCm 版 CTranslate2，歌詞辨識用 CPU")
+    elif tag == "rocm":   # fork（8c）：顯示卡子程式用的 ROCm 版 CTranslate2；修復要重建 rocm-ct2，不是重裝 CPU 用的 4.8.2
+        ok, out = rocm_install.ct2_check(_SELF)
+        if not ok:
+            say(f"  ! 歌詞辨識（顯示卡） 無法使用（{out}），自動修復…")
+            rocm_install.install_ct2(_SELF)
+            ok, out = rocm_install.ct2_check(_SELF)
+        say(f"  {'✓' if ok else '✗'} 歌詞辨識（顯示卡）：{out}")
+        ok_all &= ok
     model = models_root() / "uvr" / SEP_MODELS[0]
-    if tag != "cpu" and model.exists():
-        ok, out = probe("import torch, onnxruntime as o; s=o.InferenceSession(r'%s', providers=['CUDAExecutionProvider','CPUExecutionProvider']); print(s.get_providers()[0])" % model)
+    if tag in ("cu128", "cu126") and model.exists():
+        ok, out = probe("import torch, onnxruntime as o; s=o.InferenceSession(sys.argv[2], providers=['CUDAExecutionProvider','CPUExecutionProvider']); print(s.get_providers()[0])", model)
         say(f"  {'✓' if ok and 'CUDA' in out else '!'} 人聲分離使用：{out}")
     progress(1, "檢查完成")
     return ok_all
@@ -694,7 +753,7 @@ def main() -> int:
         try:
             prev = json.loads(done_file.read_text("utf-8"))
             say(f"  偵測到已安裝的版本：{prev.get('version')}（{prev.get('torch')}），這次會更新並檢查")
-        except ValueError:
+        except (ValueError, AttributeError):   # fork（8c）：內容不是物件時 prev.get 是 AttributeError
             pass
     elif any(SP.glob("torch*")) or any(SP.glob("flask*")):
         say("  偵測到上次安裝沒有完成，這次會清除不完整的檔案並接著安裝（已下載好的部分不會重來）")
@@ -713,6 +772,14 @@ def main() -> int:
     if tag == "cu128" and "+cu126" in installed_versions().get("torch", ""):
         tag = "cu126"
     tag = check_gpu_kernels(tag)
+    if tag is None:
+        say("\n顯示卡運算測試失敗，改裝的版本也沒有裝好。請確認網路連線後重新執行，已下載的部分會接著下載。")
+        return 1
+    # 程式的顯示卡探測結果只看 PyTorch 版本：更新驅動後修復（PyTorch 同版）要重新探測，不沿用「不能用」的舊結果
+    try:
+        (models_root() / "gpu_probe.json").unlink(missing_ok=True)
+    except OSError:   # 模型在沒接上的外接硬碟：下次開程式照舊用快取
+        pass
     stage(3, total, "安裝其他套件", 45, 70)
     if not install_packages(tag):
         say("\n套件安裝失敗。請確認網路連線後重新執行。")

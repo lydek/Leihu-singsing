@@ -34,6 +34,15 @@ def test_o21_run_has_overall_timeout(installer, monkeypatch):
     assert time.time() - t0 < 20
 
 
+def test_m3_probe_passes_paths_by_argv(installer, monkeypatch, tmp_path):
+    """路徑嵌進程式碼字串時，使用者名稱含「'」會 SyntaxError，也能被注入程式碼；改用 argv 傳。"""
+    monkeypatch.setattr(installer, "PY", Path(sys.executable))
+    odd = tmp_path / "O'Brien [x]" / "model.onnx"
+    ok, out = installer.probe("print(sys.argv[2])", odd)
+    assert ok, out
+    assert out == str(odd)
+
+
 def test_stop_app_passes_prefix_by_env(installer, monkeypatch):
     """路徑用環境變數傳、用 StartsWith 比對：嵌進單引號字串時路徑含「'」會語法錯誤，-like 還會把 [ ] 當萬用字元。"""
     seen = {}
