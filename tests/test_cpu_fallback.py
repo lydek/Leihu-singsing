@@ -103,6 +103,43 @@ def test_live_cpu_pool_start_failure_is_unavailable(G, monkeypatch):
     assert str(e.value).startswith("CPU 處理程式無法啟動") and e.value.worker_unavailable
 
 
+def test_separation_fails_without_retry_when_no_worker(G, app_module, monkeypatch, tmp_path):
+    """Agy 審查 1：兩種處理程式都開不起來時，分離原本會當成混合精度、高品質模型的問題重試，累加 _HQ_FAIL、寫「高品質
+    人聲分離模型無法使用」，最後改跑聲像分離蓋掉分軌。現在第一次就直接失敗、顯示原因。"""
+    import numpy as np
+
+    import pipeline as P
+
+    sid = "cpufb0002"
+    d = P.LIB / sid
+    d.mkdir(parents=True, exist_ok=True)
+    try:
+        (d / "meta.json").write_text(json.dumps({"id": sid, "steps": {"import": True}, "notes": []}), "utf-8")
+        P.save_stem(d, "mix", np.full((2, 4410), 0.3, np.float32))
+        calls, dsp, checked = [], [], []
+
+        def _separate(model, *a, **k):
+            calls.append(model)
+            raise G._unavailable("顯示卡和 CPU 處理程式都無法啟動：探針")
+
+        for name, val in [("module_status", lambda: {"uvr": True}), ("is_acapella", lambda d: False),
+                          ("cuda_ok", lambda: True), ("hqv_ready", lambda: True), ("hq_ready", lambda: True),
+                          ("ensure_model", lambda *a, **k: None), ("_autocast_ok", lambda: True),
+                          ("_check_model_file", checked.append), ("_separate", _separate),
+                          ("_model_file_ok", lambda path, size, sha: True),   # fork（S2）：模型檔核對通過（沒有真的模型檔）
+                          ("separate_dsp", lambda d, report: dsp.append(d)), ("_HQ_FAIL", {"vocal": 0, "kara": 0})]:
+            monkeypatch.setattr(P, name, val)
+        cfg = {"vocal_quality": "auto", "karaoke_quality": "auto",
+               "separation_model": "std_vocal.onnx", "karaoke_model": "std_kara.onnx"}
+        with pytest.raises(P.UserError, match="都無法啟動"):
+            P.step_separate(d, cfg, lambda *a: None)
+        assert calls == [P.HQ_VOCAL]   # 不改一般精度重試、不換標準模型
+        assert dsp == [] and checked == [] and P._HQ_FAIL == {"vocal": 0, "kara": 0}
+        assert not any("高品質" in n for n in P.read_meta(d)["notes"])
+    finally:
+        shutil.rmtree(d, ignore_errors=True)
+
+
 def test_cpu_pool_stall_is_not_reported_as_start_failure(G, monkeypatch):
     """CPU 處理程式開起來了、只是沒有回應（GpuStalled 是 WorkerFailed 的子類別）：照一般的卡住處理，不說「無法啟動」。"""
     monkeypatch.setattr(G.POOL, "call", lambda *a, **k: (_ for _ in ()).throw(G.WorkerFailed(WHY)))

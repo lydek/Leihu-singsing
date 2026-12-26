@@ -7,6 +7,7 @@ import json
 import re
 import shutil
 import threading
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -37,6 +38,39 @@ def queues(monkeypatch, app_module):
         monkeypatch.setattr(q, "pending", [])
         monkeypatch.setattr(q, "running", {})
     return common.jobs
+
+
+# ---------------------------------------------------------------- F1：分軌寫到一半失敗
+
+
+def test_f1_stems_are_replaced_together(song, monkeypatch):
+    import soundfile as sf
+
+    import pipeline as P
+
+    def separate(model, inp, tmp, *a, **k):
+        out = []
+        for kind in ("Vocals", "Instrumental"):
+            p = tmp / f"{model}_({kind}).wav"
+            sf.write(str(p), np.full((N, 2), 0.5, np.float32), P.SR)
+            out.append(p)
+        return out
+
+    real = P.write_wav
+
+    def write_wav(path, *a, **k):
+        if Path(path).name.startswith("back"):
+            raise OSError(28, "No space left on device")
+        return real(path, *a, **k)
+
+    for name, value in (("_separate", separate), ("ensure_model", lambda *a, **k: None),
+                        ("vocal_model", lambda cfg: "v.onnx"), ("karaoke_model", lambda cfg: "k.onnx"),
+                        ("_autocast_ok", lambda: True), ("write_wav", write_wav)):
+        monkeypatch.setattr(P, name, value)
+    with pytest.raises(OSError):
+        P.separate_uvr(song, {}, lambda *a: None)
+    lead, _ = sf.read(str(P.stem_path(song, "lead")), dtype="float32")
+    assert abs(float(lead.mean()) - 0.11) < 0.01
 
 
 # ---------------------------------------------------------------- R2：取消啟動留下的 hello

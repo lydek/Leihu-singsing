@@ -53,10 +53,10 @@ def status():
     cfg = P.load_config()
     mods = P.module_status()
     q = cfg.get("karaoke_quality", "auto")
-    hq = P.hq_status() if (q == "high" or (q == "auto" and mods.get("cuda"))) else None
+    hq = P.hq_status() if (q == "high" or (q == "auto" and mods.get("cuda") and P.hq_vram_ok())) else None   # fork（22）
     vq = cfg.get("vocal_quality", "auto")
-    hqv = P.hqv_status() if (vq == "high" or (vq == "auto" and mods.get("cuda"))) else None
-    if request.args.get("live") == "1":
+    hqv = P.hqv_status() if (vq == "high" or (vq == "auto" and mods.get("cuda") and P.hq_vram_ok())) else None
+    if request.args.get("live") == "1":   # 外站網頁的請求在 security._local_only 就擋掉了
         P.live_touch()
     live = P.live_status(cfg)
     live["holding"] = jobs.holding
@@ -66,7 +66,7 @@ def status():
     resp = jsonify(**({"gpu_fallback": fb} if fb else {}),
                    version=VERSION, root=str(P.ROOT), modules=mods, cuda_note=P.CUDA_NOTE, hq=hq,
                    vram=(P.gpu_info(block=False) or {}).get("vram"), parallel_ok=P.parallel_ok(),
-                   hq_model=P.HQ_KARAOKE, hqv=hqv, live=live, yt=bool(cfg.get("yt_enabled")),
+                   hq_model=P.HQ_KARAOKE, hqv=hqv, pitch_algo=P.pitch_algo(cfg), live=live, yt=bool(cfg.get("yt_enabled")),
                    claude_ready=bool(cfg.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY")),
                    session_cost=C.summary()["session"]["cost_usd"],
                    remote=dict(REMOTE), yt_pause=dict(P.YT_PAUSE), update=dict(UPDATE), **_jobs_for_ui())
@@ -164,6 +164,14 @@ def _balance(v) -> float | None:
 # fork（review-refactor-dimensions.md S6）：設定頁下拉選單的選項；空字串＝設定檔裡手動填了別的、選單對不到（照舊用預設）。
 # 不收任意的 HF repo、本機路徑：設定 API 被別的網頁打到時（配合 XSS）可以換掉模型來源
 WHISPER_MODELS = ("large-v3-turbo", "large-v3", "medium", "small", "")
+# 分離、音高模型同理：只收程式認得、能下載核對的。設定畫面原樣送回目前的值，所以「和目前一樣」也收（舊設定檔的值不會讓存檔失敗）
+CHOICES = {
+    "separation_model": (P.STD_VOCAL, P.HQ_VOCAL),
+    "karaoke_model": (P.DEFAULT_CONFIG["karaoke_model"], P.HQ_KARAOKE),
+    "hq_vocal_model": tuple(P.HQ_VOCALS),
+    "pitch_model": ("auto", "full", "tiny", "urktv"),
+    "karaoke_overlap": (2, 4),
+}
 
 
 def _streaming_apps(v) -> list:
@@ -178,6 +186,7 @@ def _streaming_apps(v) -> list:
 def set_config():
     body = json_body()
     cfg = P.load_config()
+    hq_vocal, pitch_model = P.hq_vocal(cfg), cfg.get("pitch_model")
     for k in P.DEFAULT_CONFIG:
         if k not in body:
             continue
@@ -195,9 +204,30 @@ def set_config():
                     cfg[k] = ""
                 continue
             cfg[k] = v
+        elif k == "whisper_model":   # fork（S6）
+            if not isinstance(body[k], str) or body[k] not in WHISPER_MODELS:
+                raise P.UserError("歌詞辨識模型不正確")
+            cfg[k] = body[k]
+        elif k == "streaming_apps":   # fork（S6）
+            cfg[k] = _streaming_apps(body[k])
+        elif k in CHOICES:
+            v = body[k]
+            if v != cfg.get(k) and (isinstance(v, bool) or not isinstance(v, (str, int)) or v not in CHOICES[k]):
+                raise P.UserError(f"設定的值不正確：{k}")
+            cfg[k] = v
         else:
+            try:   # 1e400 之類存成 Infinity：之後 GET /api/config 不是標準 JSON，前端讀不到設定
+                json.dumps(body[k], allow_nan=False)
+            except ValueError:
+                raise P.UserError(f"設定的值不正確：{k}") from None
             cfg[k] = body[k]
     P.save_config(cfg)
+    if cfg.get("pitch_model") != pitch_model:
+        P._PITCH_BAD["on"] = False   # 重新選了旋律分析模型：之前失敗過的再試一次
+    if P.hq_vocal(cfg) != hq_vocal:
+        P._HQ_FAIL["vocal"] = 0   # 換了模型：前一個連續失敗而停用的不算
+        if P._uses_hq(cfg, "vocal_quality") and not P.live_status(cfg)["hold"]:
+            P.start_hqv_download()   # 馬上開始下載；直播中等下一首歌或下次開程式
     return get_config()
 
 

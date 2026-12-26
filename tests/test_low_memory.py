@@ -131,3 +131,33 @@ def test_t_separate_low_memory_turns_off_arena_only_for_that_load(tmp_path, monk
     assert [s.arena for s in _t_separate(tmp_path, True)] == [False]
     assert mod.InferenceSession is orig
     assert [s.arena for s in _t_separate(tmp_path, False)] == [True]
+
+
+@pytest.mark.parametrize("low", [False, True])
+def test_separate_uvr_passes_low_memory_to_both_models(app_module, monkeypatch, tmp_path, low):
+    """人聲分離和主唱分離兩個模型都照設定傳 lean 給子程式。"""
+    import pipeline as P
+
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def separate(model, inp, tmp, overlap, autocast, label, report, start, span, cpu=False, lean=False):
+        seen.append((model, lean))
+        if model == "k.onnx":
+            raise Stop   # 只看參數，不往下做
+        out = []
+        for kind in ("Vocals", "Instrumental"):
+            p = tmp / f"{model}_({kind}).wav"
+            p.write_bytes(b"")
+            out.append(p)
+        return out
+
+    for name, value in (("_separate", separate), ("ensure_model", lambda *a, **k: None),
+                        ("vocal_model", lambda cfg: "v.onnx"), ("karaoke_model", lambda cfg: "k.onnx"),
+                        ("_autocast_ok", lambda: False)):
+        monkeypatch.setattr(P, name, value)
+    with pytest.raises(Stop):
+        P.separate_uvr(tmp_path, {"low_memory": low}, lambda *a: None)
+    assert seen == [("v.onnx", low), ("k.onnx", low)]

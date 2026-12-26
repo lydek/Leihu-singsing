@@ -241,18 +241,13 @@ class JobDeferred(JobCancelled):
 
 def wants_hq(cfg: dict) -> bool:
     """這台電腦平常會不會用高品質（較慢、較吃顯示卡）的分離模型。"""
-    def hq(key):
-        q = cfg.get(key, "auto")
-        return q == "high" or (q == "auto" and cuda_ok())
-    return hq("vocal_quality") or hq("karaoke_quality")
+    return _uses_hq(cfg, "vocal_quality") or _uses_hq(cfg, "karaoke_quality")
 
 
 def hq_models_ready(cfg: dict) -> bool:
     """平常要用的高品質模型都下載好了（直播後補做才有意義）。"""
-    def hq(key):
-        q = cfg.get(key, "auto")
-        return q == "high" or (q == "auto" and cuda_ok())
-    return (not hq("vocal_quality") or hqv_ready()) and (not hq("karaoke_quality") or hq_ready())
+    return ((not _uses_hq(cfg, "vocal_quality") or hqv_ready())
+            and (not _uses_hq(cfg, "karaoke_quality") or hq_ready()))
 
 
 LIGHT_CFG = {"vocal_quality": "standard", "karaoke_quality": "standard", "auto_recognize_lyrics": False, "_cpu": True}
@@ -728,6 +723,8 @@ class Jobs:
                     else:
                         self.pending.append((jid, fn))
             free_gpu()
+            if stopped:
+                self._closed(on_cancel)
         except JobCancelled:
             self.update(jid, status="cancelled", step="已取消")
         except UserError as e:
@@ -741,9 +738,15 @@ class Jobs:
                 # 兩首同時處理時顯示卡記憶體不夠：接下來十分鐘只處理一首，這首排回最前面重做
                 self.oom_until = time.time() + 600
                 free_gpu()
+                on_cancel = getattr(fn, "on_cancel", None)
                 with self.cv:
-                    self.state[jid].update(status="queued", step="顯示卡記憶體不夠，稍後重新處理", progress=0.0, oom_retry=True)
-                    self.pending.insert(0, (jid, fn))
+                    stopped = self._stopped(jid, on_cancel)   # fork：同時按了停止，不排回佇列重做
+                    if not stopped:
+                        self.state[jid].update(status="queued", step="顯示卡記憶體不夠，稍後重新處理", progress=0.0,
+                                               oom_retry=True)
+                        self.pending.insert(0, (jid, fn))
+                if stopped:
+                    self._closed(on_cancel)
                 log_error("parallel separation OOM", e)
             else:
                 self.update(jid, status="error", error=f"{type(e).__name__}: {e}")

@@ -89,6 +89,21 @@ def test_replace_stems_success(song):
     assert not list(song.glob("*.tmp.*")) and not list(song.glob("*.bak"))
 
 
+# ---------------------------------------------------------------- pitch_stale
+
+
+def test_step_separate_marks_pitch_stale_and_invalidates(song, monkeypatch):
+    """重新分離後旋律還是舊分軌的；中途停止的話要記得補做。"""
+    import pipeline as P
+
+    monkeypatch.setattr(P, "module_status", lambda: {"uvr": True})
+    monkeypatch.setattr(P, "separate_uvr", lambda d, cfg, report: None)
+    monkeypatch.setattr(P, "is_acapella", lambda d: False)
+    P.step_separate(song, {}, lambda *a: None)
+    assert P.read_meta(song).get("pitch_stale") is True
+    assert not P.variant_ready(song, 2, 1.0)
+
+
 def test_step_pitch_clears_pitch_stale(song, monkeypatch):
     import pipeline as P
 
@@ -114,6 +129,21 @@ def test_background_skips_stale_pitch_without_stems(song, monkeypatch, app_modul
     monkeypatch.setattr(P, "log_error", lambda where, e: pytest.fail(f"{where}: {e!r}"))   # _lead_fix_scan 吞例外：出錯不能白過（T9）
     background._lead_fix_scan()
     assert common.jobs.state == {}
+
+
+def test_step_separate_marks_before_writing(song, monkeypatch):
+    """分離中途失敗：分軌可能已經寫了一部分，也要先標記。"""
+    import pipeline as P
+
+    def boom(d, report):
+        raise RuntimeError("分離失敗")
+
+    monkeypatch.setattr(P, "module_status", lambda: {"uvr": False})
+    monkeypatch.setattr(P, "separate_dsp", boom)
+    with pytest.raises(RuntimeError):
+        P.step_separate(song, {}, lambda *a: None)
+    assert not P.variant_ready(song, 2, 1.0)
+    assert P.read_meta(song).get("pitch_stale") is True
 
 
 def test_replace_stems_keeps_backup_when_restore_fails(song, monkeypatch):
@@ -157,6 +187,43 @@ def test_replace_stems_ignores_old_wav_cleanup_failure(song, monkeypatch):
     monkeypatch.setattr(pathlib.Path, "unlink", unlink)
     P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
     assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+
+
+def test_fine_job_keeps_live_light_when_gpu_stalls(song, monkeypatch):
+    """精細分離（高品質模型都在時等於補做）中途改用 CPU 標準模型：不算補做完成。"""
+    import pipeline as P
+
+    P.update_meta(song, live_light=True)
+
+    def step_separate(d, cfg, report):
+        P.update_meta(d, live_light=True)
+        return True
+
+    monkeypatch.setattr(P, "hq_models_ready", lambda cfg: True)
+    monkeypatch.setattr(P, "step_separate", step_separate)
+    monkeypatch.setattr(P, "step_pitch", lambda d, cfg, report: None)
+    P.fine_job(SID)(lambda *a: None)
+    assert P.read_meta(song).get("live_light") is True
+
+
+def test_step_separate_reports_light_fallback(song, monkeypatch):
+    import pipeline as P
+
+    class GpuStalled(Exception):
+        pass
+
+    stall = [True]
+
+    def separate_uvr(d, cfg, report):
+        if stall[0] and not cfg.get("_cpu"):
+            raise GpuStalled()   # 顯示卡卡住：step_separate 改用 CPU＋標準模型重做
+
+    monkeypatch.setattr(P, "module_status", lambda: {"uvr": True})
+    monkeypatch.setattr(P, "separate_uvr", separate_uvr)
+    monkeypatch.setattr(P, "is_acapella", lambda d: False)
+    assert P.step_separate(song, {}, lambda *a: None) is True
+    stall[0] = False
+    assert P.step_separate(song, {}, lambda *a: None) is False
 
 
 # ---------------------------------------------------------------- 讀自己的分軌

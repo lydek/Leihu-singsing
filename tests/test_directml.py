@@ -6,9 +6,10 @@ import contextlib
 import io
 import sys
 import types
+from pathlib import Path
 
 import pytest
-from hypothesis import example, given
+from hypothesis import example, given, settings
 from hypothesis import strategies as st
 
 DML = ["DmlExecutionProvider", "CPUExecutionProvider"]
@@ -72,3 +73,52 @@ def test_providers_log(capsys, dml, words):
     with env("1", None, dml):
         directml.providers(CPU)
     assert words in capsys.readouterr().out
+
+
+# ---- t_separate：載入模型時用的 provider
+
+model_name = st.tuples(
+    st.sampled_from(["UVR-MDX-NET-Inst_HQ_3", "UVR_MDXNET_KARA_2", "model_bs_roformer_ep_317_sdr_12.9755", "x.onnx"]),
+    st.sampled_from([".onnx", ".ONNX", ".Onnx", ".ckpt", ".pth", ".yaml", ".onnx.bak", ""]),
+).map("".join)
+
+
+def _separate(tmp: Path, model: str) -> tuple[list, str]:
+    import gpu_worker as G
+
+    seen = []
+
+    class Sep:
+        def __init__(self, **kw):
+            self.model_instance = None
+            self.onnx_execution_provider = list(CPU)   # audio-separator 沒有 CUDA 時選的
+
+        def load_model(self, model_filename):
+            seen.append(list(self.onnx_execution_provider))
+
+        def separate(self, inp):
+            return []
+
+    mod = types.ModuleType("audio_separator.separator")
+    mod.Separator = Sep
+    P = types.SimpleNamespace(MODELS=tmp, SR=44100, MODEL_FILES={}, HQ_VOCAL_ANVUEW="hq.ckpt",
+                              _sep_progress=lambda *a: contextlib.nullcontext(), _outputs=lambda o, d: o)
+    out = io.StringIO()
+    with pytest.MonkeyPatch.context() as mp, contextlib.redirect_stdout(out):
+        mp.setitem(sys.modules, "audio_separator", types.ModuleType("audio_separator"))
+        mp.setitem(sys.modules, "audio_separator.separator", mod)
+        G.t_separate(P, lambda *a: None, model, "in.wav", str(tmp), 2, False, "分離", 0.0, 1.0)
+    return seen, out.getvalue()
+
+
+@settings(deadline=None)   # 第一個例子要 import gpu_worker
+@given(model_name, st.sampled_from([None, "1"]))
+@example("UVR-MDX-NET-Inst_HQ_3.onnx", None)                        # 開關關著不改
+@example("UVR-MDX-NET-Inst_HQ_3.onnx", "1")                         # 打開改成 DirectML
+@example("model_bs_roformer_ep_317_sdr_12.9755.ckpt", "1")          # 高品質模型走 PyTorch：不改、不印
+def test_t_separate_only_switches_onnx_models(tmp_path_factory, model, flag_v):
+    with env(flag_v, None, True):
+        seen, log = _separate(tmp_path_factory.getbasetemp(), model)
+    switched = flag_v == "1" and model.lower().endswith(".onnx")
+    assert seen == [DML if switched else CPU]
+    assert ("DirectML" in log) == switched

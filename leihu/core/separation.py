@@ -3,7 +3,7 @@
 
 
 def _stem_kind(name: str) -> str | None:
-    marks = re.findall(r"\((vocals|instrumental|other|no vocals)\)", name.lower())
+    marks = re.findall(r"\((vocals|instrumental|instrument|other|no vocals)\)", name.lower())
     return marks[-1] if marks else None
 
 
@@ -23,7 +23,7 @@ def _pick(paths: list[Path], kind: str) -> Path:
     for p in paths:
         if _stem_kind(p.name) == kind:
             return p
-    alt = {"instrumental": ("other", "no vocals")}.get(kind, ())
+    alt = {"instrumental": ("instrument", "other", "no vocals")}.get(kind, ())
     for p in paths:
         if _stem_kind(p.name) in alt:
             return p
@@ -38,6 +38,15 @@ HQ_KARAOKE = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"
 # 比原本的 MDX-NET Inst HQ 3（9.38／15.68）乾淨很多；伴奏殘留的人聲和主唱軌殘留的鼓都明顯減少
 HQ_VOCAL = "model_bs_roformer_ep_317_sdr_12.9755.ckpt"
 _HQ_VOCAL_YAML = "model_bs_roformer_ep_317_sdr_12.9755.yaml"
+# fork：設定（hq_vocal_model）可以改選 anvuew 微調的小模型。實測六種語言 24 首：人聲和 ep317 差 +0.20 dB，盲聽、歌詞辨識分不出差別，
+# 分離快 35%。GPL-3.0：只從作者頁面下載，不放進安裝檔。audio-separator 的名單裡沒有它，見 gpu_worker.t_separate
+HQ_VOCAL_ANVUEW = "bs_roformer_ft1_anvuew_sdr_12.55.ckpt"
+_HQ_VOCAL_ANVUEW_YAML = "bs_roformer_ft1_anvuew_sdr_12.55.yaml"
+# 兩個都跑、結果平均（gpu_worker.t_separate）：同樣 24 首人聲比 ep317 多 0.36 dB（24 首都較高），整首分離多花約四成時間，
+# 顯示卡記憶體峰值幾乎不變（依序跑，保留量多 0.1 GB）。HQ_VOCAL_AVG 只是代號，不是檔案
+HQ_VOCAL_AVG = "average"
+HQV_PARTS = {HQ_VOCAL_AVG: (HQ_VOCAL, HQ_VOCAL_ANVUEW)}
+HQ_VOCALS = {"ep317": HQ_VOCAL, "anvuew": HQ_VOCAL_ANVUEW, "average": HQ_VOCAL_AVG}   # 設定值 → 模型
 
 
 # 模型下載來源：Hugging Face 的鏡像在台灣比 GitHub 快很多，放第一個；失敗或太慢再換 GitHub。
@@ -47,6 +56,7 @@ _RAW_CFG = "https://raw.githubusercontent.com/TRvlvr/application_data/main/mdx_m
 _GH_UVR = "https://github.com/TRvlvr/model_repo/releases/download/all_public_uvr_models/"
 _GH_AS = "https://github.com/nomadkaraoke/python-audio-separator/releases/download/model-configs/"
 _HQ_YAML = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956_config.yaml"
+_HF_ANVUEW = "https://huggingface.co/anvuew/BS-RoFormer/resolve/24988f47270cb3529b62c4f3bbb8234f4586de9b/"   # 釘住 revision，2026-12-25 核對過
 # fork：旋律分析模型（MIT，URKTV 微調自 CN_ChiTu 的 FCPE）。釘住 revision，2026-12-25 下載核對過
 PITCH_ONNX = "urktv-pitch-fast-v2.onnx"
 MODEL_FILES = {   # 檔名 → (大小, SHA-256, 下載網址…)
@@ -65,6 +75,8 @@ MODEL_FILES = {   # 檔名 → (大小, SHA-256, 下載網址…)
         _HF_UVR + "Roformer/BandSplit/" + HQ_VOCAL, _GH_UVR + HQ_VOCAL, _GH_AS + HQ_VOCAL]),
     _HQ_VOCAL_YAML: (2273, "2bfdd16c656bd9519aba757cc4f8834b7ede675eb1e00ec4772d74ae1c41af7f", [
         _GH_AS + _HQ_VOCAL_YAML, _RAW_CFG + _HQ_VOCAL_YAML]),
+    HQ_VOCAL_ANVUEW: (204493312, "60347271e8493fdff28ef558c3b2297afb869a1f4462594ed548038264bec395", [_HF_ANVUEW + HQ_VOCAL_ANVUEW]),
+    _HQ_VOCAL_ANVUEW_YAML: (1969, "033e57abee226a480ef410e0631b9fe00e8b7bc9a3bb5fe55659d0b43a238701", [_HF_ANVUEW + "config.yaml"]),
 }
 # audio-separator 第一次載入模型時要的設定檔；raw.githubusercontent 不通時改走 jsDelivr
 # 釘住 commit 並核對檢查碼（O12）：抓 main 分支的話內容會變，檢查碼就對不上。
@@ -84,11 +96,20 @@ HQ_FILES = {k: MODEL_FILES[k] for k in (HQ_KARAOKE, _HQ_YAML)}
 HQ_DL = {"state": "idle", "got": 0, "total": HQ_FILES[HQ_KARAOKE][0], "error": ""}
 _hq_lock = threading.Lock()
 HQV_FILES = {k: MODEL_FILES[k] for k in (HQ_VOCAL, _HQ_VOCAL_YAML)}
+HQV_SETS = {HQ_VOCAL: HQV_FILES, HQ_VOCAL_ANVUEW: {k: MODEL_FILES[k] for k in (HQ_VOCAL_ANVUEW, _HQ_VOCAL_ANVUEW_YAML)}}   # 模型 → 要下載的檔案
+HQV_SETS[HQ_VOCAL_AVG] = {**HQV_SETS[HQ_VOCAL], **HQV_SETS[HQ_VOCAL_ANVUEW]}   # 放最後：單一模型能用時不靠它退回
 HQV_DL = {"state": "idle", "got": 0, "total": HQV_FILES[HQ_VOCAL][0], "error": ""}
 
 
 STD_VOCAL = "UVR-MDX-NET-Inst_HQ_3.onnx"
 _HQ_FAIL = {"vocal": 0, "kara": 0}   # 這次執行中高品質模型失敗幾次；連續失敗 2 次就先不用（重開練唱台再試）
+
+
+def hq_disabled(cfg: dict) -> bool:
+    """fork（Codex r5-3）：設定要用的高品質模型，有一個這次執行已經停用（連續失敗 2 次），補做高品質分離也只會用標準模型。
+    只看目前設定要用的（Codex r6-1：人聲失敗兩次後改成標準，主唱的高品質分離補做照做）。"""
+    return ((_uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] >= 2)
+            or (_uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] >= 2))
 
 
 def _hq_fail_note(d: Path, what: str, e: Exception) -> None:
@@ -102,6 +123,10 @@ _MODEL_CHECKED: set = set()
 
 def _check_model_file(name: str) -> None:
     """模型載入失敗時核對檔案（大小、SHA-256），不對就刪掉讓下次重新下載。每個模型一次執行只核對一次。"""
+    if name in HQV_PARTS:
+        for part in HQV_PARTS[name]:
+            _check_model_file(part)
+        return
     spec = MODEL_FILES.get(name)
     p = MODELS / "uvr" / name
     if not spec or not p.exists() or name in _MODEL_CHECKED:
@@ -115,7 +140,10 @@ def _check_model_file(name: str) -> None:
     if bad:
         print(f"[separate] 模型檔 {name} 核對不正確，已刪除，下次會重新下載", flush=True)
         p.unlink(missing_ok=True)
-        for tr in (HQV_DL, HQ_DL):
+        # fork（Codex r5-1）：只重設這個模型自己的下載狀態。原本兩組都設成 idle：另一組還在下載時被當成沒在下載，
+        # 搬移歌曲庫的檢查就會放行，下載繼續寫舊位置
+        tr = {**dict.fromkeys(HQV_SETS, HQV_DL), HQ_KARAOKE: HQ_DL}.get(name)
+        if tr is not None and tr.get("state") != "downloading":
             tr.update(state="idle")
     # 設定檔（yaml）也一起看：下載到錯誤頁面時會是 HTML
     for cfgname, (csize, csha, _) in MODEL_FILES.items():
@@ -129,8 +157,14 @@ def _check_model_file(name: str) -> None:
                 pass
 
 
+def hq_vocal(cfg: dict) -> str:
+    """設定選的高品質人聲分離模型。"""
+    return HQ_VOCALS.get(cfg.get("hq_vocal_model"), HQ_VOCAL)
+
+
 def hqv_ready() -> bool:
-    return _files_ready(HQV_FILES)
+    """有能用的高品質人聲分離模型。選的那個還沒下載好時，先用下載過的另一個（vocal_model）。"""
+    return any(_files_ready(f) for f in HQV_SETS.values())
 
 
 def hq_ready() -> bool:
@@ -409,7 +443,12 @@ def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
 
 def ensure_model(name: str, progress=None) -> None:
     """確認分離模型已經完整下載；沒有或不完整就從最快的來源下載。"""
-    ensure_model_data()
+    if name in HQV_PARTS:
+        for part in HQV_PARTS[name]:
+            ensure_model(part, progress)
+        return
+    if name != PITCH_ONNX:   # 旋律分析模型用不到分離模型的設定檔：那邊下載不到時不受影響
+        ensure_model_data()
     spec = MODEL_FILES.get(name)
     if not spec:
         return                             # 不認得的模型：交給 audio-separator 自己下載
@@ -426,14 +465,39 @@ def ensure_model(name: str, progress=None) -> None:
                 _VERIFIED[str(p)] = key
 
 
+def _hq_model_ok(name: str) -> bool:
+    """fork（S2，Codex 再審）：高品質模型在這首用之前核對 SHA-256（hq_ready 只看大小）。大小對但內容不符：刪掉、
+    在背景重新下載，這首先用標準模型；不在歌曲工作裡重抓約 900 MB（離線時這首也不會因此失敗）。"""
+    if name in HQV_PARTS:
+        return all([_hq_model_ok(part) for part in HQV_PARTS[name]])   # 串列：壞掉的每個都刪掉重抓
+    size, sha, _ = MODEL_FILES[name]
+    p = MODELS / "uvr" / name
+    with _model_locks.setdefault(name, threading.Lock()):
+        if _model_file_ok(p, size, sha):
+            return True
+        p.unlink(missing_ok=True)
+    print(f"[separate] 高品質模型 {name} 核對不正確，已刪除，在背景重新下載；這首先用標準模型", flush=True)
+    (start_hqv_download if name in HQV_SETS else start_hq_download)()
+    return False
+
+
 def start_hq_download() -> None:
     """在背景下載高品質主唱分離模型（約 900 MB），不佔用處理歌曲的佇列。"""
     _start_download(HQ_FILES, HQ_DL, hq_ready)
 
 
 def start_hqv_download() -> None:
-    """在背景下載高品質人聲／伴奏分離模型（約 640 MB）。"""
-    _start_download(HQV_FILES, HQV_DL, hqv_ready)
+    """在背景下載設定選的高品質人聲／伴奏分離模型。"""
+    files = HQV_SETS[hq_vocal(load_config())]
+    _start_download(files, HQV_DL, lambda: _files_ready(files), lambda ok: _hqv_finished(files, ok))
+
+
+def _hqv_finished(files: dict, ok: bool) -> None:
+    if ok:
+        _HQ_FAIL["vocal"] = 0   # 剛下載好的還沒試過：前一個模型失敗的次數不算它的
+    cfg = load_config()
+    if HQV_SETS[hq_vocal(cfg)] is not files and _uses_hq(cfg, "vocal_quality") and not live_status(cfg)["hold"]:
+        start_hqv_download()   # 下載期間改選了另一個：接著下載；直播中等下一首歌或下次開程式
 
 
 def _start_download(files: dict, tracker: dict, ready, finished=None) -> None:
@@ -449,8 +513,10 @@ def _start_download(files: dict, tracker: dict, ready, finished=None) -> None:
 
     def run():
         try:
+            done = 0   # 兩模型平均有兩個大檔：進度累加，不要下到第二個時倒退
             for name in files:
-                ensure_model(name, lambda got, total, spd: tracker.update(got=got))
+                ensure_model(name, lambda got, total, spd, done=done: tracker.update(got=done + got))
+                done += files[name][0]
             tracker.update(state="done", got=tracker["total"])
             ok = True
         except Exception as e:
@@ -470,26 +536,50 @@ def hq_status() -> dict:
 def hqv_status() -> dict:
     if HQV_DL["state"] in ("idle", "done") and hqv_ready():
         return {"state": "ready"}
+    if HQV_DL["state"] == "error" and _files_ready(HQV_SETS[hq_vocal(load_config())]):   # fork：下載失敗後換回已經有的模型
+        return {"state": "ready"}
     return dict(HQV_DL)
 
 
 NO_GPU_NOTE = "（沒有偵測到顯示卡，這首用標準模式）"
 
 
+HQ_MIN_VRAM = 6e9   # fork（22）：auto 模式下顯示卡記憶體不到這個就用標準模型（BS-Roformer 放不下）；暫定，未實測
+
+
+LOW_VRAM_NOTE = f"（顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，用標準模型）"   # fork（2.4.0 審查 C）；每段各自標，「高品質分離」只改主唱那段
+
+
+def hq_vram_ok() -> bool:
+    """顯示卡記憶體夠不夠用高品質模型。還不知道記憶體大小時照舊（不擋）；不會為了問而開顯示卡處理程式。"""
+    vram = (gpu_info(block=False) or {}).get("vram")
+    return not vram or vram >= HQ_MIN_VRAM
+
+
+def _uses_hq(cfg: dict, key: str) -> bool:
+    """fork（22、Codex r6-1）：這個設定會不會用高品質模型。vocal_model、karaoke_model、wants_hq、hq_models_ready、
+    hq_disabled、separate_uvr 共用，判斷一致。"""
+    q = cfg.get(key, "auto")
+    return q == "high" or (q == "auto" and cuda_ok() and hq_vram_ok())
+
+
 def vocal_model(cfg: dict) -> str:
     """要用的人聲／伴奏分離模型。高品質模型還沒下載好時，這首先用標準模型，模型在背景下載。"""
-    q = cfg.get("vocal_quality", "auto")
-    if (q == "high" or (q == "auto" and cuda_ok())) and _HQ_FAIL["vocal"] < 2:
+    if _uses_hq(cfg, "vocal_quality") and _HQ_FAIL["vocal"] < 2:   # fork（22）：6 GB 門檻；2.3.5：連續失敗 2 次先不用
         if hqv_ready():
-            return HQ_VOCAL
+            want = hq_vocal(cfg)
+            other = next((m for m, f in HQV_SETS.items() if m != want and _files_ready(f)), None)
+            if other and not _files_ready(HQV_SETS[want]):   # fork：剛換成另一個模型、還沒下載好：先用手上的，不退回標準模型
+                start_hqv_download()
+                return other
+            return want
         start_hqv_download()
     return cfg["separation_model"]
 
 
 def karaoke_model(cfg: dict) -> str:
     """要用的主唱／合音分離模型。高品質模型還沒下載好時，這首先用標準模型，模型在背景下載。"""
-    q = cfg.get("karaoke_quality", "auto")
-    if (q == "high" or (q == "auto" and cuda_ok())) and _HQ_FAIL["kara"] < 2:
+    if _uses_hq(cfg, "karaoke_quality") and _HQ_FAIL["kara"] < 2:
         if hq_ready():
             return HQ_KARAOKE
         start_hq_download()
@@ -794,12 +884,13 @@ def fine_job(song_id: str, after=None):
         full = hq_models_ready(cfg)   # 高品質模型都在：這次就等於直播後的補做
         lrc = (d / "lyrics.lrc").exists()
         fit_before = lyrics_timing_fit(d) if lrc else None
-        step_separate(d, cfg, report)
+        used_light = step_separate(d, cfg, report)
         getattr(report, "gpu_done", lambda: None)()
         getattr(report, "stems_done", lambda: None)()
         step_pitch(d, cfg, report)
+        # fork（70）：依實際的分離方式。顯示卡卡住、中途改用 CPU＋標準模型時不算補做完成
         update_meta(d, fine_suggest=False, fine_done=True, fine_queued=False,
-                    **({"live_light": False} if full else {}))
+                    **({"live_light": False} if full and not used_light else {}))
         if lrc:
             try:
                 check_lyrics_after_reseparate(d, fit_before)
@@ -915,73 +1006,102 @@ def _separate(model: str, inp: Path, tmp: Path, overlap: int, autocast: bool,
     return [Path(p) for p in outs]
 
 
-def separate_uvr(d: Path, cfg: dict, report) -> None:
+def separate_uvr(d: Path, cfg: dict, report) -> bool:
+    """回傳這次是不是沒用到高品質：途中高品質失敗改用標準模型，或高品質這次執行已經停用（fork，Codex r5-3）。"""
     tmp = d / "_sep"
     shutil.rmtree(tmp, ignore_errors=True)
     tmp.mkdir()
+    try:
+        return _separate_uvr(d, cfg, report, tmp)
+    finally:   # 失敗、停止、延後也清掉暫存分軌（一首幾百 MB），不留在歌曲資料夾裡
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+def _separate_uvr(d: Path, cfg: dict, report, tmp: Path) -> bool:
     (MODELS / "uvr").mkdir(parents=True, exist_ok=True)
     overlap = 4 if cfg.get("karaoke_overlap") == 4 else 2
     cpu = bool(cfg.get("_cpu"))   # 直播中：只用 CPU
+    lean = bool(cfg.get("low_memory"))   # fork：省記憶體模式
     autocast = False if cpu else _autocast_ok()
 
     report("準備人聲分離模型", 0.07)
     vmodel = vocal_model(cfg)
-    vhq = vmodel == HQ_VOCAL
+    if vmodel in HQV_SETS and not _hq_model_ok(vmodel):   # fork（S2）：同大小的壞檔：這首先用標準模型
+        vmodel = cfg.get("separation_model") or STD_VOCAL
+    vhq = vmodel in HQV_SETS
+    # 要高品質、這次卻用了標準模型（這次執行已停用、模型還在下載、壞檔）：直播補做的標記要留著，模型好了再補一次
+    missed = not vhq and _uses_hq(cfg, "vocal_quality")
     ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
-    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
+    vlabel = "分離人聲與伴奏" + ("（直播中：CPU 輕量處理，下播後自動補做高品質分離）" if cpu else "") + ("（高品質）" if vhq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if HQV_DL["state"] == "downloading" else "")
     report(vlabel, 0.08)
-    if not vhq and not cpu and not cuda_ok():   # 2.3.7：沒有顯示卡自動用標準，歌曲下方也寫出原因
+    # 2.3.7：沒有顯示卡自動用標準，歌曲下方也寫出原因。fork（2.4.0 審查 C）：分離品質一律自動之後，
+    # 顯示卡記憶體不到門檻（22）也改用標準，同樣寫出原因
+    if not vhq and not cpu and (not cuda_ok() or not hq_vram_ok()):
         with _META_LOCK:
             meta = read_meta(d)
-            msg = "沒有偵測到顯示卡，這首用標準模式分離（高品質模式需要 NVIDIA 顯示卡）"
+            # fork（2.4.2.1）：AMD 加速版（ROCm）也用高品質，原文只寫 NVIDIA
+            msg = ("沒有偵測到顯示卡，這首用標準模式分離（高品質人聲分離模型需要 NVIDIA 或支援的 AMD 顯示卡）" if not cuda_ok() else
+                   f"顯示卡記憶體不到 {HQ_MIN_VRAM / 1e9:.0f} GB，人聲與伴奏用標準模式分離（高品質模型放不下）")
             if msg not in meta.get("notes", []):
                 meta["notes"] = meta.get("notes", []) + [msg]
                 write_meta(d, meta)
+    mix = decode_mix(d, tmp)
     try:
         try:
-            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu)
+            outs = _separate(vmodel, mix, tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
         except JobCancelled:
             raise
         except Exception as e:
-            if not (vhq and autocast) or "out of memory" in str(e).lower() or "GpuStalled" in type(e).__name__:
+            if not (vhq and autocast) or "out of memory" in str(e).lower() or "GpuStalled" in type(e).__name__ or _no_worker(e):
                 raise
-            _AUTOCAST["bad"] = True   # 混合精度在這張顯示卡上出問題：之後都改用一般精度
             log_error("autocast vocal separation", e)
-            outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, False, vlabel, report, 0.08, 0.26, cpu)
+            outs = _separate(vmodel, mix, tmp, overlap, False, vlabel, report, 0.08, 0.26, cpu, lean)
+            # fork（22）：一般精度重試成功才算混合精度的問題（兩種都失敗交給下面退回標準模型）；
+            # 之後（含這首的第二段）都改用一般精度
+            _AUTOCAST["bad"] = True
+            autocast = False
     except JobCancelled:
         raise
     except Exception as e:
-        if not vhq or type(e).__name__ == "GpuStalled":
+        # fork（36）：和別首重疊處理時記憶體不夠，交給佇列一次一首重做，不在這裡退回標準模型
+        if not vhq or type(e).__name__ == "GpuStalled" or _overlap_oom(e) or _no_worker(e):
             raise
-        # 2.3.5：高品質人聲模型載入或執行失敗（模型檔損壞、顯示卡不支援…）：改用標準模型，不要整首退回聲像分離。
+        # 2.3.5：高品質人聲分離模型載入或執行失敗（模型檔損壞、顯示卡不支援…）：改用標準模型，不要整首退回聲像分離。
         # 模型檔核對不過就刪掉，下次會重新下載
         print(f"[separate] 高品質人聲分離失敗，改用標準模型：{type(e).__name__}: {e}", flush=True)
         log_error("hq vocal separation", e)
-        _check_model_file(vmodel)
-        _HQ_FAIL["vocal"] += 1
-        _hq_fail_note(d, "人聲", e)
-        vmodel, vhq = cfg.get("separation_model") or STD_VOCAL, False
+        if "out of memory" not in str(e).lower():   # fork：顯示卡記憶體不夠不是模型的問題，不計次（同下面的主唱分離）
+            _check_model_file(vmodel)
+            now = hq_vocal(load_config())
+            if vmodel == now or not _files_ready(HQV_SETS[now]):   # fork：處理途中改選了另一個、也下載好了：不算新模型失敗
+                _HQ_FAIL["vocal"] += 1
+            _hq_fail_note(d, "人聲", e)
+        vmodel, vhq, missed = cfg.get("separation_model") or STD_VOCAL, False, True
         vlabel = "分離人聲與伴奏（高品質模型失敗，這首先用標準模型）"
         report(vlabel, 0.08)
         ensure_model(vmodel, _dl_report(report, "人聲分離模型", 0.07))
         shutil.rmtree(tmp, ignore_errors=True)
         tmp.mkdir()
-        outs = _separate(vmodel, stem_path(d, "mix"), tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu)
-    update_meta(d, vocal_model="bs_roformer" if vhq else "mdx")   # 之後可以找出還沒用新模型處理的歌
+        mix = decode_mix(d, tmp)   # 剛才的暫存檔一起清掉了
+        outs = _separate(vmodel, mix, tmp, overlap, autocast, vlabel, report, 0.08, 0.26, cpu, lean)
+    vname = "bs_roformer" if vhq else "mdx"   # 之後可以找出還沒用新模型處理的歌（fork：三軌換好才寫進 meta）
     voc = tmp / "vocals_only.wav"
     _pick(outs, "vocals").replace(voc)
     inst_p = _pick(outs, "instrumental")
 
     kara = karaoke_model(cfg)
+    if kara == HQ_KARAOKE and not _hq_model_ok(kara):   # fork（S2）：同大小的壞檔：這首先用標準模型
+        kara = cfg["karaoke_model"]
     hq = kara == HQ_KARAOKE
+    missed = missed or (not hq and _uses_hq(cfg, "karaoke_quality"))
     waiting = not hq and HQ_DL["state"] == "downloading"
-    label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
-    if not hq:
+    label = "把人聲分成主唱與合音" + ("（高品質）" if hq else NO_GPU_NOTE if not cpu and not cuda_ok() else LOW_VRAM_NOTE if not cpu and not hq_vram_ok() else "（高品質模型下載中，這首先用標準模型）" if waiting else "")
+    if not hq:   # 高品質的在上面由 _hq_model_ok 核對（fork，S2）
         ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
     report(label, 0.35)
 
     def run_kara(kara, label, ac):
-        outs = _separate(kara, voc, tmp, overlap, ac, label, report, 0.35, 0.18, cpu)
+        outs = _separate(kara, voc, tmp, overlap, ac, label, report, 0.35, 0.18, cpu, lean)
         return [p for p in outs if p != voc and p != inst_p]
     try:
         try:
@@ -989,16 +1109,18 @@ def separate_uvr(d: Path, cfg: dict, report) -> None:
         except JobCancelled:
             raise
         except Exception as e:
-            if not (hq and autocast) or "out of memory" in str(e).lower():
+            if _stalled(e) or not (hq and autocast) or "out of memory" in str(e).lower() or _no_worker(e):
                 raise
-            # 混合精度在這張顯示卡上出問題：之後都改用一般精度，這首重新分一次
-            _AUTOCAST["bad"] = True
             log_error("autocast separation", e)
             outs2 = run_kara(kara, label, False)
+            # 混合精度在這張顯示卡上出問題：之後都改用一般精度（fork：一般精度重試成功才算，兩種都失敗不是精度的問題）
+            _AUTOCAST["bad"] = True
     except JobCancelled:
         raise
     except Exception as e:
-        if not hq:
+        # fork：顯示卡卡住交給 step_separate 改用 CPU（原本會在顯示卡上改用標準模型、不設 live_light）；
+        # 36：重疊處理時記憶體不夠交給佇列重做
+        if not hq or _stalled(e) or _overlap_oom(e) or _no_worker(e):
             raise
         # 高品質模型下載失敗或顯示卡記憶體不夠：改用標準模型，不要整首失敗
         print(f"[separate] 高品質主唱分離失敗，改用標準模型：{type(e).__name__}: {e}", flush=True)
@@ -1006,20 +1128,25 @@ def separate_uvr(d: Path, cfg: dict, report) -> None:
             _check_model_file(HQ_KARAOKE)
             _HQ_FAIL["kara"] += 1
             _hq_fail_note(d, "主唱", e)
-        kara = cfg["karaoke_model"]
+        kara, missed = cfg["karaoke_model"], True
         report("把人聲分成主唱與合音（標準）", 0.35)
         ensure_model(kara, _dl_report(report, "主唱分離模型", 0.35))
         outs2 = run_kara(kara, "把人聲分成主唱與合音（標準）", autocast)
-    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
-        meta = read_meta(d)
-        meta["karaoke"] = kara
-        write_meta(d, meta)
     lead_p = _pick(outs2, "vocals")
     back_p = _pick(outs2, "instrumental")
 
-    n = sf.info(str(stem_path(d, "mix"))).frames
-    for name, p in (("lead", lead_p), ("back", back_p), ("inst", inst_p)):
-        save_stem(d, name, fit_length(read_audio(p), n))
+    n = sf.info(str(mix)).frames
+    update_meta(d, back_ranges_done=[], back_ranges_v=None)   # fork：新的分軌還沒套用過合音段落（中斷了由背景掃描補做）
+    # 三軌一起換：寫到一半失敗（磁碟滿、檔案被鎖）不會留下新主唱配舊伴奏
+    _replace_stems(d, {name: fit_length(read_audio(p), n)
+                       for name, p in (("lead", lead_p), ("back", back_p), ("inst", inst_p))})
+    # fork（2.3.6 審查）：模型名稱等三軌真的換好才寫。之前先寫，分離途中失敗、保留舊分軌（F1）時 meta 會記成新模型，
+    # 「全部歌曲升級高品質分離」「優先處理」就以為升級過了
+    with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        meta = read_meta(d)
+        meta["vocal_model"] = vname
+        meta["karaoke"] = kara
+        write_meta(d, meta)
     shutil.rmtree(tmp, ignore_errors=True)
     try:
         fix_lead_gaps(d)   # 2.3.2：疊錄的副歌被整段分到合音 → 搬回主唱
@@ -1033,6 +1160,7 @@ def separate_uvr(d: Path, cfg: dict, report) -> None:
                     fine_suggest=bool(used_hq and overlap < 4 and h is not None and h >= FINE_HARMONY))
     except Exception as e:
         log_error("harmony ratio", e)
+    return missed
 
 
 def separate_dsp(d: Path, report) -> None:
@@ -1082,39 +1210,56 @@ def is_acapella(d: Path) -> bool:
         return False
 
 
-def step_separate(d: Path, cfg: dict, report) -> None:
-    try:
-        _step_separate(d, cfg, report)
-    finally:   # 失敗、取消時也清掉分離用的暫存（幾百 MB）；還被子程式開著刪不掉的，clean_song 之後會再清
-        shutil.rmtree(d / "_sep", ignore_errors=True)
-
-
-def _step_separate(d: Path, cfg: dict, report) -> None:
+def step_separate(d: Path, cfg: dict, report) -> bool:
+    """fork（69）：回傳這次實際上是不是沒用到要求的品質：用輕量設定（CPU＋標準模型）分離（顯示卡卡住時會中途改用），
+    或要求高品質、卻因為高品質模型失敗改用了標準模型（Codex r5-3）。呼叫端依這個決定 live_light 能不能清掉。"""
     notes = []
     method = "dsp"
+    light = bool(cfg.get("_cpu"))
+    # fork（70）：分離會寫分軌，先讓 KEY 版本失效（刪不掉時留記號）、標記旋律待重做（step_pitch 做完才清），
+    # 中途失敗或被關掉也不會把舊的當成有效；中途停止時背景會補做旋律
+    invalidate_variants(d)
+    with _META_LOCK:
+        meta = read_meta(d)
+        meta["pitch_stale"] = True
+        # fork（Codex r2-4、r5-2）：上一次分離留下的說明在開始時清掉；做完時不再清，
+        # 這次分離途中寫的（2.3.5 的「高品質…分離模型無法使用」）才留得住、畫面看得到
+        meta["notes"] = [x for x in meta.get("notes", []) if "分離" not in x]
+        write_meta(d, meta)
+    # 已經有 AI 分軌時，AI 分離失敗就停下來保留它；聲像分離品質差很多，蓋掉就回不來了
+    keep_ai = meta.get("separation") == "uvr" and stem_path(d, "lead").exists()
     if module_status()["uvr"]:
         try:
             try:
-                separate_uvr(d, cfg, report)
+                missed = separate_uvr(d, cfg, report)
             except Exception as e:
                 if type(e).__name__ != "GpuStalled" or cfg.get("_cpu"):
                     raise
-                # 2.3.2：顯示卡被其他程式佔滿、分離沒有進度 → 改用 CPU＋標準模型重做，之後自動補做高品質
-                print("[gpu] 顯示卡太忙，這首改用 CPU＋標準模型分離（之後自動補做高品質）", flush=True)
+                # 2.3.2：顯示卡被其他程式佔滿、分離沒有進度 → 改用 CPU＋標準模型重做，之後自動補做高品質分離
+                print("[gpu] 顯示卡太忙，這首改用 CPU＋標準模型分離（之後自動補做高品質分離）", flush=True)
                 cfg = dict(cfg, **LIGHT_CFG)
+                light = True
                 update_meta(d, live_light=True)
-                report("顯示卡太忙：改用 CPU 輕量處理（之後自動補做高品質）", 0.08)
-                separate_uvr(d, cfg, report)
+                report("顯示卡太忙：改用 CPU 輕量處理（之後自動補做高品質分離）", 0.08)
+                missed = separate_uvr(d, cfg, report)
             method = "uvr"
+            # fork（Codex r5-3）：這次途中高品質失敗改用標準模型、或高品質這次執行已停用，不算補做完成。
+            # 看實際發生的事，不重算設定（重算會和 vocal_model 的判斷不一致）
+            light = light or bool(missed)
+        except JobCancelled:
+            raise   # fork（22）：停止、讓位不是分離失敗，不改跑聲像分離
         except Exception as e:
+            if _overlap_oom(e) or _no_worker(e):
+                raise   # fork（36）：交給佇列一次一首重做；第 7 批：處理程式開不起來直接失敗
             traceback.print_exc()
+            if keep_ai:
+                raise UserError(f"AI 分離失敗，保留原本的分軌：{e}") from e
             notes.append(f"AI 分離失敗，改用聲像分離：{e}")
             separate_dsp(d, report)
     else:
         notes.append("沒有安裝 audio-separator，使用聲像分離（品質較差）")
         separate_dsp(d, report)
-    for old in [*d.glob("v_*"), *d.glob("v2_*")]:
-        shutil.rmtree(old, ignore_errors=True)
+    invalidate_variants(d)   # fork：分離期間做好的 KEY 版本（移調在分離之前就開始了）也是舊的
     apply_back_ranges(d)
     acap = is_acapella(d)   # 要讀音訊，先在鎖外面算好
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
@@ -1122,8 +1267,9 @@ def _step_separate(d: Path, cfg: dict, report) -> None:
         meta["steps"]["separate"] = True
         meta["separation"] = method
         meta["acapella"] = acap
-        meta["notes"] = [x for x in meta.get("notes", []) if "分離" not in x] + notes
+        meta["notes"] = meta.get("notes", []) + notes
         write_meta(d, meta)
+    return light or method == "dsp"   # 聲像分離不算做到要求的品質：live_light 要留著
 
 
 BACK_RANGES_V = 1   # 沒有這個記號的歌：2.4.3 以前指定的段落可能被自動檢查搬回主唱過，要重新套用一次

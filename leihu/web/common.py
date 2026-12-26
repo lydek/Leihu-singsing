@@ -92,6 +92,10 @@ def queue_fine(sid: str) -> str:
     return jobs.submit("process", sid, run, label="fine")
 
 
+# fork：缺高品質模型時訊息裡的下載量：（只缺人聲的 MB，人聲和主唱兩個都缺）
+_VOCAL_DL = {P.HQ_VOCAL: ("640", "約 1.5 GB"), P.HQ_VOCAL_ANVUEW: ("200", "約 1.1 GB"), P.HQ_VOCAL_AVG: ("840", "約 1.8 GB")}
+
+
 def submit_unfinished(sid: str, steps: list[str], label: str | None = None) -> str:
     """2.3.5：補做沒處理完的歌（分離、旋律），做完如果還沒有歌詞，就上網找歌詞並套用最相符的版本。
     以前重開練唱台時佇列不會保存，匯入到一半的歌會一直停在「旋律未完成」「無歌詞」。
@@ -178,9 +182,16 @@ def queue_max(sid: str) -> str:
     """1.6.5：用最高品質重新分離人聲（高品質模型＋最精細設定），再重新分析旋律、重新辨識歌詞。
     合唱、合音多的歌，標準處理常把合音算進主唱，旋律線和辨識都會亂；這個選項最慢但最乾淨。
     目前使用的線上／匯入歌詞不會被覆蓋（辨識結果另外保存，可以在歌詞面板切換）。"""
-    if not P.hq_ready():
+    # fork（2.4.2.1 實測）：有顯示卡時人聲也用高品質模型，兩個都要下載好再做。原本只等主唱／合音模型（約 900 MB），
+    # 再按一次時人聲模型才開始下載，這首的人聲就用了標準模型
+    vocal = P._uses_hq(P.load_config(), "vocal_quality")
+    if not P.hq_ready() or (vocal and not P.hqv_ready()):
         P.start_hq_download()
-        raise P.UserError("最高品質的分離模型（約 900 MB）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
+        if vocal:
+            P.start_hqv_download()
+        only, both = _VOCAL_DL[P.hq_vocal(P.load_config())]
+        size = both if vocal and not P.hq_ready() and not P.hqv_ready() else f"約 {only} MB" if P.hq_ready() else "約 900 MB"
+        raise P.UserError(f"高品質分離模型（{size}）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
     jid = jobs.find("process", sid, "max")
     if jid:
         return jid

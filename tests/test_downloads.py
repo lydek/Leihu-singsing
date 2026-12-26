@@ -313,6 +313,21 @@ def test_deferred_job_with_cancel_is_not_requeued(app_module):
     assert all(j != jid for j, _ in q.pending)
 
 
+def test_oom_retry_with_cancel_is_not_requeued(app_module):
+    """兩首同時處理、顯示卡記憶體不夠時排回最前面重做；同時按了停止就不重做。"""
+    import pipeline as P
+
+    def fn(report):
+        raise RuntimeError("CUDA out of memory")
+
+    q = P.Jobs(pipeline=True)
+    _running_job(q, label="youtube")
+    jid = _running_job(q, fn, cancel=True)
+    q._work(jid, fn)
+    assert q.get(jid)["status"] == "cancelled"
+    assert all(j != jid for j, _ in q.pending)
+
+
 def test_youtube_deferral_keeps_cancelled_state(app_module, monkeypatch):
     """YouTube 下載讓位途中按了停止：停止的路由已經標成已取消，不能再改回排隊下載
     （否則歌名停在「排隊下載」，重開程式還會自動重新下載）。"""

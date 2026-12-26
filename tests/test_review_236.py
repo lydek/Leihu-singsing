@@ -13,7 +13,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from test_upstream_235 import N
+from test_upstream_235 import CFG, N, _fake_models
 
 ROOT = Path(__file__).resolve().parents[1]
 SID = "rev2360001"
@@ -217,6 +217,24 @@ def test_7_cancel_mark_skipped_after_adopting_another_library(app_module, monkey
     system._mark_dl_cancelled_after_move("a", 4)   # 等的期間換成別的歌曲庫
     system._mark_dl_cancelled_after_move("b", 5)   # 只是搬移：照樣寫到新的位置
     assert marked == ["b"]
+
+
+# ---------------------------------------------------------------- 9：分離失敗時 meta 不能先記成新模型
+
+
+def test_9_model_names_written_only_after_stems_replaced(song, monkeypatch):
+    import pipeline as P
+
+    _fake_models(P, monkeypatch)
+    P.update_meta(song, vocal_model="mdx", karaoke="old_kara.onnx")
+
+    def fail(d, stems):
+        raise OSError("磁碟滿了")
+    monkeypatch.setattr(P, "_replace_stems", fail)
+    with pytest.raises(OSError):
+        P.separate_uvr(song, dict(CFG), lambda *a: None)
+    m = P.read_meta(song)
+    assert (m["vocal_model"], m["karaoke"]) == ("mdx", "old_kara.onnx")
 
 
 # ---------------------------------------------------------------- 12～14

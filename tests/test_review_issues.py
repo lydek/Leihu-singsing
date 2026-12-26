@@ -30,6 +30,41 @@ def _meta(d):
     return json.loads((d / "meta.json").read_text("utf-8"))
 
 
+# ---------------------------------------------------------------- F1：AI 分離失敗不能用聲像分離蓋掉 AI 分軌
+
+
+def _fail_uvr(monkeypatch, P):
+    def separate_uvr(d, cfg, report):
+        raise P.UserError("下載分離模型的設定檔失敗")
+
+    dsp = []
+    monkeypatch.setattr(P, "module_status", lambda: {"uvr": True})
+    monkeypatch.setattr(P, "separate_uvr", separate_uvr)
+    monkeypatch.setattr(P, "separate_dsp", lambda d, report: dsp.append(d))
+    return dsp
+
+
+def test_f1_failed_reprocess_keeps_ai_stems(song, monkeypatch):
+    import pipeline as P
+
+    P.save_stem(song, "lead", np.full((2, N), 0.2, np.float32))
+    P.update_meta(song, separation="uvr")
+    dsp = _fail_uvr(monkeypatch, P)
+    with pytest.raises(P.UserError, match="保留原本的分軌"):
+        P.step_separate(song, {}, lambda *a: None)
+    assert dsp == []
+    assert _meta(song)["separation"] == "uvr"
+
+
+def test_f1_first_time_falls_back_to_dsp_and_is_not_full_quality(song, monkeypatch):
+    """第一次處理照舊退回聲像分離；回傳 True，live_light 才不會被當成「高品質分離補做完成」清掉。"""
+    import pipeline as P
+
+    dsp = _fail_uvr(monkeypatch, P)
+    assert P.step_separate(song, {}, lambda *a: None) is True
+    assert dsp == [song]
+
+
 # ---------------------------------------------------------------- B1：讀不到的檔案要中止搬移
 
 

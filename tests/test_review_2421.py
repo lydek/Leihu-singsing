@@ -372,6 +372,15 @@ def test_step_import_without_original_is_user_error(P, tmp_path):
         P.step_import(tmp_path, lambda *a: None)
 
 
+@pytest.mark.parametrize("body, status", [
+    ({"pitch_model": "huge"}, 400), ({"karaoke_overlap": True}, 400), ({"karaoke_overlap": 3}, 400),
+    ({"separation_model": ["x"]}, 400), ({"pitch_model": "tiny"}, 200), ({"karaoke_overlap": 4}, 200),
+    ({"pitch_model": "urktv"}, 200), ({"hq_vocal_model": "anvuew"}, 200), ({"hq_vocal_model": "average"}, 200), ({"hq_vocal_model": "other"}, 400),
+])
+def test_set_config_choices(P, client, body, status):
+    assert client.post("/api/config", json=body).status_code == status
+
+
 def test_set_config_unchanged_value_always_accepted(P, client):
     P.save_config(dict(P.load_config(), karaoke_model="old-model.onnx"))   # 舊版留下、現在不在清單裡的值
     assert client.post("/api/config", json={"karaoke_model": "old-model.onnx"}).status_code == 200
@@ -392,6 +401,17 @@ def test_gpu_busy_reason_does_not_wait_for_sampler(P, monkeypatch):
     monkeypatch.setitem(P.GPU_LOAD, "busy", "上一次的結果")
     with P._GPU_LOAD_LOCK:   # 另一個執行緒正在取樣
         assert P.gpu_busy_reason() == "上一次的結果"
+
+
+def test_separate_uvr_removes_temp_on_failure(P, monkeypatch, tmp_path):
+    def boom(d, cfg, report, tmp):
+        (tmp / "vocals.wav").write_bytes(b"x")
+        raise P.JobCancelled()
+
+    monkeypatch.setattr(P, "_separate_uvr", boom)
+    with pytest.raises(P.JobCancelled):
+        P.separate_uvr(tmp_path, {}, lambda *a: None)
+    assert not (tmp_path / "_sep").exists()
 
 
 def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, tmp_path):
