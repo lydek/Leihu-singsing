@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import json
 import shutil
+import sys
+import threading
 
 import pytest
 
@@ -155,6 +157,43 @@ def test_queued_stem_job_does_not_block_variant(queues):
     jobs.submit("process", "stemsong01", lambda report: None, label="all")
     x = vjobs.submit("variant", "stemsong01", lambda report: None, label="2:1.0")
     assert vjobs._next(False, 1)[0] == x
+
+
+# ---------------------------------------------------------------- step_import 補鎖
+
+
+def test_step_import_keeps_steps_written_meanwhile(tmp_path, monkeypatch, app_module):
+    """step_import 在鎖外讀出 steps、再交給 update_meta：中間別人寫進 steps 的會被舊值蓋掉。"""
+    import numpy as np
+    import soundfile as sf
+
+    import pipeline as P
+
+    d = tmp_path / "song"
+    d.mkdir()
+    (d / "meta.json").write_text(json.dumps({"id": "importlock", "steps": {}}), "utf-8")
+    sf.write(str(d / "original.wav"), np.zeros((4410, 2), dtype=np.float32), P.SR)
+
+    def other_writer():  # 另一個執行緒照正確的做法（鎖內讀改寫）記下 separate
+        with P._META_LOCK:
+            steps = P.read_meta(d).get("steps", {})
+            steps["separate"] = True
+            P.update_meta(d, steps=steps)
+
+    real_read = P.read_meta
+    other = threading.Thread(target=other_writer)
+
+    def read_meta(path):
+        meta = real_read(path)
+        if sys._getframe(1).f_code.co_name == "step_import" and other.ident is None:
+            other.start()  # step_import 讀出 steps 之後才插進來
+            other.join(0.5)  # 修好後 step_import 拿著鎖，other 要等它寫完
+        return meta
+
+    monkeypatch.setattr(P, "read_meta", read_meta)
+    P.step_import(d, lambda *a: None)
+    other.join(5)
+    assert real_read(d)["steps"] == {"import": True, "separate": True}
 
 
 def test_delete_moves_folder_while_holding_queue_locks(app_module, queues, song, monkeypatch):

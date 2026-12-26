@@ -60,6 +60,19 @@ def _beating(path, wait=1.0) -> bool:
     return path.read_text() != before
 
 
+def test_s8_stderr_flood_does_not_deadlock(fake_ytdlp, monkeypatch):
+    """stderr 和 stdout 分開讀時，stderr 寫滿管線緩衝區，yt-dlp 卡在寫 stderr、我們卡在讀 stdout，互相等。"""
+    import pipeline as P
+
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "flood")
+    (fake_ytdlp / "original.webm").write_bytes(b"old")   # 上次中斷留下的：不能當成這次下載好的
+    t = threading.Thread(target=P.step_youtube, args=(fake_ytdlp, "https://youtu.be/abcdefghijk", lambda *a: None), daemon=True)
+    t.start()
+    t.join(30)
+    assert not t.is_alive(), "step_youtube 卡住了"
+    assert [f.name for f in fake_ytdlp.glob("original.*")] == ["original.opus"]
+
+
 def test_s8_cancel_kills_ytdlp(fake_ytdlp, monkeypatch):
     """按停止（report 丟 JobCancelled）後 yt-dlp 不能留在背景繼續下載。"""
     import pipeline as P
