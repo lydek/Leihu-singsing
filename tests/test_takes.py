@@ -29,8 +29,27 @@ def take(app_module):
     shutil.rmtree(d, ignore_errors=True)
 
 
+def _delete(app_module):
+    assert app_module.app.test_client().delete(f"/api/songs/{SID}/takes/{TID}").status_code == 200
+
+
 def _leftovers(d):
     return sorted(p.name for p in (d / "takes").iterdir())
+
+
+def test_claude_coach_does_not_recreate_deleted_take(app_module, take, monkeypatch):
+    """M7：等 Claude 回覆期間錄音被刪掉，建議照樣回傳（已經付費），但不寫回 JSON。"""
+    import claude_api as C
+
+    def ask_text(*a, **k):
+        _delete(app_module)
+        return "多練高音", {"cost": 0}
+
+    monkeypatch.setattr(C, "ask_text", ask_text)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": TID})
+    assert r.status_code == 200
+    assert r.get_json()["text"] == "多練高音"
+    assert _leftovers(take) == []
 
 def test_batch_delete_removes_all_take_files(app_module, take):
     """批次刪除和單筆刪除刪掉同樣的檔案（JSON、錄音、暫存人聲、試聽檔）。"""

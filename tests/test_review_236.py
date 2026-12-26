@@ -20,6 +20,17 @@ SID = "rev2360001"
 
 
 @pytest.fixture
+def queues(monkeypatch, app_module):
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    return common.jobs, common.vjobs
+
+
+@pytest.fixture
 def song(app_module):
     import pipeline as P
 
@@ -29,6 +40,49 @@ def song(app_module):
     P.save_stem(d, "mix", np.full((2, N), 0.3, np.float32))
     yield d
     shutil.rmtree(d, ignore_errors=True)
+
+
+# ---------------------------------------------------------------- 1：搬移、接用歌曲庫
+
+
+def test_1_adopt_cancels_queued_key_and_compact_jobs(queues, monkeypatch, app_module, tmp_path):
+    """換成另一個歌曲庫：排隊中的 KEY 轉換（vjobs）和壓縮（song 是空的）也是開始時才取路徑，要一起取消；
+    和歌曲庫無關的照舊。"""
+    import pipeline as P
+
+    jobs, vjobs = queues
+    key = vjobs.submit("variant", SID, lambda r: None, label="k2")
+    compact = jobs.submit("process", "", lambda r: None, label="compact")
+    kana = jobs.submit("kana", "", lambda r: None)
+    gen = P.STORAGE.get("adopt_gen", 0)
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert vjobs.state[key]["status"] == "cancelled" and jobs.state[compact]["status"] == "cancelled"
+    assert jobs.state[kana]["status"] == "queued"
+    assert P.STORAGE["adopt_gen"] == gen + 1
+
+
+def test_1_adopt_refuses_while_move_is_queued(queues, monkeypatch, app_module):
+    import pipeline as P
+
+    jobs, _ = queues
+    jobs.submit("storage", "", lambda r: None, label="move")
+    monkeypatch.setattr(P, "adopt_storage", lambda path: pytest.fail("排隊中的搬移還沒做，不能切換"))
+    r = app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"})
+    assert r.status_code == 400
+
+
+def test_1_second_storage_request_is_refused_while_first_is_checking(queues, app_module):
+    """兩個搬移同時進來：第二個不能也通過檢查（會把「已經暫停」記成原本的狀態，搬完佇列一直停著）。"""
+    from leihu.web import storage
+
+    jobs, _ = queues
+    assert storage._STORAGE_OP.acquire(blocking=False)
+    try:
+        r = app_module.app.test_client().post("/api/storage/move", json={"target": "D:/x", "library": True})
+        assert r.status_code == 400 and not jobs.pending
+    finally:
+        storage._STORAGE_OP.release()
 
 
 # ---------------------------------------------------------------- 2：自動補做只補沒做的步驟
@@ -148,6 +202,21 @@ def test_small_cards_run_one_gpu_task_at_a_time(app_module, monkeypatch, big, mo
     for t in ts:
         t.join(10)
     assert len(peak) == 2 and max(peak) == most
+
+
+# ---------------------------------------------------------------- 7、8：背景掃描
+
+
+def test_7_cancel_mark_skipped_after_adopting_another_library(app_module, monkeypatch):
+    import pipeline as P
+    from leihu.web import system
+
+    marked = []
+    monkeypatch.setattr(system, "_mark_dl_cancelled", lambda sid: marked.append(sid))
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 5)
+    system._mark_dl_cancelled_after_move("a", 4)   # 等的期間換成別的歌曲庫
+    system._mark_dl_cancelled_after_move("b", 5)   # 只是搬移：照樣寫到新的位置
+    assert marked == ["b"]
 
 
 # ---------------------------------------------------------------- 12～14

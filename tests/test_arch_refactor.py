@@ -9,6 +9,107 @@ from __future__ import annotations
 
 import pytest
 
+# ---------------------------------------------------------------- A3
+
+
+def test_shutdown_all_closes_every_pool_even_if_one_fails(app_module, monkeypatch, capsys):
+    import gpu_worker as G
+
+    names = [n for n, p in vars(G).items() if isinstance(p, G.Pool)]
+    assert {"POOL", "CPU_POOL", "WHISPER_CPU_POOL"} <= set(names)
+    monkeypatch.setattr(G, "LATER_POOL", G.Pool(cpu=True), raising=False)   # 之後新增的池：放在模組層級就會一起關
+    closed = []
+
+    def fake(name):
+        def shutdown():
+            closed.append(name)
+            if name == "POOL":
+                raise RuntimeError("關不掉")
+        return shutdown
+
+    for n in [*names, "LATER_POOL"]:
+        monkeypatch.setattr(getattr(G, n), "shutdown", fake(n))
+    G.shutdown_all()
+    assert sorted(closed) == sorted([*names, "LATER_POOL"])   # 第一個池失敗，後面的照樣關
+    assert "關閉 POOL 失敗" in capsys.readouterr().out
+
+
+@pytest.fixture
+def queues(app_module, monkeypatch):
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        for name, empty in (("state", {}), ("pending", []), ("running", {}), ("_on_cancel", {})):
+            monkeypatch.setattr(q, name, empty)
+        monkeypatch.setattr(q, "paused", q.paused)   # 搬移會改它：測完還原成原本的值，不是一律 False
+    monkeypatch.setitem(common.P.STORAGE, "held", False)
+    return common.jobs
+
+
+def test_move_and_adopt_restart_all_workers(queues, app_module, monkeypatch, tmp_path):
+    import gpu_worker as G
+    import pipeline as P
+
+    calls = []
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", P.library_gen())   # 接用會真的遞增：測完還原，不影響後面的測試
+    monkeypatch.setattr(G, "shutdown_all", lambda: calls.append("shutdown"))
+    monkeypatch.setattr(P, "move_storage", lambda target, what, report: {})
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {})
+    before = P.load_config()
+    client = app_module.app.test_client()
+    try:
+        assert client.post("/api/storage/move", json={"target": str(tmp_path / "new"), "library": True}).status_code == 200
+        (jid, fn), = queues.pending
+        fn(lambda *a: None)
+        queues.update(jid, status="done")   # 直接執行了搬移：佇列裡標成做完，接用才不會被「排隊中的搬移」擋下
+        assert calls == ["shutdown"]   # 搬完才重開
+        assert client.post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+        assert calls == ["shutdown"] * 2
+    finally:
+        P.save_config(before)
+
+
+def test_restart_failure_is_logged_not_swallowed(app_module, monkeypatch):
+    import gpu_worker as G
+    import pipeline as P
+    from leihu.web import storage
+
+    logged = []
+    monkeypatch.setattr(P, "log_error", lambda where, e: logged.append((where, str(e))))
+    monkeypatch.setattr(G, "shutdown_all", lambda: (_ for _ in ()).throw(RuntimeError("關不掉")))
+    storage._restart_workers()   # 不丟出去：搬移本身已經成功
+    assert logged == [("搬移後重開處理程式", "關不掉")]
+
+
+# ---------------------------------------------------------------- A1
+
+
+def test_library_writer_since_reports_whether_library_was_swapped(app_module, monkeypatch):
+    import pipeline as P
+
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 7)
+    gen = P.library_gen()
+    with P.library_writer_since(gen) as same:
+        assert same
+        assert P._LIB_WRITERS[0] >= 1   # 登記成寫入者之後才比，接用插不進來
+    P.new_library_gen()
+    with P.library_writer_since(gen) as same:
+        assert not same
+    with P.library_writer_since(P.library_gen()) as same:
+        assert same
+
+
+def test_only_pipeline_touches_the_library_generation():
+    """其他地方一律用 library_gen()／library_writer_since()／new_library_gen()，不直接讀寫 STORAGE 的那個鍵。"""
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    files = [f for f in [*root.glob("*.py"), *(root / "leihu").rglob("*.py")] if f.name != "pipeline.py"]
+    assert len(files) > 20
+    hits = [f.relative_to(root).as_posix() for f in files if "adopt_gen" in f.read_text("utf-8")]
+    assert hits == []
+
+
 # ---------------------------------------------------------------- A8
 
 
@@ -81,6 +182,45 @@ def test_update_take_info_rereads_and_skips_deleted_takes(a2_song):
     assert json.loads((td / "t1.json").read_text("utf-8")) == {"acc": 0.1, "coach": "二"}
     (td / "t1.wav").unlink()
     assert P.update_take_info(td, "t1", lambda t: t.update(coach="三"), default={}) is False   # 錄音已經刪掉：不寫
+
+
+@pytest.mark.parametrize("kind", ["align", "coach"])
+def test_library_writer_is_never_entered_while_holding_song_locks(a2_song, app_module, monkeypatch, kind):
+    """A2 的鎖序：先登記成寫入者，再拿 _META_LOCK／_TAKE_LOCK。反過來的話，拿著鎖等搬移結束，搬移又在等這把鎖。"""
+    import contextlib
+    import json
+
+    import claude_api as C
+    import pipeline as P
+
+    real, seen = P.library_writer, []
+
+    @contextlib.contextmanager
+    def spy(*a, **k):
+        seen.append(P._META_LOCK._is_owned() or P._TAKE_LOCK._is_owned())
+        with real(*a, **k) as w:
+            yield w
+
+    monkeypatch.setattr(P, "library_writer", spy)
+    client = app_module.app.test_client()
+    if kind == "align":
+        from test_upstream_242 import claude_reply, heard
+
+        heard(a2_song, ("一", "二"))   # 2.4.2：Claude 對齊要有辨識結果和逐字時間
+        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(("一", "二")), {}))
+        r = client.post(f"/api/songs/{a2_song.name}/claude/align", json={"text": "一\n二"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert P.read_meta(a2_song)["lyrics_source"] == "claude" and (a2_song / "lyrics.lrc").exists()
+    else:
+        td = a2_song / "takes"
+        td.mkdir()
+        (td / "t1.json").write_text(json.dumps({"acc": 0.5, "mean": 0.0, "spread": 0.0, "key": 0, "speed": 1.0, "lines": []}), "utf-8")
+        (td / "t1.wav").write_bytes(b"x")
+        monkeypatch.setattr(C, "ask_text", lambda *a, **k: ("建議", {}))
+        r = client.post(f"/api/songs/{a2_song.name}/claude/coach", json={"take": "t1"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert json.loads((td / "t1.json").read_text("utf-8"))["coach"] == "建議"
+    assert seen and not any(seen)
 
 
 def test_setlist_add_counts_the_song(a2_song, app_module, monkeypatch, tmp_path):

@@ -90,10 +90,10 @@ def get_take(sid, tid):
 
 @bp.post("/api/songs/<sid>/takes/<tid>/rescore")
 def rescore_take(sid, tid):
-    d, j, w = _take_paths(sid, tid)
+    _, j, w = _take_paths(sid, tid)
     if not (j.exists() and w.exists()):
         abort(404)
-    jid = jobs.find("take", sid, tid) or jobs.submit("take", sid, lambda report: _score(d, tid, report), label=tid)
+    jid = jobs.find("take", sid, tid) or jobs.submit("take", sid, lambda report: _score(P.song_dir(sid), tid, report), label=tid)
     return jsonify(job=jid)
 
 
@@ -125,7 +125,7 @@ def _need_variant(d, sid, tid):
         return None
     label = f"{key}:{speed}"
     return vjobs.find("variant", sid, label) or vjobs.submit(
-        "variant", sid, lambda report: P.step_variant(d, key, speed, report), label=label)
+        "variant", sid, lambda report: P.step_variant(P.song_dir(sid), key, speed, report), label=label)  # 開始時才取路徑
 
 
 @bp.post("/api/songs/<sid>/takes/<tid>/mixprep")
@@ -241,6 +241,7 @@ def delete_take(sid, tid):
 
 @bp.post("/api/songs/<sid>/claude/coach")
 def claude_coach(sid):
+    gen = P.library_gen()   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
     d = P.song_dir(sid)
     tid = json_body().get("take")
     if not isinstance(tid, str) or not tid:   # fork（2.3.6 審查）：沒給或不是字串：照舊回 400，不是 500
@@ -265,6 +266,10 @@ def claude_coach(sid):
         "說明可能原因（例如起音偏低、高音撐不住、尾音下墜）和具體練法。不要用條列以外的格式，不要客套。"
     )
     text, usage = C.ask_text(prompt, 3000, "coach", title)
-    t["coach"] = text
-    P.atomic_write_text(j, json.dumps(t, ensure_ascii=False))
+    # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，用新的 LIB。
+    # 不用 song_dir：歌被刪了要照樣回傳建議（write_take_info 看到錄音不在就不寫）
+    with P.library_writer_since(gen) as same:
+        if same:   # 等回覆期間可能重新評分過：重讀、只補建議，不用舊資料蓋掉（A2：鎖由 update_take_info 拿）
+            # fork（M7）：等 Claude 回覆期間錄音可能被刪掉，照樣回傳建議
+            P.update_take_info(P.LIB / sid / "takes", tid, lambda x: x.__setitem__("coach", text), default=t)
     return jsonify(text=text, usage=usage)

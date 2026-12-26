@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import json
+import math
 import os
 import queue
 import re
@@ -402,9 +404,11 @@ def downloads_dir() -> Path:
     d = Path.home() / "Downloads"
     return d if d.exists() else Path.home()
 
+_SONG_ID_RE = re.compile(r"[a-z0-9]{6,16}")
+
 
 def song_dir(song_id: str) -> Path:
-    if not re.fullmatch(r"[a-z0-9]{6,16}", song_id or ""):
+    if not _SONG_ID_RE.fullmatch(song_id or ""):
         raise UserError("歌曲編號不正確")
     d = LIB / song_id
     if not d.exists():
@@ -478,6 +482,36 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8") -> None:
         tmp.unlink(missing_ok=True)
 
 
+def _finite_or_none(s: str):
+    """fork（Codex 審查）：1e309 這種溢位的數字不經過 parse_constant，json.loads 直接變成 inf，一樣轉成 None。"""
+    v = float(s)
+    return v if math.isfinite(v) else None
+
+
+def loads_untrusted(text: str):
+    """fork（S3 審查第 2 輪）：接用的歌曲庫裡的 JSON。NaN、Infinity 轉成 None：jsonify 會原樣輸出，
+    前端 JSON.parse 不接受，一首歌就讓整個歌曲庫列不出來。本程式自己不會寫出這些值。"""
+    return json.loads(text, parse_constant=lambda c: None, parse_float=_finite_or_none)
+
+
+_META_NUMS = ("created", "last_opened", "last_sung", "sung", "lufs")
+
+
+def _clean_meta(meta: dict) -> None:
+    """fork（S3 審查第 2 輪）：接用的歌曲庫裡型別不對的欄位，一首就讓清單、大量重新處理的排序或開歌丟例外；讀進來時先整理。
+    只改已經有的欄位，正常的資料不變。"""
+    for k in ("title", "artist"):
+        if meta.get(k) is not None and not isinstance(meta[k], str):
+            meta[k] = str(meta[k])
+    for k in _META_NUMS:
+        if k in meta and not isinstance(meta[k], (int, float)):
+            meta[k] = None
+    if not isinstance(meta.get("steps", {}), dict):
+        meta["steps"] = {}
+    if "notes" in meta:
+        meta["notes"] = [n for n in meta["notes"] if isinstance(n, str)] if isinstance(meta["notes"], list) else []
+
+
 def read_meta(d: Path) -> dict:
     p = d / "meta.json"
     with _META_LOCK:
@@ -485,11 +519,17 @@ def read_meta(d: Path) -> dict:
             return {}
         text = p.read_text("utf-8", errors="replace")
         try:
-            return json.loads(text)
+            meta = loads_untrusted(text)
+            if not isinstance(meta, dict):   # fork（S3 審查）：[]、null 原本在清單裡丟例外，整個歌曲庫打不開
+                raise json.JSONDecodeError("meta.json 不是物件", text, 0)
         except json.JSONDecodeError as e:
             meta = _repair_meta(d, text, e)
             write_meta(d, meta)   # 修好後存回去，下次就正常了
-            return meta
+    # fork（S3）：接用的歌曲庫裡 id 不可信，會被拿來拼 API 網址、找資料夾；一律用資料夾名
+    # （小寫：手動改成大寫的資料夾，不分大小寫的檔案系統照樣開得了）
+    meta["id"] = d.name.lower()
+    _clean_meta(meta)
+    return meta
 
 
 def _repair_meta(d: Path, text: str, err: Exception) -> dict:
@@ -497,7 +537,8 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
     先試著取出第一份完整的內容；完全讀不出來時，依資料夾裡的檔案重建基本資料，歌曲和錄音都不會不見。"""
     log_error(f"meta.json 壞掉，自動修復：{d.name}", err)
     try:
-        meta, _ = json.JSONDecoder().raw_decode(text.lstrip())
+        meta, _ = json.JSONDecoder(parse_constant=lambda c: None, parse_float=_finite_or_none).raw_decode(
+            text.lstrip())   # fork：NaN、溢位的數字同 loads_untrusted
         if isinstance(meta, dict) and meta.get("id"):
             return meta
     except Exception:
@@ -601,6 +642,11 @@ def save_song_cache(min_new: int = 30) -> bool:
     return True
 
 
+def _num(v) -> float:
+    """fork（S3 審查）：排序用。接用的歌曲庫裡 created 可能是字串或 null，混著比較會丟例外，整個清單出不來。"""
+    return v if isinstance(v, (int, float)) else 0
+
+
 def _song_entry(d: Path) -> dict | None:
     """一首歌在歌曲庫清單裡的資料。資料檔、歌詞、錄音都沒變時直接用上次整理好的（幾百首歌時差很多）。"""
     def mt(p: Path) -> int:
@@ -617,6 +663,8 @@ def _song_entry(d: Path) -> dict | None:
     except Exception as e:   # 一首歌的資料讀不出來，不要讓整個歌曲庫打不開
         log_error(f"list_songs {d.name}", e)
         return None
+    if not m:   # fork（S3 審查第 2 輪）：確認有 meta.json 之後歌剛好被刪掉，不要列出沒有編號的空白歌
+        return None
     rc = m.get("lyrics_recheck")
     if isinstance(rc, dict):
         try:
@@ -626,7 +674,7 @@ def _song_entry(d: Path) -> dict | None:
             m["lyrics_recheck"] = None
     takes = list_takes(d)
     m["takes"] = len(takes)
-    scored = [t["acc"] for t in takes if t.get("acc") is not None]
+    scored = [t["acc"] for t in takes if isinstance(t.get("acc"), (int, float))]   # fork（S3 審查）：接用的資料可能不是數字
     m["best"] = max(scored) if scored else None
     lp = d / "lyrics.lrc"
     if lp.exists():
@@ -661,14 +709,16 @@ def usage_score(m: dict, setlist_ids: set | None = None) -> float:
 
 
 def list_songs() -> list[dict]:
-    LIB.mkdir(exist_ok=True)
+    if not LIB.is_dir():   # 歌曲庫在沒接上的外接硬碟：讀取時不建資料夾，回空清單
+        return []
     out = []
     for d in LIB.iterdir():
-        if d.is_dir() and (d / "meta.json").exists():
+        # fork（S3）：資料夾名不是合法編號的歌本來就開不了（song_dir 擋掉），也不列出來
+        if d.is_dir() and _SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists():
             m = _song_entry(d)
             if m is not None:
                 out.append(m)
-    out.sort(key=lambda m: m.get("created", 0), reverse=True)
+    out.sort(key=lambda m: _num(m.get("created")), reverse=True)
     return out
 
 
@@ -800,7 +850,7 @@ def search_songs(q: str, scope: str = "all") -> dict:
 
 
 def _blank_song(title: str, **extra) -> str:
-    LIB.mkdir(exist_ok=True)
+    ensure_lib()
     sid = uuid.uuid4().hex[:10]
     d = LIB / sid
     d.mkdir()
@@ -1849,8 +1899,11 @@ def list_takes(d: Path) -> list[dict]:
         return []
     out = []
     for p in td.glob("*.json"):
+        if not all(c.isalnum() or c == "-" for c in p.stem):   # fork（S3）：和 _take_paths 一樣的規則，不合法的開不了
+            continue
         try:
-            t = json.loads(p.read_text("utf-8"))
+            t = loads_untrusted(p.read_text("utf-8"))
+            t["id"] = p.stem   # fork（S3）：id 會被拿來拼 API 網址，用檔名，不用 JSON 裡的
             t.pop("pitch", None)
             # 評分中途程式被關掉：超過 5 分鐘還在「評分中」就標成失敗，讓使用者可以重新評分或刪除
             if t.get("status") == "scoring" and time.time() - t.get("created", 0) > 300 and not t.get("_job"):
@@ -1858,7 +1911,7 @@ def list_takes(d: Path) -> list[dict]:
             out.append(t)
         except Exception:
             pass
-    out.sort(key=lambda t: t.get("created", 0), reverse=True)
+    out.sort(key=lambda t: _num(t.get("created")), reverse=True)
     return out
 
 
@@ -2303,6 +2356,76 @@ def save_categories(cats: list[str]) -> None:
 # ---------------------------------------------------------------- 歌曲庫／模型搬移（2.3.0）
 STORAGE = {"moving": False}   # 搬移中：擋住會寫進歌曲庫的操作
 
+# fork（69）：寫進歌曲庫的人（HTTP 寫入請求、背景歌詞搜尋、預先下載、補量響度、主唱補回檢查）先登記。
+# 搬移開始後不再有新的寫入者，搬移等目前的寫完才複製；不然複製途中寫進舊位置的東西，搬完就不見了
+_LIB_CV = threading.Condition()
+_LIB_WRITERS = [0]
+
+
+@contextlib.contextmanager
+def library_writer(wait: bool = True):
+    """寫進歌曲庫前用 with 包起來。搬移中：wait=True 等搬完（之後要用 LIB 重新取路徑），wait=False 丟 UserError。"""
+    with _LIB_CV:
+        while STORAGE["moving"]:
+            if not wait:
+                raise UserError("正在搬移歌曲庫，搬完才能操作歌曲（大約幾分鐘，進度在處理清單）")
+            _LIB_CV.wait(1)
+        _LIB_WRITERS[0] += 1
+    try:
+        yield
+    finally:
+        with _LIB_CV:
+            _LIB_WRITERS[0] -= 1
+            _LIB_CV.notify_all()
+
+
+@contextlib.contextmanager
+def library_write_slot():
+    """順手補寫用（開歌曲時補量響度、記演唱次數）：搬移中回傳 False（這次只讀，下次再補），
+    否則登記成寫入者、回傳 True。檢查和登記在同一把鎖內，不會看到「沒在搬移」之後搬移才開始。"""
+    cm = library_writer(wait=False)
+    try:
+        cm.__enter__()
+    except UserError:
+        yield False
+        return
+    try:
+        yield True
+    finally:
+        cm.__exit__(None, None, None)
+
+
+def library_gen() -> int:
+    """fork（A1）：換成另一個歌曲庫的次數。要等一陣子（連網、Claude 回覆、等搬移結束）才寫回的，等之前取一次，
+    寫回時用 library_writer_since 確認還是同一個歌曲庫：換了的話同編號的不是這首。搬移不算換，歌還是那些歌，搬完寫到新的位置。
+    背景掃描另外比對 LIB 的路徑：手上是舊位置列出的清單，搬移也要停下、下一輪重新掃。"""
+    return STORAGE.get("adopt_gen", 0)
+
+
+def new_library_gen() -> None:
+    """fork（A1）：接用了另一個歌曲庫，之前取的 library_gen() 都作廢。"""
+    STORAGE["adopt_gen"] = library_gen() + 1
+
+
+@contextlib.contextmanager
+def library_writer_since(gen: int):
+    """fork（A1）：library_writer() 加上「還是 gen 那個歌曲庫」的檢查：with library_writer_since(gen) as same，same 為 False 就不寫。
+    登記成寫入者之後才比：接用要等寫入者都結束，不會插在比完和寫入之間。"""
+    with library_writer():
+        yield library_gen() == gen
+
+
+def set_moving(on: bool) -> None:
+    with _LIB_CV:
+        STORAGE["moving"] = on
+        _LIB_CV.notify_all()
+
+
+def wait_library_idle(timeout: float) -> bool:
+    """等目前的寫入者都寫完；timeout 秒內沒等到回傳 False。"""
+    with _LIB_CV:
+        return _LIB_CV.wait_for(lambda: _LIB_WRITERS[0] == 0, timeout)
+
 
 def dir_size(p: Path) -> tuple[int, int]:
     """資料夾大小（位元組、檔案數）。"""
@@ -2352,12 +2475,30 @@ def _own_storage(p: Path, cfg: dict) -> bool:
     return p in (DEFAULT_LIB, DEFAULT_MODELS) or cfg.get("storage_own", {}).get(str(p)) == _dir_id(p)
 
 
+def _storage_print(p: Path) -> str:
+    """fork：舊位置現在的樣子（哪一個資料夾、每個檔案的大小和修改時間）。和搬走當時一樣才能刪；讀不到就是空的。"""
+    def fail(e: OSError):
+        raise e
+
+    try:
+        h = hashlib.sha256(_dir_id(p).encode("utf-8", "surrogatepass"))
+        for root, dirs, files in os.walk(p, onerror=fail):
+            dirs.sort()
+            for f in sorted(files):
+                full = os.path.join(root, f)
+                st = os.stat(full)
+                h.update(f"{os.path.relpath(full, p)}|{st.st_size}|{st.st_mtime_ns}\n".encode("utf-8", "surrogatepass"))
+        return h.hexdigest()
+    except OSError:
+        return ""
+
+
 def storage_info() -> dict:
     cfg = load_config()
     info = {"library": str(LIB), "models": str(MODELS),
             "library_default": LIB == DEFAULT_LIB, "models_default": MODELS == DEFAULT_MODELS,
             "library_missing": not LIB.exists(), "drives": drives(),
-            "old": [p for p in cfg.get("storage_old", []) if Path(p).exists()],
+            "old": [p for p in cfg.get("storage_old", []) if cfg.get("storage_print", {}).get(p) and Path(p).exists() and not _other_install(Path(p))],
             "moving": STORAGE["moving"]}
     for k, p in (("library", LIB), ("models", MODELS)):
         info[k + "_size"] = dir_size(p)[0] if p.exists() else 0
@@ -2400,18 +2541,24 @@ def move_storage(target: str, what: list[str], report) -> dict:
             raise UserError(f"找不到目前的{'歌曲庫' if k == 'library' else '模型'}資料夾：{src}")
         plan.append((k, src, dst))
     report("計算大小", 0.01)
+    prints = {src: _storage_print(src) for _k, src, _dst in plan}   # fork：要在列檔案之前：之後才多出來、改過的沒有複製到，不能刪
     need = 0
     files: list[tuple[Path, Path, int]] = []
+
+    def unreadable(e: OSError):
+        # 漏掉讀不到的檔案還回報成功的話，使用者刪舊位置就永久遺失
+        raise UserError(f"讀不到「{e.filename}」，已停止搬移（仍使用原本的位置）") from e
+
     for k, src, dst in plan:
-        for root, _dirs, fs in os.walk(src):
+        for root, _dirs, fs in os.walk(src, onerror=unreadable):
             for f in fs:
                 s = Path(root) / f
-                if f.endswith((".part", ".tmp")) or ".part" in f:
+                if re.search(r"\.(tmp|part(-Frag\d+)?)$", f):   # fork：只看結尾。「歌詞.part2.lrc」是使用者的檔案，漏掉的話刪舊位置就永久遺失
                     continue   # 下載到一半的暫存檔不搬
                 try:
                     size = s.stat().st_size
-                except OSError:
-                    continue
+                except OSError as e:
+                    unreadable(e)
                 files.append((s, dst / s.relative_to(src), size))
                 need += size
     free = shutil.disk_usage(tgt.anchor).free
@@ -2419,6 +2566,8 @@ def move_storage(target: str, what: list[str], report) -> dict:
         raise UserError(f"空間不夠：需要 {need / 1e9:.1f} GB，{tgt.anchor} 只剩 {free / 1e9:.1f} GB")
     done, t0, last = 0, time.time(), 0.0
     try:
+        for _k, _src, dst in plan:   # 空的歌曲庫／模型資料夾也要建：不然搬完自訂位置不存在，之後匯入一律「找不到歌曲庫資料夾」
+            dst.mkdir(parents=True, exist_ok=True)
         for s, d, size in files:
             d.parent.mkdir(parents=True, exist_ok=True)
             with open(s, "rb") as fi, open(d, "wb") as fo:
@@ -2446,16 +2595,20 @@ def move_storage(target: str, what: list[str], report) -> dict:
         a, b = dir_size(dst)
         exp = sum(sz for s, d, sz in files if _inside(d, dst))
         if a != exp:
-            shutil.rmtree(dst, ignore_errors=True)
+            for _k, _src, dst2 in plan:   # fork：先複製好的那一項也要清，不然重試同一個位置會被擋（已經有檔案）
+                shutil.rmtree(dst2, ignore_errors=True)
             raise UserError("核對失敗：新位置的檔案總大小不符，已停止搬移（仍使用原本的位置）")
-    cfg = load_config()
-    old = list(cfg.get("storage_old", []))
-    for k, src, dst in plan:
-        cfg[k + "_dir"] = str(dst)
-        if str(src) not in old:
-            old.append(str(src))
-    cfg["storage_old"] = old
-    save_config(cfg)
+    with CONFIG_LOCK:
+        cfg = load_config()
+        old = list(cfg.get("storage_old", []))
+        for k, src, dst in plan:
+            cfg[k + "_dir"] = str(dst)
+            cfg["storage_print"] = {**cfg.get("storage_print", {}), str(src): prints[src] if _own_storage(src, cfg) else ""}
+            cfg["storage_own"] = {**cfg.get("storage_own", {}), str(dst): _dir_id(dst)}
+            if str(src) not in old:
+                old.append(str(src))
+        cfg["storage_old"] = old
+        save_config(cfg)
     _apply_storage()
     try:
         _SONG_CACHE.clear()
@@ -2474,31 +2627,66 @@ def delete_old_storage(path: str) -> None:
     p = Path(path)
     if _inside(LIB, p) or _inside(MODELS, p) or _inside(p, LIB) or _inside(p, MODELS):
         raise UserError("這是目前正在使用的位置，不能刪除")
-    shutil.rmtree(p, ignore_errors=True)
-    cfg["storage_old"] = [x for x in old if x != path]
-    save_config(cfg)
+    known = cfg.get("storage_print", {}).get(path)
+    not_ours = UserError("這裡不是這份練唱台自己建的，或搬走之後內容有變動，別的練唱台可能還在用，不能刪除。確定不要的話，請自己刪除資料夾")
+    if not known or known != _storage_print(p):
+        raise not_ours
+    # 例如搬走後又在原處（或它裡面）裝了原版：裡面已經是原版的檔案
+    if _other_install(p) or any("desktop.py" in files for _root, _dirs, files in os.walk(p)):
+        raise UserError("這個資料夾裝著另一份練唱台，還在用這裡的檔案，不能刪除")
+    # fork：先改名再刪。有檔案開著就改不了名，不會刪到一半；改名後別的程式也不會再寫進來，這時比對的才算數
+    tmp = p.with_name(f"{p.name}.deleting-{uuid.uuid4().hex[:8]}")
+    stuck = "有些檔案刪不掉（可能被其他程式開著），關掉相關程式後再試一次"
+    try:
+        p.rename(tmp)
+    except OSError as e:
+        raise UserError(f"舊位置 {p} {stuck}") from e
+    same = known == _storage_print(tmp)
+    if same:
+        shutil.rmtree(tmp, ignore_errors=True)
+    if tmp.exists():   # 放回原處：舊位置留在清單上，剩下的檔案才有人管
+        with contextlib.suppress(OSError):
+            tmp.rename(p)
+        raise UserError(f"舊位置 {tmp if tmp.exists() else p} {stuck}") if same else not_ours
+    with CONFIG_LOCK:   # 刪很久：重新讀一次再改
+        cfg = load_config()
+        cfg["storage_old"] = [x for x in cfg.get("storage_old", []) if x != path]
+        for k in ("storage_own", "storage_print"):   # 別的練唱台之後可能用同一個位置
+            cfg.get(k, {}).pop(path, None)
+        save_config(cfg)
 
 
 def adopt_storage(path: str) -> dict:
     """換電腦、外接硬碟：直接改用一個已經有歌曲庫的資料夾（例如從舊電腦整個複製過來的），不複製檔案。
     path 可以是含有 library／models 的資料夾，或 library 資料夾本身。"""
-    global LIB, MODELS
+    global LIB, MODELS, _GPU_INFO
     p = Path(path.strip().strip('"'))
     if not p.is_absolute() or not p.exists():
         raise UserError("找不到這個資料夾")
     lib = p / "library" if (p / "library").is_dir() else p
-    n = sum(1 for d in lib.iterdir() if (d / "meta.json").exists()) if lib.is_dir() else 0
+    # fork（S3 審查）：和 list_songs 一樣只算資料夾名是合法編號的，不然接用成功卻是空的歌曲庫
+    n = sum(1 for d in lib.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists()) if lib.is_dir() else 0
     if not n:
         raise UserError("這個資料夾裡沒有練唱台的歌曲庫（找不到任何歌曲）")
-    cfg = load_config()
-    cfg["library_dir"] = str(lib)
     out = {"library": str(lib), "songs": n}
-    models = lib.parent / "models"
-    if lib.name == "library" and (models / "uvr").is_dir():
-        cfg["models_dir"] = str(models)
-        out["models"] = str(models)
-    save_config(cfg)
+    with CONFIG_LOCK:
+        cfg = load_config()
+        cfg["library_dir"] = str(lib)
+        models = lib.parent / "models"
+        if lib.name == "library" and (models / "uvr").is_dir() and not _other_install(models):   # fork：那一份解除安裝時會刪掉它的模型
+            cfg["models_dir"] = str(models)
+            out["models"] = str(models)
+        for q in (lib, models):   # fork：接用來的不算自己的
+            cfg.get("storage_own", {}).pop(str(q), None)
+        save_config(cfg)
     _apply_storage()
+    if "models" in out:   # 別台電腦複製來的模型資料夾：顯示卡探測結果是那台的，重新探測
+        try:
+            (MODELS / "gpu_probe.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        _GPU_INFO = None
+        _GPU_PROBING["on"] = False   # 這次開程式已經在背景探測過的話，不重設就不會再探測，狀態一直是「不知道」
     try:
         _SONG_CACHE.clear()
     except Exception:

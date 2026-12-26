@@ -3,6 +3,7 @@ yt-dlp 路徑裡的 %、分類名稱截斷、快捷鍵重複、請求格式錯�
 
 from __future__ import annotations
 
+import io
 import subprocess
 import sys
 import types
@@ -35,6 +36,18 @@ def test_ensure_lib_default_creates_parents(P, monkeypatch, tmp_path):
     monkeypatch.setattr(P, "LIB", lib)
     P.ensure_lib()
     assert lib.is_dir()
+
+
+def test_custom_missing_library_is_not_created(P, client, monkeypatch, tmp_path):
+    lib = tmp_path / "usb" / "library"   # 自訂位置，外接硬碟沒接上
+    monkeypatch.setattr(P, "LIB", lib)
+    with pytest.raises(P.UserError):
+        P.ensure_lib()
+    assert P.list_songs() == []
+    r = client.post("/api/songs", data={"file": (io.BytesIO(b"x"), "a.mp3")}, content_type="multipart/form-data")
+    assert r.status_code == 400 and "找不到歌曲庫資料夾" in r.get_json()["error"]
+    assert client.get("/api/songs").get_json() == []
+    assert not lib.exists() and not lib.parent.exists()   # 讀取、匯入都沒有悄悄建出空的歌曲庫
 
 
 # ---------------------------------------------------------------- gpu_worker.t_whisper
@@ -135,6 +148,26 @@ def test_hotkey_duplicate_compares_parsed_keys(P, client):
     assert not P.CONFIG_PATH.exists()   # 沒有存進設定
 
 
+# ---------------------------------------------------------------- 請求格式錯誤回 400
+
+
+@pytest.mark.parametrize("method, url, body", [
+    ("post", "/api/categories", [1, 2]),                       # body 不是物件
+    ("post", "/api/categories", {"action": "add", "name": 5}),
+    ("post", "/api/hotkeys", {"combos": ["Ctrl+X"]}),
+    ("post", "/api/config", {"anthropic_api_key": 5}),
+    ("post", "/api/jobs/x/move", {"delta": "abc"}),
+    ("post", "/api/open-url", {"url": 5}),
+    ("post", "/api/storage/delete-old", "text"),
+])
+def test_bad_request_types_are_400(P, client, monkeypatch, tmp_path, method, url, body):
+    lib = tmp_path / "lib"
+    lib.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    r = getattr(client, method)(url, json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
+
+
 def test_key_speed_overflow_is_400(app_module):
     import pipeline as P
     from leihu.web.common import _key_speed
@@ -152,6 +185,58 @@ def test_pause_all_with_non_object_body_toggles(app_module, client, monkeypatch)
     assert r.status_code == 200 and r.get_json()["paused"] == (not jobs.paused)
 
 
+# ---------------------------------------------------------------- 更新、刪除舊位置
+
+
+def test_update_refused_while_moving(P, client, monkeypatch):
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "can_install", True)
+    monkeypatch.setitem(UPDATE, "state", "")
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    r = client.post("/api/update/install")
+    assert r.status_code == 400 and "搬移" in r.get_json()["error"]
+    assert UPDATE["state"] == ""   # 沒有開始下載安裝檔
+
+
+@pytest.fixture
+def old_storage(P, monkeypatch, tmp_path):
+    lib, models, old = tmp_path / "lib", tmp_path / "models", tmp_path / "old"
+    for p in (lib, models, old / "library"):
+        p.mkdir(parents=True)
+    (old / "library" / "x.wav").write_bytes(b"x")
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "MODELS", models)
+    cfg = P.load_config()
+    cfg["storage_old"] = [str(old)]
+    cfg["storage_print"] = {str(old): P._storage_print(old)}   # 自己的、搬走後沒變過：不然不能刪（test_storage_ops.py）
+    P.save_config(cfg)
+    return old
+
+
+def test_delete_old_storage_keeps_entry_when_files_remain(P, old_storage, monkeypatch):
+    monkeypatch.setattr(P.shutil, "rmtree", lambda *a, **k: None)   # 例如檔案被其他程式開著，刪不掉
+    with pytest.raises(P.UserError, match="刪不掉"):
+        P.delete_old_storage(str(old_storage))
+    assert P.load_config()["storage_old"] == [str(old_storage)]   # 留著，之後還能再刪
+
+
+def test_delete_old_storage_removes_entry_after_delete(P, old_storage):
+    P.delete_old_storage(str(old_storage))
+    assert not old_storage.exists() and P.load_config()["storage_old"] == []
+
+
+def test_delete_old_storage_route_respects_storage_lock(P, client, old_storage):
+    from leihu.web import storage
+
+    assert storage._STORAGE_OP.acquire(blocking=False)
+    try:
+        r = client.post("/api/storage/delete-old", json={"path": str(old_storage)})
+    finally:
+        storage._STORAGE_OP.release()
+    assert r.status_code == 400 and old_storage.exists()
+
+
 # ---------------------------------------------------------------- Codex 審查（第 1 輪）
 
 
@@ -165,6 +250,46 @@ def song(P, monkeypatch, tmp_path):
     (d / "meta.json").write_text(json.dumps({"id": d.name, "title": "t", "steps": {}, "lyrics_source": "whisper"}), "utf-8")
     monkeypatch.setattr(P, "LIB", lib)
     return d
+
+
+def test_move_refused_while_update_downloading(P, client, monkeypatch, tmp_path):
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "state", "downloading")
+    r = client.post("/api/storage/move", json={"target": str(tmp_path / "new"), "library": True})
+    assert r.status_code == 400 and "更新" in r.get_json()["error"]
+
+
+def test_update_refused_while_move_queued(P, client, monkeypatch):
+    from leihu.web.common import jobs
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "can_install", True)
+    monkeypatch.setitem(UPDATE, "state", "")
+    monkeypatch.setattr(jobs, "find", lambda kind, song, label: "j1" if (kind, label) == ("storage", "move") else None)
+    r = client.post("/api/update/install")
+    assert r.status_code == 400 and UPDATE["state"] == ""
+
+
+def test_delete_old_refused_while_moving(P, client, old_storage, monkeypatch):
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    r = client.post("/api/storage/delete-old", json={"path": str(old_storage)})
+    assert r.status_code == 400 and old_storage.exists()
+
+
+def test_lyrics_get_rewrite_rechecks_source_under_lock(P, client, song, monkeypatch):
+    """GET 讀到的是辨識歌詞，寫回前使用者存了手動歌詞：不能照舊的來源把手動歌詞改掉。"""
+    (song / "lyrics.lrc").write_text("a\nX\n", "utf-8")
+    monkeypatch.setattr(P, "strip_hallucinations", lambda t: t.replace("X\n", ""))
+    rewrite = P.rewrite_text
+
+    def racing(path, fn):
+        P.update_meta(song, lyrics_source="manual")   # 寫回之前，手動歌詞剛存進來
+        return rewrite(path, fn)
+
+    monkeypatch.setattr(P, "rewrite_text", racing)
+    assert client.get(f"/api/songs/{song.name}/lyrics").status_code == 200
+    assert (song / "lyrics.lrc").read_text("utf-8") == "a\nX\n"
 
 
 @pytest.mark.parametrize("url, body", [
@@ -254,6 +379,55 @@ def test_review2_field_types_are_400(P, client, song, url, body):
     assert r.status_code == 400, r.get_data(as_text=True)
 
 
+@pytest.mark.parametrize("url", ["/api/storage/delete-old", "/api/storage/adopt"])
+def test_storage_ops_refused_while_update_downloading(P, client, old_storage, monkeypatch, url):
+    from leihu.web.update import UPDATE
+
+    monkeypatch.setitem(UPDATE, "state", "downloading")
+    r = client.post(url, json={"path": str(old_storage)})
+    assert r.status_code == 400 and "更新" in r.get_json()["error"]
+    assert old_storage.exists()
+
+
+# ---------------------------------------------------------------- 第三份審查（後端）
+
+
+def test_move_empty_library_creates_target(P, monkeypatch, tmp_path):
+    lib, tgt = tmp_path / "lib", tmp_path / "new"
+    lib.mkdir()
+    tgt.mkdir()
+    monkeypatch.setattr(P, "LIB", lib)
+    monkeypatch.setattr(P, "_apply_storage", lambda: None)
+    out = P.move_storage(str(tgt), ["library"], lambda *a: None)
+    assert Path(out["library"]).is_dir()   # 空的也要建：不然之後匯入一律「找不到歌曲庫資料夾」
+
+
+@pytest.mark.parametrize("case", ["same", "adopted", "moving"])
+def test_lyrics_candidates_backfill_checks_library(P, client, song, monkeypatch, case):
+    """舊歌第一次開歌詞面板時補做線上比對：上網不佔寫入者；搜尋期間接用了別的歌曲庫（同編號不是這首）或正在搬移，就不寫回，
+    照樣回傳（沒有候選）。"""
+    import contextlib
+
+    (song / "lyrics_auto.lrc").write_text("[00:01.00]測", "utf-8")
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 1)
+    seen = {}
+
+    def fetch(meta, *a, **k):
+        seen["writers"] = P._LIB_WRITERS[0]
+        if case == "adopted":
+            P.STORAGE["adopt_gen"] = 2
+        return ([], {})
+
+    monkeypatch.setattr(P, "fetch_candidates", fetch)
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda d, cfg, **k: seen.setdefault("stored", k["pre"]))
+    if case == "moving":
+        monkeypatch.setattr(P, "library_write_slot", contextlib.contextmanager(lambda: (yield False)))
+    r = client.get(f"/api/songs/{song.name}/lyrics/candidates")
+    assert r.status_code == 200 and r.get_json()["results"] == []
+    assert seen["writers"] == 0
+    assert ("stored" in seen) is (case == "same")
+
+
 def test_repair_meta_bad_escapes_keep_raw_text(P, tmp_path):
     d = tmp_path / "rv2421song"
     d.mkdir()
@@ -276,6 +450,23 @@ def test_category_order_dedupes_and_checks_type(P, client, song):
     assert client.post("/api/categories", json={"action": "order", "order": 5}).status_code == 400
     r = client.post("/api/categories", json={"action": "order", "order": ["c", "c", ["x"], "a"]})
     assert r.get_json() == ["c", "a", "b"]
+
+
+def test_adopt_storage_resets_gpu_probe(P, monkeypatch, tmp_path):
+    import json
+
+    root = tmp_path / "old-pc"
+    (root / "library" / "rv2421song").mkdir(parents=True)
+    (root / "library" / "rv2421song" / "meta.json").write_text(json.dumps({"id": "rv2421song"}), "utf-8")
+    (root / "models" / "uvr").mkdir(parents=True)
+    (root / "models" / "gpu_probe.json").write_text("{}", "utf-8")
+    monkeypatch.setattr(P, "LIB", P.LIB)
+    monkeypatch.setattr(P, "MODELS", P.MODELS)
+    monkeypatch.setattr(P, "_GPU_INFO", {"ok": False})
+    monkeypatch.setitem(P._GPU_PROBING, "on", True)   # 這次開程式已經在背景探測過
+    P.adopt_storage(str(root))
+    assert not (root / "models" / "gpu_probe.json").exists() and P._GPU_INFO is None
+    assert P._GPU_PROBING["on"] is False   # 狀態輪詢會再開一次背景探測
 
 
 def test_share_opts_types_and_duplicates(P, app_module):
@@ -315,3 +506,18 @@ def test_apply_storage_survives_wrong_config_types(P, monkeypatch, cfg):
     P.CONFIG_PATH.write_text(cfg, "utf-8")
     P._apply_storage()   # 模組載入時就跑：丟例外的話伺服器起不來
     assert P.LIB == P.DEFAULT_LIB and P.MODELS == P.DEFAULT_MODELS
+
+
+def test_adopt_restarts_workers_while_queue_frozen(P, client, monkeypatch, tmp_path):
+    """解凍後才關處理程式的話，剛開始的評分工作用的程式會被殺掉。"""
+    from leihu.web import common, storage
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    seen = []
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(P.LIB)})
+    monkeypatch.setattr(storage, "_restart_workers", lambda: seen.append(common.jobs.frozen))
+    assert client.post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert seen == [True] and common.jobs.frozen is False
