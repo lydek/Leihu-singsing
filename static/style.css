@@ -9,10 +9,11 @@
   --line: #d5dbe2;
   --lane: #e8ecf0;
   --lane-k: #dde2e8;
-  --melody: #c06a14;
+  /* 淺色模式文字對比 ≥ 4.5:1（在 --bg、--panel 上都是；色相不變，只調暗） */
+  --melody: #a55b11;
   --voice: #1d78bb;
-  --good: #2c8f5c;
-  --bad: #cc4237;
+  --good: #267c50;
+  --bad: #c53d32;
   --accent: #0f6f73;
   --accent-ink: #ffffff;
   --shade: rgba(23, 32, 41, .06);
@@ -49,8 +50,13 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--ink); font: 14px/1.55 var(--sans); }
+/* fork（2.4.2.1 實測）：捲軸改成跟主題一致的淡色；頁面以外（歌詞框、清單）用細的 */
+:root { scrollbar-color: color-mix(in srgb, var(--muted) 45%, transparent) transparent; }
+body * { scrollbar-width: thin; }
 [hidden] { display: none !important; }
 button, select, input, textarea { font: inherit; color: inherit; }
+/* 連點按鈕或勾選項時，文字不要被反白 */
+button, label:has(input[type=checkbox], input[type=radio]) { user-select: none; }
 h1 { font-size: 20px; margin: 0; font-weight: 600; letter-spacing: .02em; }
 h2 { font-size: 13px; margin: 0; font-weight: 600; letter-spacing: .08em; color: var(--muted); }
 
@@ -61,25 +67,26 @@ h2 { font-size: 13px; margin: 0; font-weight: 600; letter-spacing: .08em; color:
 }
 button:hover, .btn:hover { border-color: var(--muted); }
 a.btn { color: inherit; text-decoration: none; }
-button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, .btn:focus-within {
+button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible, .btn:focus-within, .take:focus-visible {
   outline: 2px solid var(--accent); outline-offset: 1px;
 }
+select:focus-visible { outline-offset: -2px; }   /* 打開的系統選單緊貼框的下緣，焦點框畫在外面會被蓋住下半 */
 button:disabled { opacity: .45; cursor: default; }
 .primary { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); font-weight: 600; }
 .ghost { background: transparent; border-color: transparent; }
 .ghost:hover { background: var(--shade); border-color: transparent; }
 .danger { color: var(--bad); }
-.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.on, .ghost.on:hover { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
 select, input[type=text], input[type=search], input[type=password], textarea {
   border: 1px solid var(--line); background: var(--bg); border-radius: 7px; padding: 5px 8px;
 }
 input[type=range] { accent-color: var(--accent); }
 
-.bar {
-  position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: 10px;
+header.bar {   /* 頂部導覽列；只認 header，麥克風音量條（.meter .bar）不會套到 */
+  position: sticky; top: 0; z-index: 5; display: flex; flex-wrap: wrap; align-items: center; gap: 10px;   /* 窄視窗折成兩行，標題不被拆開 */
   padding: 10px 20px; background: var(--panel); border-bottom: 1px solid var(--line);
 }
-.logo { font-family: var(--lyric); font-size: 22px; letter-spacing: .12em; }
+.logo { font-family: var(--lyric); font-size: 22px; letter-spacing: .12em; white-space: nowrap; }
 .logo small { font-family: var(--mono); font-size: 11px; color: var(--muted); letter-spacing: 0; margin-left: 6px; }
 .tab { border: none; background: none; padding: 6px 10px; border-radius: 6px; color: var(--muted); }
 .tab.cur { color: var(--ink); background: var(--shade); font-weight: 600; }
@@ -101,6 +108,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
   text-align: center; margin-bottom: 16px;
 }
 .drop.over { border-color: var(--accent); color: var(--ink); background: var(--shade); }
+.drop.compact { padding: 6px 12px; margin-bottom: 10px; font-size: 13px; }   /* C29（新前端）：已經有歌時縮成一行，拖放照常 */
 .jobs { display: grid; gap: 8px; margin-bottom: 16px; }
 .job { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 4px 12px; padding: 10px 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px; }
 .job .meter { grid-column: 1 / -1; height: 4px; background: var(--lane-k); border-radius: 2px; overflow: hidden; }
@@ -108,6 +116,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .job.error { border-color: var(--bad); }
 .job .job-x, .job .job-stop { padding: 0 8px; line-height: 1.4; color: var(--muted); font-size: 13px; }
 .job .err { grid-column: 1 / -1; color: var(--bad); font-size: 13px; }
+.job .lbl, .job .err { min-width: 0; overflow-wrap: anywhere; }   /* 很長的歌名、路徑、錯誤訊息換行，不撐破卡片 */
 
 .songs { border-top: 1px solid var(--line); }
 .song {
@@ -127,6 +136,12 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .song .m { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; color: var(--muted); font-size: 12px; }
 .song .acts { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 .song .acts select[data-a="redo"] { flex: 0 0 auto; width: 8.5em; }
+.song .pick { width: 18px; height: 18px; margin: 0; }
+.pick-bar { padding: 8px 10px; margin: 8px 0 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+.pop.menu.todo-pop { min-width: 300px; max-width: 360px; font-size: 13px; color: var(--ink); }
+.todo-pop button { display: block; }
+.todo-pop small { display: block; margin-top: 2px; font-size: 12px; color: var(--muted); white-space: normal; }
+.todo-note { padding: 6px 10px; }
 .song .note { grid-column: 1 / -1; font-size: 12px; color: var(--bad); display: flex; align-items: flex-start; gap: 6px; }
 .song .note.info { color: var(--muted); }
 .song .note > span { flex: 1; min-width: 0; }
@@ -144,7 +159,8 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 /* 練唱 */
 .p-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 12px; }
 .stage { position: relative; background: var(--panel); border: 1px solid var(--line); border-radius: 12px; overflow: hidden; }
-.roll-wrap { position: relative; height: clamp(260px, 44vh, 460px); }
+.roll-wrap { position: relative; --lh: 90px; height: clamp(140px, min(44vh, 100vh - 315px - max(90px, var(--lh) * var(--ls, 1))), 460px); }   /* fork：矮視窗先縮旋律區，「調整歌詞」那一列才看得到；--lh 是三行歌詞的高度，跟著 A−／A＋ 放大 */
+.stage:has(.lyr.furi) .roll-wrap { --lh: 125px; }   /* 標音的行高比較大 */
 #roll { display: block; width: 100%; height: 100%; cursor: crosshair; touch-action: none; }
 .hud {
   position: absolute; right: 12px; top: 30px; padding: 6px 10px; border-radius: 8px;
@@ -157,7 +173,7 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
   color: var(--muted); font-size: 15px;
 }
 .lyr { position: relative; padding: 10px 72px 10px; border-top: 1px solid var(--line); text-align: center; min-height: 112px; --ls: 1; }
-.lyr-prev { font-family: var(--lyric); font-size: calc(15px * var(--ls)); color: var(--muted); opacity: .7; min-height: 1.5em; }
+.lyr-prev { font-family: var(--lyric); font-size: calc(15px * var(--ls)); color: var(--muted); opacity: .9; min-height: 1.5em; }
 .lyr-size { position: absolute; right: 8px; top: 6px; display: flex; gap: 2px; z-index: 2; }
 .lyr-size button { padding: 2px 7px; font-size: 12px; color: var(--muted); }
 .lyr-now { position: relative; display: inline-block; font-family: var(--lyric); font-size: calc(clamp(22px, 3.2vw, 34px) * var(--ls)); line-height: 1.35; }
@@ -201,8 +217,23 @@ main { padding: 20px; max-width: 1280px; margin: 0 auto; }
 .pop.menu { min-width: 200px; padding: 6px; gap: 2px; }
 .pop.menu button { width: 100%; text-align: left; justify-content: flex-start; background: transparent; border-color: transparent; }
 .pop.menu button:hover { background: var(--shade); }
-.pop.menu button.on { background: var(--shade); color: var(--ink); font-weight: 600; }
+.pop.menu button.on { background: var(--accent); color: var(--accent-ink); font-weight: 600; }
 .pop.menu hr { border: 0; border-top: 1px solid var(--line); margin: 4px 2px; }
+/* fork：新前端的選單是原生 popover（頂層，點外面、Esc 由瀏覽器關閉），用 anchor positioning 貼著按鈕，
+   放不下就翻到另一邊；舊前端的 .pop 沒有 popover 屬性，不受影響 */
+.pop[popover] { color: var(--ink); }
+.pop[popover]:not(.menu) { gap: 8px; }
+.pop[popover] .pop-row { min-height: 32px; }   /* 滑桿那幾列和按鈕列一樣高，行距才會一致 */
+.pop[popover]:not(:popover-open) { display: none; }   /* .pop 設了 display: grid，關著時要蓋回去 */
+@supports (position-area: block-end) {
+  .pop[popover] { position: fixed; inset: auto; margin: 6px 0; position-area: block-start span-inline-start;
+    position-try-fallbacks: flip-block, flip-inline, flip-block flip-inline; }
+  .pop.down[popover] { position-area: block-end span-inline-end; }
+  .song .acts .pop[popover] { position-area: block-end span-inline-start; }   /* 歌曲列右邊的「⋯」往下、對齊按鈕右緣 */
+}
+@supports not (position-area: block-end) {
+  .pop[popover] { position: fixed; inset: auto; margin: 0; }   /* lib/pops.ts 的 place() 照按鈕位置設 left、top */
+}
 .adj-row { display: none; flex-wrap: wrap; gap: 6px; align-items: center; padding: 8px 14px; border-top: 1px solid var(--line); background: var(--shade); }
 body.adj .adj-row, body.live .adj-row { display: flex; }
 body:not(.live) #lv-flag { display: none; }   /* 平常用播放列上的「歌詞待修」，直播模式才用微調列這顆 */
@@ -218,7 +249,14 @@ body:not(.live) #lv-flag { display: none; }   /* 平常用播放列上的「歌�
 #play { min-width: 64px; justify-content: center; }
 
 .panels { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 14px; margin-top: 14px; align-items: start; }
+/* C26（新前端）：寬螢幕兩欄，左欄混音＋演唱上下疊，右欄歌詞；1fr 那一列吃掉歌詞比較長多出來的高度，左欄不會被拉開 */
+@media (min-width: 900px) {
+  .panels.two-col { grid-template-columns: minmax(300px, 2fr) minmax(360px, 3fr); grid-template-rows: auto 1fr; }
+  .panels.two-col > .lyr-panel { grid-column: 2; grid-row: 1 / span 2; }
+}
 .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; padding: 14px; display: grid; gap: 10px; min-width: 0; }
+/* fork（2.4.2.1 實測）：唯一的一欄不跟著最寬的內容撐開（麥克風名稱很長時 <select> 會把「我的演唱」撐到蓋住歌詞面板） */
+.panel { grid-template-columns: minmax(0, 1fr); }
 .row { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
 .fader { display: grid; grid-template-columns: 70px minmax(0, 1fr) 36px; align-items: center; gap: 8px; }
 .fader span:last-child { text-align: right; color: var(--muted); font-size: 12px; }
@@ -231,7 +269,9 @@ textarea { width: 100%; min-height: 160px; resize: vertical; font-family: var(--
 .take .score { font-family: var(--mono); font-size: 18px; font-weight: 600; }
 .take .sub { font-size: 12px; color: var(--muted); }
 .detail { display: grid; gap: 6px; font-size: 13px; }
-.detail .line { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; align-items: center; }
+.detail .line { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px; align-items: center; }   /* 句子、循環、命中率 */
+/* 句子太長時截斷（按鈕預設 nowrap；inline-flex 上的 ellipsis 沒作用，改成 block） */
+.detail .line > button:first-child { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .coach { white-space: pre-wrap; font-size: 13.5px; line-height: 1.7; padding: 10px; background: var(--bg); border-radius: 8px; }
 .rec { color: var(--bad); }
 .rec.live { background: var(--bad); color: #fff; border-color: var(--bad); }
@@ -248,8 +288,8 @@ textarea { width: 100%; min-height: 160px; resize: vertical; font-family: var(--
 .cats { display: flex; gap: 6px; flex-wrap: wrap; flex: 1 1 400px; min-width: 0; }
 .cat { border-radius: 99px; padding: 4px 12px; font-size: 13px; }
 .cat .n { font-family: var(--mono); font-size: 11px; color: var(--muted); margin-left: 4px; }
-.cat.cur { background: var(--ink); color: var(--bg); border-color: var(--ink); }
-.cat.cur .n { color: inherit; opacity: .7; }
+.cat.cur { background: var(--accent); color: var(--accent-ink); border-color: var(--accent); }
+.cat.cur .n { color: inherit; }
 .cat.add { border-style: dashed; color: var(--muted); }
 .cat-input { border-radius: 99px; width: 9em; font-size: 13px; padding: 4px 10px; }
 #lib-q { flex: 0 1 280px; min-width: 160px; }
@@ -289,24 +329,38 @@ button.chip { background: transparent; cursor: pointer; font: inherit; font-size
 a.tab { text-decoration: none; font-size: 14px; }
 
 /* 設定 */
-.modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; place-items: center; z-index: 20; padding: 16px; }
 .sheet { background: var(--panel); border-radius: 12px; border: 1px solid var(--line); width: min(560px, 100%); max-height: 90vh; overflow: auto; padding: 18px; display: grid; gap: 12px; }
+/* fork：對話框是原生 <dialog class="sheet">（showModal）；舊前端的 .modal 外框已隨舊前端刪除 */
+dialog.sheet { color: var(--ink); margin: auto; max-width: calc(100% - 32px); }
+dialog.sheet > form { display: grid; gap: 12px; }   /* C27（新前端）：編輯資訊包成 form，欄位間距照 .sheet */
+dialog.sheet:not([open]) { display: none; }   /* .sheet 和 .set-sheet 設了 display，關著時要蓋回去 */
+dialog.sheet::backdrop { background: rgba(0,0,0,.4); overflow: hidden; overscroll-behavior: contain; }
+dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不帶動後面的頁面 */
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .field { display: grid; gap: 4px; }
 .field > span { font-size: 12px; color: var(--muted); }
 .mods { display: flex; gap: 6px; flex-wrap: wrap; }
 .toast {
-  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 30;
+  position: fixed; left: 50%; bottom: 20px; transform: translateX(-50%); z-index: 70;   /* fork（2.4.2 同步）：蓋在逐字微調視窗（.ft 60）上面，存檔失敗看得到 */
   background: var(--ink); color: var(--bg); padding: 8px 14px; border-radius: 8px; max-width: min(90vw, 560px);
 }
+.toast[popover] { inset: calc(var(--bar-h, 56px) + 8px) auto auto 50%; margin: 0; border: 0; overflow: visible; pointer-events: none; }   /* fork：新前端的 toast 是 popover（頂層，蓋過對話框）；放在導覽列下面，下方常用的按鈕（微調列、直播列）不會被蓋住；上面沒有按鈕，點擊穿過去 */
 
 @media (max-width: 640px) {
   main { padding: 12px; }
-  .bar { padding: 8px 12px; flex-wrap: wrap; }
+  header.bar { padding: 8px 12px; }
   .logo small, #claude-chip { display: none; }
   .song { grid-template-columns: 1fr; }
   .song .acts { justify-content: flex-start; }
+  .pop.menu.todo-pop { min-width: 0; width: min(360px, 100%); }
 }
-@media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+  /* 判定字不跳動、不位移，只停留後淡出（jpop 最後一格是透明：直接縮成 .01ms 會整個看不到判定）；倒數不脈動 */
+  .judge .j { animation: jfade 1.1s linear forwards !important; }
+  .lyr-count.pulse { animation: none !important; }
+}
+@keyframes jfade { 0%, 75% { opacity: 1; } 100% { opacity: 0; } }
 
 /* 1.2：旋律／歌詞比例分隔條 */
 .split { height: 10px; cursor: row-resize; display: flex; align-items: center; justify-content: center; border-top: 1px solid var(--line); touch-action: none; }
@@ -381,7 +435,7 @@ a.tab { text-decoration: none; font-size: 14px; }
 .stage.nomel .lyr-prev { font-size: calc(20px * var(--ls)); }
 .stage.nomel .lyr-now { font-size: calc(clamp(30px, 4.4vw, 52px) * var(--ls)); align-self: center; }
 .stage.nomel .lyr-next { font-size: calc(22px * var(--ls)); }
-#lyr-next3 { opacity: .7; }
+#lyr-next3 { opacity: .9; }
 #mel-mode:disabled { opacity: .5; }
 /* 直播歌詞設定 */
 .ov-opts { display: grid; grid-template-columns: auto 1fr; gap: 8px 12px; align-items: center; }
@@ -421,8 +475,10 @@ a.tab { text-decoration: none; font-size: 14px; }
 
 /* ------------------------------------------------------------ 直播模式（精簡版面） */
 .live-bar { display: none; }
+/* #app 排成上下兩塊：標題列折成兩行時，下面自動變矮（原本寫死 100vh - 56px，折行時底部會被切掉） */
+body.live #app { display: flex; flex-direction: column; height: 100vh; }
 body.live main { max-width: none; padding: 10px 12px; display: grid; grid-template-columns: minmax(240px, 300px) minmax(0, 1fr); gap: 12px;
-  height: calc(100vh - 56px); box-sizing: border-box; }
+  flex: 1; min-height: 0; width: 100%; box-sizing: border-box; }
 body.live #view-lib { display: flex; flex-direction: column; min-height: 0; }
 body.live #view-lib > :not(.lib-tools):not(#songs):not(#live-queue) { display: none !important; }
 body.live .lib-tools { flex-direction: column; align-items: stretch; gap: 6px; margin: 0 0 6px; }
@@ -442,7 +498,8 @@ body.live .p-head { margin: 0; }
 body.live .p-head h1 { font-size: 20px; }
 body.live .stage { flex: 1; display: flex; flex-direction: column; min-height: 0; }
 body.live .stage .roll-wrap, body.live .stage .split { display: none; }
-body.live .stage .lyr { flex: 1; border-top: 0; display: flex; flex-direction: column; justify-content: center; gap: .35em; padding: 24px 72px; }
+body.live .stage .lyr { flex: 1; min-height: 0; overflow: hidden; border-top: 0; display: flex; flex-direction: column; justify-content: center; gap: .35em; padding: 24px 72px; }
+@media (max-height: 700px) { body.live .stage .lyr { padding: 8px 72px; } }   /* 矮視窗：只縮上下留白；左右照舊，避開右上角的 A−／A＋ */
 body.live .stage .lyr-more { display: block; }
 body.live .stage .lyr-prev { font-size: calc(22px * var(--ls)); }
 body.live .stage .lyr-now { font-size: calc(clamp(32px, 4.6vw, 60px) * var(--ls)); align-self: center; }
@@ -454,7 +511,7 @@ body.live .live-bar { display: grid; gap: 8px; background: var(--panel); border:
 body.live .live-bar .row { flex-wrap: wrap; gap: 6px; align-items: center; }
 .lv-vol { display: inline-flex; align-items: center; gap: 6px; margin-left: 8px; }
 .lv-vol input { width: 160px; }
-@media (max-width: 760px) { body.live main { grid-template-columns: 1fr; height: auto; } body.live #songs { max-height: 30vh; } }
+@media (max-width: 760px) { body.live #app { height: auto; } body.live main { grid-template-columns: 1fr; height: auto; } body.live #songs { max-height: 30vh; } }
 
 /* 待唱清單、前奏倒數 */
 .live-queue { display: none; }
@@ -465,10 +522,13 @@ body.live .live-queue .row { gap: 6px; align-items: center; }
 .lq-item .n { color: var(--muted); font-family: var(--mono); font-size: 12px; }
 .lq-item .t { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .lq-item button { padding: 0 8px; }
+.lq-acts { display: flex; gap: 2px; }
+.lq-acts button { width: 26px; padding: 2px 0; justify-content: center; font-size: 13px; line-height: 1.4; }   /* 每列四顆一樣寬，上下對齊 */
+.live-row { position: relative; }   /* fork（F15）：「＋」是並排的按鈕 */
 .live-song { position: relative; padding-right: 36px; }
-.live-song .add { position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 6px;
+.live-row .add { padding: 0; position: absolute; right: 6px; top: 50%; transform: translateY(-50%); width: 24px; height: 24px; border-radius: 6px;
   display: grid; place-items: center; color: var(--accent); border: 1px solid var(--line); background: var(--panel); font-weight: 700; }
-.live-song .add:hover { background: var(--accent); color: var(--accent-ink, #fff); }
+.live-row .add:hover { background: var(--accent); color: var(--accent-ink, #fff); }
 .lyr-count { position: absolute; left: 50%; top: 8px; transform: translateX(-50%); z-index: 2; min-width: 1.6em; padding: 0 .3em;
   font: 800 calc(34px * var(--ls))/1.2 var(--sans); color: var(--melody); text-align: center; pointer-events: none; }
 .lyr-count.pulse { animation: cpulse .9s ease-out; }
@@ -477,12 +537,15 @@ body.live .lyr-count { font-size: calc(48px * var(--ls)); }
 
 /* 自訂快捷鍵 */
 .hk-field { display: grid; gap: 6px; }
-.hk-list { display: grid; gap: 4px; }
-.hk-row { display: grid; grid-template-columns: minmax(8em, 1fr) minmax(10em, auto) auto auto minmax(0, auto); gap: 6px; align-items: center; }
+/* 每列用 subgrid 共用 .hk-list 的欄：各列欄寬一致；「被其他程式佔用」放到下一行，不會把那一列往左推 */
+.hk-list { display: grid; gap: 4px 6px; grid-template-columns: minmax(8em, 1fr) minmax(12em, auto) auto auto; }
+.hk-row { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; row-gap: 2px; align-items: center; }
+.hk-row .hk-st { grid-column: 2 / -1; }
+.hk-row .hk-st:empty { display: none; }
 .hk-row .hk-key { font-family: var(--mono); font-size: 13px; min-width: 12em; }
 .hk-row .hk-key.rec { border-color: var(--accent); color: var(--accent); }
 .hk-row .hk-st { color: var(--bad); font-size: 12px; }
-@media (max-width: 640px) { .hk-row { grid-template-columns: 1fr auto auto; } .hk-row .lb { grid-column: 1 / -1; } }
+@media (max-width: 640px) { .hk-list { grid-template-columns: 1fr auto auto; } .hk-row .lb, .hk-row .hk-st { grid-column: 1 / -1; } }
 .hk-field > label.row { display: flex; align-items: center; gap: 6px; }
 .hk-row .hk-key { justify-self: stretch; }
 .live-hold { border-color: var(--accent); }
@@ -537,14 +600,27 @@ body:not(.yt-on) .yt-only { display: none !important; }
 /* 2.4.2：歌詞文字框上方的搜尋列 */
 .lrc-tools { gap: 6px; }
 .lrc-tools input[type=search] { flex: 0 1 220px; min-width: 120px; }
+.lrc-tools .find { display: flex; gap: 6px; align-items: center; flex: 0 1 auto; min-width: 0; }   /* C26：搜尋框和 ▲▼ 不拆行 */
 .lrc-tools button { padding: 2px 8px; }
 #lrc-view { min-height: 260px; }
 
 /* 2.4.2：歌詞逐字微調視窗（一次看三句） */
 .ft { position: fixed; inset: 0; z-index: 60; background: var(--bg); display: flex; flex-direction: column; gap: 10px; padding: 0 0 10px; }
+html.ft-open { overflow: hidden; }   /* fork（2.4.2.1 實測）：逐字微調視窗蓋滿畫面，底下不捲動、不顯示捲軸 */
 .ft[hidden] { display: none; }
-.ft-head { display: flex; align-items: center; gap: 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.ft-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; padding: 10px 18px; border-bottom: 1px solid var(--line); background: var(--panel); }
+.ft-head > * { white-space: nowrap; }   /* 窄螢幕時整顆換行，不要把按鈕字擠成一字一行 */
+#ft-song { flex: 1 1 8em; min-width: 0; overflow: hidden; text-overflow: ellipsis; }   /* 寬螢幕：歌名先縮成省略號，按鈕留在同一列 */
 .ft-bar, .ft-sel, .ft-keys { padding: 0 18px; }
+#ft-play { min-width: 8.5em; justify-content: center; }   /* 播放、暫停字數不同，旁邊的按鈕不跟著移動 */
+.ab { display: inline-flex; gap: 4px; min-width: 6.8em; }   /* 「循環 A–B」「設 B ✕」「取消 A–B」寬度不同，旁邊的按鈕不跟著移動、不換行 */
+.ab > :first-child { flex: 1; justify-content: center; }
+.ab .x { padding: 5px 9px; }
+.ab-tune, .ab-tune > span, .ab-slot { display: inline-flex; align-items: center; gap: 4px; }
+.ab-tune { gap: 10px; }
+.ab-tune button { width: 26px; padding: 5px 0; justify-content: center; }
+.ab-slot { gap: 10px; min-width: 250px; }   /* 換成 A–B 的秒數時一樣寬，時間軸不會移動 */
+body.live .transport > .ab, body.live .transport > .ab-slot { display: none; }
 .ft-legend { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--muted); }
 .ft-legend i { display: inline-block; width: 10px; height: 10px; border-radius: 3px; margin-left: 8px; }
 .ft-cv { flex: 1; min-height: 280px; margin: 0 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); touch-action: none; width: calc(100% - 36px); }
@@ -553,8 +629,13 @@ body:not(.yt-on) .yt-only { display: none !important; }
 .ft-sel-info { display: grid; min-width: 110px; }
 .ft-keys { display: flex; flex-wrap: wrap; gap: 6px 18px; font-size: 12px; }
 .ft-keys b { color: var(--ink); }
+.keys-tbl { border-collapse: collapse; justify-self: start; }
+.keys-tbl td { padding: 4px 12px 4px 0; vertical-align: top; }
+.keys-tbl td:first-child { white-space: nowrap; }
+.keys-tbl kbd { font: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 
 .ft-why { color: var(--warn, #e0a040); margin-left: 8px; font-size: 12px; }
+#ft-sel-why { flex: 1 1 8em; min-width: 0; margin-left: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--melody); }
 #ft-check[hidden] { display: none; }
 
 /* 2.4.3：旋律區中間的短暫提示（例如「自動對齊完成」），約 3 秒後淡出 */
@@ -567,3 +648,87 @@ body:not(.yt-on) .yt-only { display: none !important; }
 
 /* 2.4.4：幾百首歌時，畫面外的歌先不排版，歌曲庫開啟和切換比較快 */
 #songs > .song { content-visibility: auto; contain-intrinsic-size: auto 92px; }
+/* fork：介面檢視。--bar-h 是頂部導覽列目前的高度（App.vue 量，窄視窗會折成兩行） */
+.pick-bar { position: sticky; top: calc(var(--bar-h, 56px) + 6px); z-index: 4; box-shadow: 0 -8px 0 var(--bg); }   /* 多選：往下捲也按得到；陰影蓋住和導覽列之間的縫 */
+html:has(.pick-bar) { scroll-padding-top: calc(var(--bar-h, 56px) + 140px); }   /* 鍵盤移到的歌不被多選列蓋住（窄視窗會折成三行） */
+.lib-right { flex-wrap: wrap; }
+.p-head h1 { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }   /* 長歌名不佔第二行，全名在 title */
+@media (min-width: 641px) { .p-head { flex-wrap: nowrap; } #p-chips { flex: none; } }
+/* fork：各尺寸檢查 */
+body:not(.live) #lib-q { flex: 1 1 160px; }   /* 搜尋框和旁邊的選單排同一行，不自己掉到第二行；窄視窗換行時佔滿一行 */
+body.live .cats { flex: none; }   /* 直的排列時 flex-basis 會變成高度，把分類按鈕拉高 */
+@media (max-width: 760px) { body.live main { grid-template-columns: minmax(0, 1fr); } }   /* 長歌名不把頁面撐寬 */
+/* 內容比視窗高的對話框：最後一列（關閉）固定在下緣，不用捲到底才按得到 */
+dialog.sheet:not(.set-sheet) { scroll-padding-bottom: 64px; }
+dialog.sheet:not(.set-sheet) > .row:last-child, dialog.sheet > form > .row:last-child { position: sticky; bottom: -18px; z-index: 1; margin-bottom: -18px; padding: 8px 0 18px; background: var(--panel); }
+.ls-results { max-height: 36vh; overflow-y: auto; grid-template-columns: minmax(0, 1fr); }   /* 搜尋結果多時自己捲，下面的「貼上正確歌詞」才看得到 */
+/* fork：歌詞面板的分頁（換歌詞、對時間、文字／匯出）。選取的除了顏色還有底線 */
+.lyr-tabs { display: flex; overflow-x: auto; border-bottom: 1px solid var(--line); }
+.lyr-tabs button { position: relative; flex: none; padding: 8px 14px; border: 0; border-radius: 6px 6px 0 0; background: none; color: var(--muted); }
+.lyr-tabs button:focus-visible { outline-offset: -2px; }
+.lyr-tabs [aria-selected="true"] { color: var(--accent); }
+.lyr-tabs [aria-selected="true"]::after { content: ""; position: absolute; inset: auto 0 0; border-bottom: 3px solid var(--accent); }
+.lyr-pane, #lsd-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.lyr-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; }
+.lyr-sec h3 { margin: 0; font-size: 14px; }
+.to-top { position: fixed; right: 16px; bottom: 16px; z-index: 4; background: var(--panel); box-shadow: 0 4px 16px rgb(0 0 0 / .25); }   /* fork：捲下去才出現 */
+body:not(.live) main { padding-bottom: 64px; }   /* 捲到底時「最上面」不蓋住最後一列的按鈕 */
+/* fork：歌曲庫表格。一首歌一個 tbody；窄視窗放不下四欄，疊成一首一塊 */
+.song-table { width: 100%; border-collapse: collapse; }
+.song-table .song { display: table-row-group; }
+.song-table thead th { white-space: nowrap; }
+.song-table thead { border-bottom: 1px solid var(--line); }
+.song-table th { padding: 6px; font-size: 12px; font-weight: 600; text-align: left; color: var(--muted); overflow-wrap: normal; }
+.song-table .artist-head th, .song-table .sim-head th { padding-top: 16px; font-size: 13px; }
+.song-table td { padding: 8px 6px; }
+.song-table .c-song { width: 45%; }
+.song-table .c-len { font-size: 12px; color: var(--muted); white-space: nowrap; }
+.song-table .c-acts { width: 1px; }
+.song-table .acts { flex-wrap: nowrap; }
+.song-table .acts button { white-space: nowrap; }
+.song-table .c-note { padding-top: 0; }
+.lib-pager { justify-content: center; margin: 12px 0; scroll-margin-top: calc(var(--bar-h, 56px) + 8px); }
+@media (min-width: 761px) { .song-table .m { min-width: 180px; } }
+@media (max-width: 760px) {
+  .song-table, .song-table tbody, .song-table .song, .song-table th { display: block; }
+  .song-table thead { display: none; }
+  .song-table .song { padding: 8px 0; }
+  .song-table .song tr { display: flex; flex-wrap: wrap; align-items: center; }
+  .song-table td { padding: 3px 4px; }
+  .song-table .c-song { flex: 1 1 calc(100% - 40px); width: auto; }
+  .song-table .c-acts, .song-table .c-note { flex: 1 1 100%; width: auto; }
+  .song-table .acts { flex-wrap: wrap; justify-content: flex-start; }
+}
+/* fork：大量資料下的排版。很長又不換行的字串（路徑、底線檔名）只能讓自己換行，不能撐寬整列、整個面板 */
+.song td { min-width: 0; overflow-wrap: anywhere; }
+.ls-item { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.field { grid-template-columns: minmax(0, 1fr); }
+.field select { min-width: 0; max-width: 100%; }
+.set-pane { grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.set-pane button { overflow-wrap: normal; }
+.set-pane select { min-width: 0; max-width: 100%; }
+.take > div, .trow .tx, .coach, #p-title, .toast, .lyr, #sh-files span { min-width: 0; overflow-wrap: anywhere; }
+/* 會一直長的清單各自捲動，不把下面的歌推出好幾個畫面 */
+.jobs { max-height: 40vh; overflow: auto; }
+.job .num { min-width: 4ch; text-align: right; }   /* 9% 變 100% 時，旁邊的歌名不重新折行、卡片不跳高 */
+body:not(.live) .lib-tools { align-items: flex-start; }
+body:not(.live) .cats { max-height: 8.5rem; overflow: auto; padding: 2px; }
+.sl-items { max-height: 40vh; }
+.sl-items .num { flex: none; min-width: 11ch; white-space: nowrap; }
+.sl-items label > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+.batch-item .s { white-space: normal; overflow-wrap: anywhere; }   /* 找不到的原因、已在歌曲庫寫在最後面，不能截掉 */
+/* 長歌詞：目前這句縮到下一句的大小就不再縮，改成換行（practice/engine.ts 的 fitLyrNow） */
+.lyr-now.wrap { display: block; }
+.lyr-now.wrap .base, .lyr-now.wrap .fill { white-space: normal; }
+.lyr-now.wrap .fill { right: 0; }
+body.live .stage .lyr { justify-content: safe center; }   /* 放不下時只裁下面，上一句和目前這句留著 */
+body.live .stage .lyr > * { flex-shrink: 0; }   /* 長句折行時各行不壓扁、不疊在一起 */
+@media (max-width: 900px) {
+  .lyr, .stage.nomel .lyr, body.live .stage .lyr { padding: 30px 12px 10px; }   /* 左右留白讓給歌詞，A−／A＋ 改成佔上面那一條 */
+}
+@media (max-width: 640px) {
+  .pick-bar { padding: 6px 8px; }
+  .pick-bar select { flex: 1 1 8em; min-width: 0; }
+  .pick-bar .spacer { display: none; }
+  .pick-bar > button:last-child { margin-left: auto; }
+}

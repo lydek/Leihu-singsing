@@ -1,0 +1,20 @@
+{
+  "name": "leihu-frontend",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vue-tsc --noEmit && vite build && node scripts/build-help.mjs",
+    "preview": "vite preview",
+    "test": "node scripts/check-lyrics.mts && node scripts/check-keys.mts && node scripts/check-sources.mts && node scripts/check-kana.mts && node scripts/check-lib.mts && node scripts/check-mic.mts && node scripts/check-engine.mts && node scripts/check-lyrics-panel.mts && node scripts/check-fine-tune.mts && node scripts/check-share.mts"
+  },
+  "dependencies": {
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^6.1.1",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.2",
+    "vue-tsc": "^3.4.1"
+  }
+}
