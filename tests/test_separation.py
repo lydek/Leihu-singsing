@@ -147,3 +147,21 @@ def test_lyrics_passes_raise_oom_only_when_overlapping(song, monkeypatch, app_mo
         with pytest.raises(RuntimeError):
             P.step_lyrics(song, dict(CFG), lambda *a: None)
     assert seen == [True, False]
+
+
+def test_whisper_worker_raises_oom_when_asked(monkeypatch):
+    """r2-3：子程式的 t_whisper：raise_oom 為真時 OOM 直接丟出去，不改用 CPU 重跑。"""
+    import types
+
+    import gpu_worker as G
+
+    class Model:
+        model = types.SimpleNamespace(unload_model=lambda: None)
+
+        def transcribe(self, *a, **k):
+            raise RuntimeError("CUDA failed with error out of memory")
+
+    P = types.SimpleNamespace(_whisper_model=lambda cfg, raise_oom=False, cpu_int8=False: Model(),
+                              pick_language=lambda *a: ("ja", ""), PITCH_SR=16000)
+    with pytest.raises(RuntimeError, match="out of memory"):
+        G.t_whisper(P, lambda *a: None, np.zeros(16000, np.float32), {}, "", False, raise_oom=True)

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import shutil
 import subprocess
@@ -81,6 +82,38 @@ def test_5_hello_after_spawn_gave_up_is_closed(app_module):
         pool._hello(c)
     assert late.closed and bad.closed and broken.closed and not ok.closed
     assert pool.hello == {"tok1": (2, ok)}
+
+
+def test_11_stalled_pitch_falls_back_through_cpu_call(app_module, monkeypatch):
+    """顯示卡卡住、音高分析改用 CPU：CPU 處理程式也開不起來時要是統一的錯誤（worker_unavailable），不是 WorkerFailed。"""
+    import gpu_worker as G
+
+    monkeypatch.setattr(G, "_BROKEN", {"until": 0.0, "why": ""})
+
+    def stalled(*a, **k):
+        raise G.GpuStalled("卡住")
+
+    def no_cpu(*a, **k):
+        raise G.WorkerFailed("開不起來")
+    monkeypatch.setattr(G.POOL, "call", stalled)
+    monkeypatch.setattr(G.CPU_POOL, "call", no_cpu)
+    monkeypatch.setattr(G, "_gate", lambda progress: contextlib.nullcontext())
+    with pytest.raises(Exception) as e:
+        G.call("pitch", 1)
+    assert getattr(e.value, "worker_unavailable", False)
+
+
+def test_11_cpu_fallback_uses_the_reason_read_with_the_check(app_module, monkeypatch):
+    """10 分鐘到期那一刻別的執行緒清掉 _BROKEN：原因要用判斷時一起讀到的那一份。"""
+    import time
+
+    import gpu_worker as G
+
+    monkeypatch.setattr(G, "_BROKEN", {"until": time.time() + 60, "why": "DLL 載入失敗"})
+    got = []
+    monkeypatch.setattr(G, "_cpu_fallback", lambda name, args, progress, kw, why: got.append(why))
+    G.call("pitch", 1)
+    assert got == ["DLL 載入失敗"]
 
 
 # ---------------------------------------------------------------- 顯示卡一次做幾個工作
