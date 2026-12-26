@@ -81,6 +81,37 @@ def test_restart_failure_is_logged_not_swallowed(app_module, monkeypatch):
     assert logged == [("搬移後重開處理程式", "關不掉")]
 
 
+# ---------------------------------------------------------------- A4
+
+
+def test_live_background_jobs_survive_restart_with_their_label(app_module, monkeypatch, tmp_path):
+    """直播中暫停的背景工作，除了整理歌曲庫與主唱檢查，都要存進 queue.json，重開後用同一個標籤排回去。
+    新加的背景工作標籤沒有 _resubmit 分支時，會落到「步驟清單」那條路、標籤變掉，這裡會失敗。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    sent = []
+    monkeypatch.setattr(P, "song_dir", lambda sid: tmp_path)
+    monkeypatch.setattr(P, "read_meta", lambda d: {})
+    monkeypatch.setattr(P, "process_song", lambda sid, steps: (lambda report: None))
+    monkeypatch.setattr(B.jobs, "find", lambda *a: None)
+    monkeypatch.setattr(B.jobs, "submit", lambda kind, sid, fn, label=None: sent.append(label))
+    monkeypatch.setattr(B, "submit_unfinished", lambda sid, steps, label=None: sent.append(label))
+    monkeypatch.setattr(B, "queue_fine", lambda sid: sent.append("fine"))
+    monkeypatch.setattr(B, "queue_max", lambda sid: sent.append("max"))
+    skipped = {"compact", "leadfix"}
+    assert skipped < P.LIVE_BACKGROUND
+    restored = [k for k, v in P.JOB_KINDS.items() if v["restore"]]   # 登記要排回的每一種，不只直播中暫停的
+    assert {*(P.LIVE_BACKGROUND - skipped), "all", "back"} <= set(restored)
+    for label in restored:
+        assert B._restorable(label), label
+        sent.clear()
+        B._resubmit("abc0000001", label)
+        assert sent == [label], label
+    for label in skipped:
+        assert not B._restorable(label), label
+
+
 # ---------------------------------------------------------------- A1
 
 

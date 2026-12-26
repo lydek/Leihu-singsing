@@ -22,7 +22,6 @@ from .common import (
     _locked,
     _no_store,
     _safe_name,
-    after_process,
     apply_sheet,
     body_field,
     jobs,
@@ -31,11 +30,15 @@ from .common import (
     prerender_key,
     queue_fine,
     queue_max,
+    require_hq_vocal,
+    submit_all,
+    submit_steps,
     submit_unfinished,
+    submit_upgrade,
     unfinished_steps,
-    use_variant,
     vjobs,
     yt_submit,
+    use_variant,
 )
 from .live import _SETLIST_LOCK, _setlist_read
 
@@ -93,17 +96,7 @@ def add_song():
     cat = request.form.get("category") or None
     if cat in P.load_categories():
         P.update_meta(P.song_dir(sid), category=cat)
-    steps = ["import", "separate", "pitch", "lyrics"]
-    proc = P.process_song(sid, steps)
-
-    def run(report, sid=sid):
-        proc(report)
-        try:
-            after_process(sid)
-        except Exception as e:   # 移調預跑等後續工作失敗，不影響這首歌已經處理好
-            P.log_error("after_process", e)
-    jid = jobs.submit("process", sid, run, label="all")
-    return jsonify(id=sid, job=jid)
+    return jsonify(id=sid, job=submit_all(sid))
 
 
 _YT_ADD_LOCK = threading.Lock()   # 連按兩次「加入」：同一個網址不建兩首
@@ -447,7 +440,7 @@ def reprocess(sid):
     if body.get("max_quality"):
         return jsonify(job=queue_max(sid))
     label = ",".join(steps)
-    jid = jobs.find("process", sid, label) or jobs.submit("process", sid, P.process_song(sid, steps), label=label)
+    jid = jobs.find("process", sid, label) or submit_steps(sid, steps)
     return jsonify(job=jid)
 
 
@@ -571,13 +564,9 @@ def edit_categories():
 def upgrade_separation():
     """2.1.0：把還沒用新的人聲模型（BS-Roformer）處理過的歌，排進佇列重新分離＋分析旋律（歌詞、錄音不動）。
     排在佇列最後、直播中會暫停，所以可以放著慢慢跑。"""
-    if not P.hqv_ready():
-        P.start_hqv_download()
-        raise P.UserError("高品質人聲模型（約 640 MB）還在下載，下載完成後再按一次")
-    if P.vocal_model(P.load_config()) != P.HQ_VOCAL:
-        raise P.UserError("目前「人聲分離品質」設定不會用高品質模型（標準，或沒有顯示卡），升級不會有差別")
-    n = 0
-    with _SETLIST_LOCK:
+    require_hq_vocal()
+    n, sl = 0, set()
+    with _SETLIST_LOCK, contextlib.suppress(P.UserError):   # fork：只用來排順序，歌單檔暫時讀不到也照做
         sl = {i.get("id") for i in _setlist_read()["items"]}
     songs = sorted(P.list_songs(), key=lambda m: (-P.usage_score(m, sl), -(m.get("created") or 0)))   # 常唱的先做
     unfinished = 0
@@ -600,6 +589,6 @@ def upgrade_separation():
             continue
         if s.get("vocal_model") == "bs_roformer":
             continue
-        jobs.submit("process", s["id"], P.process_song(s["id"], ["separate", "pitch"]), label="upgrade")
+        submit_upgrade(s["id"])
         n += 1
     return jsonify(queued=n, unfinished=unfinished)

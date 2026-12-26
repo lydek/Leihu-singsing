@@ -841,6 +841,24 @@ def test_compact_library_does_not_yield_without_progress(P, song):
     assert msgs[-1].startswith("完成")
 
 
+@pytest.mark.parametrize("error", [None, OSError("x")])
+def test_key_change_waits_for_the_song_being_compacted(app_module, P, song, monkeypatch, error):
+    """壓縮到這首時才按升降 KEY：等這首壓縮完再轉，不然讀到一半檔案會從 WAV 換成 FLAC。"""
+    from leihu.web.common import vjobs
+
+    waits = []
+
+    def compact(d, *a):
+        waits.append([vjobs.wait_for({"song": s}) for s in (SID, "othersong1")])
+        if error:
+            raise error
+        return 0
+
+    monkeypatch.setattr(P, "compact_song", compact)
+    P.compact_library(lambda *a: None)
+    assert [True, False] in waits and not vjobs.wait_for({"song": SID})
+
+
 def test_compact_progress_shows_small_sizes(P, song, monkeypatch):
     """省不到 0.1 GB 用 MB；只加了標記、檔案反而大一點時不顯示 -0.0。"""
     for saved, text in ((-50, "完成：省下 0 MB"), (52_000_000, "完成：省下 52 MB"), (2_340_000_000, "完成：省下 2.3 GB")):

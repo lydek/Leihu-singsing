@@ -389,6 +389,23 @@ def test_config_saved_while_it_is_being_read(app_module, monkeypatch, tmp_path, 
     assert P.load_config()["font"] == "new"
 
 
+def test_locked_setlist_does_not_stop_work_that_only_sorts_by_it(client, monkeypatch):
+    """歌單檔暫時讀不到：背景掃描、全部升級只拿它排順序，照樣做。"""
+    import pipeline as P
+    from leihu.web import background, library
+
+    def locked():
+        raise P.UserError("歌單檔暫時讀不到，請再試一次")
+    listed = []
+    for m in (background, library):
+        monkeypatch.setattr(m, "_setlist_read", locked)
+    monkeypatch.setattr(library, "require_hq_vocal", lambda: None)
+    monkeypatch.setattr(P, "list_songs", lambda: listed.append(1) or [])
+    background._lead_fix_scan()
+    assert listed == [1]
+    assert client.post("/api/upgrade-separation").status_code == 200
+
+
 def test_setlist_that_cannot_be_read_is_not_overwritten(client, monkeypatch, tmp_path):
     """歌單檔暫時讀不到：這次不記，不能當成空歌單接著存檔，蓋掉這一場。"""
     from leihu.web import live

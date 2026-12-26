@@ -13,13 +13,16 @@ import pipeline as P
 
 from .common import (
     _VARIANT_USED,
-    after_process,
     jobs,
     prerender_key,
     queue_fine,
     queue_max,
     resume_steps,
+    submit_all,
+    submit_back,
+    submit_steps,
     submit_unfinished,
+    submit_upgrade,
     unfinished_steps,
     vjobs,
     yt_submit,
@@ -493,6 +496,21 @@ def _lead_gap(sid: str) -> float | None:
             return None
 
 
+def _live_light_scan(tried: set) -> None:
+    # fork（2.3.6 審查）：搬移、切換歌曲庫中不排（會排到別的歌曲庫）；登記成寫入者，掃到排完之間不會開始搬移
+    with P.library_write_slot() as w:
+        if not w:
+            return
+        for s in P.list_songs():
+            sid = s["id"]
+            if not s.get("live_light") or sid in tried:
+                continue
+            if _busy(sid):   # fork（2.3.6 審查）：任何排隊中、處理中的處理工作都算（原本漏了 resume、unfinished、步驟標籤）
+                continue
+            submit_upgrade(sid, auto=True)
+            tried.add(sid)
+
+
 def live_light_upgrade() -> None:
     """直播中匯入、先用輕量模型處理的歌：直播結束後自動用高品質模型重新分離＋分析旋律（歌詞、錄音不動）。
     upgrade 是背景工作，萬一又開播會自動暫停。"""
@@ -501,23 +519,9 @@ def live_light_upgrade() -> None:
     while True:
         try:
             cfg = P.load_config()
-            if not P.live_status(cfg)["hold"] and P.hq_models_ready(cfg):
-                for s in P.list_songs():
-                    sid = s["id"]
-                    if not s.get("live_light") or sid in tried:
-                        continue
-                    if any(jobs.find("process", sid, lb) for lb in ("upgrade", "max", "fine", "all", "youtube")):
-                        continue
-                    proc = P.process_song(sid, ["separate", "pitch"])
-
-                    def run(report, sid=sid, proc=proc):
-                        proc(report)
-                        try:
-                            prerender_key(sid)   # 重新分軌會清掉舊的移調版本
-                        except Exception as e:
-                            P.log_error("live_light_upgrade prerender", e)
-                    jobs.submit("process", sid, run, label="upgrade")
-                    tried.add(sid)
+            # fork（Codex r5-3）：高品質這次執行已停用時不排，等下次開程式再試
+            if not P.live_status(cfg)["hold"] and P.hq_models_ready(cfg) and not P.hq_disabled(cfg):
+                _live_light_scan(tried)
         except Exception as e:
             P.log_error("live_light_upgrade", e)
         time.sleep(120)
@@ -575,10 +579,7 @@ _QUEUE_READY = threading.Event()
 
 
 def _restorable(label: str) -> bool:
-    if label in ("all", "fine", "max", "upgrade"):
-        return True
-    parts = label.split(",") if label else []
-    return bool(parts) and all(x in ("import", "separate", "pitch", "lyrics") for x in parts)
+    return P.job_kind(label)["restore"]   # fork：哪些要排回登記在 P.JOB_KINDS；登記了卻沒有 _resubmit 分支，測試會失敗
 
 
 def _queue_snapshot() -> list[dict]:
@@ -619,6 +620,9 @@ def _resubmit(sid: str, label: str) -> None:
     if not P.song_dir(sid).exists() or jobs.find("process", sid, label):
         return
     meta = P.read_meta(P.song_dir(sid))
+    if label == "back":
+        submit_back(sid)
+        return
     if label == "fine":
         if not meta.get("fine_done"):
             queue_fine(sid)
@@ -630,12 +634,7 @@ def _resubmit(sid: str, label: str) -> None:
             pass   # 最高品質模型不在了：不排
         return
     if label == "upgrade":
-        proc = P.process_song(sid, ["separate", "pitch"])
-
-        def run(report, sid=sid, proc=proc):
-            proc(report)
-            prerender_key(sid)
-        jobs.submit("process", sid, run, label="upgrade")
+        submit_upgrade(sid)   # fork：queue.json 分不出是誰排的，當成使用者排的：能做就做，不能做要說原因
         return
     if label == "resume":
         submit_unfinished(sid, resume_steps(meta), label="resume")
@@ -644,22 +643,16 @@ def _resubmit(sid: str, label: str) -> None:
         submit_unfinished(sid, unfinished_steps(meta), label="unfinished")
         return
     if label == "all":
-        steps = ["import", "separate", "pitch", "lyrics"]
-        proc = P.process_song(sid, steps)
-
-        def run(report, sid=sid, proc=proc):
-            proc(report)
-            try:
-                after_process(sid)
-            except Exception as e:
-                P.log_error("after_process", e)
-        jobs.submit("process", sid, run, label="all")
+        submit_all(sid)
         return
     parts = label.split(",")
-    if "import" not in parts and "lyrics" not in parts:
+    st = meta.get("steps") or {}
+    # 聲像分離的（AI 分離失敗）也算沒處理完，和「全部歌曲升級高品質分離」一樣
+    done = st.get("separate") and st.get("pitch") and meta.get("separation") == "uvr"
+    if "import" not in parts and "lyrics" not in parts and not done:
         submit_unfinished(sid, parts)   # 補做分離／旋律，做完沒歌詞的順便找線上歌詞
-    else:
-        jobs.submit("process", sid, P.process_song(sid, parts), label=label)
+    else:   # fork：已經處理完的歌是使用者要求重做，和重開前一樣只做這些步驟
+        submit_steps(sid, parts)
 
 
 def _active_labels(sid: str) -> dict[str, str]:
@@ -677,14 +670,23 @@ def restore_queue() -> None:
         except Exception:
             saved = []
         n = 0
-        for it in saved:
-            try:
-                _resubmit(str(it["song"]), str(it["label"]))
-                n += 1
-            except Exception as e:
-                P.log_error("restore_queue", e)
-        # 舊版留下的「精細處理排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
-        # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細處理」按鈕，要做再按
+        # fork：排回來時畫面已經能用。使用者先排的工作已經包含同樣的步驟，就不再排舊的（會重做一次分離，
+        # 或用一般設定蓋掉高品質的結果）；沒包含的照排，不能漏。ours：這裡自己排回去的，不算使用者排的
+        ours: set[str] = set()
+        with P.restoring():
+            for it in saved:
+                try:
+                    sid, label = str(it["song"]), str(it["label"])
+                    before, need = _active_labels(sid), P.job_kind(label)["needs"]
+                    if need and need <= set().union(*(P.job_kind(x)["covers"] for i, x in before.items() if i not in ours)):
+                        continue
+                    _resubmit(sid, label)
+                    ours |= _active_labels(sid).keys() - before.keys()
+                    n += 1
+                except Exception as e:
+                    P.log_error("restore_queue", e)
+        # 舊版留下的「精細分離排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
+        # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細分離」按鈕，要做再按
         for m in P.list_songs():
             if m.get("fine_queued") and not jobs.find("process", m["id"], "fine"):
                 P.update_meta(P.song_dir(m["id"]), fine_queued=False)

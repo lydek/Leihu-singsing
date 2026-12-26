@@ -141,6 +141,27 @@ def test_delete_while_prefetching_is_refused(app_module, queues, song):
     assert app_module.app.test_client().delete("/api/songs/delprefetch1").status_code == 200
 
 
+# ---------------------------------------------------------------- D6、68：換 KEY 等分軌
+
+
+@pytest.mark.parametrize(
+    "label", ["all", "youtube", "upgrade", "fine", "max", "leadfix", "import,separate,pitch,lyrics", "separate,pitch"]
+)
+def test_variant_waits_for_stem_writing_job(queues, label):
+    """D6：同一首歌正在分軌、匯入時換 KEY，移調會讀到寫到一半的分軌。68：主唱補回也會重寫分軌。
+    要等的那首先跳過，別首的移調照常開始；分軌做完後輪到它。"""
+    jobs, vjobs = queues
+    writer = _running(jobs, "process", "stemsong01", label)
+    x = vjobs.submit("variant", "stemsong01", lambda report: None, label="2:1.0")
+    y = vjobs.submit("variant", "othersong1", lambda report: None, label="2:1.0")
+    assert vjobs._next(False, 1)[0] == y
+    assert vjobs._next(False, 1)[0] is None
+    assert vjobs.get(x)["status"] == "queued"
+    jobs.update(writer, status="done")
+    jobs.running.pop(writer)
+    assert vjobs._next(False, 1)[0] == x
+
+
 @pytest.mark.parametrize(("kind", "label"), [("process", "pitch"), ("process", "lyrics"), ("process", "pitch,lyrics"),
                                              ("take", "20261123-1200-abcd"), ("export", "mixdown")])
 def test_variant_does_not_wait_for_jobs_that_keep_stems(queues, kind, label):
