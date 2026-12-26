@@ -3,7 +3,9 @@ yt-dlp 路徑裡的 %、分類名稱截斷、快捷鍵重複、請求格式錯�
 
 from __future__ import annotations
 
+import importlib.util
 import io
+import os
 import subprocess
 import sys
 import types
@@ -124,6 +126,44 @@ def test_sample_gpu_load_without_nvidia_smi_is_not_an_error(P, monkeypatch, exc,
     monkeypatch.setitem(P.GPU_LOAD, "err", "")
     P._sample_gpu_load()
     assert bool(P.GPU_LOAD["err"]) is has_err   # AMD 使用者沒有 nvidia-smi：畫面不提示「讀不到顯示卡用量」
+
+
+# ---------------------------------------------------------------- yt-dlp 的 -o
+
+
+def test_youtube_output_path_escapes_percent(P, monkeypatch, tmp_path):
+    d = tmp_path / "100%歌" / "abcdef1234"
+    d.mkdir(parents=True)
+    seen = []
+
+    class Stop(Exception):
+        pass
+
+    def popen(args, **kw):
+        seen.append(args)
+        raise Stop
+
+    find_spec = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: object() if n == "yt_dlp" else find_spec(n, *a))
+    monkeypatch.setattr(P, "ffmpeg_path", lambda: str(tmp_path / "ffmpeg.exe"))
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    with pytest.raises(Stop):
+        P.step_youtube(d, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", lambda *a: None)
+    args = seen[0]
+    assert args[args.index("--audio-format") + 1] == "best"   # 保留 YouTube 原本的編碼，不轉成 WAV
+    assert args[args.index("-o") + 1] == str(d).replace("%", "%%") + os.sep + "original.%(ext)s"
+    assert "100%%歌" in args[args.index("-o") + 1]
+
+    # 下載程式放進「練唱台關掉就一起結束」的工作物件，不會在背景繼續下載（project-audit-2.4.4.2.md M18）
+    import gpu_worker as G
+
+    def bind(p):
+        assert p == "yt-dlp"
+        raise Stop
+    monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: "yt-dlp")
+    monkeypatch.setattr(G, "_bind_to_job", bind)
+    with pytest.raises(Stop):
+        P.step_youtube(d, "https://www.youtube.com/watch?v=dQw4w9WgXcQ", lambda *a: None)
 
 
 # ---------------------------------------------------------------- 分類、快捷鍵
@@ -325,6 +365,11 @@ def test_gpu_info_cancel_is_not_recorded(P, monkeypatch, tmp_path):
     with pytest.raises(P.JobCancelled):
         P.gpu_info()
     assert P._GPU_INFO is None and not (tmp_path / "gpu_probe.json").exists()   # 下次還會再探測
+
+
+def test_step_import_without_original_is_user_error(P, tmp_path):
+    with pytest.raises(P.UserError, match="原始音訊"):
+        P.step_import(tmp_path, lambda *a: None)
 
 
 def test_set_config_unchanged_value_always_accepted(P, client):

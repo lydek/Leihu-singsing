@@ -312,6 +312,35 @@ def test_f6_prefetch_stops_when_library_move_starts(queued, monkeypatch):
     assert not meta.get("prefetch_failed")
 
 
+def test_b5_waiting_for_prefetch_lock_can_be_cancelled(queued):
+    import threading
+
+    import pipeline as P
+
+    run = P.youtube_job(SID, "https://www.youtube.com/watch?v=x")
+    lock = P._dl_lock(SID)
+    lock.acquire()
+    out = []
+
+    def report(*a):
+        raise P.JobCancelled()
+
+    def go():
+        try:
+            run(report)
+        except BaseException as e:
+            out.append(type(e).__name__)
+
+    t = threading.Thread(target=go, daemon=True)
+    try:
+        t.start()
+        t.join(5)
+        assert not t.is_alive() and out == ["JobCancelled"]
+    finally:
+        lock.release()
+        t.join(5)
+
+
 # ---------------------------------------------------------------- M3、N2、N4：佇列
 
 

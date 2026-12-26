@@ -1,8 +1,9 @@
 """練唱台：音訊處理流程。
 
 每首歌存在 library/<id>/：
-  original.*        匯入的原始檔（轉成 mix 後刪除）
-  mix.flac          44.1kHz 立體聲（舊版是 .wav，照樣讀得到）
+  original.*        還沒匯入的原始檔
+  source.*          匯入後保留的原檔（YouTube、MP3 等壓縮過的），重新分離時才解碼；這時沒有 mix
+  mix.flac          44.1kHz 立體聲（舊版是 .wav，照樣讀得到）：以前的歌，和匯入 WAV、FLAC 的歌
   lead.flac         主唱
   back.flac         合音
   inst.flac         伴奏
@@ -556,7 +557,7 @@ def _repair_meta(d: Path, text: str, err: Exception) -> dict:
     title = jstr(m.group(1)) if m else f"（資料損壞的歌曲 {d.name}）"
     has = lambda n: any((d / f"{n}{e}").exists() for e in (".flac", ".wav"))
     meta = {"id": d.name, "title": title[:120], "created": d.stat().st_mtime, "duration": None,
-            "steps": {"import": has("mix"), "separate": has("lead") and has("back") and has("inst"),
+            "steps": {"import": mix_path(d).exists(), "separate": has("lead") and has("back") and has("inst"),
                       "pitch": (d / "pitch.json").exists(), "lyrics": (d / "lyrics.lrc").exists()},
             "separation": "uvr" if has("lead") else None, "lyrics_source": None,
             "notes": ["這首歌的資料檔曾經損壞，已自動修復；如果歌名或設定不對，可以用「編輯資訊」修改。"]}
@@ -962,6 +963,9 @@ def write_wav(path: Path, y: np.ndarray, sr: int = SR) -> None:
     sf.write(str(path), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
 
 
+WAV_CHUNK = 1 << 18   # write_wav 每次寫入的取樣數（約 6 秒）；要是 STEM_BLOCK 的倍數
+
+
 # 分軌（mix／lead／back／inst，含移調版本）存成 FLAC；舊的 WAV 照樣讀得到，可以在設定裡一次轉換。
 STEM_EXT = ".flac"
 
@@ -973,6 +977,45 @@ def stem_path(base: Path, name: str) -> Path:
         if p.exists():
             return p
     return base / f"{name}{STEM_EXT}"
+
+
+def mix_path(d: Path) -> Path:
+    """fork：原曲：mix.flac、mix.wav，或匯入時保留的原檔 source.*；都沒有時回傳不存在的 mix.flac。"""
+    p = stem_path(d, "mix")
+    return p if p.exists() else next(d.glob("source.*"), p)
+
+
+def read_mix(d: Path) -> np.ndarray:
+    """fork：重新分離用的原曲。ffmpeg 解碼到一半失敗時不會報錯，只會變短：不能拿去蓋掉完整的分軌。"""
+    src = mix_path(d)
+    y = _read_original(src)
+    got, want = y.shape[1] / SR, read_meta(d).get("duration")
+    if want and got < want - 1:
+        raise UserError(f"原曲只讀到 {got:.0f} 秒（全長 {want:.0f} 秒），沒有重新分離")
+    if want and abs(got - want) > 0.05:   # 解碼器更新後開頭的處理可能不同，分軌會和歌詞對不齊
+        log_error(f"read_mix {d.name}", IOError(f"{src.name} 解碼後 {got:.3f} 秒，匯入時是 {want} 秒"))
+    return y
+
+
+def decode_mix(d: Path, tmp: Path) -> Path:
+    """fork：分離用的原曲。保留原檔的歌（source.*）解碼成 tmp 裡的 mix.flac，和匯入時另存一份的做法相同。"""
+    src = mix_path(d)
+    if not src.name.startswith("source."):
+        return src
+    out = tmp / "mix.flac"
+    write_wav(out, read_mix(d))
+    return out
+
+
+def _mix_readable(d: Path) -> bool:
+    src = mix_path(d)
+    if not src.name.startswith("source."):
+        return _readable(src)
+    try:
+        read_mix(d)
+        return True
+    except UserError:
+        return False
 
 
 def storage_report() -> dict:
@@ -997,6 +1040,23 @@ def storage_report() -> dict:
     # FLAC 通常是 WAV 的 40～60%，用 50% 估
     return {"songs": songs, "bytes": total, "convertible": convertible, "removable": removable,
             "saving": int(convertible * 0.5) + removable}
+
+
+def _readable(path: Path) -> bool:
+    """整個檔案都能解碼（只看檔頭不夠：複製到一半的檔案檔頭是好的）。"""
+    try:
+        with sf.SoundFile(str(path)) as f:
+            return sum(len(b) for b in f.blocks(WAV_CHUNK, dtype="int16")) == f.frames > 0
+    except (OSError, sf.SoundFileError):
+        return False
+
+
+def _flush_to_disk(path: Path) -> None:
+    """刪掉另一份之前先呼叫：剛寫好的內容可能還在系統快取（讀回比對也是讀快取），這時斷電會新檔壞、舊檔也沒了。"""
+    def flush():
+        with open(path, "rb+") as f:
+            os.fsync(f.fileno())
+    _retry_locked(flush)
 
 
 def compact_song(d: Path, busy=lambda: False) -> int:
@@ -1194,12 +1254,12 @@ def _loudness_of(zsum: np.ndarray | None) -> float | None:
 
 
 def measure_loudness(d: Path) -> dict:
-    """量 mix.wav 的響度與峰值，記在 meta（只算一次）。"""
+    """量原曲的響度與峰值，記在 meta（只算一次）。"""
     meta = read_meta(d)
-    if meta.get("lufs") is not None or not stem_path(d, "mix").exists():
+    if meta.get("lufs") is not None or not mix_path(d).exists():
         return meta
     try:
-        y = read_audio(stem_path(d, "mix"))
+        y = read_audio(mix_path(d))
         lufs = integrated_loudness(y, SR)
         peak = float(np.max(np.abs(y))) if y.size else 0.0
         return update_meta(d, lufs=lufs, peak_db=round(20 * np.log10(max(peak, 1e-6)), 2))
@@ -1213,7 +1273,7 @@ NORM_MIN_DB, NORM_MAX_DB = -15.0, 12.0
 
 def _stems_sig(d: Path) -> str:
     try:
-        return "|".join(str(stem_path(d, k).stat().st_mtime_ns) for k in ("mix", *STEMS))
+        return "|".join(str(p.stat().st_mtime_ns) for p in (mix_path(d), *(stem_path(d, k) for k in STEMS)))
     except OSError:
         return ""
 
@@ -1263,23 +1323,63 @@ def norm_gain_db(meta: dict, gains: dict | None = None) -> float:
     return round(float(np.clip(TARGET_LUFS - lufs, NORM_MIN_DB, NORM_MAX_DB)), 2)
 
 
-def step_import(d: Path, report) -> None:
-    report("讀取音訊", 0.02)
-    src = next(d.glob("original.*"))
+def _keep_source(d: Path, src: Path, n: int) -> bool:
+    """fork：匯入的檔案留著當原曲（source.*），不另存 mix.flac。回傳有沒有留；沒留時照舊存 mix.flac。n：解碼後的取樣數。
+    不到 16 位元 PCM 的 25% 才留（docs/stem-compression-plan.md 第 5 節）：YouTube 約 10%、MP3 320k 約 23%；一般的 FLAC、
+    影片檔比較大。WAV 沒有壓縮過，低取樣率的也不留；叫 .tmp、.part 的，搬移歌曲庫、定期清理會當成暫存檔。"""
+    if src.name.startswith("source."):   # 上次改名後、記下「已匯入」之前程式關閉：這是唯一的一份，不能動
+        return True
+    if re.fullmatch(r"\.(wav|tmp|part.*)", src.suffix.lower()) or src.stat().st_size > 0.25 * 4 * n:
+        return False
     try:
-        y = read_audio(src)
+        _flush_to_disk(src)   # 之後只剩這一份
+        for f in (*d.glob("source.*"), *d.glob("mix.flac"), *d.glob("mix.wav")):   # 先刪：mix_path 會先用舊的 mix
+            f.unlink()
+        _replace_retry(src, d / f"source{src.suffix}")
+        return True
+    except OSError as e:
+        log_error("import: keep source", e)
+        return False
+
+
+def _read_original(src: Path) -> np.ndarray:
+    try:
+        return read_audio(src)
     except Exception as e:
         raise UserError(
             f"無法讀取這個音訊檔（{src.suffix}）。wav、mp3、flac、ogg 可直接讀；"
             "m4a/aac 需要先安裝 ffmpeg。") from e
-    save_stem(d, "mix", y)
-    for f in d.glob("original.*"):   # mix 已經是同一首歌（統一成 44.1 kHz），原始檔不用再留
-        f.unlink(missing_ok=True)
-    steps = read_meta(d).get("steps", {})
-    steps["import"] = True
+
+
+def step_import(d: Path, report) -> None:
+    report("讀取音訊", 0.02)
+    meta = read_meta(d)
+    # fork：還沒下載完（下載成功才清掉 dl_state），資料夾裡可能是半個檔案，檔名看不出來。預先下載好的除外
+    if meta.get("dl_state") and not meta.get("prefetched"):
+        raise UserError("這首歌還沒從 YouTube 下載完。排隊中的會自動處理，取消或失敗的請按「重新下載」")
+    src = _find_original(d) or next(d.glob("source.*"), None)
+    if src is None:
+        raise UserError("找不到這首歌的原始音訊檔，請重新匯入")
+    y = _read_original(src)
+    mix = None if _keep_source(d, src, y.shape[1]) else save_stem(d, "mix", y)
     peak = float(np.max(np.abs(y))) if y.size else 0.0
-    update_meta(d, duration=round(y.shape[1] / SR, 3), steps=steps,
-                lufs=integrated_loudness(y, SR), peak_db=round(20 * np.log10(max(peak, 1e-6)), 2))
+    lufs = integrated_loudness(y, SR)
+    with _META_LOCK:   # fork：讀出 steps 到寫回之間不讓別的執行緒改，免得蓋掉別人剛記下的步驟
+        steps = read_meta(d).get("steps", {})
+        steps["import"] = True
+        update_meta(d, duration=round(y.shape[1] / SR, 3), steps=steps,
+                    lufs=lufs, peak_db=round(20 * np.log10(max(peak, 1e-6)), 2))
+        if meta.get("dl_state"):   # fork：預先下載好、還沒輪到就先處理：歌名不再標「排隊下載」，重開也不會再下載
+            update_meta(d, prefetched=False)
+            set_dl_state(d, None)
+    # 記好「已匯入」才刪原始檔：中途失敗時原始檔還在，重做匯入讀得到（mix 已經是同一首歌，統一成 44.1 kHz）
+    try:
+        if mix:
+            _flush_to_disk(mix)
+        for f in (*d.glob("original.*"), *(d.glob("source.*") if mix else ())):
+            f.unlink(missing_ok=True)
+    except OSError as e:   # fork：磁碟不支援，或檔案一直被佔住：先留著原始檔，「壓縮分軌」會再確認並刪掉，不能讓匯入失敗
+        log_error("import: keep original", e)
 
 
 # ---------------------------------------------------------------- 分離
@@ -2068,6 +2168,8 @@ def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
     if td.is_dir():
         old += [(f, PREVIEW_KEEP_S) for f in (*td.glob("*.vocal_*.wav"), *td.glob("*.preview.wav"))]
     for f, age in old:
+        if f.name.startswith("original."):
+            continue   # fork：匯入的原始檔（使用者選的檔案可能就叫 .tmp）
         try:
             st = f.stat()
             if f.is_file() and now - st.st_mtime > age:

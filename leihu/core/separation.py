@@ -1041,7 +1041,7 @@ def separate_dsp(d: Path, report) -> None:
     from scipy.ndimage import uniform_filter1d
 
     report("以聲像位置分離（備援模式）", 0.1)
-    mix = read_audio(stem_path(d, "mix"))
+    mix = np.clip(read_mix(d), -1.0, 1.0)   # fork：保留的原檔解碼後可能超過滿刻度，mix.flac 存檔時會截斷
     n = mix.shape[1]
     N, H = 2048, 512
     L = librosa.stft(mix[0], n_fft=N, hop_length=H)
