@@ -68,10 +68,10 @@ def prerender_key(sid: str) -> str | None:
 
 
 def after_process(sid: str) -> None:
-    """一首歌處理完：先做好預設 KEY 的移調版本；合音多的歌，依設定自動排一次精細處理（排在佇列最後）。"""
+    """一首歌處理完：先做好預設 KEY 的移調版本；合音多的歌，依設定自動排一次精細分離（排在佇列最後）。"""
     meta = P.read_meta(P.song_dir(sid))
     if meta.get("fine_suggest") and not meta.get("fine_done") and P.load_config().get("auto_fine", True):
-        queue_fine(sid)   # 精細處理完才做移調版本（重新分軌會清掉舊的移調版本）
+        queue_fine(sid)   # 精細分離完才做移調版本（重新分離會清掉舊的移調版本）
     else:
         prerender_key(sid)
 
@@ -271,7 +271,7 @@ def _downloading(sid: str) -> bool:
 
 
 def queue_max(sid: str) -> str:
-    """1.6.5：用最高品質重新分離人聲（高品質模型＋最精細設定），再重新分析旋律、重新辨識歌詞。
+    """1.6.5：高品質分離（高品質模型＋最精細設定），再重新分析旋律、重新辨識歌詞。
     合唱、合音多的歌，標準處理常把合音算進主唱，旋律線和辨識都會亂；這個選項最慢但最乾淨。
     目前使用的線上／匯入歌詞不會被覆蓋（辨識結果另外保存，可以在歌詞面板切換）。"""
     # fork（2.4.2.1 實測）：有顯示卡時人聲也用高品質模型，兩個都要下載好再做。原本只等主唱／合音模型（約 900 MB），
@@ -294,7 +294,7 @@ def queue_max(sid: str) -> str:
         proc(report)
         P.update_meta(P.song_dir(sid), fine_suggest=False, fine_done=True, fine_queued=False)
         try:
-            prerender_key(sid)   # 重新分軌會清掉舊的移調版本，重做預設 KEY 的版本
+            prerender_key(sid)   # 重新分離會清掉舊的移調版本，重做預設 KEY 的版本
         except Exception as e:
             P.log_error("queue_max prerender", e)
     return jobs.submit("process", sid, run, label="max")

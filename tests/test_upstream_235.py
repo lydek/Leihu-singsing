@@ -143,6 +143,20 @@ def test_standard_quality_requested_is_not_degraded(song, monkeypatch):
     assert P.step_separate(song, cfg, lambda *a: None) is False
 
 
+@pytest.mark.parametrize(("fail", "keep"), [((), False), (("vocal",), True)])
+def test_process_song_keeps_live_light_on_fallback(song, monkeypatch, fail, keep):
+    """複審 P2-1：補做（process_song）途中高品質失敗改標準，live_light 要留著；都用到高品質才清掉。"""
+    import pipeline as P
+
+    _fake_models(P, monkeypatch, fail)
+    P.update_meta(song, live_light=True)
+    monkeypatch.setattr(P, "load_config", lambda: dict(CFG))
+    monkeypatch.setattr(P, "live_light_cfg", lambda cfg: None)
+    monkeypatch.setattr(P, "measure_stem_loudness", lambda d: None)
+    P.process_song(SID, ["separate"])(lambda *a: None)
+    assert bool(P.read_meta(song).get("live_light")) is keep
+
+
 @pytest.mark.parametrize(("fail", "keep"), [((), False), (("kara",), True)])
 def test_fine_job_keeps_live_light_on_fallback(song, monkeypatch, fail, keep):
     """複審 P2-1：精細分離（高品質模型都在時等於補做）途中高品質失敗改標準，不算補做完成。"""

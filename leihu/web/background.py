@@ -433,7 +433,7 @@ def _clean_library() -> int:
 def unfinished_sweep() -> None:
     """2.3.6：音檔已經下載好、卻沒分離完／沒分析完旋律，而且也不在佇列裡的歌（舊版關掉時佇列沒保存、
     處理到一半被中斷留下來的），開程式後自動補排到佇列最後；之後每 5 分鐘再看一次。
-    以前要按「用高品質人聲模型重做全部歌曲」才會補做。排成背景工作：直播中暫停，不搶直播的 CPU／顯示卡。被取消下載的不排；
+    以前要按「全部歌曲升級高品質分離」才會補做。排成背景工作：直播中暫停，不搶直播的 CPU／顯示卡。被取消下載的不排；
     這次開程式已經補排過一次的（例如失敗了）不會一直重排，重開程式才會再試一次。"""
     _QUEUE_READY.wait()
     time.sleep(20)
@@ -631,7 +631,7 @@ def _resubmit(sid: str, label: str) -> None:
         try:
             queue_max(sid)
         except P.UserError:
-            pass   # 最高品質模型不在了：不排
+            pass   # 高品質分離模型不在了：不排
         return
     if label == "upgrade":
         submit_upgrade(sid)   # fork：queue.json 分不出是誰排的，當成使用者排的：能做就做，不能做要說原因
