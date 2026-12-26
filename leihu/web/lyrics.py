@@ -1,0 +1,415 @@
+"""歌詞：讀寫、假名、Claude 對時、線上搜尋、匯出。"""
+from __future__ import annotations
+
+import json
+
+from flask import Blueprint, jsonify, request
+
+import claude_api as C
+import pipeline as P
+
+from .common import VERSION, _safe_name, jobs, prerender_key
+
+bp = Blueprint("lyrics", __name__)
+
+
+@bp.get("/api/songs/<sid>/lyrics")
+def get_lyrics(sid):
+    d = P.song_dir(sid)
+
+    meta = P.read_meta(d)
+
+    def rd(n):
+        if not (d / n).exists():
+            return ""
+        t = (d / n).read_text("utf-8")
+        if n == "lyrics_auto.lrc" or (n == "lyrics.lrc" and meta.get("lyrics_source") in (None, "whisper")):
+            c = P.strip_hallucinations(t)   # 辨識結果裡「優優獨播劇場」之類的幻覺句子
+            if c != t:
+                P.atomic_write_text(d / n, c)
+                t = c
+        if P.is_japanese(t):   # 1.5 以前把日文歌詞轉成了台灣繁體（来→來）：改回日文字形並存回去
+            j = P.tw_to_ja(t)
+            if j != t:
+                P.atomic_write_text(d / n, j)
+                t = j
+        return t
+    meta = P.read_meta(d)
+    return jsonify(lrc=rd("lyrics.lrc"), auto=rd("lyrics_auto.lrc"), online=rd("lyrics_online.lrc"),
+                   source=meta.get("lyrics_source"), online_info=meta.get("lyrics_online"),
+                   unreliable=not P.recognition_reliable(meta),
+                   recognized=meta.get("lyrics_recognized") is not False or (d / "lyrics_auto.lrc").exists(),
+                   reasons=(meta.get("lyrics_quality") or {}).get("reasons", []),
+                   language=meta.get("language"), song_language=meta.get("lyrics_language"),
+                   kana_fix=meta.get("kana_fix") or {}, kana_at=meta.get("kana_at") or {})
+
+
+@bp.post("/api/furigana")
+def furigana():
+    """日文歌詞的假名標音。字典還沒裝好時先在背景安裝，回傳安裝狀態。"""
+    lines = [str(x)[:300] for x in ((request.get_json(force=True) or {}).get("lines") or [])][:500]
+    if not P.kana_ready():
+        P.start_kana_install()
+        return jsonify(state=P.kana_status())
+    out = {}
+    for t in dict.fromkeys(lines):
+        try:
+            out[t] = P.furigana(t)
+        except Exception as e:
+            P.log_error("furigana", e)
+            out[t] = None
+    return jsonify(state={"state": "ready"}, ruby=out)
+
+
+@bp.post("/api/songs/<sid>/kana")
+def set_kana(sid):
+    """修改這首歌某個漢字的讀音（每首歌各自記住）；讀音空白＝恢復。
+    at：只改這一處（那句歌詞＋第幾次出現＋第幾個字，2.3.3）；沒有 at＝整首歌同字都套用。
+    clear_keys：整首套用時，把這個字先前「只改這一處」的設定一起清掉，整首才會一致。"""
+    b = request.get_json(force=True) or {}
+    base, reading = str(b.get("base") or "").strip()[:40], str(b.get("reading") or "").strip()[:80]
+    at = str(b.get("at") or "")[:600]
+    if not base and not at:
+        raise P.UserError("缺少要修改的字")
+    d = P.song_dir(sid)
+    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        meta = P.read_meta(d)
+        fix = meta.get("kana_fix") or {}
+        pos = meta.get("kana_at") or {}
+        if at:
+            if reading:
+                pos[at] = reading
+            else:
+                pos.pop(at, None)
+        else:
+            if reading:
+                fix[base] = reading
+            else:
+                fix.pop(base, None)
+            for k in b.get("clear_keys") or []:   # 這個字先前「只改這一處」的設定（前端算好位置）
+                pos.pop(str(k), None)
+        meta["kana_fix"], meta["kana_at"] = fix, pos
+        P.write_meta(d, meta)
+    return jsonify(kana_fix=fix, kana_at=pos)
+
+
+@bp.post("/api/songs/<sid>/lyrics/use")
+def use_lyrics(sid):
+    """切換目前使用的歌詞：辨識結果或線上歌詞（兩份各自保存，切換不會互相覆蓋）。"""
+    d = P.song_dir(sid)
+    which = (request.get_json(force=True) or {}).get("which")
+    src = {"auto": "lyrics_auto.lrc", "online": "lyrics_online.lrc"}.get(which)
+    if not src or not (d / src).exists():
+        raise P.UserError("沒有這份歌詞")
+    lrc = (d / src).read_text("utf-8")
+    P.atomic_write_text(d / "lyrics.lrc", lrc)
+    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        meta = P.read_meta(d)
+        meta["lyrics_source"] = "online" if which == "online" else "whisper"
+        meta["lyrics_pending"] = False
+        meta["steps"]["lyrics"] = True
+        P.write_meta(d, meta)
+    return jsonify(lrc=lrc, source=meta["lyrics_source"])
+
+
+@bp.put("/api/songs/<sid>/lyrics")
+def put_lyrics(sid):
+    d = P.song_dir(sid)
+    lrc = (request.get_json(force=True) or {}).get("lrc", "")
+    P.atomic_write_text(d / "lyrics.lrc", lrc)
+    with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        meta = P.read_meta(d)
+        meta["steps"]["lyrics"] = bool(lrc.strip())
+        if meta.get("lyrics_source") == "online" and lrc.strip():
+            P.atomic_write_text(d / "lyrics_online.lrc", lrc)   # 調整線上歌詞的時間：存回線上歌詞那一份
+        else:
+            meta["lyrics_source"] = "manual"
+        if lrc.strip():
+            meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
+        P.write_meta(d, meta)
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- Claude（需要連線）
+
+def _ref_lines(body) -> list[str]:
+    ref = ((body or {}).get("text") or "").strip()
+    lines = [l.strip() for l in ref.splitlines() if l.strip()]
+    if not lines:
+        raise P.UserError("先貼上正確的歌詞")
+    return lines
+
+
+@bp.post("/api/songs/<sid>/claude/align")
+def claude_align(sid):
+    """把使用者貼的正確歌詞對到歌聲上。
+    2.4.3 精準版：Claude 直接逐字配對——正確歌詞的每個字對到辨識結果的第幾個字
+    （同音錯字、漏聽、斷句不同、這個版本沒唱的句子都由 Claude 判斷），程式再用那個字的時間、對準主唱開口。
+    用比較強的模型並讓它先想清楚：比較貴（一首約台幣十元上下）也比較久（一兩分鐘），但不用再花時間手動修。"""
+    d = P.song_dir(sid)
+    ref_lines = _ref_lines(request.get_json(force=True))
+    meta = P.read_meta(d)
+    words = P.load_words(d)
+    if not words:
+        raise P.UserError("這首還沒有逐字的辨識結果：先按一次「本機對齊」（會順便重新聽一次），再用 Claude 校正")
+    stream, stimes = P.word_stream(words)
+    n = len(ref_lines)
+    # 辨識結果：照停頓分段，每個字都有編號和秒數
+    rec, cur, last = [], [], None
+    for j, (ch, t) in enumerate(zip(stream, stimes)):
+        if cur and t - last > 0.8:
+            rec.append(cur); cur = []
+        cur.append(f"{j + 1}{ch}@{t:.2f}")
+        last = t
+    if cur:
+        rec.append(cur)
+    # 正確歌詞：每句的字也編號（標點、空白不算）
+    lyr = []
+    for i, line in enumerate(ref_lines):
+        us = P._unit_spans(line)
+        lyr.append(f"第{i + 1}句：{line}\n　字：" + " ".join(f"{k + 1}{line[pos:pos + max(1, len(u))]}" for k, (pos, u) in enumerate(us)))
+    online = ""
+    f = d / "lyrics_online.lrc"
+    if f.exists():
+        try:
+            rows = [l for l in P.parse_lrc(f.read_text("utf-8")) if l.get("t") is not None]
+            if rows:
+                online = ("\n\n資料三：網路上找到的歌詞時間（可能是別的版本、時間也可能不準，只能參考）：\n"
+                          + "\n".join(f"{l['t']:.2f}\t{l['text']}" for l in rows))
+        except Exception:
+            pass
+    tool = {
+        "name": "align_chars",
+        "description": "回傳正確歌詞每一句的逐字配對。lines 的數量和順序必須和正確歌詞相同。",
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "lines": {"type": "array", "minItems": n, "maxItems": n, "items": {
+                    "type": "object",
+                    "properties": {
+                        "sung": {"type": "boolean", "description": "這個錄音裡有沒有唱這句（別的版本才有、這版沒唱的句子填 false）"},
+                        "anchors": {"type": "array", "items": {"type": "array", "items": {"type": "integer"}, "minItems": 2, "maxItems": 2},
+                                    "description": "[這句的第幾個字, 辨識結果的編號]，照順序，能確定的字都要給"},
+                        "start": {"type": ["number", "null"], "description": "沒有任何配對時，這句大概從幾秒開始唱（推估）；有配對就填 null"},
+                    },
+                    "required": ["sung", "anchors", "start"],
+                }},
+                "notes": {"type": "string", "description": "給使用者看的簡短說明（例如哪幾句這版沒唱、哪裡聽不清楚），繁體中文，沒有就空字串"},
+            },
+            "required": ["lines", "notes"],
+        },
+    }
+    prompt = (
+        "你在幫歌曲練唱工具，把正確歌詞「逐字」對到歌聲上。\n"
+        "資料一是語音辨識從主唱人聲聽到的字，照停頓分成一段一段，每個字寫成「編號+字@秒數」。"
+        "辨識常見的錯：同音或近音錯字（例如「與」聽成「雨」、「醉」聽成「嘴」）、簡體字、漏聽、"
+        "把前奏或間奏的雜音聽成字、合音很重的副歌聽不清楚。\n"
+        "資料二是正確歌詞，每句的字也有編號。\n\n"
+        "請為正確歌詞的每一句，找出每個字是辨識結果的哪一個字，回傳 [這句的第幾個字, 辨識結果的編號]：\n"
+        "1. 完全一樣、簡繁不同、同音近音的錯字，只要位置合理都算配對；能配的字盡量都配，尤其是每句的第一個字。\n"
+        "2. 整首要照演唱順序：辨識編號只能越來越大；副歌重複時要對到各自那一次，不要都對到第一次。\n"
+        "3. 前奏、間奏裡零星聽到的字（例如歌還沒開始就出現的「那個」）不要拿來配。\n"
+        "4. 一句唱到一半停很久是正常的（兩句被寫成一句），不要因此把前半句丟掉。\n"
+        "5. 這個錄音沒唱的句子（歌詞來自別的版本）sung 填 false、anchors 留空；"
+        "有唱但完全聽不到的句子 sung 填 true、anchors 留空，start 用前後句和資料三推估開始秒數。\n"
+        "6. 不確定的字就不要配，程式會用前後的字推算；配錯比不配更糟。\n\n"
+        "資料一（辨識結果）：\n" + "\n".join(" ".join(seg) for seg in rec)
+        + f"\n\n資料二（正確歌詞，共 {n} 句）：\n" + "\n".join(lyr) + online
+    )
+    model = P.load_config().get("claude_align_model") or "claude-opus-5-5"
+    data, usage = C.ask_tool(prompt, tool, 48000, "align", meta.get("title", ""), think=True, model=model)
+    res = data.get("lines") or []
+    if len(res) != n:
+        raise P.UserError(f"Claude 回傳了 {len(res)} 句，但歌詞有 {n} 句。再試一次。")
+    anchors, hints, unsung = [], [], []
+    for i, r in enumerate(res):
+        r = r or {}
+        al = []
+        for a in r.get("anchors") or []:
+            try:
+                al.append((int(a[0]) - 1, int(a[1]) - 1))
+            except (TypeError, ValueError, IndexError):
+                pass
+        anchors.append(al)
+        st = r.get("start")
+        hints.append(float(st) if isinstance(st, (int, float)) and not al else None)
+        if r.get("sung") is False:
+            unsung.append(i + 1)
+    out, ratio = P.align_lines_to_words(ref_lines, d, words=words, hints=hints, anchors=anchors)
+    if not out:
+        raise P.UserError("對齊失敗：辨識結果裡找不到可以對齊的字")
+    # 2.5.0：Claude 判斷哪些句子這版有唱，實際時間用強制對齊（最準）；沒唱的句子沿用上面推算的時間
+    method = "claude"
+    try:
+        mout, check = P.mms_align_lines(d, ref_lines, skip=[i - 1 for i in unsung])
+        for i in range(len(out)):
+            if (i + 1) not in unsung:
+                out[i] = mout[i]
+        P.save_check(d, check, ref_lines)
+        method = "claude+mms"
+    except P.UserError:
+        pass
+    except Exception as e:
+        P.log_error("mms align (claude)", e)
+    lrc = P.lines_to_lrc(out)
+    P.atomic_write_text(d / "lyrics.lrc", lrc)
+    steps = dict(P.read_meta(d).get("steps") or {}, lyrics=True)
+    P.update_meta(d, steps=steps, lyrics_source="claude", align_ratio=round(ratio, 2), align_method=method)   # Claude 回應要等一陣子，不能整段鎖住
+    note = (data.get("notes") or "").strip()
+    if unsung:
+        note = (f"第 {'、'.join(map(str, unsung))} 句這個版本好像沒有唱，可以考慮刪掉。" + (" " + note if note else "")).strip()
+    return jsonify(lrc=lrc, usage=usage, ratio=ratio, note=note)
+
+
+@bp.get("/api/songs/<sid>/align/check")
+def align_check(sid):
+    """2.5.0：強制對齊後沒把握的句子（逐字微調視窗標出來）。"""
+    f = P.song_dir(sid) / P.CHECK_FILE
+    try:
+        data = json.loads(f.read_text("utf-8")) if f.exists() else {"lines": [], "texts": []}
+        if data.get("v", 1) < 2 and data.get("lines"):
+            import mms_align as M  # 2.4.3 對的歌（標準比較嚴）：用 2.4.4 的標準重新篩一次
+            data["lines"] = [c for c in data["lines"] if M.still_flagged(c.get("reasons"))]
+        return jsonify(data)
+    except Exception:
+        return jsonify({"lines": [], "texts": []})
+
+
+@bp.post("/api/songs/<sid>/align/check/resolve")
+def align_check_resolve(sid):
+    """這句已經看過、調整過：從需檢查清單拿掉。"""
+    f = P.song_dir(sid) / P.CHECK_FILE
+    text = (request.get_json(force=True) or {}).get("text", "")
+    if f.exists():
+        data = json.loads(f.read_text("utf-8"))
+        texts = data.get("texts") or []
+        data["lines"] = [c for c in data.get("lines", []) if not (c["line"] < len(texts) and texts[c["line"]] == text)]
+        P.atomic_write_text(f, json.dumps(data, ensure_ascii=False))
+    return jsonify(ok=True)
+
+
+@bp.post("/api/songs/<sid>/back-ranges")
+def set_back_ranges(sid):
+    """2.4.3：指定哪幾段整段當合音（例如男聲 RAP），馬上套用到目前的分軌並重新分析旋律；之後重新分離也會自動套用。"""
+    d = P.song_dir(sid)
+    rs = (request.get_json(force=True) or {}).get("ranges") or []
+    rs = [[round(float(a), 2), round(float(b), 2)] for a, b in rs if float(b) > float(a)]
+    P.update_meta(d, back_ranges=rs)
+
+    jid = jobs.submit("process", sid, P.back_ranges_job(sid, after=prerender_key), label="pitch")
+    return jsonify(job=jid, ranges=rs)
+
+
+@bp.post("/api/songs/<sid>/align/local")
+def local_align(sid):
+    """2.4.2：本機對齊（不用 Claude、不花錢）。舊歌第一次要重新聽一次取得逐字時間，所以排進處理佇列。"""
+    lines = _ref_lines(request.get_json(force=True))
+    P.song_dir(sid)
+    jid = jobs.submit("process", sid, P.local_align_job(sid, lines), label="align")
+    return jsonify(job=jid)
+
+
+@bp.get("/api/songs/<sid>/lyrics/search")
+def lyrics_search(sid):
+    """手動搜尋：LRCLIB＋網易雲＋酷狗（原文與簡體各搜一次），依和辨識結果的相似度排序。"""
+    d = P.song_dir(sid)
+    q = (request.args.get("q") or "").strip()
+    if not q and not P.lyric_queries(P.read_meta(d)):
+        raise P.UserError("請輸入歌名或歌手再搜尋")
+    tried, results = P.find_candidates(d, P.load_config(), q)
+    return jsonify(query=q or (tried[0] if tried else ""), queries=tried, results=results)
+
+
+@bp.get("/api/songs/<sid>/lyrics/candidates")
+def lyrics_candidates(sid):
+    d = P.song_dir(sid)
+    p = d / "lyrics_candidates.json"
+    meta = P.read_meta(d)
+    if not p.exists() and meta.get("lyrics_source") in (None, "whisper") and (d / "lyrics_auto.lrc").exists():
+        try:   # 1.1 之前匯入的歌：第一次開啟時補做線上歌詞比對
+            P.find_and_store_candidates(d, P.load_config())
+            meta = P.read_meta(d)
+        except Exception:
+            pass
+    cands = json.loads(p.read_text("utf-8")) if p.exists() else []
+    return jsonify(pending=bool(meta.get("lyrics_pending")), results=cands,
+                   recognized=P.recognized_text(d)[:300])
+
+
+@bp.post("/api/songs/<sid>/lyrics/autoshift")
+def lyrics_autoshift(sid):
+    """1.6.8：依主唱開口位置，算出目前歌詞整體要移多少秒（由畫面套用）。"""
+    times = (request.get_json(force=True) or {}).get("times") or []
+    sc, off = P.lyrics_shift(P.song_dir(sid), times[:2000])
+    return jsonify(scale=sc, offset=off)
+
+
+@bp.post("/api/songs/<sid>/lyrics/apply")
+def lyrics_apply(sid):
+    d = P.song_dir(sid)
+    cand = (request.get_json(force=True) or {}).get("candidate") or {}
+    if not (cand.get("synced") or cand.get("plain")):
+        raise P.UserError("這筆歌詞沒有內容")
+    lrc, how = P.apply_candidate(d, cand)
+    return jsonify(lrc=lrc, how=how)
+
+
+@bp.post("/api/songs/<sid>/lyrics/import")
+def lyrics_import(sid):
+    d = P.song_dir(sid)
+    body = request.get_json(force=True) or {}
+    lrc, how = P.import_lyrics(d, body.get("text", ""), P.load_config(), body.get("name", ""))
+    return jsonify(lrc=lrc, how=how)
+
+
+@bp.post("/api/songs/<sid>/lyrics/keep")
+def lyrics_keep(sid):
+    d = P.song_dir(sid)
+    P.update_meta(d, lyrics_pending=False)
+    return jsonify(ok=True)
+
+
+# ---------------------------------------------------------------- 匯出歌詞
+
+def _srt_time(t: float) -> str:
+    ms = int(round(max(0.0, t) * 1000))
+    return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+@bp.post("/api/songs/<sid>/lyrics/export")
+def export_lyrics(sid):
+    d = P.song_dir(sid)
+    body = request.get_json(force=True) or {}
+    fmt = (body.get("fmt") or "lrc").lower()
+    if fmt not in ("lrc", "txt", "srt"):
+        raise P.UserError("格式只支援 LRC、TXT、SRT")
+    text = body.get("lrc")
+    if text is None:
+        p = d / "lyrics.lrc"
+        text = p.read_text("utf-8") if p.exists() else ""
+    lines = P.parse_lrc(text)
+    if not any(l["text"] for l in lines):
+        raise P.UserError("這首歌還沒有歌詞可以匯出")
+    meta = P.read_meta(d)
+    if fmt == "lrc":
+        head = f"[ti:{meta.get('title', '')}]\n[re:{P.APP_NAME} {VERSION}]\n"
+        body = "\n".join(l for l in text.splitlines() if not __import__("re").match(r"^\[(ti|ar|al|re|by|offset|length):", l))
+        out = head + body.strip() + "\n"   # 保留逐字時間標記
+    elif fmt == "txt":
+        out = "\n".join(l["text"] for l in lines) + "\n"
+    else:
+        timed = [l for l in lines if l["t"] is not None]
+        if not timed:
+            raise P.UserError("SRT 需要有時間的歌詞")
+        dur = float(meta.get("duration") or 0)
+        rows = []
+        for i, l in enumerate(timed):
+            end = timed[i + 1]["t"] if i + 1 < len(timed) else (min(l["t"] + 5, dur) if dur else l["t"] + 5)
+            end = max(end - 0.05, l["t"] + 0.5)
+            rows.append(f"{i + 1}\n{_srt_time(l['t'])} --> {_srt_time(end)}\n{l['text']}\n")
+        out = "\n".join(rows)
+    folder = P.downloads_dir() / P.APP_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    path = P.unique_path(folder / f"{_safe_name(meta.get('title', '歌詞'))}.{fmt}")
+    path.write_text(out, encoding="utf-8-sig" if fmt in ("txt", "srt") else "utf-8")
+    return jsonify(path=str(path))
