@@ -112,3 +112,11 @@ def test_silence_stays_silent(P):
     pieces, bounds = _cut(P, np.zeros((2, n), np.float32), n, 1.0)
     out = P.join_pieces(pieces, bounds, n, P.SR, 1.0)
     assert not np.any(out) and np.isfinite(out).all()
+
+
+def test_same_signal_above_full_scale_stays_finite(P):
+    """兩段完全相同、接縫處又超過滿刻度：捨入會讓線性淡化比峰值多一點點，不能因此除以 0 變成雜訊。"""
+    n = SECS * P.SR
+    ref = np.full((2, n), 1.3, np.float32)
+    pieces, bounds = _cut(P, ref, n, 1.0)
+    assert np.abs(P.join_pieces(pieces, bounds, n, P.SR, 1.0) - ref).max() < 1e-5

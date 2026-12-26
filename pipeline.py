@@ -442,15 +442,7 @@ def _retry_locked(fn) -> None:
 
 
 def _replace_retry(src: Path, dst: Path) -> None:
-    """Windows 上目標檔剛好被別的程式（防毒、雲端同步、其他讀取）開著時，取代會失敗；稍等重試幾次。"""
-    for i in range(6):
-        try:
-            src.replace(dst)
-            return
-        except PermissionError:
-            if i == 5:
-                raise
-            time.sleep(0.05 * (i + 1))
+    _retry_locked(lambda: src.replace(dst))
 
 
 def _lyrics_backup(path: Path, text: str) -> None:
@@ -957,16 +949,81 @@ def read_audio(path: Path, sr: int = SR, mono: bool = False, fallback: bool = Tr
     return y[:2]
 
 
-def write_wav(path: Path, y: np.ndarray, sr: int = SR) -> None:
-    """寫成 16 位元音訊；副檔名是 .flac 就存成 FLAC（無損壓縮，大小約 WAV 的一半，音質完全相同）。"""
+def write_wav(path: Path, y: np.ndarray, sr: int = SR, mark: str = "") -> None:
+    """寫成 16 位元音訊；副檔名是 .flac 就存成 FLAC（無損壓縮，大小約 WAV 的一半，音質完全相同）。
+    fork：mark 是分軌的標記（_new_mark），寫進 FLAC 的 comment；STEM_REDUCED 時先降位元。"""
     data = y.T if y.ndim == 2 else y
-    sf.write(str(path), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
+    # 分塊截斷再寫：整首 np.clip 加上 soundfile 轉成連續記憶體，立體聲會多出兩份整首大小的暫存
+    with sf.SoundFile(str(path), "w", sr, 1 if data.ndim == 1 else data.shape[1], subtype="PCM_16") as f:
+        if mark:
+            f.comment = mark   # 要在寫入資料之前設定
+        for i in range(0, len(data), WAV_CHUNK):
+            y = np.clip(data[i:i + WAV_CHUNK], -1.0, 1.0)
+            f.write(reduce_bits(to_pcm16(y)) if mark == STEM_REDUCED else y)
 
 
 WAV_CHUNK = 1 << 18   # write_wav 每次寫入的取樣數（約 6 秒）；要是 STEM_BLOCK 的倍數
 
 
-# 分軌（mix／lead／back／inst，含移調版本）存成 FLAC；舊的 WAV 照樣讀得到，可以在設定裡一次轉換。
+# ---- fork：分軌降位元（docs/stem-compression-plan.md 第 3 節）。FLAC 會自動省掉每塊共同為零的低位元
+STEM_REDUCED = "leihu-stem-1"             # 降過位元
+STEM_LOSSLESS = "leihu-stem-1-lossless"   # 轉換過、但縮不到一成，保留原本的取樣
+STEM_BLOCK = 4096                         # libsndfile 寫 FLAC 的區塊大小
+# 可丟的位元數＝floor(log2(音量 × 這個值))：捨入雜訊大約比音樂低 45 dB 以上。
+# shortcut: 只看音量、不看頻譜；有人聽得到高頻很弱的段落有底噪時，再依頻譜決定
+_STEM_STEP = 10 ** (-45 / 20) * 12 ** 0.5
+
+
+def to_pcm16(y: np.ndarray) -> np.ndarray:
+    """浮點轉 16 位元，和 libsndfile 寫 PCM_16 的結果逐一相同。"""
+    return np.minimum(np.rint(np.clip(y, -1.0, 1.0) * 32768.0), 32767).astype(np.int16)
+
+
+def reduce_bits(pcm: np.ndarray) -> np.ndarray:
+    """(n,) 或 (n, 聲道) 的 int16，每個聲道每 4096 個取樣依音量捨入掉低位元。重做一次結果相同。"""
+    if pcm.dtype != np.int16:
+        raise TypeError(f"reduce_bits 只收 int16，收到 {pcm.dtype}")   # 浮點混進來會整軌變成雜訊
+    out = pcm.copy()
+    cols = out[:, None] if out.ndim == 1 else out
+    for i in range(0, len(cols), STEM_BLOCK):
+        block = cols[i:i + STEM_BLOCK]
+        rms = np.sqrt(np.mean(block.astype(np.float64) ** 2, axis=0))
+        used = np.bitwise_or.reduce(block.view(np.uint16), axis=0)
+        for ch, level in enumerate(rms * _STEM_STEP):
+            n = int(np.log2(level)) if level >= 2 else 0   # 滿刻度也只到 9
+            if n and int(block[:, ch].max()) > 32767 - (1 << n - 1):
+                n -= 1   # 捨入後會超過滿刻度、只能往下截：少丟一個位元，誤差才不會加倍
+            if not n:
+                continue
+            low = int(used[ch])
+            zeros = (low & -low).bit_length() - 1
+            if zeros >= max(n - 1, 1):
+                continue   # 已經降過：捨入後音量微增，n 可能多 1，再捨入一次又會失真
+            step = 1 << n
+            block[:, ch] = np.minimum(np.rint(block[:, ch] / step) * step, 32768 - step)
+    return out
+
+
+def stem_mark(path: Path) -> str | None:
+    """分軌檔的標記；沒有標記是空字串。讀不到，或不是 16 位元（使用者自己換的檔案，壓縮會失真）是 None。"""
+    try:
+        with sf.SoundFile(str(path)) as f:
+            return f.comment if f.subtype == "PCM_16" else None
+    except (OSError, sf.SoundFileError):
+        return None
+
+
+def _new_mark(base: Path, name: str) -> str:
+    """這個分軌要用哪種標記寫入。已經有的檔案沿用原本的格式：背景的主唱、合音修正會重寫舊歌，不能讓它悄悄變成有損。"""
+    if name not in STEMS:
+        return ""   # mix 是重新分離的來源，一律無損
+    p = stem_path(base, name)
+    old = stem_mark(p) if p.exists() else STEM_REDUCED
+    # STEM_LOSSLESS 也回到沒有標記（取樣仍是無損）：內容換了，例如重新分離後合音變大聲，下次按「壓縮分軌」要重新評估
+    return STEM_REDUCED if old == STEM_REDUCED and load_config().get("compress_stems") else ""
+
+
+# 分軌（mix／lead／back／inst，含移調版本）存成 FLAC；舊的 WAV 照樣讀得到，可以在設定裡一次壓縮。
 STEM_EXT = ".flac"
 
 
@@ -1007,6 +1064,82 @@ def decode_mix(d: Path, tmp: Path) -> Path:
     return out
 
 
+# fork：三軌降位元後大約省下的比例（22 首實測，docs/stem-compression-plan.md 2.1 節）
+_STEM_SAVING = {"lead": 0.45, "back": 0.15, "inst": 0.5}
+
+
+def _own_dir(p: Path) -> bool:
+    """真的在上一層裡面的資料夾，不是連到別處的 junction、symlink（那裡可能是備份，或原版的歌曲庫）。"""
+    return p.resolve() == p.parent.resolve() / p.name
+
+
+def _compact_bases(d: Path) -> list[Path]:
+    """「壓縮分軌」會處理的資料夾：原調，和沒有作廢、不是正在產生（有暫存檔）的移調版本。
+    不是歌曲編號的資料夾、名稱不符的子資料夾（使用者自己放的備份）不碰，和 list_songs、clean_song 一樣：壓縮不能復原。"""
+    if not _SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists() or not _own_dir(d):
+        return []
+    return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and _own_dir(v) and not variant_stale(v) and not any(v.glob("*.tmp.*")))]
+
+
+def _probe(path: Path) -> tuple[int, int, str, int] | None:
+    """（取樣率、聲道數、位元格式、取樣數）；讀不到是 None。只讀檔頭和最後一個取樣：複製到一半的檔案，檔頭是好的。
+    shortcut: 只有中間壞掉的檔案查不出來，刪檔案之前還要用 _readable 整個解碼；估算不做，開設定才不會等很久。"""
+    try:
+        with sf.SoundFile(str(path)) as f:
+            f.seek(f.frames - 1)
+            return (f.samplerate, f.channels, f.subtype, f.frames) if len(f.read(1)) else None
+    except (OSError, sf.SoundFileError):
+        return None
+
+
+def _wav_ok(base: Path, name: str) -> bool:
+    """舊 WAV 可以轉成 FLAC，或已經有同名的 FLAC、可以刪掉。估算和壓縮都用它，保留下來的檔案才不會一直列為可壓縮。
+    不是 16 位元的（程式沒有寫過，是使用者自己換的）轉了會失真；有 FLAC 時，格式要相同才能比長度。
+    WAV 比 FLAC 新也是使用者自己放的：程式留下的舊 WAV 一定比較舊，壓縮後刪不掉的則是修改時間相同、比 FLAC 早建立。
+    複製檔案會保留原本的修改時間，所以建立時間（Windows 的 st_ctime）也要看：壓縮前備份的 WAV 放回來，修改時間也和 FLAC 相同。
+    整個歌曲庫複製過的，舊 WAV 可能留著不刪，只佔空間。"""
+    src, out = base / f"{name}.wav", base / f"{name}.flac"
+    wav = _probe(src)
+    if not wav or wav[2] != "PCM_16":
+        return False
+    if not out.exists():
+        return True
+    try:
+        w, f = src.stat(), out.stat()
+        made = max(f.st_mtime_ns, f.st_ctime_ns) if w.st_mtime_ns == f.st_mtime_ns else f.st_mtime_ns
+        if max(w.st_mtime_ns, w.st_ctime_ns) > made:
+            return False
+    except OSError:   # 剛好被刪掉
+        return False
+    flac = _probe(out)
+    return flac is not None and flac[:3] == wav[:3] and flac[3] >= wav[3]
+
+
+def _compactable(f: Path) -> bool:
+    """這個分軌檔（在 _compact_bases 的資料夾裡）按「壓縮分軌」會處理。"""
+    if f.suffix == ".wav":
+        return f.stem in ("mix", *STEMS) and _wav_ok(f.parent, f.stem)
+    return f.suffix == ".flac" and f.stem in STEMS and stem_mark(f) == "" and _probe(f) is not None \
+        and (not f.with_suffix(".wav").exists() or _wav_ok(f.parent, f.stem))   # WAV 要保留時，FLAC 也不動
+
+
+def _stems_complete(d: Path) -> bool:
+    """匯入完成、mix 和三軌都在，長度也和匯入時記下的一樣，原始檔才是多餘的。後半段不見的 WAV 照樣能從頭讀到尾，
+    只有長度看得出來；沒有記下長度就不能確認。"""
+    try:
+        meta = read_meta(d)
+    except (OSError, ValueError):
+        return False
+    want = meta.get("duration")
+    # 沒有長度時不能當成 0 秒去比：壞到只剩幾毫秒的分軌會通過。型別不對的（true、"false"、超大的整數）也不能相信
+    if type(want) not in (int, float) or not 0 < want < 1e6 or (meta.get("steps") or {}).get("import") is not True:
+        return False
+    # fork：保留的原檔（source.*）只看有沒有：m4a 要 ffmpeg 才讀得了，刪原始檔之前 compact_song 會整個解碼
+    kept = mix_path(d).name.startswith("source.")
+    stems = [_probe(stem_path(d, s)) for s in (STEMS if kept else ("mix", *STEMS))]
+    return all(p and abs(p[3] / p[0] - want) < 0.01 for p in stems)
+
+
 def _mix_readable(d: Path) -> bool:
     src = mix_path(d)
     if not src.name.startswith("source."):
@@ -1019,27 +1152,40 @@ def _mix_readable(d: Path) -> bool:
 
 
 def storage_report() -> dict:
-    """歌曲庫佔用的空間，以及轉成 FLAC、刪掉原始檔後大約可以省多少。"""
+    """歌曲庫佔用的空間，以及壓縮分軌、刪掉原始檔後大約可以省多少。"""
     total = convertible = removable = 0
     songs = 0
+    saving = 0.0
     for d in LIB.iterdir() if LIB.exists() else []:
-        if not d.is_dir():
+        if not d.is_dir() or d.name.startswith("."):   # fork（複審 P3-1）：.trash 不是歌
             continue
         songs += 1
-        for f in d.rglob("*"):
-            if not f.is_file():
+        try:
+            bases = _compact_bases(d)
+            old = [v for v in _variant_dirs(d) if v.name.startswith("v_k") and _own_dir(v)] if bases else []
+        except OSError:   # 沒有權限的資料夾：只跳過它，其他歌照樣估算
+            bases = old = []
+        # os.walk：列到一半被背景清理刪掉的資料夾會自己略過（rglob 會丟 FileNotFoundError）
+        for f in (Path(root, name) for root, _, names in os.walk(d) for name in names):
+            try:
+                sz = f.stat().st_size
+            except OSError:   # 剛好被刪掉，或沒有權限
                 continue
-            sz = f.stat().st_size
             total += sz
-            if f.suffix == ".wav" and f.stem in ("mix", *STEMS) and f.parent.name != "takes":
+            if not bases:
+                continue
+            if f.parent in bases and _compactable(f):
                 convertible += sz
-            elif f.name.startswith("original.") and (stem_path(d, "mix").exists()):
+                rate = _STEM_SAVING.get(f.stem, 0)
+                if f.suffix == ".wav":   # 已經有同名的 FLAC：整個 WAV 會刪掉。沒有的話 FLAC 通常是 WAV 的 40～60%，用 50% 估
+                    rate = 1 if f.with_suffix(".flac").exists() else 1 - 0.5 * (1 - rate)
+                saving += sz * rate
+            elif f.parent == d and f.name.startswith("original.") and _stems_complete(d):
                 removable += sz
-            elif f.parent.name.startswith("v_k"):
+            elif f.parent in old:
                 removable += sz
-    # FLAC 通常是 WAV 的 40～60%，用 50% 估
     return {"songs": songs, "bytes": total, "convertible": convertible, "removable": removable,
-            "saving": int(convertible * 0.5) + removable}
+            "saving": int(saving) + removable}
 
 
 def _readable(path: Path) -> bool:
@@ -1059,62 +1205,181 @@ def _flush_to_disk(path: Path) -> None:
     _retry_locked(flush)
 
 
-def compact_song(d: Path, busy=lambda: False) -> int:
-    """把一首歌的舊 WAV 分軌（含移調版本）轉成 FLAC、刪掉已經不需要的原始檔。回傳省下的位元組。
-    轉換是逐位元相同的無損壓縮，先寫暫存檔、確認長度一樣才取代原檔。"""
+def _write_pcm(path: Path, pcm: np.ndarray, sr: int, mark: str) -> int:
+    """寫成 FLAC（STEM_REDUCED 時先降位元）再讀回來逐一比對，不同就報錯。回傳檔案大小。
+    分塊處理：一小時的音檔每多一份就是 600 MB。"""
+    def block(i):
+        c = pcm[i:i + WAV_CHUNK]
+        return reduce_bits(c) if mark == STEM_REDUCED else c
+
+    at = range(0, len(pcm), WAV_CHUNK)
+    with sf.SoundFile(str(path), "w", sr, pcm.shape[1], subtype="PCM_16") as f:
+        if mark:
+            f.comment = mark
+        for i in at:
+            f.write(block(i))
+    with sf.SoundFile(str(path)) as f:
+        same = (f.samplerate, f.comment, f.frames) == (sr, mark, len(pcm)) \
+            and all(np.array_equal(f.read(WAV_CHUNK, dtype="int16", always_2d=True), block(i)) for i in at)
+    if not same:
+        raise IOError(f"{path.name} 寫出的內容不符，保留原檔")
+    return path.stat().st_size
+
+
+def _compact_stem(base: Path, name: str) -> int:
+    """壓縮一個分軌：mix 的舊 WAV 轉成無損 FLAC；其他三軌降位元。回傳省下的位元組。
+    先寫暫存檔、確認內容才取代原檔；三軌縮不到一成的（多半是很小聲的合音）保留原本的取樣，不白白失真。"""
+    wav, out = base / f"{name}.wav", base / f"{name}.flac"
+    saved = 0
+    if wav.exists() and not (_wav_ok(base, name) and (not out.exists() or _readable(out))):
+        log_error(f"compact {base.name}", IOError(f"{wav.name} 不是 16 位元、比 {out.name} 新，或和它對不起來，保留不動"))
+        return 0
+    if out.exists():
+        if wav.exists():   # fork：已經有 FLAC（新的分軌，舊 WAV 當時刪不掉）：以 FLAC 為準，不能拿舊 WAV 蓋掉
+            saved = wav.stat().st_size
+            _flush_to_disk(out)
+            wav.unlink()
+        if name == "mix" or stem_mark(out) != "":   # 轉換過，或讀不到
+            return saved
+    src = out if out.exists() else wav
+    if not src.exists():
+        return 0
+    st = src.stat()
+    pcm, sr = sf.read(str(src), dtype="int16", always_2d=True)   # 只會是 16 位元：stem_mark、_wav_ok 都檢查過
+    tmp = base / f"{name}.tmp.flac"
+    try:
+        size = st.st_size if src == out else _write_pcm(tmp, pcm, sr, "" if name == "mix" else STEM_LOSSLESS)
+        if name != "mix" and _write_pcm(tmp, pcm, sr, STEM_REDUCED) > size * 0.9:
+            _write_pcm(tmp, pcm, sr, STEM_LOSSLESS)
+        # 修改時間照舊（到奈秒）：_stems_sig 用它判斷分軌換過沒有，變了會重量響度、讓正在做的移調版本作廢
+        os.utime(tmp, ns=(st.st_atime_ns, st.st_mtime_ns))
+        _flush_to_disk(tmp)
+        _replace_retry(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)
+    if src == wav:
+        wav.unlink()
+    return saved + st.st_size - out.stat().st_size
+
+
+def compact_song(d: Path, busy=lambda: False, on_fail=lambda e: None) -> int:
+    """壓縮一首歌的分軌（含移調版本）、刪掉已經不需要的原始檔。回傳省下的位元組。
+    一軌壞掉或正在播放時只跳過那一軌（on_fail），其他的照樣做：不然同一首歌的好檔永遠壓不到。"""
+    bases = _compact_bases(d)
+    if not bases:
+        return 0
     saved = 0
     meta = read_meta(d)
-    bases = [d] + [v for v in d.iterdir() if v.is_dir() and v.name.startswith("v2_")]
-    for base in bases:
-        if any(base.glob("*.tmp.*")) or busy():   # 正在產生的移調版本：這次先跳過
+
+    def fail(what, e):
+        log_error(f"compact {d.name} {what}", e)
+        on_fail(e)
+
+    for base in bases:   # 原調資料夾的暫存檔是上次中途關閉留下的（壓縮時沒有別的工作會寫），會直接蓋掉
+        if busy():
             continue
         for name in ("mix", *STEMS):
-            w = base / f"{name}.wav"
-            if not w.exists():
-                continue
-            info = sf.info(str(w))
-            y, sr = sf.read(str(w), dtype="int16" if info.subtype == "PCM_16" else "float32", always_2d=True)
-            tmp = base / f"{name}.tmp.flac"
-            sf.write(str(tmp), y, sr, subtype="PCM_16")
-            if sf.info(str(tmp)).frames != info.frames:
-                tmp.unlink(missing_ok=True)
-                raise IOError(f"{w.name} 轉換後長度不符，保留原檔")
-            before = w.stat().st_size
-            tmp.replace(base / f"{name}.flac")
-            w.unlink()
-            saved += before - (base / f"{name}.flac").stat().st_size
-    for v in [v for v in d.iterdir() if v.is_dir() and v.name.startswith("v_k")]:   # 1.3 以前的移調版本，已經用不到
-        saved += sum(f.stat().st_size for f in v.rglob("*") if f.is_file())
+            try:
+                saved += _compact_stem(base, name)
+            except Exception as e:
+                fail(f"{base.name}/{name}", e)
+    for v in [v for v in _variant_dirs(d) if v.name.startswith("v_k") and _own_dir(v)]:   # 1.3 以前的移調版本，已經用不到
+        saved += _tree_info(v)[0]
         shutil.rmtree(v, ignore_errors=True)
-    if (meta.get("steps") or {}).get("import") and stem_path(d, "mix").exists():
-        for f in d.glob("original.*"):
-            saved += f.stat().st_size
-            f.unlink(missing_ok=True)
+        if v.exists():   # 有檔案正在用：只算真的刪掉的
+            saved -= _tree_info(v)[0]
+            fail(v.name, IOError("舊的移調版本沒有全部刪掉"))
+    originals = list(d.glob("original.*")) if (meta.get("steps") or {}).get("import") else []
+    if originals and not (_stems_complete(d) and _mix_readable(d)):   # 原始檔可能是唯一能重新分離的來源
+        log_error(f"compact {d.name}", IOError("分軌不完整或 mix 讀不到，保留原始檔"))
+    else:
+        for f in originals:
+            try:
+                size = f.stat().st_size
+                _flush_to_disk(mix_path(d))
+                f.unlink()
+                saved += size
+            except OSError as e:
+                fail(f.name, e)
     return saved
 
 
-def compact_library(report, busy_song=lambda sid: False) -> None:
-    dirs = [d for d in LIB.iterdir() if d.is_dir() and (d / "meta.json").exists()]
-    saved, errors = 0, 0
+COMPACTING: set[str] = set()   # fork：正在壓縮的歌：KEY 轉換要等，不然讀到一半檔案會從 WAV 換成 FLAC
+COMPACT_LOCK = threading.Lock()   # fork：壓縮一首、清理一首不同時做：壓縮的暫存檔沿用舊的修改時間，會被清理當成過期的刪掉
+
+
+def compact_library(report, busy_song=lambda sid: False, before: dict | None = None) -> None:
+    """有別的工作在排隊時，每壓縮完一首就讓位（幾百首要半小時以上，錄音評分、匯入不能等那麼久），之後從頭再跑，
+    壓縮過的很快跳過。before：讓位前省下多少，接著加。"""
+    ensure_lib()
+    before = {} if before is None else before
+    dirs = [d for d in LIB.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower())]   # 其他條件由 compact_song 檢查：讀不到時只影響那一首
+    saved, errors, later = before.get("saved", 0), 0, 0
+
+    def size() -> str:   # 縮不到一成的軌加了標記會多幾十個位元組：不顯示負數
+        return f"{saved / 1e9:.1f} GB" if saved >= 1e8 else f"{max(saved, 0) / 1e6:.0f} MB"
+
     for i, d in enumerate(dirs):
-        report(f"轉成 FLAC 節省空間 {i + 1}/{len(dirs)}（已省 {saved / 1e9:.1f} GB）", i / max(1, len(dirs)))
+        report(f"壓縮分軌 {i + 1}/{len(dirs)}（已省 {size()}）", i / max(1, len(dirs)))
+        got = 0
+        failed: list[Exception] = []
+        waiting: list[bool] = []
+
+        def busy(sid=d.name.lower(), waiting=waiting) -> bool:   # fork（S3 審查第 2 輪）：佇列用小寫編號登記
+            waiting.append(busy_song(sid))
+            return waiting[-1]
+        COMPACTING.add(d.name.lower())   # 要在第一次問 busy 之前：之後才來的 KEY 轉換會看到它
         try:
-            saved += compact_song(d, lambda: busy_song(d.name))
+            with COMPACT_LOCK:
+                got = compact_song(d, busy, failed.append)
+            before["saved"] = saved = saved + got   # 每首都記：全部暫停、開播也會從頭再跑
+            later += any(waiting) and any(_compactable(f) for b in _compact_bases(d) for f in b.iterdir())
         except Exception as e:
-            errors += 1
+            failed.append(e)
             log_error(f"compact {d.name}", e)
-    report(f"完成：省下 {saved / 1e9:.1f} GB" + (f"，{errors} 首沒有轉換（詳見紀錄）" if errors else ""), 1.0)
+        finally:
+            COMPACTING.discard(d.name.lower())
+        errors += bool(failed)
+        if got > 0 and getattr(report, "others_waiting", bool)():   # 有進展才讓位，不會一直重來
+            raise JobDeferred("waiting")
+    report(f"完成：省下 {size()}" + (f"，{later} 首正在轉換 KEY，請稍後再壓縮一次" if later else "") + (f"，{errors} 首沒有全部轉換（詳見紀錄）" if errors else ""), 1.0)
 
 
 def save_stem(base: Path, name: str, y: np.ndarray, sr: int = SR) -> Path:
     """寫入分軌（先寫暫存檔再改名，中途中斷不會留下壞檔），並刪掉同名的舊 WAV。"""
     out = base / f"{name}{STEM_EXT}"
     tmp = base / f"{name}.tmp{STEM_EXT}"
-    write_wav(tmp, y, sr)
-    _replace_retry(tmp, out)
+    try:
+        write_wav(tmp, y, sr, _new_mark(base, name))
+        _replace_retry(tmp, out)
+    finally:
+        tmp.unlink(missing_ok=True)   # fork：磁碟滿了留下的半個檔案會讓「壓縮分軌」跳過整首；換成功的已經不在了
     if STEM_EXT != ".wav":
         (base / f"{name}.wav").unlink(missing_ok=True)
     return out
+
+
+def _replace_stems(base: Path, stems: dict, sr: int = SR) -> None:
+    """fork（70）：幾軌一起換（主唱補回同時改主唱、合音）。全部先寫好暫存檔才換；換之前複製一份原檔，
+    換到一半失敗就換回原本的，不會留下一新一舊。用複製不用改名：程式在任何時間點被關掉，分軌檔都還在。
+    shortcut: 兩次改名之間被強制關閉（或換回也失敗）仍可能一新一舊，沒有開機復原；先標記 KEY 版本失效、
+    旋律待重做只會讓它們重做，修不好一新一舊的分軌（要重新分離；換不回的原檔在 .bak）。分軌都能從 mix
+    重新分離，所以先接受；要完全避免時改成寫交易紀錄、開機時依紀錄復原。"""
+    tmps: dict[str, Path] = {}
+    try:
+        for name, y in stems.items():
+            tmps[name] = base / f"{name}.tmp{STEM_EXT}"
+            write_wav(tmps[name], y, sr, _new_mark(base, name))
+        _swap_stems(base, tmps)
+    finally:
+        for t in tmps.values():   # 換成功的已經不在了
+            t.unlink(missing_ok=True)
+    if STEM_EXT != ".wav":
+        for name in stems:
+            try:   # 新的 FLAC 已經生效（stem_path 先找 FLAC）；舊 WAV 刪不掉只是佔空間，不能讓呼叫端以為沒換成
+                (base / f"{name}.wav").unlink(missing_ok=True)
+            except OSError as e:
+                log_error(f"replace_stems {name}.wav", e)
 
 
 def _swap_stems(base: Path, tmps: dict) -> None:

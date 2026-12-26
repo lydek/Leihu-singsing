@@ -292,3 +292,18 @@ def test_delete_twice_says_song_not_found(app_module, queues, song, monkeypatch)
     monkeypatch.setattr(library.P, "song_dir", lambda sid: P.LIB / sid)   # 模擬通過檢查後才被移走
     r = app_module.app.test_client().delete("/api/songs/delgone001")
     assert r.status_code == 400 and r.get_json()["error"] == "找不到這首歌"
+
+
+def test_storage_report_skips_trash(app_module, song):
+    """複審 P3-1：刪不乾淨留下的 .trash 不算一首歌。"""
+    import pipeline as P
+
+    song("storage001")
+    shutil.rmtree(P.LIB / ".trash", ignore_errors=True)   # 前面的刪除測試可能留下
+    before = P.storage_report()["songs"]
+    left = P.LIB / ".trash" / "old-abc123"
+    left.mkdir(parents=True, exist_ok=True)
+    try:
+        assert P.storage_report()["songs"] == before
+    finally:
+        shutil.rmtree(P.LIB / ".trash", ignore_errors=True)

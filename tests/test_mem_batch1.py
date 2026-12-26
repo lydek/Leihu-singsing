@@ -18,6 +18,37 @@ import numpy as np
 import pytest
 import soundfile as sf
 
+
+def _old_write_wav(path, y, sr):
+    """改之前的 write_wav。"""
+    data = y.T if y.ndim == 2 else y
+    sf.write(str(path), np.clip(data, -1.0, 1.0), sr, subtype="PCM_16")
+
+
+# ---------------------------------------------------------------- write_wav
+
+
+@pytest.mark.parametrize("ext", [".flac", ".wav"])
+@pytest.mark.parametrize("mono", [False, True])
+@pytest.mark.parametrize("n", [0, 1000, 3 * 4410 + 7])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_write_wav_same_bytes_as_before(app_module, tmp_path, monkeypatch, ext, mono, n, dtype):
+    import pipeline as P
+
+    monkeypatch.setattr(P, "WAV_CHUNK", 1000)   # 分成好幾塊，最後一塊不滿
+    y = (0.8 * np.random.default_rng(1).standard_normal((2, n))).astype(dtype)   # 有超過 ±1、要截斷的取樣
+    if mono:
+        y = y[0]
+    a, b = tmp_path / f"old{ext}", tmp_path / f"new{ext}"
+    _old_write_wav(a, y, P.SR)
+    rows = []
+    write = sf.SoundFile.write
+    monkeypatch.setattr(sf.SoundFile, "write", lambda self, data: rows.append(len(data)) or write(self, data))
+    P.write_wav(b, y, P.SR)
+    assert a.read_bytes() == b.read_bytes()
+    assert sum(rows) == n and max(rows, default=0) <= 1000   # 分塊寫入：改回整首 np.clip 一次寫就抓得到
+
+
 # ---------------------------------------------------------------- step_variant
 
 SID = "membatch1"

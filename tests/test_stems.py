@@ -7,7 +7,9 @@ KEY 版本跟著原調分軌失效（含資料夾刪不掉時的 .stale 記號�
 from __future__ import annotations
 
 import json
+import os
 import shutil
+import threading
 
 import numpy as np
 import pytest
@@ -61,6 +63,32 @@ def test_undeletable_key_version_is_marked_stale(song, monkeypatch, app_module):
     assert _level(P, vd, "lead") == 0.1  # 用的是現在的原調分軌
 
 
+def test_replace_stems_restores_on_failed_swap(song, monkeypatch):
+    """暫存檔都寫好、換到第二軌才失敗：已經換掉的第一軌也要換回原本的。"""
+    import pipeline as P
+
+    real = P._replace_retry
+
+    def replace(src, dst):
+        if dst.name == "back.flac" and src.name.startswith("back.tmp"):
+            raise PermissionError("檔案被佔用")
+        real(src, dst)
+
+    monkeypatch.setattr(P, "_replace_retry", replace)
+    with pytest.raises(PermissionError):
+        P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.1, 0.2)
+    assert not list(song.glob("*.tmp.*")) and not list(song.glob("*.bak"))
+
+
+def test_replace_stems_success(song):
+    import pipeline as P
+
+    P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+    assert not list(song.glob("*.tmp.*")) and not list(song.glob("*.bak"))
+
+
 def test_step_pitch_clears_pitch_stale(song, monkeypatch):
     import pipeline as P
 
@@ -88,6 +116,49 @@ def test_background_skips_stale_pitch_without_stems(song, monkeypatch, app_modul
     assert common.jobs.state == {}
 
 
+def test_replace_stems_keeps_backup_when_restore_fails(song, monkeypatch):
+    """第二軌換不了、第一軌換回也失敗：原本的第一軌留在 .bak，不能被刪掉。"""
+    import pipeline as P
+
+    real = P._replace_retry
+
+    def replace(src, dst):
+        if src.name.endswith(".bak") or (dst.name == "back.flac" and src.name.startswith("back.tmp")):
+            raise PermissionError("檔案被佔用")
+        real(src, dst)
+
+    monkeypatch.setattr(P, "_replace_retry", replace)
+    with pytest.raises(PermissionError):
+        P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+    import soundfile as sf
+
+    bak = song / "lead.flac.bak"
+    assert bak.exists()
+    assert round(float(sf.read(str(bak), dtype="float32")[0].mean()), 2) == 0.1
+    assert _level(P, song, "back") == 0.2
+
+
+def test_replace_stems_ignores_old_wav_cleanup_failure(song, monkeypatch):
+    """原本是舊的 WAV：兩軌新的 FLAC 都換好了，刪舊 WAV 被佔用不能讓呼叫端以為沒換成。"""
+    import pathlib
+
+    import pipeline as P
+
+    for name in ("lead", "back"):
+        (song / f"{name}.flac").unlink()
+        P.write_wav(song / f"{name}.wav", np.full((2, N), 0.1 if name == "lead" else 0.2, np.float32))
+    real = pathlib.Path.unlink
+
+    def unlink(self, *a, **k):
+        if self.suffix == ".wav" and self.stem in ("lead", "back"):
+            raise PermissionError("檔案被佔用")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink)
+    P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+
+
 # ---------------------------------------------------------------- 讀自己的分軌
 
 
@@ -112,6 +183,33 @@ def test_read_audio_without_fallback_matches_default(song):
         assert np.array_equal(P.read_audio(p, **kw), P.read_audio(p, fallback=False, **kw))
 
 
+# ---------------------------------------------------------------- Codex 第二輪
+
+
+def test_running_variant_finishing_after_stems_changed_stays_stale(song, monkeypatch):
+    """移調已經讀了舊分軌在算，這時分軌被換掉（資料夾刪不掉、留了 .stale）：移調做完不能把記號清掉。"""
+    import pipeline as P
+
+    vd = P.variant_dir(song, 2, 1.0)
+    P.update_meta(song)
+    (vd / P.VARIANT_STALE).write_text("1", "utf-8")  # 先讓它整份重做
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    changed = []
+
+    def shift_piece(y, sr, k, s, a, b):
+        if not changed:   # 算到一半：重新分離寫了新的分軌，KEY 版本資料夾刪不掉
+            changed.append(1)
+            monkeypatch.setattr(P.shutil, "rmtree", lambda *a, **kw: None)
+            P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+            P.invalidate_variants(song)
+        sa = max(0, a - sr)
+        return y[:, sa:b + sr], sa
+
+    monkeypatch.setattr(P, "shift_piece", shift_piece)
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert not P.variant_ready(song, 2, 1.0)
+
+
 def test_variant_of_empty_stem_reports_user_error(song, monkeypatch):
     """舊的 WAV 分軌是 0 秒：要顯示能看懂的錯誤，不是 range() arg 3 must not be zero（0 秒的 FLAC 讀檔就會失敗）。"""
     import pipeline as P
@@ -122,6 +220,68 @@ def test_variant_of_empty_stem_reports_user_error(song, monkeypatch):
     monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
     with pytest.raises(P.UserError, match="分軌檔是空的"):
         P.step_variant(song, 2, 1.0, lambda *a: None)
+
+
+def test_compact_keeps_newer_flac_over_leftover_wav(song):
+    """主唱補回換好了新的 FLAC，舊 WAV 刪不掉留著；之後「轉成 FLAC 節省空間」不能拿舊 WAV 蓋掉新分軌。"""
+    import pipeline as P
+
+    P.write_wav(song / "lead.wav", np.full((2, N), 0.1, np.float32))
+    P.save_stem(song, "lead", np.full((2, N), 0.6, np.float32))
+    P.write_wav(song / "lead.wav", np.full((2, N), 0.1, np.float32))  # save_stem 刪掉了，再放回去當作刪不掉的舊檔
+    os.utime(song / "lead.wav", (1, 1))   # 舊檔的時間比新分軌早；比較新的是使用者自己放的，會保留
+    t = (song / "lead.wav").stat().st_ctime_ns + 10**9   # 真正的舊檔，建立時間也比新分軌早
+    os.utime(song / "lead.flac", ns=(t, t))
+    P.compact_song(song)
+    assert _level(P, song, "lead") == 0.6
+    assert not (song / "lead.wav").exists()
+
+
+def test_replace_stems_ignores_backup_cleanup_failure(song, monkeypatch):
+    """兩軌都換好了，.bak 被防毒暫時佔用刪不掉：不能回報成失敗（呼叫端會跳過完成記錄和旋律分析）。"""
+    import pathlib
+
+    import pipeline as P
+
+    real = pathlib.Path.unlink
+
+    def unlink(self, *a, **k):
+        if self.name.endswith(".bak"):
+            raise PermissionError("檔案被佔用")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(pathlib.Path, "unlink", unlink)
+    P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+
+
+def test_variant_folder_deleted_by_reseparation_midway(song, monkeypatch):
+    """第三份審查：移調算到一半，重新分離的 invalidate_variants 真的把 KEY 版本資料夾刪掉了：寫檔、留記號都不能崩潰。"""
+    import pipeline as P
+
+    P.invalidate_variants(song)   # fixture 做好的 KEY 版本先清掉：要真的開始算
+    vd = P.variant_dir(song, 2, 1.0)
+    monkeypatch.setattr(P, "live_status", lambda *a: {"hold": False})
+    lock, changed = threading.Lock(), []
+
+    def shift_piece(y, sr, k, s, a, b):
+        with lock:   # 其他段落等刪完才算完：不然主執行緒正在寫別軌，資料夾刪不掉（CI 偶爾失敗）
+            replace_once()
+        sa = max(0, a - sr)
+        return y[:, sa:b + sr], sa
+
+    def replace_once():
+        if not changed:
+            changed.append(1)
+            P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+            lead = P.stem_path(song, "lead")   # Windows 檔案時間約 15 ms 一格：真的重新分離要好幾秒，時間一定不同
+            os.utime(lead, ns=(lead.stat().st_atime_ns, lead.stat().st_mtime_ns + 10**9))
+            P.invalidate_variants(song)
+            assert not vd.exists()
+
+    monkeypatch.setattr(P, "shift_piece", shift_piece)
+    P.step_variant(song, 2, 1.0, lambda *a: None)
+    assert not P.variant_ready(song, 2, 1.0)
 
 
 @pytest.mark.parametrize("when", ["before", "after"])   # 開檔之前、寫完還沒改名

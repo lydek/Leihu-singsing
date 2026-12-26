@@ -160,6 +160,21 @@ def test_downloading_looks_at_the_main_queue(web_q):
     assert (common._downloading("s1"), common._downloading("s2")) == (True, False)
 
 
+def test_compact_skips_songs_with_key_changes(web_q, app_module, monkeypatch):
+    import pipeline as P
+
+    common, add = web_q
+    seen = {}
+    monkeypatch.setattr(P, "compact_library", lambda report, busy, before: seen.update(busy=busy))
+    assert app_module.app.test_client().post("/api/storage/compact", json={"reduce_stems": True}).status_code == 200
+    (_, fn), = common.jobs.pending
+    fn(lambda *a: None)
+    add(common.vjobs, "v", "s1", "queued", kind="variant")
+    add(common.jobs, "p", "s2", "queued")
+    add(common.vjobs, "w", "s3", "running", kind="variant", cancel=True)   # 按了停止、還在讀寫分軌
+    assert [seen["busy"](s) for s in ("s1", "s2", "s3")] == [True, False, True]   # 看的是 KEY 轉換的佇列
+
+
 def test_unfinished_scan_skips_touched_songs(web_q, monkeypatch):
     import pipeline as P
     from leihu.web import background
