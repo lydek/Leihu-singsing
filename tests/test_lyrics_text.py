@@ -65,9 +65,36 @@ def test_lrc_times(text, want):
     assert T.lrc_times(text) == (want or text)
 
 
+CREDITS = ["詞曲：某", "作詞/作曲：某", "作詞、作曲：某", "作詞 作曲：某", "填詞: 某", "混音師：某", "母帶：某", "Written by: A", "OP/SP：A"]
+NOT_CREDITS = ["曲終人散：", "詞不達意", "作詞的人：你", "Written in the stars: a", "鼓聲：咚"]
+
+
+@pytest.mark.parametrize("line", [*CREDITS, *NOT_CREDITS])
+def test_credit_lines(line):
+    assert (T.clean_lrc(line) == "") is (line in CREDITS)
+
+
 def test_strip_hallucinations_keeps_real_lines(P):
     assert P.strip_hallucinations("[00:01.00]你好\n[00:02.00]請不吝點贊訂閱\n") == "[00:01.00]你好\n"
     assert P.strip_hallucinations("[00:02.00]Thanks for watching\n") == ""
+
+
+# ---------------------------------------------------------------- 語言與繁簡
+
+
+def test_is_japanese_needs_enough_kana(P):
+    assert P.is_japanese("君の名は。あなたへ")
+    assert not P.is_japanese("漢" * 20 + "の")  # 中文裡夾一個假名不算日文
+    assert not P.is_japanese("你・我・他・未來")  # 「・」不是假名
+    assert not P.is_japanese("")
+
+
+@pytest.mark.parametrize(
+    "text, lang", [("あいうえお", "ja"), ("사랑해", "ko"), ("愛你", "zh"), ("love", "en"), ("123", ""),
+                    ("陳奕迅・十年", "zh")]  # 「・」不是假名
+)
+def test_guess_language(P, text, lang):
+    assert P.guess_language(text) == lang
 
 
 def test_to_taiwan_only_converts_glyphs(P):

@@ -6,7 +6,7 @@ import json
 import shutil
 
 import pytest
-from test_upstream_242 import heard
+from test_upstream_242 import claude_reply, heard
 
 SID = "perfrev01"
 
@@ -137,6 +137,20 @@ def _spy_writers(monkeypatch, name):
     return seen
 
 
+def test_claude_align_does_not_hold_library_writer(song, monkeypatch, app_module):
+    """等 Claude 回覆（10–60 秒）期間不算寫入者：搬移歌曲庫不用等它、不會因此擋住所有寫入。"""
+    import claude_api as C
+
+    base, seen = _writers(), []
+    wrote = _spy_writers(monkeypatch, "atomic_write_text")
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (seen.append(_writers()), (claude_reply(), {}))[1])
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert seen == [base]
+    assert wrote and set(wrote) == {base + 1}   # 寫回時登記成寫入者：搬移複製途中不會寫進舊位置
+    assert (song / "lyrics.lrc").exists()
+
+
 def test_claude_coach_does_not_hold_library_writer(take, monkeypatch, app_module):
     import claude_api as C
 
@@ -174,6 +188,51 @@ def test_long_request_is_still_blocked_while_moving(song, monkeypatch, app_modul
     assert "搬移" in r.get_json()["error"]
 
 
+def test_claude_align_writes_to_moved_library(song, monkeypatch, app_module, tmp_path):
+    """等回覆期間歌曲庫搬到別的位置：寫回新位置，不寫進舊資料夾。"""
+    import claude_api as C
+    import pipeline as P
+
+    new_lib = tmp_path / "library"
+
+    def ask_tool(*a, **k):
+        shutil.copytree(P.LIB, new_lib)
+        monkeypatch.setattr(P, "LIB", new_lib)
+        return claude_reply(), {}
+
+    monkeypatch.setattr(C, "ask_tool", ask_tool)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert (new_lib / SID / "lyrics.lrc").exists()
+    assert not (song / "lyrics.lrc").exists()
+
+
+@pytest.mark.parametrize("kind", ["align", "coach"])
+def test_claude_reply_not_written_after_adopting_another_library(take, monkeypatch, app_module, kind):
+    """等回覆期間接用了別的歌曲庫（STORAGE["adopt_gen"] 變了）：同編號的不是這首，不寫回，結果照樣回傳。"""
+    import claude_api as C
+    import pipeline as P
+
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", P.STORAGE.get("adopt_gen", 0))
+
+    def adopted():
+        P.STORAGE["adopt_gen"] += 1
+
+    if kind == "align":
+        monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (adopted(), (claude_reply(), {}))[1])
+        r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert r.get_json()["lrc"]
+        assert not (take.parent / "lyrics.lrc").exists()
+        assert "lyrics_source" not in json.loads((take.parent / "meta.json").read_text("utf-8"))
+    else:
+        monkeypatch.setattr(C, "ask_text", lambda *a, **k: (adopted(), ("建議", {}))[1])
+        r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
+        assert r.status_code == 200, r.get_data(as_text=True)
+        assert r.get_json()["text"] == "建議"
+        assert "coach" not in json.loads((take / "t1.json").read_text("utf-8"))
+
+
 def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, app_module):
     """M7：等回覆期間整首歌被刪掉，建議照樣回傳（已經付費）。"""
     import claude_api as C
@@ -186,6 +245,71 @@ def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, a
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["text"] == "建議"
+
+
+def test_claude_align_holds_off_a_move_while_aligning(song, monkeypatch, app_module):
+    """強制對齊可能要先下載模型：這段時間算寫入者，搬移模型要等它，不會複製到下載一半的檔案。"""
+    import claude_api as C
+    import pipeline as P
+
+    seen = []
+
+    def align(d, lines, **k):
+        seen.append(P.wait_library_idle(0))
+        raise P.UserError("x")
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
+    monkeypatch.setattr(P, "mms_align_lines", align)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200 and seen == [False] and P.wait_library_idle(0)
+
+
+def test_claude_align_reply_survives_song_deleted_meanwhile(song, monkeypatch, app_module):
+    """等回覆期間整首歌被刪掉：對好的歌詞照樣回傳（已經付費），跟練唱建議一致。"""
+    import claude_api as C
+
+    def ask_tool(*a, **k):
+        shutil.rmtree(song)
+        return claude_reply(), {}
+
+    monkeypatch.setattr(C, "ask_tool", ask_tool)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json()["lrc"]
+    assert not song.exists()
+
+
+@pytest.mark.parametrize("gone", ["folder", "meta", "writing"])
+def test_claude_align_reply_survives_song_deleted_after_the_check(song, monkeypatch, app_module, gone):
+    """b3999f7..54eba45 Codex 全面審查：寫回前重新取路徑通過之後才被刪掉（刪歌不拿 _META_LOCK），
+    照樣回傳，不回 500、也不寫出殘缺的 meta.json。meta：刪到一半，資料夾還在、meta.json 已經刪掉（歌詞也不寫）。
+    writing：讀完 meta、正要寫歌詞時才刪掉（A2 之後只有這個時序會走到 FileNotFoundError）。"""
+    import claude_api as C
+    import pipeline as P
+
+    real, n = P.song_dir, [0]
+
+    def song_dir(sid):
+        d = real(sid)
+        n[0] += 1
+        if n[0] == 2 and gone != "writing":   # 第一次在請求開頭，第二次是寫回前的檢查
+            shutil.rmtree(d) if gone == "folder" else (d / "meta.json").unlink()
+        return d
+
+    monkeypatch.setattr(P, "song_dir", song_dir)
+    real_write = P.atomic_write_text
+
+    def atomic_write_text(path, *a, **k):
+        if gone == "writing" and path == song / "lyrics.lrc":
+            shutil.rmtree(song)
+        return real_write(path, *a, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", atomic_write_text)
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json()["lrc"]
+    assert not (song / "meta.json").exists()
+    assert not (song / "lyrics.lrc").exists()
 
 
 # ---------------------------------------------------------------- 安全小修：yt-dlp 網址、歌單上傳

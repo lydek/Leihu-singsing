@@ -532,3 +532,24 @@ def test_b2_every_config_rewrite_holds_the_config_lock(monkeypatch, app_module):
     app_module.app.test_client().post("/api/yt-unlock")
     assert common._SETTINGS_LOCK is P.CONFIG_LOCK
     assert held == [True, True]
+
+
+# ---------------------------------------------------------------- 對齊模型：不執行檔案裡夾帶的程式
+
+
+def test_align_model_loads_weights_only(monkeypatch, tmp_path):
+    """模型資料夾可以接用別人的；torch.hub 預設 weights_only=False，惡意 model.pt 一載入就會執行程式。"""
+    import sys
+    import types
+
+    import mms_align as M
+
+    seen = {}
+    model = types.SimpleNamespace(to=lambda d: model, eval=lambda: model)
+    bundle = types.SimpleNamespace(get_model=lambda **kw: seen.update(kw) or model, get_dict=lambda star: {})
+    monkeypatch.setitem(sys.modules, "torchaudio", types.ModuleType("torchaudio"))
+    monkeypatch.setitem(sys.modules, "torchaudio.pipelines", types.SimpleNamespace(MMS_FA=bundle))
+    monkeypatch.setattr(M, "_MODEL", {})
+    monkeypatch.setenv("TORCH_HOME", "")
+    M._load_model(tmp_path, "cpu")
+    assert seen == {"with_star": True, "dl_kwargs": {"weights_only": True}}

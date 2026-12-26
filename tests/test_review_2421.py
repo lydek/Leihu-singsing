@@ -332,6 +332,23 @@ def test_lyrics_get_rewrite_rechecks_source_under_lock(P, client, song, monkeypa
     assert (song / "lyrics.lrc").read_text("utf-8") == "a\nX\n"
 
 
+@pytest.mark.parametrize("body", [[], False, 0, ""])
+def test_json_body_rejects_falsy_non_objects(P, client, song, body):
+    (song / "lyrics.lrc").write_text("a\n", "utf-8")
+    r = client.put(f"/api/songs/{song.name}/lyrics", json=body)
+    assert r.status_code == 400 and (song / "lyrics.lrc").read_text("utf-8") == "a\n"
+
+
+@pytest.mark.parametrize("method, path, body", [
+    ("patch", "", {"artist": 5}),
+    ("post", "/lyrics/apply", {"candidate": [1]}),
+    ("post", "/lyrics/import", {"text": 5}),
+])
+def test_song_field_types_are_400(P, client, song, method, path, body):
+    r = getattr(client, method)(f"/api/songs/{song.name}{path}", json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
+
+
 @pytest.mark.parametrize("url, body", [
     ("/api/youtube/batch", {"items": [1]}),
     ("/api/setlist/remove", {"idx": 5}),
@@ -473,6 +490,36 @@ def test_move_empty_library_creates_target(P, monkeypatch, tmp_path):
     assert Path(out["library"]).is_dir()   # 空的也要建：不然之後匯入一律「找不到歌曲庫資料夾」
 
 
+class _SyncPool:
+    def __init__(self):
+        self.jobs = []
+
+    def submit(self, fn):
+        self.jobs.append(fn)
+
+
+@pytest.mark.parametrize("same_lib", [True, False])
+def test_search_lyrics_later_network_outside_writer(P, song, monkeypatch, same_lib):
+    pool, seen = _SyncPool(), {}
+    monkeypatch.setattr(P, "_LYRICS_POOL", pool)
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 1)
+
+    def fetch(meta, *a, **k):
+        seen["writers"] = P._LIB_WRITERS[0]
+        return ([], {})
+
+    monkeypatch.setattr(P, "fetch_candidates", fetch)
+    monkeypatch.setattr(P, "find_and_store_candidates", lambda d, cfg, **k: seen.setdefault("stored", k["pre"]))
+    P.search_lyrics_later(song, {})
+    if not same_lib:
+        P.STORAGE["adopt_gen"] = 2   # 排隊期間改用了另一份歌曲庫
+    pool.jobs[0]()
+    if same_lib:
+        assert seen["writers"] == 0 and seen["stored"] == ([], {})   # 上網時不佔寫入者，結果交給寫回
+    else:
+        assert seen == {}
+
+
 @pytest.mark.parametrize("case", ["same", "adopted", "moving"])
 def test_lyrics_candidates_backfill_checks_library(P, client, song, monkeypatch, case):
     """舊歌第一次開歌詞面板時補做線上比對：上網不佔寫入者；搜尋期間接用了別的歌曲庫（同編號不是這首）或正在搬移，就不寫回，
@@ -574,6 +621,26 @@ def test_timing_alive_only_counts_the_timing_window(P, client, monkeypatch):
     client.get("/api/timing/state?owner=w1&after=0")   # 調整視窗來讀
     live.TIMING["cmds"].append({"seq": 2, "owner": "w1", "cmd": {}})
     assert client.get("/api/timing/cmds?owner=w1&after=1").get_json()["alive"] is True
+
+
+def test_auto_apply_candidate_keeps_lyrics_saved_meanwhile(P, song, monkeypatch):
+    import json
+
+    (song / "meta.json").write_text(json.dumps({"id": song.name, "title": "t", "steps": {}}), "utf-8")
+    lrc = song / "lyrics.lrc"
+    cand = {"synced": "[00:01.00]線上\n", "duration": None}
+
+    def saved_meanwhile(lines, *a):   # 對齊途中使用者存了自己的歌詞
+        lrc.write_text("[00:01.00]手動\n", "utf-8")
+        return lines, "x"
+
+    monkeypatch.setattr(P, "align_synced_to_voice", saved_meanwhile)
+    assert P.apply_candidate(song, cand, only_if_empty=True) is None
+    assert lrc.read_text("utf-8") == "[00:01.00]手動\n" and not P.read_meta(song).get("lyrics_source")
+    lrc.unlink()
+    monkeypatch.setattr(P, "align_synced_to_voice", lambda lines, *a: (lines, "x"))
+    assert P.apply_candidate(song, cand, only_if_empty=True)   # 還是沒有歌詞：照常套用
+    assert "線上" in lrc.read_text("utf-8") and P.read_meta(song)["lyrics_source"] == "online"
 
 
 @pytest.mark.parametrize("cfg", ["[]", "null", '{"library_dir": 123, "models_dir": ["x"]}'])

@@ -16,3 +16,5 @@ yt-dlp
 imageio-ffmpeg
 sudachipy
 sudachidict_small
+pypinyin
+taibun

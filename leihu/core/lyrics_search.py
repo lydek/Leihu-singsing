@@ -28,6 +28,11 @@ def timed_lines(lrc: str) -> list[dict]:
     return _in_order(rows) if 2 * len(timed) >= len(rows) - (lead if lead <= len(timed) else 0) else []
 
 
+def plain_text(lrc: str) -> str:
+    """fork：拿掉時間標記，每行一句；重複的副歌每次都留一句。"""
+    return "\n".join(l["text"] for l in _in_order(_lrc_rows(lrc)))
+
+
 def search_lrclib(query: str) -> list[dict]:
     import urllib.parse
     data = _http_json("https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": query}), timeout=12)
@@ -35,10 +40,11 @@ def search_lrclib(query: str) -> list[dict]:
     for it in data if isinstance(data, list) else []:
         if it.get("instrumental") or not (it.get("plainLyrics") or it.get("syncedLyrics")):
             continue
+        synced = clean_lrc(it.get("syncedLyrics") or "")
         out.append({"source": "LRCLIB", "id": f"lrclib:{it.get('id')}",
                     "track": it.get("trackName") or it.get("name") or "", "artist": it.get("artistName") or "",
                     "album": it.get("albumName") or "", "duration": it.get("duration"),
-                    "synced": clean_lrc(it.get("syncedLyrics") or ""), "plain": it.get("plainLyrics") or ""})
+                    "synced": synced if timed_lines(synced) else "", "plain": it.get("plainLyrics") or plain_text(synced)})
     return out
 
 
@@ -57,8 +63,8 @@ def search_netease(query: str, limit: int = 6) -> list[dict]:
         synced = clean_lrc(((lyr or {}).get("lrc") or {}).get("lyric") or "")
         if not synced or "纯音乐" in synced:
             continue
-        has_time = bool(re.search(r"\[\d+:\d+", synced))
-        plain = "\n".join(re.sub(r"\[[^\]]*\]", "", l).strip() for l in synced.splitlines()).strip()
+        has_time = bool(timed_lines(synced))
+        plain = plain_text(synced)
         out.append({"source": "網易雲音樂", "id": f"netease:{song['id']}", "track": song.get("name") or "",
                     "artist": " / ".join(a.get("name", "") for a in song.get("artists") or []),
                     "album": (song.get("album") or {}).get("name") or "",
@@ -94,7 +100,7 @@ def search_kugou(query: str, limit: int = 5) -> list[dict]:
         synced = clean_lrc(raw, track, artist)
         if not synced:
             continue
-        plain = "\n".join(re.sub(r"\[[^\]]*\]", "", l).strip() for l in synced.splitlines()).strip()
+        plain = plain_text(synced)
         out.append({"source": "酷狗音樂", "id": f"kugou:{song.get('hash')}", "track": track, "artist": artist,
                     "album": song.get("album_name") or "", "duration": dur or None,
                     "synced": synced if timed_lines(synced) else "", "plain": plain})
@@ -285,7 +291,8 @@ def fetch_candidates(meta: dict, query: str = "", check=None, budget: float = 45
                         continue
                     try:
                         for c in f.result():
-                            found.setdefault(c["id"], c)
+                            if c["synced"] or c["plain"]:   # fork：清掉製作資訊後沒有歌詞的不要
+                                found.setdefault(c["id"], c)
                     except Exception as e:
                         errors.append(f"{fn.__name__}: {type(e).__name__}")
                         log_error(f"{fn.__name__}({qq})", e)
@@ -435,7 +442,7 @@ def recognition_reliable(meta: dict) -> bool:
 
 def guess_language(text: str) -> str:
     """從歌詞文字猜語言（沒有自動辨識時用）。"""
-    if re.search(r"[\u3040-\u30ff]", text):
+    if re.search(r"[\u3040-\u30fa\u30fc-\u30ff]", text):   # fork：同 is_japanese，不含「・」
         return "ja"
     if re.search(r"[\uac00-\ud7af]", text):
         return "ko"
@@ -474,7 +481,8 @@ def _lyrics_note(d: Path, note: str | None) -> None:
         write_meta(d, meta)
 
 
-def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool = False, pre=None) -> None:
+def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool = False, pre=None):
+    """回傳要接著做的自動對齊工作（fork，auto_align；套用了沒有時間軸的歌詞時才有），沒有就是 None。"""
     _, cands = find_candidates(d, cfg, check=check, pre=pre)
     meta = read_meta(d)
     # 候選一律保留給使用者看，不再用辨識結果過濾。是否主動提示「有線上歌詞可選」：
@@ -499,9 +507,14 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
                      + "貼上歌詞，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
         return
     c = likely[0]
-    _, how = apply_candidate(d, c)
+    res = apply_candidate(d, c, only_if_empty=True)
+    if res is None:
+        _lyrics_note(d, None)   # 對齊期間使用者存了歌詞：不覆蓋
+        return
+    lrc_new, how = res
     lang = guess_language((c.get("plain") or "") + (c.get("synced") or ""))
     if lang and not read_meta(d).get("language"):
         update_meta(d, language=lang)
     _lyrics_note(d, f"已自動套用線上歌詞（{c.get('track') or ''}／{c.get('artist') or ''}，{how}）。"
-                    "不對的話可以在練唱畫面的「搜尋線上歌詞」換其他版本。")
+                    "不對的話可以在練唱畫面的「換歌詞」換其他版本。")
+    return None if timed_lines(c.get("synced") or "") else auto_align(d, lrc_new)

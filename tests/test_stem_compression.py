@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 
 import numpy as np
 import pytest
@@ -671,6 +672,32 @@ def test_compact_leaves_user_backup_folders_alone(P, song):
         shutil.rmtree(hidden)
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="junction 只有 Windows 有")
+def test_compact_does_not_follow_links(P, song, tmp_path, monkeypatch):
+    """歌曲、移調版本的資料夾連到別處（備份、原版的歌曲庫）：壓縮不能復原，不能改到那邊的檔案。"""
+    import _winapi
+
+    other, variant, linked = tmp_path / "song", tmp_path / "variant", P.LIB / "linkedsong1"
+    shutil.copytree(song, other)
+    shutil.copytree(song, variant)
+    _winapi.CreateJunction(str(other), str(linked))
+    names = ("v2_k+2_s100", "v_k+2_s100")   # 後面是 1.3 以前的，壓縮時會刪掉
+    for name in names:
+        _winapi.CreateJunction(str(variant), str(song / name))
+    errors = []
+    monkeypatch.setattr(P, "log_error", lambda what, e: errors.append((what, e)))
+    try:
+        P.compact_library(lambda *a: None)
+        assert errors == []
+        assert P.stem_mark(song / "lead.flac") == P.STEM_REDUCED
+        assert [P.stem_mark(d / "lead.flac") for d in (other, variant)] == ["", ""]
+        assert P.storage_report()["saving"] == P.storage_report()["removable"] == 0
+    finally:
+        linked.unlink()
+        for name in names:
+            (song / name).unlink()
+
+
 def test_compact_skips_flac_that_is_not_16_bit(P, song):
     """使用者自己換成 24 位元的分軌：轉成 16 位元就失真了，不能動，也不能列為可壓縮。"""
     for n in P.STEMS:
@@ -775,6 +802,27 @@ def test_compact_library_lets_other_jobs_go_first(P, song, monkeypatch):
         assert len([s for s in sizes if s > 0]) == 2 and before["saved"] == sum(sizes)
         assert q.get(jid)["step"].startswith("完成：省下") and q.get(take)["step"] == "完成"   # 結果不能被「完成」蓋掉
         assert all(P.stem_mark(d / "lead.flac") == P.STEM_REDUCED for d in (song, other))
+    finally:
+        shutil.rmtree(other, ignore_errors=True)
+
+
+def test_compact_total_survives_a_pause(P, song, monkeypatch):
+    """按全部暫停、開始直播時也是從頭再跑：完成時的總數要包含暫停前省下的。"""
+    other = P.LIB / "stemcomp02"
+    shutil.copytree(song, other)
+    try:
+        sizes = {SID: 30_000_000, "stemcomp02": 40_000_000}
+        monkeypatch.setattr(P, "compact_song", lambda d, *a: sizes.pop(d.name, 0))
+        before, msgs = {}, []
+
+        def pause(m, p):
+            if len(sizes) == 1:
+                raise P.JobDeferred("paused")
+
+        with pytest.raises(P.JobDeferred):
+            P.compact_library(pause, before=before)
+        P.compact_library(lambda m, p: msgs.append(m), before=before)
+        assert msgs[-1] == "完成：省下 70 MB"
     finally:
         shutil.rmtree(other, ignore_errors=True)
 

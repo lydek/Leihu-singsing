@@ -6,10 +6,12 @@ from __future__ import annotations
 import json
 import pathlib
 import subprocess
+import sys
+import threading
 from types import SimpleNamespace
 
 import pytest
-from test_upstream_242 import heard
+from test_upstream_242 import claude_reply, heard
 
 SID = "reviewfix001"
 
@@ -100,6 +102,44 @@ def test_large_card_threshold_unchanged(monkeypatch):
     """6 GB 以上的卡維持剩不到 3.5 GB 才算忙（6144-3000 MB ≈ 3.3 GB 忙；6144-2000 MB ≈ 4.3 GB 不忙）。"""
     assert _drive_total(monkeypatch, 6144, [(3000, 10)]) == [True]
     assert _drive_total(monkeypatch, 6144, [(2000, 10)]) == [False]
+
+
+# ---------------------------------------------------------------- Claude 對時寫回 steps
+
+
+def test_claude_align_keeps_steps_written_meanwhile(client, song, monkeypatch):
+    """claude_align 在鎖外讀出 steps、再整包寫回：中間背景分離記下的步驟被蓋掉（step_import 第 2 批修過同樣的問題）。"""
+    import claude_api as C
+    import pipeline as P
+
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
+
+    def other_writer():
+        with P._META_LOCK:
+            steps = P.read_meta(song).get("steps", {})
+            steps["separate"] = True
+            P.update_meta(song, steps=steps)
+
+    real_read = P.read_meta
+    other = threading.Thread(target=other_writer)
+    seen = []
+
+    def read_meta(path):
+        meta = real_read(path)
+        if sys._getframe(1).f_code.co_name in ("claude_align", "mutate_meta"):   # A2：寫回前的重讀在 mutate_meta 裡
+            seen.append(1)
+            if len(seen) == 2 and other.ident is None:   # 第二次讀：Claude 回覆之後、寫回之前
+                other.start()
+                other.join(0.5)
+        return meta
+
+    monkeypatch.setattr(P, "read_meta", read_meta)
+    r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    other.join(5)
+    assert r.status_code == 200, r.get_data(as_text=True)
+    meta = real_read(song)
+    assert meta["steps"] == {"lyrics": True, "separate": True}
+    assert meta["lyrics_source"] == "claude"
 
 
 # ---------------------------------------------------------------- usage.json 寫不進去
