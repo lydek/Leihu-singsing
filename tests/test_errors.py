@@ -260,6 +260,22 @@ def test_take_without_its_info_is_not_left_behind(client, song, monkeypatch):
     assert post().status_code == 500 and logged == [28]   # 防毒鎖住、刪不掉：記下來的還是磁碟滿
 
 
+def test_log_error_says_where_a_bug_happened(app_module, monkeypatch, tmp_path):
+    """程式錯誤要記到是哪一行；給使用者看的錯誤、連線錯誤只記一行。"""
+    import urllib.error
+
+    import pipeline as P
+
+    monkeypatch.setattr(P, "DATA", tmp_path)
+    for e in (KeyError("x"), P.UserError("請再試一次"), urllib.error.URLError("斷線")):
+        try:
+            raise e
+        except Exception as err:
+            P.log_error("t", err)
+    text = (tmp_path / "logs" / "lyrics.log").read_text("utf-8")
+    assert text.count("test_errors.py") == 1 and len([ln for ln in text.splitlines() if ln.startswith("20")]) == 3
+
+
 def test_config_that_cannot_be_read_for_a_moment(app_module, monkeypatch, tmp_path):
     """設定檔暫時被別的程式鎖住：沿用上次讀到的，不要變回預設值。"""
     import pipeline as P

@@ -2213,6 +2213,7 @@ def _http_json(url: str, headers: dict | None = None, timeout: int = 8):
 
 def log_error(where: str, err: Exception) -> None:
     """把連線等錯誤寫進 logs/lyrics.log，方便之後查原因。"""
+    import urllib.error
     try:
         (DATA / "logs").mkdir(exist_ok=True)
         lp = DATA / "logs" / "lyrics.log"
@@ -2220,6 +2221,9 @@ def log_error(where: str, err: Exception) -> None:
             os.replace(lp, lp.with_name("lyrics.log.old"))
         with open(lp, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {where}: {type(err).__name__}: {err}\n")
+            # fork：程式錯誤附上發生的位置；給使用者看的錯誤和連線錯誤很多，附了只會擠掉別的
+            if err.__traceback__ and not isinstance(err, (UserError, urllib.error.URLError, TimeoutError, ConnectionError)):
+                f.write("".join(traceback.format_tb(err.__traceback__)[-6:]))
     except Exception:
         pass
 

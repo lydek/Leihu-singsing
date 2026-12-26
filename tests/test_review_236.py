@@ -85,3 +85,15 @@ def test_12_empty_or_non_string_take_id(song, app_module):
     assert c.post(f"/api/songs/{SID}/takes/delete", json={"ids": [""]}).status_code == 404
     r = c.post(f"/api/songs/{SID}/claude/coach", json={"take": 5})
     assert r.status_code == 400 and r.get_json()["error"] == "找不到這次錄音"
+
+
+def test_13_writelines_is_stamped(app_module):
+    import io
+
+    from leihu import logstamp
+
+    buf = io.StringIO()
+    s = logstamp.Stamped(buf)
+    s.writelines(["a\n", "b\n"])
+    lines = buf.getvalue().splitlines()
+    assert len(lines) == 2 and all(len(x) > 15 and x.endswith(("a", "b")) and x[2] == "-" for x in lines)
