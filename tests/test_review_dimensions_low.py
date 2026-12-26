@@ -51,6 +51,23 @@ def test_worker_authkey_is_not_on_the_command_line(app_module, monkeypatch):
     assert pool.authkey.hex() not in line
 
 
+# ---- S5：下載失敗時自動更新 yt-dlp：只裝 wheel、不連帶裝其他套件 ----
+
+def test_ytdlp_upgrade_installs_only_the_wheel(app_module, monkeypatch):
+    import subprocess
+
+    import pipeline as P
+
+    runs = []
+    monkeypatch.setattr(P, "NO_BACKGROUND", False)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: runs.append(cmd))
+    P._upgrade_ytdlp()
+    (cmd,) = runs
+    assert cmd[1:6] == ["-m", "pip", "install", "-U", "yt-dlp"]
+    assert "--only-binary=:all:" in cmd   # 不下載原始碼套件、不執行建置腳本
+    assert "--no-deps" in cmd   # 不連帶更新其他套件（yt-dlp 本身沒有必要的相依套件）
+
+
 # ---- A6、A7：web 層不直接讀佇列的內部欄位；「這首歌有工作」的幾種意思各有名字 ----
 
 @pytest.fixture
@@ -161,6 +178,25 @@ def test_adopt_refused_while_a_job_runs(web_q, app_module):
     add(common.jobs, "r", "s1", "running")
     r = app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"})
     assert r.status_code == 400 and "還有工作在處理" in r.get_json()["error"]
+
+
+def test_adopt_refused_when_a_job_starts_just_before_freezing(web_q, app_module, monkeypatch):
+    """第一道檢查之後、凍結之前剛好開始的工作：凍結後的第二道檢查要擋下，不能接用。"""
+    import pipeline as P
+
+    common, add = web_q
+    real_freeze, adopted = common.jobs.freeze, []
+
+    def freeze(on):
+        if on:
+            add(common.jobs, "late", "s1", "running")
+        real_freeze(on)
+
+    monkeypatch.setattr(common.jobs, "freeze", freeze)
+    monkeypatch.setattr(P, "adopt_storage", lambda path: adopted.append(path) or {})
+    r = app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"})
+    assert r.status_code == 400 and "還有工作在處理" in r.get_json()["error"]
+    assert adopted == [] and not common.jobs.frozen   # 沒有接用，佇列也解凍了
 
 
 # ---- S6：設定 API 收到的歌詞辨識模型、直播軟體清單要先檢查 ----

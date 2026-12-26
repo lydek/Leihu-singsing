@@ -145,3 +145,83 @@ def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, a
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["text"] == "建議"
+
+
+# ---------------------------------------------------------------- 安全小修：yt-dlp 網址、歌單上傳
+
+
+class _Spawned(Exception):
+    pass
+
+
+@pytest.fixture
+def ytdlp_args(app_module, monkeypatch):
+    """step_youtube 開 yt-dlp 時的參數（不真的執行）。"""
+    import importlib.util
+    import subprocess
+
+    import pipeline as P
+
+    seen = []
+    real_find = importlib.util.find_spec
+    monkeypatch.setattr(importlib.util, "find_spec", lambda n, *a: object() if n == "yt_dlp" else real_find(n, *a))
+    monkeypatch.setattr(P, "ffmpeg_path", lambda: "C:/ff/ffmpeg.exe")
+
+    def popen(args, **k):
+        seen.append(args)
+        raise _Spawned()
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    return seen
+
+
+def test_ytdlp_url_is_not_an_option(ytdlp_args, tmp_path):
+    """meta.json 的 source_url 被改成 yt-dlp 的選項（接用別人的歌曲庫）：不開 yt-dlp。"""
+    import pipeline as P
+
+    with pytest.raises(P.UserError):
+        P.step_youtube(tmp_path, "--exec=calc.exe", lambda *a: None)
+    assert ytdlp_args == []
+
+
+def test_ytdlp_url_comes_after_double_dash(ytdlp_args, tmp_path):
+    import pipeline as P
+
+    with pytest.raises(_Spawned):
+        P.step_youtube(tmp_path, "https://youtu.be/abcdefghijk", lambda *a: None)
+    assert ytdlp_args[0][-2:] == ["--", "https://www.youtube.com/watch?v=abcdefghijk"]
+
+
+@pytest.mark.parametrize(("size", "ok"), [(10_000_000, True), (10_000_001, False)])
+def test_sheet_upload_size_limit(app_module, monkeypatch, size, ok):
+    import io
+
+    import pipeline as P
+
+    real = P.load_config
+    monkeypatch.setattr(P, "load_config", lambda: {**real(), "yt_enabled": True})
+    got = []
+    monkeypatch.setattr(P, "read_sheet", lambda data, name: got.append(len(data)) or [])
+    r = app_module.app.test_client().post("/api/youtube/sheet", data={"file": (io.BytesIO(b"x" * size), "a.csv")},
+                                          content_type="multipart/form-data")
+    assert (r.status_code == 200) is ok, r.get_data(as_text=True)
+    assert got == ([size] if ok else [])
+
+
+def test_sheet_upload_reads_only_up_to_limit(app_module, monkeypatch):
+    """誤選大檔：只讀到超過上限的那 1 個位元組為止，不整個讀進記憶體。"""
+    import io
+
+    from werkzeug.datastructures import FileStorage
+
+    import pipeline as P
+
+    real = P.load_config
+    monkeypatch.setattr(P, "load_config", lambda: {**real(), "yt_enabled": True})
+    reads = []
+    monkeypatch.setattr(FileStorage, "read", lambda self, *a: reads.append(len(b := self.stream.read(*a))) or b,
+                        raising=False)
+    r = app_module.app.test_client().post("/api/youtube/sheet", data={"file": (io.BytesIO(b"x" * 10_000_100), "a.csv")},
+                                          content_type="multipart/form-data")
+    assert r.status_code == 400
+    assert reads and max(reads) <= 10_000_001

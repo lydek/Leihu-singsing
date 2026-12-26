@@ -209,6 +209,16 @@ def batch(app_module, categories, config, monkeypatch):
     return lambda: app_module.app.test_client().post("/api/youtube/batch", json={"items": items}), sent
 
 
+def test_batch_import_stops_before_adding_when_categories_are_unreadable(categories, batch, monkeypatch):
+    post, sent = batch
+    categories.write_text('["日文"]', "utf-8")
+    with monkeypatch.context() as m:
+        _make_unreadable(m, categories)
+        r = post()
+    assert r.status_code == 400 and "categories.json" in r.get_json()["error"]
+    assert not sent and [d.name for d in categories.parent.iterdir() if d.is_dir()] == ["catsong01"]
+
+
 def test_batch_import_still_downloads_when_the_category_list_cannot_be_saved(categories, batch, monkeypatch):
     """建好歌曲才報錯：歌曲停在「排隊下載」但沒有工作，重新匯入又會被當成已經在排而跳過。"""
     import pipeline as P

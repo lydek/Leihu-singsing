@@ -70,6 +70,22 @@ def test_r2_new_worker_never_takes_a_stale_connection(app_module, monkeypatch):
         pool._spawn()
 
 
+# ---------------------------------------------------------------- B4、N4
+
+
+def test_b4_requeue_reads_and_writes_under_one_lock(song, monkeypatch):
+    import pipeline as P
+
+    P.update_meta(song, source_url="https://www.youtube.com/watch?v=x", dl_state="queued", steps={})
+    held = []
+    real = P.set_dl_state
+    monkeypatch.setattr(P, "set_dl_state", lambda d, s: held.append(P._META_LOCK._is_owned()) or real(d, s))
+    monkeypatch.setattr(P, "step_youtube", lambda *a: None)
+    monkeypatch.setitem(P.YT_PAUSE, "on", False)
+    assert P.prefetch_youtube(SID) is True
+    assert held == [True]
+
+
 # ---------------------------------------------------------------- 第 2 輪
 
 
@@ -93,6 +109,27 @@ def test_n1_saving_the_same_manual_text_again_is_still_protected(song, monkeypat
     monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
     P.step_lyrics(song, {}, lambda *a: None)
     assert (song / "lyrics.lrc").read_text("utf-8") == mine
+
+
+def test_b4_pause_of_a_real_download_keeps_a_later_cancel(song, monkeypatch, app_module):
+    """讓位途中按了停止（停止的路由已寫好取消狀態）：收尾不能改回排隊。"""
+    import pipeline as P
+
+    P.update_meta(song, source_url="https://www.youtube.com/watch?v=x", dl_state="queued", steps={})
+
+    def step_youtube(d, url, report):
+        raise P.JobDeferred("paused")
+
+    def cancel_requested():
+        P.set_dl_state(song, "cancelled")   # 判定完、寫回前使用者按了停止
+        return False
+
+    monkeypatch.setattr(P, "step_youtube", step_youtube)
+    monkeypatch.setattr(P, "_cancel_requested", cancel_requested)
+    with pytest.raises(P.JobDeferred):
+        P.youtube_job(SID, "u")(lambda *a: None)
+    meta = json.loads((song / "meta.json").read_text("utf-8"))
+    assert (meta["dl_state"], meta.get("dl_cancelled")) == ("cancelled", True)
 
 
 def test_n2_queued_song_jobs_do_not_follow_into_another_library(queues, monkeypatch, app_module, tmp_path):

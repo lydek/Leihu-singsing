@@ -389,6 +389,12 @@ def test_storage_ops_refused_while_update_downloading(P, client, old_storage, mo
     assert old_storage.exists()
 
 
+def test_add_youtube_url_type_is_400(P, client, song):
+    P.save_config(dict(P.load_config(), yt_enabled=True))   # 沒開 YouTube 下載時一律 400，測不到欄位檢查
+    r = client.post("/api/youtube", json={"url": 123})
+    assert r.status_code == 400 and "url" in r.get_json()["error"]
+
+
 # ---------------------------------------------------------------- 第三份審查（後端）
 
 
@@ -483,6 +489,12 @@ def test_share_opts_types_and_duplicates(P, app_module):
         takes._share_opts()
 
 
+def test_youtube_batch_non_text_url_is_skipped(P, client, song):
+    P.save_config(dict(P.load_config(), yt_enabled=True))
+    r = client.post("/api/youtube/batch", json={"items": [{"url": 5}]})
+    assert r.status_code == 200 and r.get_json()["skipped"] == 1
+
+
 # ---------------------------------------------------------------- 全專案 Codex 審查
 
 
@@ -508,6 +520,18 @@ def test_apply_storage_survives_wrong_config_types(P, monkeypatch, cfg):
     assert P.LIB == P.DEFAULT_LIB and P.MODELS == P.DEFAULT_MODELS
 
 
+def test_read_sheet_bad_crc_is_user_error(P):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_STORED) as z:
+        z.writestr("xl/worksheets/sheet1.xml", "<worksheet>" + "x" * 50 + "</worksheet>")
+    data = buf.getvalue().replace(b"x" * 50, b"y" + b"x" * 49, 1)   # 內容改一個字：CRC 對不上
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(data, "a.xlsx")
+
+
 def test_adopt_restarts_workers_while_queue_frozen(P, client, monkeypatch, tmp_path):
     """解凍後才關處理程式的話，剛開始的評分工作用的程式會被殺掉。"""
     from leihu.web import common, storage
@@ -521,3 +545,29 @@ def test_adopt_restarts_workers_while_queue_frozen(P, client, monkeypatch, tmp_p
     monkeypatch.setattr(storage, "_restart_workers", lambda: seen.append(common.jobs.frozen))
     assert client.post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
     assert seen == [True] and common.jobs.frozen is False
+
+
+def test_read_sheet_unknown_xml_encoding_is_user_error(P):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", '<?xml version="1.0" encoding="foo"?><worksheet/>')   # ET 丟 LookupError
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(buf.getvalue(), "a.xlsx")
+
+
+def test_read_sheet_encrypted_member_is_user_error(P):
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", "<worksheet/>")
+    data = bytearray(buf.getvalue())
+    for sig, off in ((b"PK\x03\x04", 6), (b"PK\x01\x02", 8)):   # 本地與中央目錄的旗標都標成有密碼：z.read 丟 RuntimeError
+        i = data.index(sig) + off
+        data[i] |= 0x1
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(bytes(data), "a.xlsx")

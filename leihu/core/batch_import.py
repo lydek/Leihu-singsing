@@ -147,6 +147,15 @@ def resolve_lines(lines: list, rows=None) -> list[dict]:
     return out[:BATCH_MAX]
 
 
+def _unescape_formula(s: str) -> str:
+    """匯出 CSV 時 = + - @ 開頭的歌手、曲名前面加了 '（exporter.songlist_csv），匯回來時拿掉。"""
+    return s[1:] if len(s) > 1 and s[0] == "'" and s[1] in "=+-@" else s
+
+
+SHEET_MAX_COLS = 100   # 歌單只用到前面幾欄
+SHEET_MAX_XML = 20 << 20   # 工作表、共用字串解壓後的上限
+
+
 def read_sheet(data: bytes, name: str) -> list[dict]:
     """讀 Excel（.xlsx）或 CSV。認得「歌手」「曲名」「備註／KEY」「語言」和 YouTube 網址欄：
     回傳每一列 {line, artist, song, key, lang, url}。line 是給搜尋用的「歌手 曲名」（沒有網址時才會去搜尋）。"""
@@ -163,24 +172,44 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
             z = zipfile.ZipFile(io.BytesIO(data))
         except zipfile.BadZipFile:
             raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試")
+
+        def xml(name: str):   # fork：XML 壞掉原本丟 ParseError（500）
+            import zlib
+            try:
+                with z.open(name) as f:   # 檔頭寫的大小可以是假的：邊解壓邊限制，不會先吃掉幾百 MB 記憶體
+                    raw = f.read(SHEET_MAX_XML + 1)
+                if len(raw) > SHEET_MAX_XML:
+                    raise UserError("這個 Excel 檔太大，請只保留歌單需要的欄位和列再匯入")
+                return ET.fromstring(raw)
+            except (ET.ParseError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError, LookupError):   # CRC、壓縮資料壞掉，有密碼、不支援的壓縮方式、XML 宣告不認得的編碼也一樣
+                raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
-            for si in ET.fromstring(z.read("xl/sharedStrings.xml")).findall("m:si", ns):
+            for si in xml("xl/sharedStrings.xml").findall("m:si", ns):
                 shared.append("".join(t.text or "" for t in si.iter("{%s}t" % ns["m"])))
         sheets = sorted(n for n in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))
         if not sheets:
             raise UserError("Excel 檔裡沒有工作表")
         first = "xl/worksheets/sheet1.xml" if "xl/worksheets/sheet1.xml" in sheets else sheets[0]
-        for r in ET.fromstring(z.read(first)).iter("{%s}row" % ns["m"]):
+        for r in xml(first).iter("{%s}row" % ns["m"]):
             cells = {}
+            col = 0
             for c in r.findall("m:c", ns):
-                ref = re.match(r"([A-Z]+)", c.get("r", "A"))
-                col = 0
-                for ch in ref.group(1):
-                    col = col * 26 + ord(ch) - 64
+                ref = re.match(r"([A-Z]+)", c.get("r") or "")
+                if ref:
+                    col = 0
+                    for ch in ref.group(1)[:4]:   # 欄位代號不設上限的話，幾百位元組的檔案就能吃光記憶體
+                        col = col * 26 + ord(ch) - 64
+                else:   # fork：規格允許省略 r，接在前一格後面（原本省略時都算 A 欄，r="" 丟 AttributeError）
+                    col += 1
+                if col > SHEET_MAX_COLS:
+                    continue
                 t, v = c.get("t"), c.find("m:v", ns)
                 if t == "s" and v is not None:
-                    val = shared[int(v.text)]
+                    try:
+                        val = shared[int(v.text)]
+                    except (IndexError, ValueError, TypeError):
+                        raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
                 elif t == "inlineStr":
                     val = "".join(x.text or "" for x in c.iter("{%s}t" % ns["m"]))
                 else:
@@ -188,10 +217,13 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
                 cells[col] = (val or "").strip()
             if cells:
                 rows.append([cells.get(i, "") for i in range(1, max(cells) + 1)])
-                nums.append(int(r.get("r") or len(rows)))
+                try:
+                    nums.append(int(r.get("r") or len(rows)))
+                except ValueError:
+                    raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
     elif ext in (".csv", ".txt", ".tsv"):
         text = None
-        for enc in ("utf-8-sig", "big5", "gbk"):
+        for enc in ("utf-8-sig", "cp950", "gbk"):   # cp950：台灣 Excel 存的 Big5，比 big5 多「恒」「碁」等字
             try:
                 text = data.decode(enc)
                 break
@@ -224,7 +256,7 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
     out = []
     if ai is not None or ti is not None:
         for r, rowno in zip(rows[1:], nums[1:]):
-            artist, song = cell(r, ai), cell(r, ti)
+            artist, song = _unescape_formula(cell(r, ai)), _unescape_formula(cell(r, ti))
             if not (artist or song):
                 continue
             url = ""

@@ -104,9 +104,17 @@ def add_song():
     return jsonify(id=sid, job=jid)
 
 
+_YT_ADD_LOCK = threading.Lock()   # 連按兩次「加入」：同一個網址不建兩首
+
+
 @bp.post("/api/youtube")
 def add_youtube():
-    url = P.clean_youtube_url((request.get_json(force=True) or {}).get("url", ""))
+    with _YT_ADD_LOCK:
+        return _add_youtube()
+
+
+def _add_youtube():
+    url = P.clean_youtube_url(body_field(json_body(), "url", str, ""))
     for m in P.list_songs():
         if m.get("source_url") != url:
             continue
@@ -119,7 +127,7 @@ def add_youtube():
         jid = yt_submit(m["id"], url)
         return jsonify(id=m["id"], job=jid, retried=True)
     sid = P.new_youtube_song(url)
-    cat = (request.get_json(force=True) or {}).get("category") or None
+    cat = json_body().get("category") or None
     if cat in P.load_categories():
         P.update_meta(P.song_dir(sid), category=cat)
     jid = yt_submit(sid, url)
@@ -154,9 +162,14 @@ def youtube_resolve():
 @bp.post("/api/youtube/batch")
 def youtube_batch():
     """把確認好的影片依順序加入下載佇列。"""
-    body = request.get_json(force=True) or {}
+    with _YT_ADD_LOCK:   # 和單首加入同一把鎖：連按兩次不會把同一批建兩次
+        return _youtube_batch()
+
+
+def _youtube_batch():
+    body = json_body()
     cat = body.get("category") or None
-    if cat not in P.load_categories():
+    if cat not in P.load_categories(strict=True):   # 讀不到就在建立歌曲前停下
         cat = None
     songs = [m for m in P.list_songs() if m.get("source_url")]
     existing = {m["source_url"] for m in songs
@@ -164,7 +177,9 @@ def youtube_batch():
     retry = {m["source_url"]: m["id"] for m in songs if m["source_url"] not in existing}   # 失敗／取消過的
     added, skipped = [], 0
     updated = 0
-    for it in (body.get("items") or [])[:P.BATCH_MAX]:
+    for it in body_field(body, "items", list, [])[:P.BATCH_MAX]:
+        if not isinstance(it, dict):
+            raise P.UserError("格式不正確")
         sheet = it.get("sheet") if isinstance(it.get("sheet"), dict) else None
         if it.get("update") and sheet:   # 歌曲庫已經有的歌：只更新資訊，不重新下載
             try:
@@ -175,7 +190,7 @@ def youtube_batch():
                 P.log_error("batch update", e)
             continue
         try:
-            url = P.clean_youtube_url(it.get("url", ""))
+            url = P.clean_youtube_url(body_field(it, "url", str, ""))
         except P.UserError:
             skipped += 1
             continue
@@ -206,7 +221,7 @@ def youtube_sheet():
     f = request.files.get("file")
     if not f:
         raise P.UserError("沒有收到檔案")
-    data = f.read()
+    data = f.read(10_000_001)   # fork：只讀到超過上限為止，不把誤選的大檔整個讀進記憶體
     if len(data) > 10_000_000:
         raise P.UserError("檔案太大")
     rows = P.read_sheet(data, f.filename or "")
