@@ -53,6 +53,23 @@ def installer(tmp_path, monkeypatch):
     mod.LOG.close()
 
 
+@pytest.mark.parametrize(("tag", "argv", "want"), [
+    ("cu128", ["installer.py", "--hq-models"], True),
+    ("rocm", ["installer.py", "--hq-models"], True),
+    ("cpu", ["installer.py", "--hq-models"], False),   # 沒有顯示卡加速：用不到，不下載
+    ("cu128", ["installer.py"], False),                # 沒勾：開程式後照舊在背景下載
+])
+def test_prefetch_hq_models_only_when_checked_and_gpu(installer, monkeypatch, tag, argv, want):
+    monkeypatch.setattr(installer.sys, "argv", argv)
+    installer.prefetch_models(tag)
+    fetched = installer.state["fetched"]
+    # 要下載 hq_ready／hqv_ready 檢查的每個檔（模型和各自的設定檔），不然開程式後還是當成沒下載好
+    assert set(fetched) == ((set(P.HQ_FILES) | set(P.HQV_FILES)) if want else set())
+    assert installer.state["progress"][-1] == 1
+    assert (0.6 in installer.state["progress"]) is want   # 勾了：歌詞辨識模型到 60%，剩下給高品質模型
+    assert installer.state["watch"] == ([(0.2, 0.6), (0.6, 1)] if want else [(0.2, 1)])
+
+
 @pytest.mark.parametrize("gpu", [(True, "lowvram"), (True, "nogpu"), (False, "逾時（卡住）")])
 def test_skip_hq_models_when_app_would_not_use_them(installer, monkeypatch, gpu):
     """顯示卡記憶體不到 6 GB、或 PyTorch 用不了顯示卡：程式不會用高品質模型，安裝時也不下載。"""
@@ -61,6 +78,23 @@ def test_skip_hq_models_when_app_would_not_use_them(installer, monkeypatch, gpu)
     installer.prefetch_models("cu128")
     assert installer.state["fetched"] == []
     assert installer.state["progress"][-1] == 1
+
+
+@pytest.mark.parametrize("choice", list(P.HQ_VOCALS))
+def test_downloads_the_vocal_model_chosen_in_settings(installer, monkeypatch, choice):
+    """選了 anvuew 的人更新時，不要再下載用不到的 ep317；進度照要下載的檔案算，不算另一個模型和已經有的部分。"""
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py", "--hq-models"])
+    installer.state["cfg"] = {"hq_vocal_model": choice}
+    want = {**P.HQV_SETS[P.HQ_VOCALS[choice]], **P.HQ_FILES}
+    uvr = installer.models_root() / "uvr"
+    uvr.mkdir(parents=True)
+    other = next((m for m in (P.HQ_VOCAL, P.HQ_VOCAL_ANVUEW) if m not in want), None)   # average 兩個都要，沒有「另一個」
+    if other:
+        (uvr / other).write_bytes(b"x" * 5000)
+    (uvr / (next(iter(want)) + ".part")).write_bytes(b"x" * 700)
+    installer.prefetch_models("cu128")
+    assert set(installer.state["fetched"]) == set(want)
+    assert installer.state["expect"][-1] == sum(P.MODEL_FILES[m][0] or 0 for m in want) - 700
 
 
 def test_hq_download_failure_does_not_fail_install(installer, monkeypatch):

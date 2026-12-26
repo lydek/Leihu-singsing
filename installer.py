@@ -52,8 +52,8 @@ _SELF = _Self()
 TORCH = {"torch": "2.11.0", "torchaudio": "2.11.0", "torchvision": "0.26.0"}
 ORT_VERSION = "1.22.0"
 SEP_MODELS = ["UVR-MDX-NET-Inst_HQ_3.onnx", "UVR_MDXNET_KARA_2.onnx"]
-HQ_KARAOKE = "mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt"   # 高品質主唱／合音分離（有顯示卡時使用）
 WHISPER = "large-v3-turbo"
+HQ_MODELS_ARG = "--hq-models"   # 安裝頁勾了「先下載高品質分離模型」（install.ps1 -HqModels）
 
 if sys.platform == "win32":
     import ctypes
@@ -692,8 +692,8 @@ def model_ok(path: Path) -> bool:
     """模型檔存在、大小合理，而且 ONNX 能讀得起來（排除下載到一半的壞檔）。"""
     if not path.exists() or path.stat().st_size < 10_000_000:
         return False
-    ok, _ = probe(f"import onnxruntime as o; o.InferenceSession(r'{path}', providers=['CPUExecutionProvider']); print('ok')",
-                  timeout=120)
+    ok, _ = probe("import onnxruntime as o; o.InferenceSession(sys.argv[2], providers=['CPUExecutionProvider']); print('ok')",
+                  path, timeout=120)
     return ok
 
 
@@ -711,32 +711,70 @@ def prefetch_models(tag: str = "cpu") -> None:
         say("  下載人聲分離模型（約 120 MB，優先從 Hugging Face 鏡像分段下載）…")
         stop = _watch(uvr, 60e6 * len(missing), "人聲分離模型", (0, 0.2))
         # 用練唱台自己的下載程式：Hugging Face 鏡像＋GitHub 備援、多段同時下載、可續傳、核對檢查碼
-        code = ("import pipeline\n" + "".join(f"pipeline.ensure_model(r'{m}')\n" for m in missing) + "print('ok')")
-        ok, out = probe(code, timeout=3600)
+        ok, out = probe("import pipeline\nfor m in sys.argv[2:]:\n    pipeline.ensure_model(m)\nprint('ok')", *missing,
+                        timeout=3600)
+        # 備援（fork，M3：路徑用 argv 傳）：argv[2] 模型資料夾、argv[3] 輸出資料夾、argv[4:] 模型名稱
+        sep = ("import pipeline\nfrom audio_separator.separator import Separator\n"
+               "s = Separator(model_file_dir=sys.argv[2], output_dir=sys.argv[3])\nfor m in sys.argv[4:]:\n")
         if not ok:   # 萬一失敗，改用 audio-separator 內建的下載（GitHub）
-            code = ("import pipeline\nfrom audio_separator.separator import Separator\n"
-                    f"s = Separator(model_file_dir=r'{uvr}', output_dir=r'{ROOT / 'logs'}')\n"
-                    + "".join(f"s.download_model_and_data(r'{m}')\n" for m in missing) + "print('ok')")
-            ok, out = probe(code, timeout=3600)
+            ok, out = probe(sep + "    s.download_model_and_data(m)\nprint('ok')", uvr, ROOT / "logs", *missing,
+                            timeout=3600)
         if not ok:   # 舊版 audio-separator 沒有 download_model_and_data，改用 load_model 觸發下載
-            code = ("import pipeline\nfrom audio_separator.separator import Separator\n"
-                    f"s = Separator(model_file_dir=r'{uvr}', output_dir=r'{ROOT / 'logs'}')\n"
-                    + "".join(f"s.load_model(model_filename=r'{m}')\n" for m in missing) + "print('ok')")
-            ok, out = probe(code, timeout=3600)
+            ok, out = probe(sep + "    s.load_model(model_filename=m)\nprint('ok')", uvr, ROOT / "logs", *missing,
+                            timeout=3600)
         stop()
         ok = ok and all(model_ok(uvr / m) for m in missing)
         say(f"  {'✓' if ok else '✗'} 人聲分離模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
     else:
         say("  ✓ 人聲分離模型已存在")
     progress(0.2, "歌詞辨識模型")
+    hq = tag != "cpu" and HQ_MODELS_ARG in sys.argv   # 沒有顯示卡加速時用不到高品質模型：不下載
+    wend = 0.6 if hq else 1
     wdir = models_root() / "whisper"
     say(f"  下載歌詞辨識模型 {WHISPER}（約 1.6 GB，已下載的部分會接著下載）…")
-    stop = _watch(wdir, max(1e8, 1.62e9 - _dir_size(wdir)), "歌詞辨識模型", (0.2, 1))
+    stop = _watch(wdir, max(1e8, 1.62e9 - _dir_size(wdir)), "歌詞辨識模型", (0.2, wend))
     ok, out = probe("from faster_whisper.utils import download_model; "
-                    f"download_model('{WHISPER}', cache_dir=r'{wdir}'); print('ok')", timeout=3600)
+                    "download_model(sys.argv[2], cache_dir=sys.argv[3]); print('ok')", WHISPER, wdir, timeout=3600)
     stop()
-    progress(1, "模型準備完成")
+    if hq:
+        progress(wend, "高品質分離模型")
+    else:
+        progress(1, "模型準備完成")
     say(f"  {'✓' if ok else '✗'} 歌詞辨識模型{'' if ok else '下載失敗，第一次匯入歌曲時會再試：' + out}")
+    if hq:
+        prefetch_hq_models((wend, 1))
+        progress(1, "模型準備完成")
+
+
+def prefetch_hq_models(part: tuple[float, float]) -> None:
+    """安裝時勾了「先下載高品質分離模型」：先下載好，開程式後不用再等背景下載（第一首也不會先用標準模型）。
+    用練唱台自己的下載程式（核對檢查碼、可續傳）；已經下載好的會跳過。失敗不算安裝失敗，開程式後照舊在背景下載。"""
+    # 程式只在顯示卡能跑 PyTorch、記憶體 HQ_MIN_VRAM（6 GB）以上時用高品質模型（separation._uses_hq）：用不到就不下載。
+    # 不用 pipeline.hq_vram_ok()：安裝時還沒有顯示卡資訊的快取，它會當成夠用
+    # 可以用時列出要下載的檔案和大小：hq_ready／hqv_ready 檢查的同一份清單（模型和各自的設定檔，人聲模型照設定選的），
+    # 少一個開程式後就不算下載好
+    ok, out = probe("import json, torch, pipeline\n"
+                    "if not torch.cuda.is_available(): print('nogpu')\n"
+                    "elif torch.cuda.get_device_properties(0).total_memory < pipeline.HQ_MIN_VRAM: print('lowvram')\n"
+                    "else: print(json.dumps({m: pipeline.MODEL_FILES[m][0] or 0 for m in (\n"
+                    "    *pipeline.HQV_SETS[pipeline.hq_vocal(pipeline.load_config())], *pipeline.HQ_FILES)}))", timeout=300)
+    if out == "lowvram":
+        say("  顯示卡記憶體不到 6 GB，用不到高品質分離模型，不下載")
+        return
+    if not ok or not out.startswith("{"):
+        say(f"  顯示卡測試沒有通過，先不下載高品質分離模型（開程式後能用時會在背景下載）：{out}")
+        return
+    sizes = json.loads(out)
+    total = sum(sizes.values())
+    uvr = models_root() / "uvr"
+    uvr.mkdir(parents=True, exist_ok=True)
+    say(f"  下載高品質分離模型（約 {total / 1e9:.1f} GB，已下載的部分會接著下載）…")
+    stop = _watch(uvr, max(1e8, total - sum(f.stat().st_size for m in sizes for f in uvr.glob(m + "*") if f.is_file())),
+                  "高品質分離模型", part)
+    ok, out = probe(f"import pipeline\nfor m in {list(sizes)}:\n"
+                    "    pipeline.ensure_model(m)\nprint('ok')", timeout=3600)
+    stop()
+    say(f"  {'✓' if ok else '✗'} 高品質分離模型{'' if ok else '下載失敗，開程式後會在背景再下載：' + out}")
 
 
 def launch() -> None:
@@ -789,6 +827,10 @@ def main() -> int:
     prefetch_models(tag)
     stage(5, total, "檢查", 94, 99)
     ok = verify(tag)
+    # 其他元件壞掉只是部分功能不能用；程式本體載不進來就是沒裝好（不寫完成標記，安裝程式顯示失敗、下次接著修復）
+    if not ok and not probe(next(code for name, code, _ in CHECKS if name == "程式本體"))[0]:
+        say("\n程式本體無法載入，安裝沒有完成。請重新執行安裝程式，選「是」接著安裝。紀錄在 logs\\install.log。")
+        return 1
     stage(6, total, "完成", 99, 100)
     done_file.write_text(json.dumps(
         {"version": version, "torch": tag, "time": time.strftime("%Y-%m-%d %H:%M")}, ensure_ascii=False), "utf-8")
