@@ -1,0 +1,95 @@
+"""2.3.5.1 審查問題修完後，Codex 第一輪審查找到的漏洞。標題是原問題編號。"""
+
+from __future__ import annotations
+
+import json
+import re
+import shutil
+
+import numpy as np
+import pytest
+
+SID = "codexreview1"
+N = 4410
+
+
+@pytest.fixture
+def song(app_module):
+    import pipeline as P
+
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {"import": True}}), "utf-8")
+    for name, v in (("mix", 0.3), ("lead", 0.11), ("back", 0.12), ("inst", 0.13)):
+        P.save_stem(d, name, np.full((2, N), v, np.float32))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+@pytest.fixture
+def queues(monkeypatch, app_module):
+    from leihu.web import common
+
+    for q in (common.jobs, common.vjobs):
+        monkeypatch.setattr(q, "state", {})
+        monkeypatch.setattr(q, "pending", [])
+        monkeypatch.setattr(q, "running", {})
+    return common.jobs
+
+
+# ---------------------------------------------------------------- 第 2 輪
+
+
+def test_n1_saving_the_same_manual_text_again_is_still_protected(song, monkeypatch, app_module):
+    import gpu_worker as G
+    import pipeline as P
+
+    mine = "[00:01.00]和原本一樣"
+    (song / "lyrics.lrc").write_text(mine, "utf-8")
+    P.update_meta(song, lyrics_source="manual")
+
+    def call(*a, **k):
+        r = app_module.app.test_client().put(f"/api/songs/{SID}/lyrics", json={"lrc": mine})
+        assert r.status_code == 200
+        return {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [], "lang": "zh",
+                "lang_note": "", "language": "zh"}
+
+    monkeypatch.setattr(G, "call", call)
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": True, "reasons": []})
+    P.step_lyrics(song, {}, lambda *a: None)
+    assert (song / "lyrics.lrc").read_text("utf-8") == mine
+
+
+def test_n2_adopting_the_same_library_keeps_the_queue(queues, monkeypatch, app_module):
+    import pipeline as P
+
+    reprocess = queues.submit("process", SID, lambda r: None, label="all")
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(P.LIB)})
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert queues.state[reprocess]["status"] == "queued"
+
+
+def _unsafe_rmdirs(nsi: str) -> list[str]:
+    """NSIS 的指令與旗標不分大小寫，旗標順序不固定（RMDir [/r] [/REBOOTOK] 目錄）；; 和 # 開頭是註解。"""
+    bad = []
+    for line in nsi.splitlines():
+        m = re.match(r"\s*RMDir((?:\s+/\w+)*)\s+(.+?)\s*$", line, re.I)
+        if not m or "/r" not in m.group(1).lower().split():
+            continue
+        target = m.group(2).strip('"')
+        sub = re.fullmatch(r"\$INSTDIR\\([\w.\-]+)", target)
+        if not (sub and sub.group(1).strip(".")):
+            bad.append(line.strip())
+    return bad
+
+
+@pytest.mark.parametrize("line", [
+    'RMDir /r "$INSTDIR"', "RMDir /r $INSTDIR", 'rmdir /R "$INSTDIR"', 'RMDir /REBOOTOK /r "$INSTDIR"',
+    'RMDir /r "$INSTDIR\\"', 'RMDir /r "$INSTDIR\\.."', 'RMDir /r "$INSTDIR\\library\\.."', 'RMDir /r "$0"',
+    'RMDir /r "$INSTDIR\\*"', 'RMDir /r "$DESKTOP"',
+])
+def test_l6_checker_catches_other_ways_to_delete_the_install_folder(line):
+    assert _unsafe_rmdirs(f'Section "Uninstall"\n  {line}\nSectionEnd\n') == [line]
+    assert _unsafe_rmdirs('  RMDir /r "$INSTDIR\\library"\n  RMDir "$INSTDIR"\n  ; RMDir /r "$INSTDIR"\n') == []

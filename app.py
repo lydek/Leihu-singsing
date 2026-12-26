@@ -40,27 +40,29 @@ app = create_app()
 def main():
     P.LIB.mkdir(exist_ok=True)
     watch_parent()
-    P.load_song_cache()
-    threading.Thread(target=prefetcher, daemon=True, name="prefetch").start()
-    threading.Thread(target=loudness_backfill, daemon=True, name="loudness").start()
-    threading.Thread(target=live_light_upgrade, daemon=True, name="live-light").start()
-    threading.Thread(target=lead_fix_sweep, daemon=True, name="lead-fix").start()
 
     def restore():   # 要讀整個歌曲庫，放背景做，畫面不用等它
         resume_downloads()
         restore_queue()   # 先排回上次的佇列，queue_saver 才開始存新的
-    threading.Thread(target=restore, daemon=True, name="restore").start()
-    threading.Thread(target=queue_saver, daemon=True, name="queue-saver").start()
-    threading.Thread(target=unfinished_sweep, daemon=True, name="unfinished").start()
-    threading.Thread(target=storage_cleaner, daemon=True, name="storage-cleaner").start()
-    threading.Thread(target=remove_duet_leftovers, daemon=True, name="cleanup").start()
-    threading.Thread(target=fix_hui_library, daemon=True, name="fix-hui").start()
-    threading.Thread(target=twp_fix_library, daemon=True, name="fix-twp").start()
-    threading.Thread(target=P.clear_false_recheck, daemon=True, name="recheck").start()
-    threading.Thread(target=check_update, daemon=True, name="update").start()
+
+    if not P.NO_BACKGROUND:
+        P.load_song_cache()
+        threading.Thread(target=prefetcher, daemon=True, name="prefetch").start()
+        threading.Thread(target=loudness_backfill, daemon=True, name="loudness").start()
+        threading.Thread(target=live_light_upgrade, daemon=True, name="live-light").start()
+        threading.Thread(target=lead_fix_sweep, daemon=True, name="lead-fix").start()
+        threading.Thread(target=restore, daemon=True, name="restore").start()
+        threading.Thread(target=queue_saver, daemon=True, name="queue-saver").start()
+        threading.Thread(target=unfinished_sweep, daemon=True, name="unfinished").start()
+        threading.Thread(target=storage_cleaner, daemon=True, name="storage-cleaner").start()
+        threading.Thread(target=remove_duet_leftovers, daemon=True, name="cleanup").start()
+        threading.Thread(target=fix_hui_library, daemon=True, name="fix-hui").start()
+        threading.Thread(target=twp_fix_library, daemon=True, name="fix-twp").start()
+        threading.Thread(target=P.clear_false_recheck, daemon=True, name="recheck").start()
+        threading.Thread(target=check_update, daemon=True, name="update").start()
     url = f"http://{HOST}:{PORT}"
     print(f"\n  {P.APP_NAME} {VERSION} 已啟動：{url}\n  關閉這個視窗就會結束程式。\n")
-    if "--no-browser" not in sys.argv:
+    if "--no-browser" not in sys.argv and not P.spawned("browser", url):
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     app.run(host=HOST, port=PORT, debug=False, threaded=True)
 

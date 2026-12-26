@@ -68,7 +68,7 @@ def overlay_get():
 def hotkeys_get():
     cfg = P.load_config()
     try:
-        status = json.loads((P.ROOT / "hotkeys_status.json").read_text("utf-8"))
+        status = json.loads((P.DATA / "hotkeys_status.json").read_text("utf-8"))
     except (OSError, ValueError):
         status = None   # 不是用桌面版開的（瀏覽器），或還沒註冊過
     return jsonify(actions=[{"id": a, "label": l, "default": d} for a, l, d in HK.ACTIONS],
@@ -100,7 +100,7 @@ def hotkeys_set():
 @bp.post("/api/hotkeys/pause")
 def hotkeys_pause():
     """設定畫面錄新按鍵時，請桌面程式暫時放開全部快捷鍵（不然按下去會直接觸發，畫面收不到）。"""
-    f = P.ROOT / ".hotkeys_pause"
+    f = P.DATA / ".hotkeys_pause"
     if (request.get_json(force=True) or {}).get("on"):
         f.write_text("1", "utf-8")
     else:
@@ -109,10 +109,10 @@ def hotkeys_pause():
 
 
 # ---------------------------------------------------------------- 本場歌單（1.7）
-SETLIST_PATH = P.ROOT / "setlist.json"
+SETLIST_PATH = P.DATA / "setlist.json"
 
 
-SETLIST_DIR = P.ROOT / "setlists"   # 2.3.0：過去場次的歌單（開始新的一場時把上一場存起來）
+SETLIST_DIR = P.DATA / "setlists"   # 2.3.0：過去場次的歌單（開始新的一場時把上一場存起來）
 
 
 _SETLIST_LOCK = threading.Lock()
@@ -263,7 +263,7 @@ def export_songlist():
 
 
 def _reveal(p: Path) -> None:
-    if sys.platform == "win32":
+    if sys.platform == "win32" and not P.spawned("reveal", str(p)):
         import subprocess
         subprocess.Popen(["explorer", "/select,", str(p)])
 
@@ -315,7 +315,9 @@ def open_overlay():
     import webbrowser
     if not re.fullmatch(r"[A-Za-z0-9=&%._-]*", q):
         raise P.UserError("網址格式不正確")
-    webbrowser.open(f"http://{HOST}:{PORT}/overlay?{q}")
+    url = f"http://{HOST}:{PORT}/overlay?{q}"
+    if not P.spawned("browser", url):
+        webbrowser.open(url)
     return jsonify(ok=True)
 
 
@@ -343,15 +345,17 @@ def open_app():
     url = f"http://{HOST}:{PORT}/"
     exe = _app_browser()
     if exe:
-        prof = P.ROOT / ".appwin"
+        prof = P.DATA / ".appwin"
         prof.mkdir(exist_ok=True)
-        subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1380,920",
-                          "--no-first-run", "--no-default-browser-check", "--disable-extensions", "--disable-sync",
-                          "--autoplay-policy=no-user-gesture-required"],
-                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if not P.spawned("app-window", url):
+            subprocess.Popen([exe, f"--app={url}", f"--user-data-dir={prof}", "--window-size=1380,920",
+                              "--no-first-run", "--no-default-browser-check", "--disable-extensions",
+                              "--disable-sync", "--autoplay-policy=no-user-gesture-required"],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     else:
         import webbrowser
-        webbrowser.open(url)
+        if not P.spawned("browser", url):
+            webbrowser.open(url)
     return jsonify(ok=True, app=bool(exe))
 
 

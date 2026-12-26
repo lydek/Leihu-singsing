@@ -231,7 +231,8 @@ class Jobs:
                 self.paused = bool(load_config().get("queue_paused"))
             except Exception:
                 pass
-        threading.Thread(target=self._run, daemon=True).start()
+        if not NO_JOBS:   # 測試時只排隊不執行：工作會連網、要模型，結果也每次不同
+            threading.Thread(target=self._run, daemon=True).start()
 
     def _held(self, jid: str) -> bool:
         st = self.state.get(jid) or {}
