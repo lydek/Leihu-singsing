@@ -10,5 +10,10 @@ mkdir -p payload/static/fonts && cp ../static/fonts/* payload/static/fonts/
 cp ../static/help.html payload/使用說明.html
 cp ../setup/install.ps1 payload/setup/
 cp license.txt payload/版權與使用聲明.txt
-LANG=C.UTF-8 LC_ALL=C.UTF-8 makensis -V2 leihu.nsi
+cp ../LICENSE.md payload/   # 附加許可要求分享修改版時保留這份檔案和 Required Notice
+# -INPUTCHARSET UTF8：leihu.nsi 是不含 BOM 的 UTF-8；Windows 版 makensis 不指定時用系統的 ANSI 編碼讀（Bad text encoding）
+# LEIHU_TEST=1：建測試版（名稱、安裝位置、登錄檔和正式版分開，見 leihu.nsi 的 TEST_BUILD）
+DEFS=""
+if [ "${LEIHU_TEST:-}" = "1" ]; then DEFS="-DTEST_BUILD"; fi
+LANG=C.UTF-8 LC_ALL=C.UTF-8 makensis -V2 -INPUTCHARSET UTF8 $DEFS leihu.nsi
 ls -la out

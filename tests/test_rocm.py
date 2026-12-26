@@ -9,6 +9,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1314,3 +1315,11 @@ def test_clean_stale_rocm_tops(inst, monkeypatch, capsys):
     f.write_bytes(b"x")
     inst.clean_stale()
     assert not f.exists()
+
+
+def test_repair_shortcuts_force_nvidia_or_amd():
+    """開始選單的「強制使用顯示卡加速」修復分成 NVIDIA 和 AMD 兩個；舊版只有一個，固定裝 NVIDIA 版，升級時要刪掉。"""
+    nsi = (Path(__file__).resolve().parents[1] / "installer" / "leihu.nsi").read_text("utf-8")
+    assert re.search(r"修復（強制使用 NVIDIA 顯示卡加速）\.lnk\" \"\$PS\" .*install\.ps1.* -Repair -Gpu cu128'", nsi)
+    assert re.search(r"修復（強制使用 AMD 顯示卡加速）\.lnk\" \"\$PS\" .*install\.ps1.* -Repair -Gpu rocm'", nsi)
+    assert re.search(r'^\s*Delete "\$SMPROGRAMS\\\$\{APPNAME\}\\\$\{APPNAME\} 修復（強制使用顯示卡加速）\.lnk"', nsi, re.M)
