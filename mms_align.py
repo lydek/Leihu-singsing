@@ -46,7 +46,7 @@ QUIET_RATIO = 0.03   # fork：見 _silence_level；實測 64 首的第 95 百分
 BLANK_COST = 0.05   # fork：見 force_align；0.02～0.1 效果相同，0.2 以上會把長音句尾的字拉到前面
 PENALTY = {"查不到讀音": 0.5, "聲學比對分數很低": 0.35, "聲學比對分數很低1": 0.2, "聲學比對分數偏低": 0.1,
            "長音": 0.2, "轉音": 0.15, "合音重疊": 0.25, "主唱聲音很小": 0.45, "這裡幾乎沒有人聲": 0.45,   # 「主唱聲音很小」是 2.4.4 以前存下的
-           "和前一字擠在一起": 0.5, "和線上歌詞的時間差很多": 0.6}
+           "和前一字擠在一起": 0.5, "和線上歌詞的時間差很多": 0.6, "這版可能沒唱這句": 0.6}
 CHECK_V = 2
 
 
@@ -633,10 +633,24 @@ def refine(units: list[dict], d: Path, notes: list, back_ranges=None, hints=None
             rs.append("和前一字擠在一起"); score -= P_["和前一字擠在一起"]
         u["conf"] = round(max(0.0, min(1.0, score)), 2)
         u["reasons"] = rs
+    # 同一句歌詞在別處唱得好好的，這裡卻擠成不到一半的時間：歌詞多寫了一段，這版沒唱
+    by: dict = {}
+    for u in units:
+        by.setdefault(u["line"], []).append(u)
+    same: dict = {}
+    for li, us in by.items():
+        if len(us) >= 4:
+            same.setdefault("".join(u["text"] for u in us), []).append((us[-1]["start"] - us[0]["start"], us))
+    for group in same.values():
+        longest = max(w for w, _ in group)
+        for w, us in group:
+            if longest > 1.0 and w < 0.5 * longest:
+                us[0]["reasons"].append("這版可能沒唱這句")
+                us[0]["conf"] = min(us[0]["conf"], 0.4)
     if not hints or agree < 0.7:
         return
     # 有同版本的線上歌詞可以對照：句子開頭對得上就不用因為「長音、分數低」再請使用者檢查；差很多的才標
-    st, sure = _line_stat(units), {"和前一字擠在一起", "查不到讀音", "這裡幾乎沒有人聲"}
+    st, sure = _line_stat(units), {"這版可能沒唱這句", "和前一字擠在一起", "查不到讀音", "這裡幾乎沒有人聲"}
     seen = set()
     for u in units:
         h = hints.get(u["line"])
@@ -698,6 +712,8 @@ def align(d: Path, lines: list[str], models: Path, notes: list, back_ranges=None
             print(f"[lyrics] 有一種讀音沒有對成（{type(e).__name__}: {e}），用其他讀音", flush=True)
     best, rd = max(tries, key=lambda x: mean_score(x[0]))
     hints = {int(k): float(v) for k, v in (hints or {}).items() if int(k) not in skip}
+    if hints:   # 線上歌詞比這個音檔長（版本比較短、結尾剪掉）：超出音檔的時間不能用
+        hints = {k: v for k, v in hints.items() if v < len(y) / SR - 1.0}
     units, off, agree = best, 0.0, 0.0
     if hints:   # fork：沒有限制的那一次就是上面分數最高的讀音，不用重對；限制範圍再對時用同一種讀音
         units, off, agree = align_with_hints(lambda w: force_align(em, frame_s, lines, models, device, skip=skip, readings=rd, windows=w)
