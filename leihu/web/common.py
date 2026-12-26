@@ -9,7 +9,7 @@ from flask import request
 
 import pipeline as P
 
-VERSION = "2.4.4"
+VERSION = "2.4.4.1"   # fork：上游版本＋第 4 段 fork 序號
 
 
 HOST, PORT = "127.0.0.1", int(os.environ.get("LIANTAI_PORT", "8765"))
@@ -192,4 +192,4 @@ def _safe_name(name: str) -> str:
     return name[:80]
 
 
-RELEASES_URL = "https://github.com/LeihuTW/Leihu-singsing/releases/latest"
+RELEASES_URL = "https://github.com/lydek/Leihu-singsing/releases/latest"   # fork：更新與下載頁都指向 fork（授權要求的原作來源見 LICENSE.md）

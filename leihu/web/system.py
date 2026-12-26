@@ -256,7 +256,7 @@ def usage():
     return jsonify(C.summary())
 
 
-EXTERNAL_URLS = ("https://www.twitch.tv/leihustore", "https://github.com/LeihuTW/Leihu-singsing", RELEASES_URL,
+EXTERNAL_URLS = ("https://www.twitch.tv/leihustore", "https://github.com/lydek/Leihu-singsing", RELEASES_URL,
                  # 分享錄音：各平台的發文／上傳頁
                  "https://www.facebook.com", "https://www.instagram.com", "https://x.com/compose/post",
                  "https://www.threads.com")

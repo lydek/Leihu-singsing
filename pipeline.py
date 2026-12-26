@@ -279,7 +279,7 @@ def cuda_ok() -> bool:
         except Exception:
             name = "顯示卡"
         CUDA_NOTE = (f"{name} 和目前安裝的 PyTorch 版本不相容，已改用 CPU 處理（比較慢）。"
-                     "執行開始選單的「雷虎練唱台 修復與更新」可改裝相容的版本。")
+                     "執行開始選單的「雷虎練唱台 Fork 版 修復與更新」可改裝相容的版本。")
         print(f"[cuda] 顯示卡無法使用，改用 CPU：{type(e).__name__}: {str(e)[:300]}", flush=True)
     return _CUDA_OK
 
@@ -2047,7 +2047,7 @@ LRCLIB = "https://lrclib.net/api/search"
 
 # ---------------------------------------------------------------- 線上歌詞搜尋（LRCLIB）
 
-USER_AGENT = "LeihuLiantai/2.4.4 (+https://github.com/LeihuTW/Leihu-singsing)"   # HTTP 標頭只能用英文字
+USER_AGENT = "LeihuLiantai/2.4.4.1 (+https://github.com/lydek/Leihu-singsing)"   # HTTP 標頭只能用英文字
 
 
 def _http_json(url: str, headers: dict | None = None, timeout: int = 8):
@@ -2130,6 +2130,22 @@ def drives() -> list[dict]:
         u = shutil.disk_usage("/")
         out.append({"path": "/", "free": u.free, "total": u.total})
     return out
+
+
+def _other_install(p: Path) -> bool:
+    """fork：這個歌曲庫（或模型）放在另一份練唱台的程式資料夾裡（原版、還沒解除安裝的舊版 fork）：那一份還在用它。"""
+    return (p.parent / "desktop.py").exists() and not _inside(p, ROOT)
+
+
+def _dir_id(p: Path) -> str:
+    """fork：哪一份練唱台的哪一個資料夾。刪掉或搬走後在原處重新建的，檔案編號不一樣。"""
+    return f"{ROOT}|{p.stat().st_ino}"
+
+
+def _own_storage(p: Path, cfg: dict) -> bool:
+    """fork：這個歌曲庫（或模型）是這份練唱台自己建的：預設位置，或自己搬過去的（storage_own）。
+    接用來的、從別份複製來的設定裡寫的、沒有紀錄的都不算：別的練唱台可能還在用。"""
+    return p in (DEFAULT_LIB, DEFAULT_MODELS) or cfg.get("storage_own", {}).get(str(p)) == _dir_id(p)
 
 
 def storage_info() -> dict:
