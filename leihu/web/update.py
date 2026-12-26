@@ -29,24 +29,26 @@ _UPDATE_ASSET: dict = {}   # 新版安裝檔：name、url、size、digest
 _update_lock = threading.Lock()
 
 
-ASSET_PREFIX = "https://github.com/LeihuTW/Leihu-singsing/releases/download/"
+ASSET_PREFIX = "https://github.com/lydek/Leihu-singsing/releases/download/"
 
 
 def _ver(s: str) -> tuple:
-    return tuple(int(x) for x in re.findall(r"\d+", s)[:3])
+    # fork 的版號有 4 段（2.3.2.1）：只看前 3 段的話 fork 的新版會被當成和 2.3.2 一樣
+    return tuple(int(x) for x in re.findall(r"\d+", s)[:4])
 
 
 def _installed_copy() -> bool:
-    """是用安裝檔裝的（有內建的 Python 和解除安裝程式）。開發用的原始碼資料夾不做自動更新。"""
+    """是用安裝檔裝的（有內建的 Python 和解除安裝程式）。開發用的原始碼資料夾不做自動更新。
+    測試版（.test-install）也不做：更新會裝上正式版的安裝檔，寫正式版的登錄檔與捷徑。"""
     return sys.platform == "win32" and (P.ROOT / "python" / "pythonw.exe").exists() \
-        and (P.ROOT / "uninstall.exe").exists()
+        and (P.ROOT / "uninstall.exe").exists() and not (P.ROOT / ".test-install").exists()
 
 
 def check_update() -> None:
     """啟動時到 GitHub 查一次最新版本，有新版就在畫面上方提示。沒網路或查不到就什麼都不顯示。"""
     time.sleep(5)
     try:
-        r = P._http_json("https://api.github.com/repos/LeihuTW/Leihu-singsing/releases/latest",
+        r = P._http_json("https://api.github.com/repos/lydek/Leihu-singsing/releases/latest",
                          {"Accept": "application/vnd.github+json"})
         tag = str(r.get("tag_name") or "")
         if _ver(tag) <= _ver(VERSION):
