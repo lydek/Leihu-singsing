@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
@@ -77,7 +78,8 @@ def _chunks(line: dict, notes: list, max_chars: int, max_span: float) -> list[di
             out.append((a, b))
             continue
         # 候選切點：字與字之間（沒有逐字時間就用音符之間）
-        cuts = [c["t"] for c in cs[1:]] or [n[0] for n in notes if a + 0.5 < n[0] < b - 0.5]
+        # fork（M6）：字的時間等於段落起點時不能當切點，否則切出空段後又處理同一段，無限迴圈
+        cuts = [c["t"] for c in cs[1:] if c["t"] > a] or [n[0] for n in notes if a + 0.5 < n[0] < b - 0.5]
         if not cuts:
             out.append((a, b))
             continue
@@ -95,19 +97,33 @@ def _chunks(line: dict, notes: list, max_chars: int, max_span: float) -> list[di
 def render(d: Path, data: dict, out_dir: Path) -> tuple[list[Path], str]:
     from PIL import Image, ImageDraw
 
-    layout = data.get("layout") if data.get("layout") in LAYOUTS else "phone"
+    SH.set_font_family(P.load_config().get("font"))   # 和其他匯出一樣照設定的字型（上一次匯出可能切成別的）
+    def opt(k, allowed, default):   # 不是字串（例如 {}）時 in 會丟 TypeError：一律當成沒選
+        v = data.get(k)
+        return v if isinstance(v, str) and v in allowed else default
+
+    def whole(k, v):   # 不是整數回 400，不是 500
+        try:
+            return int(v)
+        except (TypeError, ValueError, OverflowError):
+            raise P.UserError(f"{k} 格式不正確") from None
+    layout = opt("layout", LAYOUTS, "phone")
     W, H, M, fs = LAYOUTS[layout]
-    notation = data.get("notation") if data.get("notation") in ("name", "jianpu", "both") else "jianpu"
-    key = int(data.get("key") or 0)
+    notation = opt("notation", ("name", "jianpu", "both"), "jianpu")
+    key = whole("key", data.get("key") or 0)
+    if not -24 <= key <= 24:   # 超大整數之後和音高相減會 OverflowError
+        raise P.UserError("key 超出範圍")
     show_parts = bool(data.get("parts"))
-    names = data.get("names") or {"m": "男聲", "f": "女聲"}
+    names = data.get("names") if isinstance(data.get("names"), dict) else {"m": "男聲", "f": "女聲"}
+    if not (d / "pitch.json").exists():   # 旋律還沒分析好（或分析失敗）：說明原因，不是 500
+        raise P.UserError("這首歌還沒有旋律資料，等處理完成再匯出旋律譜")
     _midi, raw = P.load_pitch(d)
     notes = [(float(s), float(e), float(m) + key) for s, e, m in raw if e - s >= 0.05]
     if not notes:
         raise P.UserError("這首歌還沒有旋律可以匯出")
     tonic_pc = data.get("tonic")
     tonic_pc = (guess_tonic([(s, e, m - key) for s, e, m in notes]) + key) % 12 if tonic_pc in (None, "", "auto") \
-        else int(tonic_pc) % 12
+        else whole("tonic", tonic_pc) % 12
     med = float(np.median([m for _s, _e, m in notes]))
     # 中音區（不加點）放在音最多的那個八度
     ms = np.array([m for _s, _e, m in notes])
@@ -117,14 +133,16 @@ def render(d: Path, data: dict, out_dir: Path) -> tuple[list[Path], str]:
     # 句子：前端送來的（含逐字時間、聲部）；沒有歌詞就用旋律的樂句
     lines = []
     for l in data.get("lines") or []:
-        try:
+        try:   # 時間（含每個字的）不是數字、不是有限數字的句子跳過，不讓匯出 500
             t, end = float(l["t"]), float(l.get("end") or l["t"] + 3)
-        except (KeyError, TypeError, ValueError):
+            chars = [{"c": str(c.get("c", "")), "t": float(c["t"])} for c in (l.get("chars") or [])
+                     if c.get("t") is not None and str(c.get("c", "")).strip()]
+        except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             continue
-        chars = [{"c": str(c.get("c", "")), "t": float(c["t"])} for c in (l.get("chars") or [])
-                 if c.get("t") is not None and str(c.get("c", "")).strip()]
+        if not all(math.isfinite(x) for x in (t, end, *(c["t"] for c in chars))):
+            continue
         lines.append({"t": t, "end": max(end, t + 0.3), "text": str(l.get("text") or ""), "chars": chars,
-                      "part": l.get("p") or ""})
+                      "part": l.get("p") if isinstance(l.get("p"), str) and l.get("p") in PART_COLOR else ""})   # 不認得的分段標記當成沒標，不讓匯出失敗
     if not lines:
         ph = []
         for s, e, _m in notes:

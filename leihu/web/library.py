@@ -27,6 +27,7 @@ from .common import (
     body_field,
     jobs,
     json_body,
+    num_arg,
     prerender_key,
     queue_fine,
     queue_max,
@@ -233,14 +234,15 @@ def youtube_sheet():
 def mixdown(sid):
     """隱藏功能：依目前的 KEY、速度、各軌音量（含音量標準化）匯出混音，例如去掉主唱的伴奏。"""
     d = P.song_dir(sid)
-    body = request.get_json(force=True) or {}
+    body = json_body()
     key, speed = _key_speed()
+    use_variant(sid)
     if not P.variant_ready(d, key, speed):
         raise P.UserError("這個 KEY／速度的版本還沒準備好，請先播放一次再匯出")
     import numpy as np
     import soundfile as sf
-    vol = body.get("vol") or {}
-    gains = {k: min(2.0, max(0.0, float(vol.get(k, 1.0) or 0))) for k in P.STEMS}
+    vol = body_field(body, "vol", dict, {})
+    gains = {k: min(2.0, max(0.0, num_arg(vol.get(k, 1.0) or 0, float, "音量"))) for k in P.STEMS}
     if not any(gains.values()):
         raise P.UserError("所有音軌都是靜音，沒有東西可以匯出")
     fmt = "wav" if body.get("fmt") == "wav" else "mp3"
@@ -249,9 +251,18 @@ def mixdown(sid):
     kname = f"KEY{key:+d}" if key else "原調"
     sname = f"_{int(round(speed * 100))}%" if abs(speed - 1) > 1e-3 else ""
     vname = "伴奏" if gains["lead"] == 0 else "混音"
-    out = P.unique_path(P.downloads_dir() / P.APP_NAME / f"{_safe_name(meta.get('title', '歌曲'))[:50]}_{vname}_{kname}{sname}.{fmt}")
+    name = f"{_safe_name(meta.get('title', '歌曲'))[:50]}_{vname}_{kname}{sname}.{fmt}"
+    with P.EXPORT_LOCK:
+        out = P.unique_path(P.downloads_dir() / P.APP_NAME / name)
+        P.RESERVED_EXPORTS.add(out)
 
-    def run(report):
+    def release():
+        P.RESERVED_EXPORTS.discard(out)   # 寫出來了就看檔案在不在；沒寫出來把名字讓出來
+
+    def mix_down(report):
+        d = P.song_dir(sid)   # fork（70）：開始時才取路徑（排隊期間可能搬移了歌曲庫）
+        if not P.variant_ready(d, key, speed):   # fork（70）：排隊期間分軌改過、這個 KEY 版本失效了
+            raise P.UserError("這個 KEY／速度的版本已經過期，請重新播放一次再匯出")
         report("混音中", 0.2)
         vd = P.variant_dir(d, key, speed)
         parts, sr = [], P.SR
@@ -267,7 +278,13 @@ def mixdown(sid):
         report("輸出檔案", 0.7)
         out.parent.mkdir(parents=True, exist_ok=True)
         SH.export_audio(mix.astype(np.float32), sr, out)
-    jid = jobs.submit("export", sid, run, label="mixdown")
+
+    def run(report):
+        try:
+            mix_down(report)
+        finally:
+            release()
+    jid = jobs.submit("export", sid, run, label="mixdown", on_cancel=release)
     return jsonify(job=jid, file=str(out))
 
 

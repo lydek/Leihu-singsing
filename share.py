@@ -6,9 +6,9 @@
 from __future__ import annotations
 
 import json
-import re
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -20,6 +20,7 @@ import pipeline as P
 W, H, FPS = 1080, 1920, 30          # 直式 9:16
 BRAND = "雷虎練唱工具"                # 分享出去的影片、成績卡上顯示的名稱
 REVERB = {"none": 0.0, "light": 0.12, "medium": 0.22, "hall": 0.32}
+REVERB_TAIL_S = 1.5                  # 有殘響時人聲結尾多留的長度，尾音才不會在錄音結束那一刻被切掉
 
 
 def _db(v) -> float:
@@ -49,20 +50,28 @@ def variant_needed(d: Path, info: dict) -> tuple[int, float]:
 
 
 def polish_vocal(v: np.ndarray, sr: int, reverb: str) -> np.ndarray:
-    """人聲美化：去掉低頻雜音、輕壓縮讓音量平均，再加一點殘響。"""
+    """人聲美化：去掉低頻雜音、輕壓縮讓音量平均，再加一點殘響。
+
+    v 是 (1, 取樣數)。有殘響時回傳立體聲 (2, 取樣數＋REVERB_TAIL_S 秒)，沒有就維持單聲道、長度不變。"""
     try:
         from pedalboard import Compressor, HighpassFilter, Pedalboard, Reverb
     except ImportError:
         return v
-    # 先把音量對齊（峰值約 -6 dB），壓縮器才不會因為錄音音量大小不同而壓太多或沒作用；
+    # 先去掉直流和 80 Hz 以下的雜音：不然低頻會決定下面的峰值，同一段歌聲被壓的程度就不一樣
+    v = Pedalboard([HighpassFilter(cutoff_frequency_hz=80)])((v - v.mean(dtype=np.float64)).astype(np.float32), sr)
+    # 再把音量對齊（峰值約 -6 dB），壓縮器才不會因為錄音音量大小不同而壓太多或沒作用；
     # 輕度壓縮（2.5:1、10 ms 起音）保留歌聲的動態和咬字，不會聽起來扁扁的
     pk = float(np.percentile(np.abs(v), 99.9)) or 1.0
     v = v * (0.5 / pk)
-    fx = [HighpassFilter(cutoff_frequency_hz=80), Compressor(threshold_db=-16, ratio=2.5, attack_ms=10, release_ms=150)]
+    v = Pedalboard([Compressor(threshold_db=-16, ratio=2.5, attack_ms=10, release_ms=150)])(v.astype(np.float32), sr)
     wet = REVERB.get(reverb, 0.12)
-    if wet > 0:
-        fx.append(Reverb(room_size=0.45 if reverb != "hall" else 0.7, damping=0.5, wet_level=wet, dry_level=1.0, width=0.9))
-    return Pedalboard(fx)(v.astype(np.float32), sr)
+    if wet <= 0:
+        return v
+    # 單聲道進殘響沒有左右之分，要複製成兩個聲道再做。JUCE 雙聲道殘響把左右相加當輸入，濕聲會大 6 dB，所以 wet_level 減半
+    stereo = np.zeros((2, v.shape[1] + int(REVERB_TAIL_S * sr)), np.float32)
+    stereo[:, :v.shape[1]] = v
+    room = Reverb(room_size=0.45 if reverb != "hall" else 0.7, damping=0.5, wet_level=wet / 2, dry_level=1.0, width=0.9)
+    return Pedalboard([room])(stereo, sr)
 
 
 def _stems(d: Path, info: dict):
@@ -72,26 +81,29 @@ def _stems(d: Path, info: dict):
     vd = P.variant_dir(d, key, speed)
     back, sr = sf.read(str(P.stem_path(vd, "back")), dtype="float32", always_2d=True)
     inst, _ = sf.read(str(P.stem_path(vd, "inst")), dtype="float32", always_2d=True)
-    back, inst = back.T, inst.T
-    if back.shape[0] == 1:
-        back, inst = np.repeat(back, 2, 0), np.repeat(inst, 2, 0)
-    return back, inst, sr, key, speed
+    # 兩軌各自轉成雙聲道（只有一軌是單聲道時，原本會變成 4 聲道或對不上），長度裁成一樣（相加時才不會出錯）
+    back, inst = (np.repeat(x.T, 2, 0) if x.shape[1] == 1 else x.T[:2] for x in (back, inst))
+    n = min(back.shape[1], inst.shape[1])
+    return back[:, :n], inst[:, :n], sr, key, speed
 
 
 def vocal_track(d: Path, tid: str, opts: dict, sr: int, length: int) -> np.ndarray:
-    """把錄音處理好（美化、殘響、標準化音量），放到伴奏時間軸上錄音的位置，回傳和伴奏一樣長的單聲道人聲。"""
+    """把錄音處理好（美化、殘響、標準化音量），放到伴奏時間軸上錄音的位置，回傳和伴奏一樣長的人聲：
+    有殘響是雙聲道 (2, length)，沒有殘響或沒做美化是單聲道 (length,)。"""
     info = load_take(d, tid)
     speed = float(info.get("speed", 1.0))
     voc, vsr = sf.read(str(d / "takes" / f"{tid}.wav"), dtype="float32", always_2d=True)
     voc = _resample(voc.mean(axis=1), vsr, sr)
-    v = polish_vocal(voc[None, :], sr, opts.get("reverb", "light"))[0] if opts.get("polish", True) else voc
-    peak = float(np.percentile(np.abs(v), 99.9)) or 1.0
+    v = polish_vocal(voc[None, :], sr, opts.get("reverb", "light")) if opts.get("polish", True) else voc[None, :]
+    peak = float(np.percentile(np.abs(v[:, :len(voc)]), 99.9)) or 1.0   # 只看錄音本身，後面的殘響尾音不算
     v = v * (0.5 / peak)
+    if len(v) == 1:
+        v = v[0]
     i0 = int(round((float(info.get("start", 0)) + float(info.get("offset", 0))) / speed * sr))
-    out = np.zeros(length, dtype=np.float32)
-    a, b = max(0, i0), min(length, i0 + len(v))
+    out = np.zeros((*v.shape[:-1], length), dtype=np.float32)
+    a, b = max(0, i0), min(length, i0 + v.shape[-1])
     if b > a:
-        out[a:b] = v[a - i0:b - i0]
+        out[..., a:b] = v[..., a - i0:b - i0]
     return out
 
 
@@ -103,10 +115,11 @@ def suggest_balance(d: Path, tid: str, opts: dict | None = None) -> dict:
     back, inst, sr, _, _ = _stems(d, info)
     vocal = vocal_track(d, tid, opts or {"polish": True, "reverb": "light"}, sr, back.shape[1])
     hop = sr // 20
-    n = len(vocal) // hop * hop
+    n = vocal.shape[-1] // hop * hop
 
-    def rms(x):   # 每 50 ms 的響度
-        return np.sqrt(np.mean(x[:n].reshape(-1, hop) ** 2, axis=1) + 1e-12)
+    def rms(x):   # 每 50 ms 的響度（雙聲道取左右的平均功率）
+        power = (np.atleast_2d(x)[:, :n] ** 2).mean(axis=0)
+        return np.sqrt(np.mean(power.reshape(-1, hop), axis=1) + 1e-12)
     rv = rms(vocal)
     sing = rv > max(rv.max() * 0.05, 1e-4)
     if sing.sum() < 20:
@@ -154,6 +167,22 @@ def master_db(d: Path, key: int, speed: float) -> float:
     return round(m, 2)
 
 
+def _release(g: np.ndarray, sr: int, tau: float = 0.03) -> None:
+    """就地處理增益曲線：降下去之後依時間常數指數回到 1（30 ms：約 60 ms 回來九成）。"""
+    # 分段算：不必整首配置 float64；每段 20 個時間常數，1/decay 不會溢位
+    decay = np.exp(-np.arange(max(2, int(20 * tau * sr))) / (tau * sr))
+    held = 0.0   # 上一段結尾還壓著多少
+    for i in range(0, len(g), len(decay)):
+        part = g[i:i + len(decay)]
+        d = decay[:len(part)]
+        depth = (1.0 - part.astype(np.float64)) / d   # float32 相減會把很小的增益變成 0
+        depth[0] = max(depth[0], held * decay[1])
+        np.maximum.accumulate(depth, out=depth)
+        depth *= d
+        held = depth[-1]
+        part[:] = 1.0 - depth
+
+
 def peak_limit(x: np.ndarray, sr: int, ceiling_db: float = -1.0) -> np.ndarray:
     """透明的峰值限幅：只在峰值超過上限的瞬間把音量壓下來，其他地方完全不動。
 
@@ -166,11 +195,12 @@ def peak_limit(x: np.ndarray, sr: int, ceiling_db: float = -1.0) -> np.ndarray:
     need = np.minimum(1.0, ceil / np.maximum(amp, 1e-9))          # 每個取樣需要的音量倍率
     if need.min() >= 1.0:
         return x
-    g = need
-    for w in (int(0.005 * sr), int(0.06 * sr)):                     # 5 ms 前瞻、60 ms 釋放，平滑不會失真
-        w = max(1, w)
-        g = minimum_filter1d(g, size=2 * w + 1, mode="nearest")
-        g = uniform_filter1d(g, size=w, mode="nearest")
+    w = max(1, int(0.005 * sr))
+    g = uniform_filter1d(minimum_filter1d(need, size=2 * w + 1, mode="nearest"), size=w, mode="nearest")   # 5 ms 前瞻
+    # 放開只能看過去（前後對稱的平滑會在峰值前就開始壓、兩個峰值之間忽大忽小）：先撐住 30 ms，再慢慢回來
+    h = max(1, int(0.015 * sr))
+    g = minimum_filter1d(g, size=2 * h + 1, origin=h, mode="nearest")   # 視窗是過去 30 ms
+    _release(g, sr)
     g = np.minimum(g, need)                                          # 保證不超過上限
     return (x * g[None, :]).astype(np.float32)
 
@@ -180,13 +210,17 @@ def mix_take(d: Path, tid: str, opts: dict) -> tuple[np.ndarray, int, dict]:
     info = load_take(d, tid)
     back, inst, sr, key, speed = _stems(d, info)
     total = back.shape[1]
-    vocal = vocal_track(d, tid, opts, sr, total) * _db(opts.get("vocal_db", 0))
-    out = back * _db(opts.get("back_db", 0)) + inst * _db(opts.get("inst_db", 0)) + vocal[None, :]
+    vocal = np.atleast_2d(vocal_track(d, tid, opts, sr, total)) * _db(opts.get("vocal_db", 0))
+    tail = REVERB_TAIL_S if len(vocal) == 2 else 0.0   # 雙聲道＝有殘響：「只要錄音段落」時尾音也要留著
+    out = back * _db(opts.get("back_db", 0)) + inst * _db(opts.get("inst_db", 0)) + vocal
+    del back, inst, vocal   # 後面量響度、限幅會再配置整首大小的暫存，先放掉三軌輸入
 
     if opts.get("range") == "take":
         voc_len = sf.info(str(d / "takes" / f"{tid}.wav")).duration
         v0 = (float(info.get("start", 0)) + float(info.get("offset", 0))) / speed
-        a, b = max(0, int(v0 * sr)), min(total, int((v0 + voc_len) * sr))
+        a = max(0, int(v0 * sr))
+        b = min(total, int((v0 + voc_len) * sr))
+        b = min(total, b + int(tail * sr)) if b > a else a   # 錄音本身沒有落在歌曲裡：不能只匯出尾音
         out, start = out[:, a:b], a / sr
     else:
         start = 0.0
@@ -199,7 +233,9 @@ def mix_take(d: Path, tid: str, opts: dict) -> tuple[np.ndarray, int, dict]:
         g *= 1.41 / pk
     out = out * g
     n = out.shape[1]
-    fi, fo = int(0.05 * sr), int(min(1.5, n / sr / 4) * sr)
+    if n == 0:
+        raise P.UserError("錄音的段落太短（或不在歌曲範圍內），沒有東西可以匯出")
+    fi, fo = min(n, int(0.05 * sr)), min(n, int(min(1.5, n / sr / 4) * sr))   # 淡入、淡出都不超過整段長度
     out[:, :fi] *= np.linspace(0, 1, fi, dtype=np.float32)
     out[:, n - fo:] *= np.linspace(1, 0, fo, dtype=np.float32)
     out = peak_limit(out, sr)
@@ -214,11 +250,25 @@ def _ffmpeg() -> str:
     return exe
 
 
-def _run(args: list[str], **kw) -> None:
-    flags = 0x08000000 if sys.platform == "win32" else 0   # 不要跳出黑色視窗
-    r = subprocess.run(args, capture_output=True, creationflags=flags, **kw)
-    if r.returncode:
-        raise P.UserError("ffmpeg 轉檔失敗：" + r.stderr.decode("utf-8", "replace")[-300:])
+def _start(args: list[str], **kw) -> subprocess.Popen:
+    """開 ffmpeg；練唱台關掉時跟著結束，不會留在背景繼續轉檔。"""
+    import gpu_worker as G
+    p = subprocess.Popen(args, creationflags=0x08000000 if sys.platform == "win32" else 0, **kw)   # 不要跳出黑色視窗
+    G._bind_to_job(p)
+    return p
+
+
+def _run(args: list[str], timeout: float = 900) -> None:
+    with _start(args, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE) as p:
+        try:
+            err = p.communicate(timeout=timeout)[1]
+        except BaseException as e:
+            p.kill()
+            if isinstance(e, subprocess.TimeoutExpired):   # 卡住時不要一直占著佇列
+                raise P.UserError("ffmpeg 轉檔太久沒有完成，請再試一次") from None
+            raise
+    if p.returncode:
+        raise P.UserError("ffmpeg 轉檔失敗：" + err.decode("utf-8", "replace")[-300:])
 
 
 def export_audio(y: np.ndarray, sr: int, path: Path) -> Path:
@@ -229,6 +279,9 @@ def export_audio(y: np.ndarray, sr: int, path: Path) -> Path:
     P.write_wav(tmp, y, sr)
     try:
         _run([_ffmpeg(), "-y", "-loglevel", "error", "-i", str(tmp), "-c:a", "libmp3lame", "-b:a", "256k", str(path)])
+    except BaseException:
+        path.unlink(missing_ok=True)   # 轉檔失敗、被停止：不在下載資料夾留下半個 mp3
+        raise
     finally:
         tmp.unlink(missing_ok=True)
     return path
@@ -382,12 +435,14 @@ class VideoPainter:
             mid = (self.hi + self.lo) / 2
             self.lo, self.hi = mid - 7, mid + 7
         self.f_title, self.f_sub = _font(56, True), _font(34)
-        self.f_now, self.f_next, self.f_note = _font(66, True), _font(42), _font(24)
+        self.f_now, self.f_next = _font(66, True), _font(42)
         self.title = title
         self.acc = info.get("acc")
         self.roll = (90, 360, W - 90, 1380)      # 卷軸範圍
         self.window = 6.0                         # 卷軸一次顯示幾秒（歌曲時間）
         self.bg = self._background()
+        self._canvas = self.bg.copy()      # 每一格畫在同一張上：重新配置整張比貼背景慢很多
+        self._now = self._next = (None,)   # 目前這句、下一句歌詞的圖層：換行才重畫
 
     def _background(self):
         img = self.Image.new("RGB", (W, H), _hex(self.BG)[:3])   # RGB 底圖，半透明的筆畫才會混色
@@ -433,9 +488,10 @@ class VideoPainter:
         return float(self.ref[i]) if 0 <= i < len(self.ref) else np.nan
 
     def frame(self, vt: float):
-        """vt：影片第幾秒。"""
+        """vt：影片第幾秒。回傳的影像下一次呼叫會被覆寫。"""
         now = self.t0 + vt * self.speed          # 歌曲時間
-        img = self.bg.copy()
+        img = self._canvas
+        img.paste(self.bg)
         dr = _Draw(self.ImageDraw.Draw(img, "RGBA"))
         x0, y0, x1, y1 = self.roll
         lo_t, hi_t = now - self.window * 0.35, now + self.window * 0.65
@@ -487,7 +543,10 @@ class VideoPainter:
             frac = min(1.0, max(0.0, (now - cur["t"]) / max(0.5, end - cur["t"]) * 1.15))
             self._lyric(img, cur["text"], 1560, frac)
         if nxt:
-            dr.text((W / 2, 1680), self._fit(nxt["text"], self.f_next), font=self.f_next, fill=_hex(self.MUTED), anchor="mm")
+            if self._next[0] != nxt["text"]:
+                self._next = (nxt["text"], *self._mask(self._fit(nxt["text"], self.f_next), self.f_next, 1680))
+            _, mask, at = self._next
+            img.paste(_hex(self.MUTED)[:3], at, mask)
         return img
 
     def _fit(self, text: str, font) -> str:
@@ -495,43 +554,72 @@ class VideoPainter:
             text = text[:-2] + "…"
         return text
 
+    def _mask(self, text: str, font, y: int):
+        """text 置中畫在高度 y 的遮罩和左上角。用它貼顏色和直接 dr.text 逐像素相同（Pillow 畫字就是依遮罩混色）。"""
+        full = self.Image.new("L", (W, H), 0)
+        _Draw(self.ImageDraw.Draw(full)).text((W / 2, y), text, font=font, fill=255, anchor="mm")
+        box = full.getbbox() or (0, 0, 1, 1)
+        return full.crop(box), box[:2]
+
     def _lyric(self, img, text: str, y: int, frac: float) -> None:
-        text = self._fit(text, self.f_now)
-        dr = _Draw(self.ImageDraw.Draw(img, "RGBA"))
-        dr.text((W / 2, y), text, font=self.f_now, fill=_hex(self.INK), anchor="mm")
-        if frac > 0:   # 唱過的部分換成琥珀色
-            tw = self.f_now.getlength(text)
-            x0 = int(W / 2 - tw / 2)
+        if self._now[0] != text:   # 同一句的每一格只差上色的寬度
+            fit = self._fit(text, self.f_now)
             layer = self.Image.new("RGBA", (W, 120), (0, 0, 0, 0))
-            _Draw(self.ImageDraw.Draw(layer)).text((W / 2, 60), text, font=self.f_now, fill=_hex(self.MEL), anchor="mm")
-            cut = x0 + int(tw * frac)
-            layer = layer.crop((0, 0, max(1, cut), 120))
-            img.paste(layer, (0, y - 60), layer)
+            _Draw(self.ImageDraw.Draw(layer)).text((W / 2, 60), fit, font=self.f_now, fill=_hex(self.MEL), anchor="mm")
+            self._now = (text, *self._mask(fit, self.f_now, y), layer, self.f_now.getlength(fit))
+        _, mask, at, layer, tw = self._now
+        img.paste(_hex(self.INK)[:3], at, mask)
+        if frac > 0:   # 唱過的部分換成琥珀色
+            cut = int(W / 2 - tw / 2) + int(tw * frac)
+            sung = layer.crop((0, 0, max(1, cut), 120))
+            img.paste(sung, (0, y - 60), sung)
 
 
 def export_video(d: Path, info: dict, timing: dict, title: str, audio: Path, out: Path, report) -> Path:
     set_font_family(P.load_config().get("font"))
     painter = VideoPainter(d, info, timing, title)
     total = int(timing["dur"] * FPS)
-    flags = 0x08000000 if sys.platform == "win32" else 0
     cmd = [_ffmpeg(), "-y", "-loglevel", "error",
            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{W}x{H}", "-r", str(FPS), "-i", "-",
            "-i", str(audio), "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p",
            "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", str(out)]
-    proc = subprocess.Popen(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE, creationflags=flags)
+    proc = _start(cmd, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+    tail = bytearray()
+
+    def drain():   # 一直讀空 stderr：ffmpeg 錯誤一多會塞滿管線、卡住寫影格；只留最後一段給錯誤訊息
+        for chunk in iter(lambda: proc.stderr.read(4096), b""):
+            tail.extend(chunk)
+            del tail[:-4096]
+
+    reader = threading.Thread(target=drain, daemon=True)
+    reader.start()
     t_last = 0.0
+    done = False
     try:
         for k in range(total):
-            proc.stdin.write(painter.frame(k / FPS).tobytes())
+            frame = painter.frame(k / FPS).tobytes()
+            try:
+                proc.stdin.write(frame)
+            except OSError:   # ffmpeg 已經結束（Windows 丟 Errno 22，不是 BrokenPipeError）：下面讀它的錯誤訊息
+                break
             if time.time() - t_last > 0.5:
                 report(f"製作影片：{k / FPS:.0f}/{timing['dur']:.0f} 秒", 0.2 + 0.78 * k / max(1, total))
                 t_last = time.time()
-        proc.stdin.close()
-    except BrokenPipeError:
-        pass
-    err = proc.stderr.read().decode("utf-8", "replace")
-    if proc.wait():
-        raise P.UserError("影片轉檔失敗：" + err[-300:])
+        try:
+            proc.stdin.close()
+        except OSError:
+            pass
+        code = proc.wait()
+        reader.join(5)
+        if code:
+            raise P.UserError("影片轉檔失敗：" + bytes(tail).decode("utf-8", "replace")[-300:])
+        done = True
+    finally:
+        if not done:   # fork：按了停止或失敗：結束 ffmpeg、刪掉半截影片
+            if proc.poll() is None:
+                proc.kill()
+                proc.wait()
+            out.unlink(missing_ok=True)
     return out
 
 
@@ -633,11 +721,6 @@ def export_scorecard(d: Path, info: dict, title: str, out: Path) -> Path:
     dr.text((CW / 2, CH - 50), BRAND, font=_font(28), fill=_hex(MUTED, 220), anchor="mm")
     img.save(out, "PNG", optimize=True)
     return out
-
-
-def safe_name(s: str) -> str:
-    s = re.sub(r'[\\/:*?"<>|\r\n]+', " ", s or "").strip()
-    return (s[:60] or "我的演唱").rstrip(". ")
 
 
 def out_path(base: Path, suffix: str) -> Path:

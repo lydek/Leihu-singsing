@@ -358,6 +358,64 @@ def test_more_field_types_are_400(P, client, song, url, body):
     assert client.post(url, json=body).status_code == 400
 
 
+# ---------------------------------------------------------------- 第二份後端審查（19 項）＋第二份整體審查
+
+
+def test_songlist_html_title_and_names_cannot_break_out(app_module):
+    import json
+    import re
+
+    import exporter as EX
+
+    rows = [{"title": "</script><img src=x onerror=alert(1)>", "artist": "a", "category": "", "key": 0}]
+    out = EX.songlist_html(rows, "我的 __DATA__ 歌單 <b>", True)
+    assert "<img" not in out and "</script><img" not in out
+    assert "我的 __DATA__ 歌單 &lt;b&gt;" in out   # 標題裡的 __DATA__ 不會被換成資料
+    m = re.search(r"\[\{.*?\}\]", out)
+    assert json.loads(m.group(0))[0]["title"] == rows[0]["title"]   # < 解回來還是原字
+
+
+def _stems_setup(monkeypatch, tmp_path, back, inst):
+    import soundfile as sf
+
+    import share as SH
+
+    vd = tmp_path / "v"
+    vd.mkdir()
+    sf.write(str(vd / "back.wav"), back, 8000)
+    sf.write(str(vd / "inst.wav"), inst, 8000)
+    monkeypatch.setattr(SH.P, "variant_ready", lambda d, k, s: True)
+    monkeypatch.setattr(SH.P, "variant_dir", lambda d, k, s: vd)
+    monkeypatch.setattr(SH.P, "stem_path", lambda base, name: base / f"{name}.wav")
+    return SH
+
+
+def test_stems_mono_and_length_mismatch(app_module, monkeypatch, tmp_path):
+    SH = _stems_setup(monkeypatch, tmp_path, np.zeros(100, np.float32), np.zeros((80, 2), np.float32))
+    back, inst, sr, *_ = SH._stems(tmp_path, {})
+    assert back.shape == inst.shape == (2, 80) and sr == 8000
+
+
+@pytest.mark.parametrize("start, n", [(100.0, 0), (0.0, 10)])
+def test_mix_take_short_or_outside_range(app_module, monkeypatch, tmp_path, start, n):
+    import soundfile as sf
+
+    import pipeline as P
+    import share as SH
+
+    (tmp_path / "takes").mkdir()
+    sf.write(str(tmp_path / "takes" / "t1.wav"), np.zeros(10, np.float32), 8000)   # 錄音只有 10 個取樣
+    z = np.zeros((2, 1000), np.float32)
+    monkeypatch.setattr(SH, "load_take", lambda d, tid: {"start": start, "speed": 1.0})
+    monkeypatch.setattr(SH, "_stems", lambda d, info: (z, z, 8000, 0, 1.0))
+    monkeypatch.setattr(SH, "vocal_track", lambda d, tid, opts, sr, total: np.zeros(total, np.float32))
+    if n == 0:
+        with pytest.raises(P.UserError, match="太短"):
+            SH.mix_take(tmp_path, "t1", {"range": "take"})
+    else:
+        assert SH.mix_take(tmp_path, "t1", {"range": "take"})[0].shape == (2, n)
+
+
 @pytest.mark.parametrize("combo, ok", [
     ("Ctrl+A", True), ("F13", True), ("A", False), ("Ctrl+Ctrl+A", False),
     ("Hyper+A", False), ("", False), (None, False), (" Ctrl + F5 ", True),
@@ -587,6 +645,17 @@ def test_adopt_storage_resets_gpu_probe(P, monkeypatch, tmp_path):
     assert P._GPU_PROBING["on"] is False   # 狀態輪詢會再開一次背景探測
 
 
+def test_xlsx_drops_xml_illegal_characters(app_module):
+    import io
+    import zipfile
+
+    import exporter as EX
+
+    z = zipfile.ZipFile(io.BytesIO(EX.xlsx("s", ["歌名"], [["a\x01b\x0bc"]], [10])))
+    xml = next(z.read(n).decode("utf-8") for n in z.namelist() if n.endswith("sheet1.xml"))
+    assert "abc" in xml and "\x01" not in xml
+
+
 def test_share_opts_types_and_duplicates(P, app_module):
     from leihu.web import takes
 
@@ -599,6 +668,33 @@ def test_share_opts_types_and_duplicates(P, app_module):
     with (app_module.app.test_request_context(method="POST", json={"formats": 123}),
           pytest.raises(P.UserError)):
         takes._share_opts()
+
+
+def test_score_sheet_safe_name_and_missing_pitch(P, client, song):
+    import score_sheet as SS
+
+    assert SS.safe_name("a\x01b\x7fc") == "a b c"
+    r = client.post(f"/api/songs/{song.name}/sheet", json={})
+    assert r.status_code == 400 and "旋律" in r.get_json()["error"]
+
+
+@pytest.mark.parametrize("url, body", [
+    ("/api/setlist/remove", {"idx": ["--1"]}),
+    ("/api/setlist/remove", {"file": 5, "idx": [0]}),
+    ("/api/songs/rv2421song/kana", {"base": "字", "reading": "じ", "clear_keys": 5}),
+    ("/api/songs/rv2421song/lyrics/apply", {"candidate": {"synced": 5}}),
+    ("/api/songs/rv2421song/lyrics/apply", {"candidate": {"plain": "a", "duration": True}}),
+    ("/api/songs/rv2421song/lyrics/export", {"lrc": 5}),
+    ("/api/setlist/delete", {"file": 123}),
+    ("/api/setlist/delete", {"file": 0}),   # 以前 0 會被當成「本場」整個清空
+    ("/api/export/setlist", {"file": 123}),
+    ("/api/songs/rv2421song/sheet", {"layout": {}}),
+    ("/api/songs/rv2421song/sheet", {"key": "bad"}),
+    ("/api/config", {"audio_out": 1e400}),   # 存成 Infinity 之後 GET /api/config 不是標準 JSON
+])
+def test_review3_field_types_are_400(P, client, song, url, body):
+    r = client.post(url, json=body)
+    assert r.status_code == 400, r.get_data(as_text=True)
 
 
 def test_youtube_batch_non_text_url_is_skipped(P, client, song):
@@ -662,6 +758,22 @@ def test_read_sheet_bad_crc_is_user_error(P):
     data = buf.getvalue().replace(b"x" * 50, b"y" + b"x" * 49, 1)   # 內容改一個字：CRC 對不上
     with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
         P.read_sheet(data, "a.xlsx")
+
+
+def test_save_download_never_overwrites_on_race(P, monkeypatch, tmp_path):
+    from pathlib import Path
+
+    import exporter as EX
+
+    monkeypatch.setattr(P, "downloads_dir", lambda: tmp_path)
+    (tmp_path / P.APP_NAME).mkdir()
+    first = tmp_path / P.APP_NAME / "a.txt"
+    first.write_text("第一份", "utf-8")
+    monkeypatch.setattr(Path, "exists", lambda self: False)   # 另一個請求剛好在檢查之後才建好檔案
+    p = EX.save_download("a.txt", "第二份")
+    monkeypatch.undo()
+    assert p.name == "a (2).txt" and first.read_text("utf-8") == "第一份"
+    assert p.read_text("utf-8-sig") == "第二份"
 
 
 def test_adopt_restarts_workers_while_queue_frozen(P, client, monkeypatch, tmp_path):

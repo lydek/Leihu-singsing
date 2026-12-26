@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -28,6 +29,34 @@ def test_set_priority_really_changes_priority_class():
     r = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stderr
     assert r.stdout.split() == ["0x4000", "0x20"]  # BELOW_NORMAL、NORMAL
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="工作物件只有 Windows")
+def test_export_ffmpeg_ends_with_the_server(tmp_path):
+    """關視窗時伺服器是直接被結束的：它開的 ffmpeg 要跟著結束，不會留在背景繼續轉檔、占住檔案（M18）。"""
+    import ctypes
+
+    code = ("import subprocess, sys, time; sys.path.insert(0, '.'); import share\n"
+            "p = share._start([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+            "print(p.pid, flush=True); time.sleep(120)\n")
+    env = {**os.environ, "LIANTAI_DATA": str(tmp_path)}
+    server = subprocess.Popen([sys.executable, "-c", code], cwd=ROOT, env=env, stdout=subprocess.PIPE, text=True)
+    k = ctypes.WinDLL("kernel32")
+    k.OpenProcess.restype = ctypes.c_void_p
+    k.WaitForSingleObject.argtypes = [ctypes.c_void_p, ctypes.c_uint32]
+    k.CloseHandle.argtypes = [ctypes.c_void_p]
+    child = None
+    try:
+        try:
+            child = k.OpenProcess(0x00100000, False, int(server.stdout.readline()))   # SYNCHRONIZE
+            assert child and k.WaitForSingleObject(child, 0) == 258   # WAIT_TIMEOUT：還在跑
+        finally:
+            server.kill()
+            server.wait(10)
+        assert k.WaitForSingleObject(child, 10_000) == 0   # 伺服器一結束就跟著結束
+    finally:
+        if child:
+            k.CloseHandle(child)
 
 
 # ---- 分離失敗診斷（移植自 9e53d67）：替換 audio_separator，看 t_separate 失敗時的訊息與丟出的錯誤
