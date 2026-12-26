@@ -631,7 +631,7 @@ def rewrite_text(path: Path, fn) -> bool:
 _SONG_CACHE: dict = {}   # 歌曲編號 → (檔案時間, 整理好的資料)
 
 
-SONG_CACHE_FILE = DATA / ".song_cache.json"
+SONG_CACHE_FILE = DATA / ".song_cache.json"   # fork（S28）：使用者資料放 DATA
 _SONG_CACHE_NEW = 0   # 上次存檔後重新整理過幾首
 
 
@@ -648,7 +648,8 @@ def load_song_cache() -> None:
         c = json.loads(SONG_CACHE_FILE.read_text("utf-8"))
         if c.get("tag") == _song_cache_tag():
             for k, (stamp, m) in c["songs"].items():
-                _SONG_CACHE.setdefault(k, (tuple(stamp), m))
+                if isinstance(m, dict) and m.get("id") == k.lower():   # fork：內容不對的那筆不用，重讀就好
+                    _SONG_CACHE.setdefault(k, (tuple(stamp), m))
     except Exception:
         pass
 
@@ -747,6 +748,7 @@ def list_songs() -> list[dict]:
 # ---------------------------------------------------------------- 歌曲庫搜尋（繁簡互通＋相近歌名）
 
 _T2S = None
+SKEY_MAX = 20000   # fork：每首歌約用 4 筆；5000 時超過 1,250 首歌，每次搜尋都會整個清空重算
 _SKEY_CACHE: dict = {}
 
 
@@ -775,7 +777,7 @@ def _song_search_key(m: dict) -> str:
     k = _SKEY_CACHE.get(hay)
     if k is None:
         k = _SKEY_CACHE[hay] = search_key(hay)
-        if len(_SKEY_CACHE) > 5000:
+        if len(_SKEY_CACHE) > SKEY_MAX:
             _SKEY_CACHE.clear()
     return k
 
@@ -789,7 +791,7 @@ def _skey(*parts) -> str:
     k = _SKEY_CACHE.get(hay)
     if k is None:
         k = _SKEY_CACHE[hay] = search_key(hay)
-        if len(_SKEY_CACHE) > 5000:
+        if len(_SKEY_CACHE) > SKEY_MAX:
             _SKEY_CACHE.clear()
     return k
 
@@ -1482,46 +1484,30 @@ def _k_weight(sr: int):
     return sh, hp
 
 
-def _k_filter(y: np.ndarray, sr: int) -> np.ndarray:
+def _block_cross(ys: list, sr: int) -> np.ndarray | None:
+    """各軌 K 加權後，每個 400 ms 區塊兩兩的內積平均（區塊, 軌, 軌），左右聲道相加；對角線就是功率。
+    fork（2.4.4）：分段濾波（每段 10 秒，濾波狀態接著用，數值和整首一次算相同）；整首三軌的 float64 一起放會多用約 1.5 GB。"""
     from scipy.signal import lfilter
-    x = np.atleast_2d(np.asarray(y, dtype=np.float64))
-    (b1, a1), (b2, a2) = _k_weight(sr)
-    return lfilter(b2, a2, lfilter(b1, a1, x, axis=1), axis=1)
-
-
-def _block_cross(x: np.ndarray, y: np.ndarray, sr: int) -> np.ndarray | None:
-    """兩軌（已 K 加權）每個 400 ms 區塊的內積平均，左右聲道相加；x 和 y 相同時就是功率。"""
     step = int(0.1 * sr)
-    if x.shape[1] < 4 * step:
+    n = min(y.shape[1] for y in ys) // step
+    if n < 4:
         return None
-    n = x.shape[1] // step
-    q = np.einsum("ijk,ijk->j", x[:, :n * step].reshape(x.shape[0], n, step), y[:, :n * step].reshape(y.shape[0], n, step))
-    c = np.concatenate([[0.0], np.cumsum(q)])
+    zi = [np.zeros((len(ys), ys[0].shape[0], 2)) for _ in range(2)]
+    q = [np.zeros((1, len(ys), len(ys)))]
+    for i in range(0, n, 100):
+        x = np.stack([y[:, i * step:min(i + 100, n) * step] for y in ys]).astype(np.float64)
+        for k, (b, a) in enumerate(_k_weight(sr)):
+            x, zi[k] = lfilter(b, a, x, axis=2, zi=zi[k])
+        x = x.reshape(len(ys), -1, x.shape[2] // step, step).transpose(2, 0, 1, 3).reshape(-1, len(ys), x.shape[1] * step)
+        q.append(x @ x.transpose(0, 2, 1))
+    c = np.cumsum(np.concatenate(q), axis=0)
     return (c[4:] - c[:-4]) / (4 * step)
 
 
 def _block_power(y: np.ndarray, sr: int) -> np.ndarray | None:
     """K 加權後每個 400 ms 區塊（重疊 75%）的功率，左右聲道相加。"""
-    x = _k_filter(y, sr)
-    block, step = int(0.4 * sr), int(0.1 * sr)
-    if x.shape[1] < block:
-        return None
-    n = 1 + (x.shape[1] - block) // step
-    p2 = np.cumsum(np.concatenate([np.zeros((x.shape[0], 1)), x ** 2], axis=1), axis=1)
-    idx = np.arange(n) * step
-    z = (p2[:, idx + block] - p2[:, idx]) / block          # 每個區塊、每個聲道的均方值
-    return z.sum(axis=0)                                    # 左右聲道權重都是 1
-
-
-def _gate(zsum: np.ndarray) -> np.ndarray | None:
-    """BS.1770 的兩段門檻，回傳要計入的區塊。"""
-    lk = -0.691 + 10 * np.log10(np.maximum(zsum, 1e-12))
-    keep = lk > -70
-    if not keep.any():
-        return None
-    rel = -0.691 + 10 * np.log10(zsum[keep].mean()) - 10
-    keep &= lk > rel
-    return keep if keep.any() else None
+    z = _block_cross([np.atleast_2d(y)], sr)   # fork：分段濾波，整首的 float64 不會一起放在記憶體
+    return None if z is None else z[:, 0, 0]
 
 
 def integrated_loudness(y: np.ndarray, sr: int) -> float | None:
@@ -1581,15 +1567,12 @@ def measure_stem_loudness(d: Path) -> dict:
         from concurrent.futures import ThreadPoolExecutor
         # 濾波是線性的：每軌只要讀取、濾波一次；混起來的功率＝各軌功率＋兩兩內積的兩倍，不用真的混 7 次
         with ThreadPoolExecutor(3) as ex:
-            f = list(ex.map(lambda k: _k_filter(read_audio(stem_path(d, k)), SR), STEMS))
-        n = min(v.shape[1] for v in f)
-        f = [v[:, :n] for v in f]
-        z = {(i, j): _block_cross(f[i], f[j], SR) for i in range(3) for j in range(i, 3)}
+            z = _block_cross(list(ex.map(lambda k: read_audio(stem_path(d, k)), STEMS)), SR)
         out = {}
         for mask in range(1, 8):
             key = "".join("1" if mask >> (2 - i) & 1 else "0" for i in range(3))   # 順序：主唱、合音、伴奏
             on = [i for i in range(3) if key[i] == "1"]
-            tot = None if z[(0, 0)] is None else sum(z[(i, j)] * (1 if i == j else 2) for i in on for j in on if i <= j)
+            tot = None if z is None else z[:, on][:, :, on].sum(axis=(1, 2))
             v = _loudness_of(tot)
             out[key] = None if v is None else round(float(v), 2)
         return update_meta(d, combo_lufs=out, combo_lufs_sig=sig)
@@ -2443,10 +2426,10 @@ VARIANT_LOCK = threading.Lock()   # fork：「記下用過」和「確認沒人�
 _VARIANT_NAME_RE = re.compile(r"v2?_k[+-]?\d+_s\d+")
 
 
-def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
+def clean_song(d: Path, used=lambda: 0.0, variant_idle: float = 1800.0) -> int:
     """2.4.4：清掉一首歌用不到的檔案，回傳釋放的位元組。
     - 移調／變速版本只留「預設 KEY」（原 KEY 就是分軌本身，不在這裡）；其他的閒置 variant_idle 秒後刪掉，要用會自動重做。
-      used：這首最近一次用到移調版本的時間。
+      used()：這首最近一次用到移調版本的時間（fork：移走的那一刻才問）。
     - 中斷留下來的分離暫存、寫到一半的 .tmp。
     - 錄音試聽的暫存 WAV（*.vocal_*.wav、*.preview.wav）。錄音本身（takes/編號.wav）絕對不碰。"""
     now, freed = time.time(), 0
@@ -2458,21 +2441,33 @@ def clean_song(d: Path, used: float = 0.0, variant_idle: float = 1800.0) -> int:
     except (TypeError, ValueError):
         return 0
     keep = f"v2_k{key:+d}_s100" if key else None
+    for v in d.glob("_old_v*"):   # fork：上次移走了但沒刪完的
+        if _VARIANT_NAME_RE.fullmatch(v.name.removeprefix("_old_")):   # 使用者自己放的 _old_vocals 之類不碰
+            shutil.rmtree(v, ignore_errors=True)
     for v in [*d.glob("v_k*"), *d.glob("v2_k*")]:
-        if not v.is_dir() or v.name == keep:
+        if not v.is_dir() or v.name == keep or not _VARIANT_NAME_RE.fullmatch(v.name):
             continue
         size, last = _tree_info(v)
-        if now - max(last, used) < variant_idle:
-            continue
-        shutil.rmtree(v, ignore_errors=True)
-        freed += size if not v.exists() else 0
+        # fork：先整個改名移走再刪。有檔案正在讀時改不了名，就原樣留著；直接刪會只刪掉一部分，
+        # 剛好刪到 .stale 的話，剩下的舊音軌會被當成有效的
+        old = v.with_name(f"_old_{v.name}")
+        with VARIANT_LOCK:
+            if now - max(last, used()) < variant_idle:
+                continue
+            try:
+                v.rename(old)
+            except OSError:
+                continue
+        shutil.rmtree(old, ignore_errors=True)
+        freed += size if not old.exists() else 0
     sep = d / "_sep"
     if sep.is_dir():
         size, last = _tree_info(sep)
         if now - last > TEMP_KEEP_S:
             shutil.rmtree(sep, ignore_errors=True)
             freed += size if not sep.exists() else 0
-    old = [(f, TEMP_KEEP_S) for f in (*d.glob("*.tmp"), *d.glob("*.tmp.*"), *d.glob("v2_k*/*.tmp.*"))]
+    old = [(f, TEMP_KEEP_S) for f in (*d.glob("*.tmp"), *d.glob("*.tmp.*"),
+                                    *(f for f in d.glob("v2_k*/*.tmp.*") if _VARIANT_NAME_RE.fullmatch(f.parent.name)))]
     td = d / "takes"
     if td.is_dir():
         old += [(f, PREVIEW_KEEP_S) for f in (*td.glob("*.vocal_*.wav"), *td.glob("*.preview.wav"))]
@@ -2943,7 +2938,8 @@ def log_error(where: str, err: Exception) -> None:
         (DATA / "logs").mkdir(exist_ok=True)
         lp = DATA / "logs" / "lyrics.log"
         if lp.exists() and lp.stat().st_size > 2 * 1024 * 1024:   # 超過 2 MB 換新的，只留一份舊的
-            os.replace(lp, lp.with_name("lyrics.log.old"))
+            with contextlib.suppress(OSError):   # fork：檔案被別的程式開著換不了名時照樣記，不能連這筆都丟掉
+                os.replace(lp, lp.with_name("lyrics.log.old"))
         with open(lp, "a", encoding="utf-8") as f:
             f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {where}: {type(err).__name__}: {err}\n")
             # fork：程式錯誤附上發生的位置；給使用者看的錯誤和連線錯誤很多，附了只會擠掉別的

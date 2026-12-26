@@ -179,6 +179,31 @@ def test_l1_name_is_released_when_export_does_not_happen(song, queues, app_modul
     assert P.RESERVED_EXPORTS == set()  # noqa: SIM300  RESERVED_EXPORTS 是大寫命名的可變集合，不是常數
 
 
+# ---------------------------------------------------------------- B7：埠號上限
+
+
+def test_b7_port_scan_stops_at_65535(monkeypatch, app_module):
+    import desktop
+
+    tried = []
+
+    class Sock:
+        def bind(self, addr):
+            tried.append(addr[1])
+            if addr[1]:
+                raise OSError("busy")
+
+        def getsockname(self):
+            return ("127.0.0.1", 50000)
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(desktop.socket, "socket", Sock)
+    assert desktop.pick_port(65534) == 50000
+    assert tried == [65534, 65535, 0]
+
+
 # ---------------------------------------------------------------- 第 2 輪
 
 

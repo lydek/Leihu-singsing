@@ -16,6 +16,7 @@ import time
 import traceback
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -29,8 +30,12 @@ _log = open(ROOT / "logs" / "desktop.log", "a", encoding="utf-8", buffering=1)
 sys.stdout = sys.stderr = _log
 
 
+PORT_SCAN = 10   # 找已在跑的伺服器時掃的埠數
+
+
 def pick_port(preferred: int) -> int:
-    for port in (preferred, 0):
+    # 先在 find_instance 會掃的範圍裡找；都不行才讓系統隨機給（下次開啟找不到它）
+    for port in (*range(preferred, min(preferred + PORT_SCAN, 65536)), 0):
         s = socket.socket()
         try:
             s.bind(("127.0.0.1", port))
@@ -62,6 +67,15 @@ def start_server(port: int) -> subprocess.Popen:
     return subprocess.Popen(
         [str(py if py.exists() else sys.executable), str(ROOT / "app.py"), "--no-browser", "--parent-pid", str(os.getpid())],
         cwd=str(ROOT), env=env, stdout=log, stderr=subprocess.STDOUT, creationflags=flags)
+
+
+def leave_splash(window, url: str) -> None:
+    """fork（2.4.4）：用 replace 換到練唱台，不把「啟動中」留在上一頁（load_url 之後按上一頁會退回那個畫面，出不來）。"""
+    try:
+        window.evaluate_js(f"location.replace({url!r})")
+    except Exception:   # 視窗元件 20 秒內沒準備好：伺服器是好的，不能當成啟動失敗
+        traceback.print_exc()
+        window.load_url(url)
 
 
 def port_busy(port: int) -> bool:
@@ -139,12 +153,51 @@ def running_instance(port: int) -> bool:
         return False
 
 
+def _listening(port: int) -> bool:
+    """這個埠有沒有程式在聽。Windows 連沒人聽的埠不會馬上失敗，要等到逾時（running_instance 的 2 秒）。"""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=0.5):
+            return True
+    except OSError:
+        return False
+
+
+def find_instance(preferred: int, count: int = PORT_SCAN) -> int | None:
+    """preferred 起 count 個埠裡，第一個跑著這份練唱台的埠；沒有就是 None。
+    先用 port_busy 馬上略過空埠；綁不了的也可能是 Windows 保留的埠（沒人在聽，連線要等到逾時），
+    所以再同時檢查有沒有在聽，只對有在聽的埠依序呼叫 running_instance。"""
+    ports = [p for p in range(preferred, min(preferred + count, 65536)) if port_busy(p)]
+    if not ports:
+        return None
+    with ThreadPoolExecutor(len(ports)) as ex:
+        up = list(ex.map(_listening, ports))
+    return next((p for p, u in zip(ports, up, strict=True) if u and running_instance(p)), None)
+
+
 class Api:
     """給網頁呼叫的功能（window.pywebview.api.*）。"""
 
     def __init__(self, base: str):
         self._base = base
         self._timing = None
+        # 練唱台主視窗（main() 建好後設定）；逐句調整視窗開在它旁邊。
+        # 一定要底線開頭：pywebview 每次載入頁面都會在背景走訪這個物件的公開屬性，
+        # 走進視窗的 .NET 元件會和視窗執行緒互相卡死（沒有回應，還會吃掉幾 GB 記憶體）
+        self._main = None
+        self._busy = ""
+
+    def set_busy(self, why: str = "") -> None:
+        """網頁回報現在關視窗會弄丟的事（正在錄音、錄音還在上傳）；空字串是沒有。
+        關視窗時才去問網頁會互相卡死（closing 事件在視窗執行緒上），所以由網頁先講。"""
+        self._busy = str(why or "")[:40]
+
+    def _confirm_close(self) -> bool:
+        """關主視窗前：有錄音還沒存好就先問。回傳 False 是不關。"""
+        if not self._busy or sys.platform != "win32":
+            return True
+        import ctypes
+        msg = f"{self._busy}，現在關閉的話，這段錄音會不見。\n\n仍要關閉嗎？"
+        return ctypes.windll.user32.MessageBoxW(None, msg, "雷虎練唱台", 0x4 | 0x30 | 0x100 | 0x2000 | 0x40000) == 6   # 是／否、預設「否」、問的時候主視窗不能按、最上層；6＝是
 
     def open_timing(self, owner: str) -> bool:
         """1.6.5：逐句調整的獨立視窗，用練唱台自己的視窗開（不經過 Edge，不會帶出瀏覽器的擴充功能或還原舊視窗）。"""
@@ -163,7 +216,7 @@ class Api:
             except Exception:
                 self._timing = None
         w = webview.create_window("逐句調整 · 雷虎練唱台", url, width=560, height=860, min_size=(320, 360),
-                                  background_color="#0E1318", text_select=True)
+                                  background_color="#0E1318", text_select=True, **self._beside_main(560))
         set_window_icon("逐句調整 · 雷虎練唱台")
 
         def closed():
@@ -172,6 +225,17 @@ class Api:
         w.events.closed += closed
         self._timing = w
         return True
+
+    def _beside_main(self, width: int) -> dict:
+        """fork（2.4.2.1 實測）：小視窗開在練唱台主視窗的右側裡面（同一個螢幕、一定看得到），不是系統預設的位置。
+        桌面版只有主視窗能開逐句調整，所以照主視窗；拿不到位置（還沒顯示、已關閉）時交給系統決定。"""
+        m = self._main
+        if m is None:
+            return {}
+        try:
+            return {"x": max(m.x, m.x + m.width - width - 24), "y": m.y + 80}
+        except Exception:
+            return {}
 
     def pick_folder(self, start: str = "") -> str:
         """2.3.0：搬移歌曲庫時選資料夾（網頁本身打不開資料夾選擇視窗）。取消時回傳空字串。"""
@@ -338,7 +402,10 @@ def already_running() -> bool:
         from ctypes import wintypes
         k32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
         k32.CreateMutexW.restype = wintypes.HANDLE
-        name = "Local\\LeihuTW.LeihuLiantai." + hashlib.md5(os.path.normcase(str(ROOT)).encode("utf-8")).hexdigest()[:12]
+        key = os.path.normcase(str(ROOT))
+        if os.environ.get("LIANTAI_DATA"):   # 另一個資料夾算另一份（和 running_instance 一致）；沒設時鎖名和舊版相同
+            key += "|" + os.path.normcase(os.environ["LIANTAI_DATA"])
+        name = "Local\\LeihuTW.LeihuLiantai." + hashlib.md5(key.encode("utf-8")).hexdigest()[:12]
         _MUTEX = k32.CreateMutexW(None, False, name)
         if k32.GetLastError() != 183:   # ERROR_ALREADY_EXISTS
             return False
@@ -364,8 +431,8 @@ def main():
     t0 = time.time()
     preferred = int(os.environ.get("LIANTAI_PORT", "8765"))
     # 已有同一份練唱台在跑就共用；別的程式（或別份安裝）占用時改用其他連接埠
-    found = next((p for p in range(preferred, preferred + 10) if port_busy(p) and running_instance(p)), None)
-    if found:
+    found = find_instance(preferred)
+    if found is not None:
         port, proc = found, _Existing()
         print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} 使用已在執行的練唱台伺服器")
     else:
@@ -389,19 +456,23 @@ def main():
             return
         title = app_title()
         set_window_icon(title)
+        api = Api(base)
         # 視窗先出現（顯示「啟動中」），伺服器好了再換成練唱台的畫面
         window = webview.create_window(
             title, html=SPLASH, width=1380, height=920, min_size=(960, 640),
-            background_color="#0E1318", text_select=True, js_api=Api(base),
+            background_color="#0E1318", text_select=True, js_api=api,
         )
+        api._main = window
         done: list = []
         window.events.loaded += lambda: allow_microphone(window, base, done)
+        window.events.loaded += lambda: api.set_busy()   # 重新整理、換頁：上一頁的錄音已經不在了，不要再問
+        window.events.closing += api._confirm_close
 
         def boot():
             try:
                 if not isinstance(proc, _Existing):
                     wait_ready(base, proc)
-                window.load_url(base + "/")
+                leave_splash(window, base + "/")
                 print(f"{time.strftime('%Y-%m-%d %H:%M:%S')} 伺服器就緒，啟動花了 {time.time() - t0:.1f} 秒", flush=True)
                 if sys.platform == "win32":
                     threading.Thread(target=global_hotkeys, args=(window,), daemon=True, name="hotkeys").start()
