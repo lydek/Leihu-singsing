@@ -15,21 +15,34 @@
 from __future__ import annotations
 
 import atexit
+import contextlib
 import gc
 import os
 import secrets
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import traceback
 from pathlib import Path
 
 IDLE_EXIT = 30.0      # 子程式閒置幾秒後結束（把顯示卡記憶體全部還回去）
-SPAWN_TIMEOUT = 90.0  # 子程式這麼久還沒連上就放棄，改在主程式裡做
-# 子程式多久沒有任何回報就當作卡住（結束它，改在主程式裡做）。分離每一小段都會回報進度；
+SPAWN_TIMEOUT = 90.0  # 子程式這麼久還沒連上就放棄（顯示卡處理程式改交給 CPU 處理程式，fork 第 7 批）
+# 子程式多久沒有任何回報就當作卡住（結束它，GpuStalled 交給呼叫的人改用 CPU）。分離每一小段都會回報進度；
 # 旋律分析中途沒有進度，用整體時間判斷
 STALL = {"separate": 120.0, "whisper": 900.0, "pitch": 600.0, "probe": 180.0}
+
+
+def _stall(name: str, args: tuple) -> float:
+    """fork（3.6）：旋律分析中途沒有進度，固定 600 秒時長歌在 CPU 上會被當成卡住；放寬成音訊長度的 3 倍。
+    args[0] 是 16 kHz 的單聲道音訊（pipeline.track_pitch 傳的 y16）。"""
+    s = STALL.get(name, 600.0)
+    if name == "pitch" and args and hasattr(args[0], "__len__"):
+        s = max(s, 3 * len(args[0]) / 16000)
+    return s
+
+
 CURRENT = threading.local()   # 目前這個執行緒的工作：check() 會在按停止／暫停時丟出例外
 MAX_WORKERS = 3       # 最多同時幾個子程式（兩首同時分離＋一首分析旋律）
 ROOT = Path(__file__).resolve().parent
@@ -43,7 +56,12 @@ def _set_priority(low: bool) -> None:
     if sys.platform == "win32":
         try:
             import ctypes
-            k = ctypes.windll.kernel32
+            from ctypes import wintypes
+            # fork：GetCurrentProcess 回傳虛擬控制代碼 -1，沒設型別時 ctypes 當 32 位元整數傳，64 位元上變成
+            # 0xFFFFFFFF，SetPriorityClass 失敗（錯誤 6）。用自己的實例設型別，不改到共用的 windll.kernel32
+            k = ctypes.WinDLL("kernel32")
+            k.GetCurrentProcess.restype = wintypes.HANDLE
+            k.SetPriorityClass.argtypes = (wintypes.HANDLE, wintypes.DWORD)
             k.SetPriorityClass(k.GetCurrentProcess(), BELOW_NORMAL if low else NORMAL)
         except Exception:
             pass
@@ -113,9 +131,51 @@ def _vram(tag: str) -> None:
         if torch.cuda.is_available():
             free, total = torch.cuda.mem_get_info()
             warn = "（不足：其他程式佔用太多，處理會非常慢）" if free < 1.5e9 else ""
-            print(f"[gpu] {tag}：顯示卡記憶體可用 {free / 1e9:.1f}／{total / 1e9:.1f} GB{warn}", flush=True)
+            print(f"[gpu] {tag}：{torch.cuda.get_device_name()} 記憶體可用 {free / 1e9:.1f}／{total / 1e9:.1f} GB{warn}", flush=True)
     except Exception:
         pass
+
+
+def _sep_diag(P, model: str) -> None:
+    """fork（移植自 9e53d67）：分離失敗時把找原因需要的資訊寫進 logs/app.log：用哪張顯示卡、各卡的
+    運算能力與記憶體、CUDA 環境變數、套件版本、模型檔大小。模型檔的檢查碼由 pipeline._check_model_file 核對，這裡不重算。"""
+    lines = [f"[gpu] 分離失敗診斷（{model}）"]
+    try:
+        import contextlib
+        from importlib.metadata import PackageNotFoundError, version
+
+        import torch
+        hip = getattr(torch.version, "hip", None)   # fork（8c）：ROCm 版
+        vers = [f"torch {torch.__version__}（CUDA {torch.version.cuda}{f'、HIP {hip}' if hip else ''}）"]
+        for n in ("audio-separator", "onnxruntime-gpu", "onnxruntime", "onnxruntime-directml"):
+            with contextlib.suppress(PackageNotFoundError):
+                vers.append(f"{n} {version(n)}")
+        lines.append("  " + "、".join(vers))
+        lines.append(f"  CUDA_DEVICE_ORDER={os.environ.get('CUDA_DEVICE_ORDER', '')} "
+                     f"CUDA_VISIBLE_DEVICES={os.environ.get('CUDA_VISIBLE_DEVICES', '')}")
+        if torch.cuda.is_available():
+            cur = torch.cuda.current_device()
+            for i in range(torch.cuda.device_count()):
+                free, total = torch.cuda.mem_get_info(i)
+                sm = "sm_{}{}".format(*torch.cuda.get_device_capability(i))
+                lines.append(f"  cuda:{i}{'（分離用這張）' if i == cur else ''} {torch.cuda.get_device_name(i)} "
+                             f"{sm} 可用 {free / 1e9:.1f}／{total / 1e9:.1f} GB")
+        else:
+            lines.append("  torch.cuda.is_available() = False")
+    except Exception as e:
+        lines.append(f"  讀不到顯示卡／版本資訊：{type(e).__name__}: {e}")
+    try:
+        mp = P.MODELS / "uvr" / model
+        size = (P.MODEL_FILES.get(model) or (None,))[0]
+        if not mp.exists():
+            lines.append(f"  模型檔不存在：{mp}")
+        else:
+            got = mp.stat().st_size
+            ok = "" if not size else ("（大小正確）" if got == size else f"（大小不符，應為 {size}）")
+            lines.append(f"  模型檔 {mp}：{got} bytes{ok}")
+    except Exception as e:
+        lines.append(f"  檢查模型檔失敗：{type(e).__name__}: {e}")
+    print("\n".join(lines), flush=True)
 
 
 def t_probe(P, progress):
@@ -190,11 +250,11 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool) -> dict:
         lang, lang_note = P.pick_language(model, y16, want, per_song)
         progress("辨識歌詞", 0.75)
         stats: list = []
+        # 顯示卡和退回 CPU 用同一組參數：不然同一首歌會切出不同的句子與時間（faster-whisper 預設靜音 2000 ms）
+        kw = dict(language=lang, vad_filter=True, vad_parameters={"min_silence_duration_ms": 500},
+                  word_timestamps=True, condition_on_previous_text=False, beam_size=5)
         try:
-            segs, info = model.transcribe(
-                y16, language=lang, vad_filter=True,
-                vad_parameters={"min_silence_duration_ms": 500},
-                word_timestamps=True, condition_on_previous_text=False, beam_size=5)
+            segs, info = model.transcribe(y16, **kw)
             words = P._collect_words(segs, len(y16) / P.PITCH_SR, progress, stats)
         except RuntimeError:
             # 例如有顯示卡但缺 CUDA 函式庫：改用 CPU 重跑
@@ -206,8 +266,7 @@ def t_whisper(P, progress, y16, cfg: dict, want: str, per_song: bool) -> dict:
                 pass
             model = WhisperModel(cfg.get("whisper_model") or "large-v3-turbo", device="cpu",
                                  compute_type="int8", download_root=str(P.MODELS / "whisper"))
-            segs, info = model.transcribe(y16, language=lang, vad_filter=True,
-                                          word_timestamps=True, condition_on_previous_text=False)
+            segs, info = model.transcribe(y16, **kw)
             stats = []
             words = P._collect_words(segs, len(y16) / P.PITCH_SR, progress, stats)
         return {"words": [{"word": w.word, "start": w.start, "end": w.end,
@@ -246,7 +305,6 @@ def serve(address, authkey_hex: str, parent_pid: int) -> None:
     os.environ.setdefault("CT2_CUDA_ALLOCATOR", "cuda_malloc_async")
     from multiprocessing.connection import Client
     conn = Client(address, authkey=bytes.fromhex(authkey_hex))
-    conn.send(("hello", os.getpid()))
     threading.Thread(target=_watch_parent, args=(parent_pid,), daemon=True).start()
     sys.path.insert(0, str(ROOT))
     from leihu import logstamp
@@ -296,7 +354,8 @@ def serve(address, authkey_hex: str, parent_pid: int) -> None:
 # ================================================================ 主程式這一端
 
 class WorkerFailed(RuntimeError):
-    """子程式開不起來或卡住：改在主程式裡做（顯示卡記憶體會留到程式關閉，但工作不會卡住）。"""
+    """子程式開不起來或卡住。顯示卡處理程式開不起來時交給 CPU 處理程式（fork 第 7 批：原本改在主程式裡做，
+    伺服器會載入 torch、CUDA）。"""
 
 
 class GpuStalled(WorkerFailed):
@@ -310,11 +369,25 @@ class RemoteError(RuntimeError):
         self.kind, self.msg = kind, msg
 
 
+def _exit_reason(err: Path | None) -> str:
+    """子程式寫下的 traceback 的最後一行（真正的原因）；沒有（例如原生程式當掉）時請看 app.log。讀完刪掉暫存檔。"""
+    text = ""
+    if err:
+        try:
+            text = err.read_text("utf-8", errors="replace")
+            err.unlink(missing_ok=True)
+        except OSError:   # 沒有寫（正常結束、原生程式當掉）
+            pass
+    lines = [x.strip() for x in text.splitlines() if x.strip()]
+    return lines[-1][:300] if lines else "沒有留下原因，詳細情形在 logs/app.log"
+
+
 class _Worker:
     def __init__(self, proc, conn, pid):
         self.proc, self.conn, self.pid = proc, conn, pid
         self.busy = True
         self.last = time.time()
+        self.err: Path | None = None   # 子程式結束時寫 traceback 的暫存檔（_exit_reason）
 
     def alive(self) -> bool:
         return self.proc.poll() is None
@@ -337,6 +410,7 @@ class _Worker:
 
 
 _JOB = {"h": None}
+_JOB_LOCK = threading.Lock()   # 同時開兩個子程式時只建一個工作物件
 
 
 def _bind_to_job(proc) -> None:
@@ -347,33 +421,34 @@ def _bind_to_job(proc) -> None:
     try:
         import ctypes
         from ctypes import wintypes
-        k = ctypes.windll.kernel32
+        k = ctypes.WinDLL("kernel32", use_last_error=True)   # 自己的實例：設型別不改到共用的 windll.kernel32
         k.CreateJobObjectW.restype = wintypes.HANDLE
         k.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
         k.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD]
-        if _JOB["h"] is None:
-            class BASIC(ctypes.Structure):
-                _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
-                            ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
-                            ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
-                            ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
-                            ("SchedulingClass", wintypes.DWORD)]
+        with _JOB_LOCK:
+            if _JOB["h"] is None:
+                class BASIC(ctypes.Structure):
+                    _fields_ = [("PerProcessUserTimeLimit", ctypes.c_int64), ("PerJobUserTimeLimit", ctypes.c_int64),
+                                ("LimitFlags", wintypes.DWORD), ("MinimumWorkingSetSize", ctypes.c_size_t),
+                                ("MaximumWorkingSetSize", ctypes.c_size_t), ("ActiveProcessLimit", wintypes.DWORD),
+                                ("Affinity", ctypes.c_size_t), ("PriorityClass", wintypes.DWORD),
+                                ("SchedulingClass", wintypes.DWORD)]
 
-            class IO(ctypes.Structure):
-                _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
+                class IO(ctypes.Structure):
+                    _fields_ = [(n, ctypes.c_uint64) for n in ("r", "w", "o", "rb", "wb", "ob")]
 
-            class EXT(ctypes.Structure):
-                _fields_ = [("Basic", BASIC), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
-                            ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
-                            ("PeakJobMemoryUsed", ctypes.c_size_t)]
-            h = k.CreateJobObjectW(None, None)
-            info = EXT()
-            info.Basic.LimitFlags = 0x2000   # KILL_ON_JOB_CLOSE
-            if not k.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
-                print(f"[gpu] 無法設定工作物件（{k.GetLastError()}）", flush=True)
-            _JOB["h"] = h
-        if not k.AssignProcessToJobObject(_JOB["h"], int(proc._handle)):
-            print(f"[gpu] 無法把處理程式放進工作物件（{k.GetLastError()}）", flush=True)
+                class EXT(ctypes.Structure):
+                    _fields_ = [("Basic", BASIC), ("Io", IO), ("ProcessMemoryLimit", ctypes.c_size_t),
+                                ("JobMemoryLimit", ctypes.c_size_t), ("PeakProcessMemoryUsed", ctypes.c_size_t),
+                                ("PeakJobMemoryUsed", ctypes.c_size_t)]
+                h = k.CreateJobObjectW(None, None)
+                info = EXT()
+                info.Basic.LimitFlags = 0x2000   # KILL_ON_JOB_CLOSE
+                if not k.SetInformationJobObject(h, 9, ctypes.byref(info), ctypes.sizeof(info)):
+                    print(f"[gpu] 無法設定工作物件（{ctypes.get_last_error()}）", flush=True)
+                _JOB["h"] = h
+            if not k.AssignProcessToJobObject(_JOB["h"], int(proc._handle)):
+                print(f"[gpu] 無法把處理程式放進工作物件（{ctypes.get_last_error()}）", flush=True)
     except Exception as e:
         print(f"[gpu] 工作物件設定失敗：{e}", flush=True)
 
@@ -396,15 +471,20 @@ def _win_kill(pid: int) -> None:
 
 
 class Pool:
-    def __init__(self, cpu: bool = False):
+
+    def __init__(self, cpu: bool = False, notorch: bool = False):
         self.cpu = cpu   # True：只用 CPU 的處理程式（直播中用，完全不碰顯示卡）
+        self.notorch = notorch   # fork（8c）：子程式不載 torch（ROCm 時 CPU 的歌詞辨識，見 leihu/rocm.py）
+        self.label = "CPU 處理程式" if cpu else "顯示卡處理程式"   # fork（第 7 批）：log、錯誤訊息分得出是哪一種
         self.cv = threading.Condition()
         self.workers: list[_Worker] = []
         self.starting = 0
         self.listener = None
-        self.hello: dict[int, object] = {}
+        self.hello: dict[str, tuple[int, object]] = {}   # 啟動編號 → (pid, 連線)
+        self.waiting: set[str] = set()   # fork（2.3.6 審查）：還在等報到的啟動編號；不在裡面的報到（取消、逾時之後才來）直接關掉
         self.authkey = secrets.token_bytes(16)
         self.started = False
+        self.generation = 0   # shutdown() 加一：啟動途中的子程式用的是舊設定，啟動完丟掉
 
     # -- 子程式管理
     def _start(self) -> None:
@@ -421,17 +501,38 @@ class Pool:
         while True:
             try:
                 c = self.listener.accept()
-                msg = c.recv()
-                if msg and msg[0] == "hello":
-                    with self.cv:
-                        self.hello[msg[1]] = c
-                        self.cv.notify_all()
+                # 子程式 import 完才報到：每個連線各自等，不擋住別個子程式
+                threading.Thread(target=self._hello, args=(c,), daemon=True, name="gpu-hello").start()
             except Exception:
                 time.sleep(0.5)
 
+    def _hello(self, c) -> None:
+        try:
+            msg = c.recv()
+        except Exception:
+            c.close()
+            return   # 子程式沒報到就結束了：_spawn 看結束代碼
+        with self.cv:
+            if isinstance(msg, tuple) and len(msg) >= 3 and msg[0] == "hello" and msg[2] in self.waiting:
+                self.hello[msg[2]] = (msg[1], c)
+                self.cv.notify_all()
+                return
+        c.close()   # fork（2.3.6 審查）：格式不對，或那次啟動已經取消、逾時：沒人會領，不關會一直佔著連線
+
     def _spawn(self) -> _Worker:
-        cmd = [sys.executable, "-c",
-               f"import gpu_worker; gpu_worker.serve({self.listener.address!r}, {self.authkey.hex()!r}, {os.getpid()})"]
+        # fork（第 7 批）：子程式開不起來（例如 import 失敗）時把 traceback 寫到暫存檔，錯誤訊息才有真正的原因，
+        # 不是只有「代碼 1」
+        err = Path(tempfile.gettempdir()) / f"leihu-spawn-{os.getpid()}-{secrets.token_hex(4)}.txt"
+        token = secrets.token_hex(8)   # 只認這次啟動的子程式報到，不會接到先前取消掉的那個
+        code = ("import traceback\n"
+                "try:\n"
+                "    import gpu_worker\n"
+                f"    gpu_worker.serve({self.listener.address!r}, None, {os.getpid()}, {token!r})\n"
+                "except BaseException as e:\n"
+                "    if not isinstance(e, SystemExit) or e.code not in (0, None):\n"
+                f"        open({str(err)!r}, 'w', encoding='utf-8').write(traceback.format_exc())\n"
+                "    raise\n")
+        cmd = [sys.executable, "-c", code]
         flags = 0x08000000 if sys.platform == "win32" else 0   # CREATE_NO_WINDOW
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         if self.cpu:   # 看不到顯示卡：PyTorch、ONNX 都改用 CPU；只用一半的核心，留給直播軟體
@@ -445,11 +546,24 @@ class Pool:
         except Exception:
             out = None
         t0 = time.time()
-        print("[gpu] 開啟顯示卡處理程式…", flush=True)
+        print(f"[gpu] 開啟{self.label}…", flush=True)
         if sys.platform == "win32":
             flags |= 0x00000004   # CREATE_SUSPENDED：先放進工作物件再開始跑，它開出的 Python 才會一起被管到
-        proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, creationflags=flags,
-                                stdout=out, stderr=subprocess.STDOUT if out else None)
+        with self.cv:
+            self.waiting.add(token)   # fork（2.3.6 審查）：開子程式之前就登記，報到得快也不會被 _hello 當成沒人要的關掉
+        try:
+            # fork（review-refactor-dimensions.md S8）：authkey 從標準輸入傳，不放在命令列（同一使用者的其他程式讀得到命令列）
+            proc = subprocess.Popen(cmd, cwd=str(ROOT), env=env, creationflags=flags, stdin=subprocess.PIPE,
+                                    stdout=out, stderr=subprocess.STDOUT if out else None)
+        except BaseException:
+            with self.cv:
+                self.waiting.discard(token)
+            raise
+        try:
+            proc.stdin.write(self.authkey.hex().encode() + b"\n")   # 幾十個位元組，管道放得下，子程式還沒開始跑也不會卡住
+            proc.stdin.close()
+        except OSError:
+            pass   # 子程式已經結束：下面等報到時看結束代碼
         _bind_to_job(proc)
         if sys.platform == "win32":
             try:
@@ -458,51 +572,70 @@ class Pool:
             except Exception as e:
                 print(f"[gpu] 無法啟動處理程式：{e}", flush=True)
         end = time.time() + SPAWN_TIMEOUT
-        with self.cv:
+        check = getattr(CURRENT, "check", None)
+        try:
             while True:
-                # Windows 的虛擬環境 python.exe 會再開一個真正的 Python，回報的 pid 是那一個
-                got = None
-                for pid, c in list(self.hello.items()):
-                    if pid == proc.pid or _is_child(pid, proc.pid):
-                        got = (pid, self.hello.pop(pid))
-                        break
-                if got is None and len(self.hello) == 1 and self.starting == 1 and sys.platform == "win32":
-                    pid = next(iter(self.hello))
-                    got = (pid, self.hello.pop(pid))
-                if got:
-                    print(f"[gpu] 顯示卡處理程式 {got[0]} 已連上（{time.time() - t0:.1f} 秒）", flush=True)
-                    return _Worker(proc, got[1], got[0])
-                if proc.poll() is not None:
-                    raise WorkerFailed(f"顯示卡處理程式啟動失敗（代碼 {proc.returncode}），詳細原因在 logs/app.log")
-                if time.time() > end:
-                    try:
-                        _kill_tree(proc)
-                    except Exception:
-                        pass
-                    proc.kill()
-                    raise WorkerFailed("顯示卡處理程式啟動逾時")
-                self.cv.wait(0.5)
+                if check:
+                    check()   # 停止、全部暫停：不等到啟動完（鎖外呼叫）
+                with self.cv:
+                    # Windows 的虛擬環境 python.exe 會再開一個真正的 Python，回報的 pid 是那一個（不是 proc.pid）
+                    got = self.hello.pop(token, None)
+                    if got:
+                        self.waiting.discard(token)
+                        print(f"[gpu] {self.label} {got[0]} 已連上（{time.time() - t0:.1f} 秒）", flush=True)
+                        w = _Worker(proc, got[1], got[0])
+                        w.err = err
+                        return w
+                    if proc.poll() is not None:
+                        raise WorkerFailed(f"{self.label}啟動失敗（代碼 {proc.returncode}）：{_exit_reason(err)}")
+                    if time.time() > end:
+                        raise WorkerFailed(f"{self.label}啟動逾時（{SPAWN_TIMEOUT:.0f} 秒還沒連上）")
+                    self.cv.wait(0.5)
+        except BaseException:
+            with self.cv:
+                self.waiting.discard(token)
+                got = self.hello.pop(token, None)
+            if got:   # fork（2.3.6 審查）：已經報到、但這次放棄了：連線要關
+                with contextlib.suppress(Exception):
+                    got[1].close()
+            try:
+                _kill_tree(proc)
+            except Exception:
+                pass
+            proc.kill()
+            with contextlib.suppress(Exception):
+                proc.wait(5)
+            err.unlink(missing_ok=True)   # 錯誤訊息已經讀進例外了
+            raise
 
     def _acquire(self) -> _Worker:
-        with self.cv:
-            self._start()
-            while True:
-                for w in self.workers:
-                    if not w.busy and w.alive():
-                        w.busy = True
-                        return w
-                if len(self.workers) + self.starting < MAX_WORKERS:
-                    self.starting += 1
-                    break
-                self.cv.wait(1)
-        try:
-            w = self._spawn()
-        finally:
+        check = getattr(CURRENT, "check", None)
+        while True:
+            generation = None
+            while generation is None:
+                if check:
+                    check()   # 等空位時也要能停止（鎖外呼叫）
+                with self.cv:
+                    self._start()
+                    for w in self.workers:
+                        if not w.busy and w.alive():
+                            w.busy = True
+                            return w
+                    if len(self.workers) + self.starting < MAX_WORKERS:
+                        self.starting += 1
+                        generation = self.generation
+                    else:
+                        self.cv.wait(1)
+            try:
+                w = self._spawn()
+            finally:
+                with self.cv:
+                    self.starting -= 1
             with self.cv:
-                self.starting -= 1
-        with self.cv:
-            self.workers.append(w)
-        return w
+                if generation == self.generation:
+                    self.workers.append(w)
+                    return w
+            w.kill()   # 啟動途中 shutdown()（例如搬移歌曲庫）：重開一個
 
     def _release(self, w: _Worker) -> None:
         with self.cv:
@@ -539,6 +672,7 @@ class Pool:
 
     def shutdown(self) -> None:
         with self.cv:
+            self.generation += 1
             ws, self.workers = list(self.workers), []
         for w in ws:
             w.kill()
@@ -554,14 +688,30 @@ class Pool:
         w = self._acquire()
         ok = False
         check = getattr(CURRENT, "check", None)
-        stall = STALL.get(name, 600.0)
+        stall = _stall(name, args)
         t0 = last = time.time()
-        print(f"[gpu] {name} 交給處理程式 {w.pid}" + ("（直播中，低優先順序）" if low else ""), flush=True)
+        print(f"[gpu] {name} 交給{'CPU ' if self.cpu else ''}處理程式 {w.pid}" + ("（低優先順序）" if low else ""),
+              flush=True)
+
+        def died() -> RuntimeError:
+            try:
+                w.proc.wait(2)
+            except Exception:
+                pass
+            return RuntimeError(f"{self.label}意外結束（代碼 {w.proc.returncode}）：{_exit_reason(w.err)}")
         try:
-            w.conn.send(("task", name, args, kw, low))
+            try:
+                w.conn.send(("task", name, args, kw, low))
+            except (EOFError, OSError) as e:
+                raise died() from e
             while True:
-                if w.conn.poll(0.5):
-                    msg = w.conn.recv()
+                # 子程式死掉時管線關閉，poll／recv 直接丟例外，走不到下面的 alive() 檢查
+                try:
+                    ready = w.conn.poll(0.5)
+                    msg = w.conn.recv() if ready else None
+                except (EOFError, OSError) as e:
+                    raise died() from e
+                if ready:
                     last = time.time()
                     if msg[0] == "p":
                         if progress:
@@ -578,49 +728,14 @@ class Pool:
                 if check:
                     check()
                 if not w.alive():
-                    raise RuntimeError(f"顯示卡處理程式意外結束（代碼 {w.proc.returncode}），詳細原因在 logs/app.log")
+                    raise died()
                 if time.time() - last > stall:
-                    raise GpuStalled(f"顯示卡處理程式 {stall:.0f} 秒沒有回應（{name}）")
+                    raise GpuStalled(f"{self.label} {stall:.0f} 秒沒有回應（{name}）")
         finally:
             if ok and w.alive():
                 self._release(w)
             else:
                 self._drop(w)
-
-
-def _is_child(pid: int, parent: int) -> bool:
-    """pid 是不是 parent 開出來的（Windows 虛擬環境的 python.exe 會再開一個真正的 Python）。"""
-    if sys.platform != "win32":
-        try:
-            with open(f"/proc/{pid}/stat") as f:
-                return int(f.read().rsplit(")", 1)[1].split()[1]) == parent
-        except Exception:
-            return False
-    try:
-        import ctypes
-        from ctypes import wintypes
-
-        class PE(ctypes.Structure):
-            _fields_ = [("dwSize", wintypes.DWORD), ("cntUsage", wintypes.DWORD),
-                        ("th32ProcessID", wintypes.DWORD), ("th32DefaultHeapID", ctypes.c_void_p),
-                        ("th32ModuleID", wintypes.DWORD), ("cntThreads", wintypes.DWORD),
-                        ("th32ParentProcessID", wintypes.DWORD), ("pcPriClassBase", ctypes.c_long),
-                        ("dwFlags", wintypes.DWORD), ("szExeFile", ctypes.c_char * 260)]
-        k = ctypes.windll.kernel32
-        snap = k.CreateToolhelp32Snapshot(0x2, 0)
-        e = PE()
-        e.dwSize = ctypes.sizeof(PE)
-        try:
-            ok = k.Process32First(snap, ctypes.byref(e))
-            while ok:
-                if e.th32ProcessID == pid:
-                    return e.th32ParentProcessID == parent
-                ok = k.Process32Next(snap, ctypes.byref(e))
-        finally:
-            k.CloseHandle(snap)
-    except Exception:
-        pass
-    return False
 
 
 POOL = Pool()
@@ -668,11 +783,28 @@ def _local(name: str, *args, progress=None, **kw):
     return TASKS[name](P, progress or (lambda s, p: None), *args, **kw)
 
 
+def broken_info() -> dict | None:
+    """fork（第 7 批）：顯示卡處理程式開不起來、暫時改用 CPU 處理程式的期間（到什麼時候、原因）；不在期間是 None。
+    /api/status 用，狀態列顯示。"""
+    if time.time() < _BROKEN["until"]:
+        return {"until": _BROKEN["until"], "why": _BROKEN["why"]}
+    return None
+
+
+def _unavailable(msg: str):
+    """處理程式開不起來的錯誤：UserError（佇列直接顯示訊息），標 worker_unavailable，分離不會當成模型或精度的
+    問題去重試、退回聲像分離（jobs._no_worker）。"""
+    import pipeline as P
+    err = P.UserError(msg)
+    err.worker_unavailable = True
+    return err
+
+
 def call(name: str, *args, progress=None, cpu: bool = False, **kw):
     """主程式呼叫：直播中（偵測到直播軟體）子程式用較低的優先順序跑。
     cpu=True：在完全不碰顯示卡的處理程式裡跑（直播中用：直播軟體和 VTube Studio 佔著顯示卡時，
     顯示卡運算會被擠到幾乎停住，實測分離一首卡在 2% 好幾分鐘）。
-    子程式開不起來或卡住時，這次改在主程式裡做，接下來 10 分鐘也先不開子程式，避免每首都卡一次。"""
+    顯示卡處理程式開不起來時交給 CPU 處理程式（fork，第 7 批），接下來 10 分鐘也先不開，避免每首都等一次。"""
     if cpu:
         return CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
     low = False
@@ -697,7 +829,7 @@ def call(name: str, *args, progress=None, cpu: bool = False, **kw):
             print("[gpu] 顯示卡太忙，音高分析改用 CPU 處理", flush=True)
             return CPU_POOL.call(name, *args, progress=progress, low=True, **kw)
         raise   # separate：由 pipeline 改用 CPU＋標準模型重做；其他工作直接回報失敗
-    except WorkerFailed as e:   # 子程式根本開不起來：才改在主程式裡做
-        print(f"[gpu] {e}", flush=True)
+    except WorkerFailed as e:   # 子程式根本開不起來：交給 CPU 處理程式
+        traceback.print_exc()
         _BROKEN.update(until=time.time() + 600, why=str(e))
         return _local(name, *args, progress=progress, **kw)

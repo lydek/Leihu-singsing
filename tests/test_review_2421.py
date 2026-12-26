@@ -3,6 +3,8 @@ yt-dlp 路徑裡的 %、分類名稱截斷、快捷鍵重複、請求格式錯�
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 
@@ -29,6 +31,23 @@ def test_ensure_lib_default_creates_parents(P, monkeypatch, tmp_path):
     monkeypatch.setattr(P, "LIB", lib)
     P.ensure_lib()
     assert lib.is_dir()
+
+
+# ---------------------------------------------------------------- _sample_gpu_load
+
+
+@pytest.mark.parametrize("exc, has_err", [(FileNotFoundError("nvidia-smi"), False), (OSError("boom"), True)])
+def test_sample_gpu_load_without_nvidia_smi_is_not_an_error(P, monkeypatch, exc, has_err):
+    import gpu_worker as G
+
+    def run(*a, **k):
+        raise exc
+
+    monkeypatch.setattr(G.POOL, "count", lambda: 0)
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setitem(P.GPU_LOAD, "err", "")
+    P._sample_gpu_load()
+    assert bool(P.GPU_LOAD["err"]) is has_err   # AMD 使用者沒有 nvidia-smi：畫面不提示「讀不到顯示卡用量」
 
 
 # ---------------------------------------------------------------- 分類、快捷鍵
@@ -104,6 +123,22 @@ def test_hotkeys_parse(combo, ok):
     assert (HK.parse(combo) is not None) is ok
 
 
+def test_gpu_info_cancel_is_not_recorded(P, monkeypatch, tmp_path):
+    import gpu_worker as G
+
+    monkeypatch.setattr(P, "_GPU_INFO", None)
+    monkeypatch.setattr(P, "_torch_version", lambda: "9.9")
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+
+    def call(*a, **k):
+        raise P.JobCancelled()
+
+    monkeypatch.setattr(G.POOL, "call", call)
+    with pytest.raises(P.JobCancelled):
+        P.gpu_info()
+    assert P._GPU_INFO is None and not (tmp_path / "gpu_probe.json").exists()   # 下次還會再探測
+
+
 def test_set_config_unchanged_value_always_accepted(P, client):
     P.save_config(dict(P.load_config(), karaoke_model="old-model.onnx"))   # 舊版留下、現在不在清單裡的值
     assert client.post("/api/config", json={"karaoke_model": "old-model.onnx"}).status_code == 200
@@ -117,6 +152,13 @@ def test_set_paused_persist_false_does_not_write_config(P, monkeypatch):
     assert q.paused and saved == []
     q.set_paused(False)
     assert saved == [False]
+
+
+def test_gpu_busy_reason_does_not_wait_for_sampler(P, monkeypatch):
+    monkeypatch.setitem(P.GPU_LOAD, "stalled_until", 0.0)
+    monkeypatch.setitem(P.GPU_LOAD, "busy", "上一次的結果")
+    with P._GPU_LOAD_LOCK:   # 另一個執行緒正在取樣
+        assert P.gpu_busy_reason() == "上一次的結果"
 
 
 def test_claude_summary_skips_bad_records_and_balance(app_module, monkeypatch, tmp_path):

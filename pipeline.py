@@ -290,17 +290,22 @@ def gpu_info(block: bool = True) -> dict | None:
     cache = MODELS / "gpu_probe.json"
     try:
         c = json.loads(cache.read_text("utf-8"))
-        if c.get("torch") == tv and (not c.get("ok") or "vram" in c):   # 舊的紀錄沒有記憶體大小：重新檢查一次
+        # 舊的紀錄沒有記憶體大小：重新檢查一次。fork（Codex 全面審查）：沒有 probed 的負紀錄可能是舊版探測逾時寫的，也重新檢查一次
+        if c.get("torch") == tv and ("vram" in c if c.get("ok") else c.get("probed")):
             _GPU_INFO = c
             CUDA_NOTE = c.get("note") or ""
             return c
     except Exception:
         pass
     if not block:
-        with _GPU_INFO_LOCK:
-            if not _GPU_PROBING["on"]:
-                _GPU_PROBING["on"] = True
-                threading.Thread(target=gpu_info, daemon=True, name="gpu-probe").start()
+        # fork（Codex 再審）：探測中（背景執行緒拿著鎖等子程式）不等：狀態輪詢會卡到探測完（最久 3 分鐘）
+        if _GPU_INFO_LOCK.acquire(blocking=False):
+            try:
+                if not _GPU_PROBING["on"] and not NO_BACKGROUND:   # S28：測試時不開 gpu_worker 子程式探測顯示卡
+                    _GPU_PROBING["on"] = True
+                    threading.Thread(target=gpu_info, daemon=True, name="gpu-probe").start()
+            finally:
+                _GPU_INFO_LOCK.release()
         return None
     with _GPU_INFO_LOCK:
         if _GPU_INFO is not None:
@@ -308,10 +313,15 @@ def gpu_info(block: bool = True) -> dict | None:
         import gpu_worker as G
         try:
             info = G.POOL.call("probe")
+        except JobCancelled:   # 含 JobDeferred：是工作被停止／延後，不是顯示卡不能用；不記結果，下次再探測
+            raise
         except Exception as e:
             log_error("gpu probe", e)
-            info = {"ok": False, "note": "", "cc": None}
-        info["torch"] = tv
+            # fork：逾時、子程式掛掉不寫 gpu_probe.json，只記在這次執行；寫了之後同一版 torch 永遠不再探測
+            CUDA_NOTE = ""
+            _GPU_INFO = {"ok": False, "note": "", "cc": None, "torch": tv}
+            return _GPU_INFO
+        info["torch"], info["probed"] = tv, True
         try:
             MODELS.mkdir(parents=True, exist_ok=True)
             atomic_write_text(cache, json.dumps(info, ensure_ascii=False))
@@ -1238,7 +1248,7 @@ def _track_pitch_local(y16: np.ndarray, cfg: dict | None = None, strict: bool = 
     rms = librosa.feature.rms(y=y16, frame_length=1024, hop_length=HOP)[0]
     m = min(len(f0), len(rms), n_frames)
     f0, voiced, rms = f0[:m], voiced[:m], rms[:m]
-    gate = rms < max(float(rms.max()) * 0.03, 1e-4)
+    gate = rms < max(float(rms.max(initial=0.0)) * 0.03, 1e-4)   # 空音訊（m == 0）時 max() 會丟 ValueError
     if strict and m:
         floor = float(np.percentile(rms, 10))   # 背景噪音
         gate |= rms < max(floor * 4, float(np.percentile(rms, 95)) * 0.06)
@@ -1558,8 +1568,9 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
     song_lang = meta0.get("lyrics_language")          # 這首歌個別指定的語言（None＝依設定）
     want = song_lang if song_lang is not None else (cfg.get("lyrics_language") or "")
     # 2.1.1：載入模型、判斷語言、辨識都在顯示卡子程式裡跑（CTranslate2 的顯示卡記憶體才放得乾淨）
+    overlapping = getattr(G.CURRENT, "overlapping", None)   # fork（36、Codex r2-3）：重疊處理時 OOM 交給佇列
     r = G.call("whisper", np.ascontiguousarray(y16, dtype=np.float32), cfg, want, song_lang is not None,
-               progress=report)
+               raise_oom=bool(overlapping and overlapping()), progress=report)
     words = [SimpleNamespace(**w) for w in r["words"]]
     stats = r["stats"]
     lang, lang_note = r["lang"], r["lang_note"]

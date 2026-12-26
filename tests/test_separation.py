@@ -1,0 +1,149 @@
+"""第 5 批：分離的退回。
+
+22：第一段分離（人聲／伴奏）也有兩層退回（混合精度失敗改一般精度、高品質失敗改標準模型；高品質退回 2.3.5 上游已做，
+fork 只改「一般精度成功才標記混合精度不能用」和重疊處理的記憶體不夠）；停止、讓位不改跑聲像分離；
+auto 模式顯示卡記憶體不到 6 GB 用標準模型。36：和別首重疊處理時顯示卡記憶體不夠，交給佇列一次一首重做，不自己退回。
+3.6：長歌的旋律分析逾時依音訊長度放寬。
+
+都是用假的分離（_separate）測流程；顯示卡上真的記憶體不夠、6 GB 門檻要在筆電實測。
+"""
+
+from __future__ import annotations
+
+import json
+import shutil
+
+import numpy as np
+import pytest
+
+SID = "septest001"
+N = 4410
+
+
+@pytest.fixture
+def song(app_module):
+    import pipeline as P
+
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "steps": {"import": True}}), "utf-8")
+    P.save_stem(d, "mix", np.full((2, N), 0.3, np.float32))
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
+
+
+CFG = {"separation_model": "std_vocal.onnx", "karaoke_model": "std_kara.onnx"}
+
+
+def _overlapping(monkeypatch, on):
+    import gpu_worker as G
+
+    monkeypatch.setattr(G.CURRENT, "overlapping", lambda: on, raising=False)
+
+
+def test_lyrics_overlap_oom_is_left_to_the_queue(song, monkeypatch, app_module):
+    """歌詞辨識時記憶體不夠也一樣：重疊處理時丟給佇列重做，不寫「辨識沒有完成」。"""
+    import pipeline as P
+
+    def step_lyrics(d, cfg, report):
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(P, "step_lyrics", step_lyrics)
+    monkeypatch.setattr(P, "search_lyrics_later", lambda *a, **k: None)
+    _overlapping(monkeypatch, True)
+    with pytest.raises(RuntimeError):
+        P.process_song(SID, ["lyrics"])(lambda *a: None)
+    _overlapping(monkeypatch, False)
+    P.process_song(SID, ["lyrics"])(lambda *a: None)
+    assert any("辨識沒有完成" in n for n in P.read_meta(song)["notes"])
+
+
+def test_jobs_tells_whether_running_alongside(app_module):
+    """佇列放一個 overlapping() 給分離用：和別首同時在跑、而且這首還沒因為記憶體不夠重做過。"""
+    import gpu_worker as G
+    import pipeline as P
+
+    seen = []
+    q = P.Jobs(pipeline=True)
+
+    def fn(report):
+        seen.append(G.CURRENT.overlapping())
+
+    for flags in ({}, {"oom_retry": True}):
+        other = q.submit("process", "other00001", lambda r: None, label="youtube")
+        jid = q.submit("process", SID, fn, label="all")
+        with q.lock:
+            q.pending.clear()
+            for j in (other, jid):
+                q.state[j]["status"] = "running"
+                q.running[j] = "gpu"
+            q.state[jid].update(flags)
+        q._work(jid, fn)
+        q.running.clear()
+    assert seen == [True, False]
+
+
+def test_hq_fail_count_still_applies_with_vram_check(monkeypatch, app_module):
+    """6 GB 門檻和 2.3.5 的「這次執行高品質連續失敗 2 次先不用」兩個條件都要成立才用高品質。"""
+    import pipeline as P
+
+    monkeypatch.setattr(P, "cuda_ok", lambda: True)
+    monkeypatch.setattr(P, "gpu_info", lambda block=True: {"ok": True, "vram": 8e9})
+    monkeypatch.setattr(P, "hqv_ready", lambda: True)
+    monkeypatch.setattr(P, "hq_ready", lambda: True)
+    monkeypatch.setattr(P, "_HQ_FAIL", {"vocal": 2, "kara": 1})
+    cfg = dict(CFG, vocal_quality="auto", karaoke_quality="high")
+    assert P.vocal_model(cfg) == "std_vocal.onnx"
+    assert P.karaoke_model(cfg) == P.HQ_KARAOKE
+
+
+# ---------------------------------------------------------------- 3.6：長歌的旋律分析逾時
+
+
+def test_pitch_stall_grows_with_audio_length(app_module):
+    """旋律分析沒有中間進度：固定 600 秒時，長歌在 CPU 上會被當成卡住。放寬成音訊長度的 3 倍。"""
+    import gpu_worker as G
+
+    short = np.zeros(16000 * 60, np.float32)
+    long = np.zeros(16000 * 400, np.float32)
+    assert G._stall("pitch", (short,)) == G.STALL["pitch"]
+    assert G._stall("pitch", (long,)) == 1200
+    assert G._stall("separate", (long,)) == G.STALL["separate"]
+
+
+def test_oom_retry_waits_for_all_running_jobs(app_module):
+    """r2-2：記憶體不夠重做的工作，要等上一首的旋律分析（post）也做完才開始，才是真的一次一首。"""
+    import pipeline as P
+
+    q = P.Jobs(pipeline=True)
+    prev = q.submit("process", "other00001", lambda r: None, label="all")
+    with q.lock:
+        q.pending.clear()
+        q.state[prev]["status"] = "running"
+        q.running[prev] = "post"
+    retry = {"kind": "process", "label": "all", "song": SID, "oom_retry": True}
+    assert q._can_start(dict(retry, oom_retry=False), 2) is True   # 一般工作可以和旋律分析重疊
+    assert q._can_start(retry, 2) is False
+    q.running.clear()
+    assert q._can_start(retry, 2) is True
+
+
+def test_lyrics_passes_raise_oom_only_when_overlapping(song, monkeypatch, app_module):
+    """r2-3：歌詞辨識在子程式裡遇到 OOM 會自己改跑 CPU，佇列不知道要降並行；重疊處理時要求子程式直接丟出來。"""
+    import gpu_worker as G
+    import pipeline as P
+
+    seen = []
+
+    def fake_call(name, *args, progress=None, **kw):
+        seen.append(kw.get("raise_oom"))
+        raise RuntimeError("CUDA out of memory")
+
+    monkeypatch.setattr(G, "call", fake_call)
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    for on in (True, False):
+        _overlapping(monkeypatch, on)
+        with pytest.raises(RuntimeError):
+            P.step_lyrics(song, dict(CFG), lambda *a: None)
+    assert seen == [True, False]

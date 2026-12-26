@@ -67,6 +67,8 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
                     write_meta(d, meta)
                 raise
             except Exception as e:
+                if _overlap_oom(e):
+                    raise   # fork（36）：重疊處理時記憶體不夠，交給佇列一次一首重做，不算辨識失敗
                 traceback.print_exc()
                 with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
                     meta = read_meta(d)

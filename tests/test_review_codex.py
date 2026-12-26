@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import io
 import json
 import re
 import shutil
@@ -36,6 +37,37 @@ def queues(monkeypatch, app_module):
         monkeypatch.setattr(q, "pending", [])
         monkeypatch.setattr(q, "running", {})
     return common.jobs
+
+
+# ---------------------------------------------------------------- R2：取消啟動留下的 hello
+
+
+def test_r2_new_worker_never_takes_a_stale_connection(app_module, monkeypatch):
+    import types
+
+    import gpu_worker as G
+
+    class Proc:
+        pid, returncode, _handle = 999999, None, 0
+        stdin = io.BytesIO()   # S8：authkey 從標準輸入傳
+
+        def poll(self):
+            return None
+
+        def kill(self):
+            pass
+
+    pool = G.Pool()
+    pool.listener = types.SimpleNamespace(address="addr")
+    pool.starting = 1
+    pool.hello["stale"] = (123, object())   # 上一次取消的子程序已經報到
+    monkeypatch.setattr(G.CURRENT, "check", None, raising=False)
+    monkeypatch.setattr(G.subprocess, "Popen", lambda *a, **k: Proc())
+    monkeypatch.setattr(G, "_bind_to_job", lambda p: None)
+    monkeypatch.setattr(G, "_kill_tree", lambda p: None)
+    monkeypatch.setattr(G, "SPAWN_TIMEOUT", 0.6)
+    with pytest.raises(G.WorkerFailed, match="逾時"):
+        pool._spawn()
 
 
 # ---------------------------------------------------------------- 第 2 輪

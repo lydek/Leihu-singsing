@@ -69,6 +69,11 @@ def _drive_total(monkeypatch, total_mb, samples):
     return got
 
 
+def test_4gb_card_idle_desktop_is_not_busy(monkeypatch):
+    """4 GB 卡光是桌面、WebView2 就佔 0.6–1 GB，剩下的永遠不到 3.5 GB：原本永遠判定忙碌，分離全部改用 CPU。"""
+    assert _drive_total(monkeypatch, 4096, [(900, 10)] * 3) == [False] * 3
+
+
 def test_4gb_card_busy_when_others_use_much_memory(monkeypatch):
     """其他程式佔超過 1.5 GB（剩不到總量減 1.5 GB）照樣判定忙碌。"""
     assert _drive_total(monkeypatch, 4096, [(2700, 10)]) == [True]
@@ -152,6 +157,19 @@ def test_youtube_pause_puts_download_back_in_queue(app_module, monkeypatch):
         assert P.read_meta(d).get("dl_state") == "queued"
     finally:
         shutil.rmtree(d, ignore_errors=True)
+
+
+def test_live_log_does_not_wait_for_gpu_probe(app_module, monkeypatch):
+    """/api/status 每秒經過 _live_log：讀不到 nvidia-smi 時原本呼叫 cuda_ok()，主程式裡是 gpu_info(block=True)，
+    還沒有 gpu_probe.json 時要等顯示卡子程式探測完（最久 90 秒）。"""
+    import pipeline as P
+
+    calls = []
+    monkeypatch.setattr(P, "gpu_info", lambda block=True: calls.append(block))
+    monkeypatch.setitem(P.GPU_LOAD, "err", "FileNotFoundError: nvidia-smi")
+    st = P._live_log({"hold": False, "reason": "", "apps": []})
+    assert calls == [False]
+    assert "gpu_err" not in st   # 還不知道有沒有可用的顯示卡：先不提示
 
 
 def test_add_song_failure_removes_temp_file(client, monkeypatch):

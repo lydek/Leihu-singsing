@@ -2,6 +2,31 @@
 # pipeline._load_part 把這個檔案載入 pipeline 的命名空間，等於這段程式寫在 pipeline.py 裡；不能單獨 import。
 
 
+def _overlap_oom(e: Exception) -> bool:
+    """fork（36）：和別首重疊處理時顯示卡記憶體不夠。不要自己退回標準模型或聲像分離，交給佇列排回最前面、
+    一次一首重做（Jobs._work 的記憶體不夠重試）；原本兩首都變成標準品質，或一首變成聲像分離。"""
+    if getattr(e, "overlap_oom", False):   # 下面那層已經判定過：往上丟的途中另一首剛好做完，也照同一個判定
+        return True
+    import gpu_worker as G
+    overlapping = getattr(G.CURRENT, "overlapping", None)
+    if "out of memory" in str(e).lower() and overlapping and overlapping():
+        with contextlib.suppress(AttributeError):   # 少數內建例外不能加屬性：就只靠這一次的判斷
+            e.overlap_oom = True
+        return True
+    return False
+
+
+def _stalled(e: Exception) -> bool:
+    """顯示卡處理程式沒有進度（gpu_worker.GpuStalled）：交給 step_separate 改用 CPU＋標準模型。"""
+    return type(e).__name__ == "GpuStalled"
+
+
+def _no_worker(e: Exception) -> bool:
+    """fork（第 7 批）：處理程式開不起來（gpu_worker 標的 worker_unavailable）。不是模型或精度的問題：不重試、
+    不退回標準模型或聲像分離（Agy 審查 1：原本會誤停用高品質模型、用聲像分離蓋掉分軌），這首直接失敗、顯示原因。"""
+    return bool(getattr(e, "worker_unavailable", False))
+
+
 class JobCancelled(Exception):
     """工作被新的要求取代（例如又換了 KEY），中途停止。"""
 
@@ -71,9 +96,18 @@ def _running_apps(names: list[str]) -> list[str] | None:
 
 # 2.3.2：顯示卡被其他程式（直播軟體、VTube Studio、遊戲、錄影）佔滿時，也不要再把重工作丟給顯示卡：
 # 顯示卡記憶體不夠時 Windows 會把它搬到系統記憶體，分離慢幾十倍、整台電腦跟著卡。
-GPU_LOAD = {"checked": 0.0, "free": None, "total": None, "util": None, "hot": 0, "stalled_until": 0.0}
+GPU_LOAD = {"checked": 0.0, "free": None, "total": None, "util": None, "hot": 0, "stalled_until": 0.0,
+            "calm": 0, "busy": "", "ok_at": 0.0, "err": ""}
 GPU_MIN_FREE = 3.5e9    # 剩下的顯示卡記憶體少於這個就不用顯示卡分離
 GPU_BUSY_UTIL = 85      # 其他程式已經把顯示卡用到這麼滿（連續兩次）也不用
+GPU_CALM_SAMPLES = 3    # fork：判定忙碌後要連續這麼多次取樣（約 1 分鐘）都低於門檻才恢復，不會每 20 秒來回切換
+GPU_STALE = 120         # fork：這麼久沒有成功取樣，就不再沿用舊的忙碌結果（不然 nvidia-smi 壞掉後會一直暫停）
+
+
+def _gpu_min_free(total: float | None) -> float:
+    """fork：剩下的顯示卡記憶體少於這個算被其他程式佔用。小於 5 GB 的卡光是桌面就剩不到 3.5 GB，
+    改成其他程式用掉超過 1.5 GB 才算；6 GB 以上的卡和原本一樣是 3.5 GB。"""
+    return min(GPU_MIN_FREE, total - 1.5e9) if total else GPU_MIN_FREE
 
 
 def gpu_stalled_mark(seconds: float = 300) -> None:
@@ -86,6 +120,7 @@ def _sample_gpu_load() -> None:
     try:
         import gpu_worker as G
         if G.POOL.count():
+            GPU_LOAD["ok_at"] = time.time()   # fork：刻意不取樣，不算取樣失敗（上一次的結果照用）
             return
     except Exception:
         pass
@@ -95,31 +130,63 @@ def _sample_gpu_load() -> None:
                               "--format=csv,noheader,nounits"], capture_output=True, text=True,
                              timeout=8, creationflags=flags).stdout.strip().splitlines()
         used, total, util = (float(x) for x in out[0].split(","))
-    except Exception:
+    except FileNotFoundError:   # 沒有 nvidia-smi（例如 AMD 顯示卡）：本來就不支援，不算讀取失敗，畫面不提示
         return
-    GPU_LOAD.update(free=(total - used) * 2**20, total=total * 2**20, util=util,
-                    hot=GPU_LOAD["hot"] + 1 if util >= GPU_BUSY_UTIL else 0)
+    except Exception as e:
+        if not GPU_LOAD["err"]:   # fork：只在開始失敗時記一次（沒有 NVIDIA 顯示卡的電腦每 20 秒都會失敗）
+            print(f"[live] 讀不到顯示卡用量（nvidia-smi：{type(e).__name__}: {e}），不依顯示卡用量暫停", flush=True)
+        GPU_LOAD["err"] = f"{type(e).__name__}: {e}"
+        return
+    if GPU_LOAD["err"]:
+        print("[live] 又讀得到顯示卡用量了", flush=True)
+    free = (total - used) * 2**20
+    GPU_LOAD.update(err="", ok_at=time.time(), free=free, total=total * 2**20, util=util,
+                    hot=GPU_LOAD["hot"] + 1 if util >= GPU_BUSY_UTIL else 0,
+                    calm=GPU_LOAD["calm"] + 1 if util < GPU_BUSY_UTIL and free >= _gpu_min_free(total * 2**20) else 0)
+
+
+_GPU_LOAD_LOCK = threading.Lock()
 
 
 def gpu_busy_reason() -> str:
     now = time.time()
     if now < GPU_LOAD["stalled_until"]:
         return "顯示卡剛剛處理沒有進度（可能被其他程式佔滿）"
+    # 檢查和更新 GPU_LOAD 一次只讓一個執行緒做（hot／calm 的計數不會被同時加兩次）。
+    # 別人正在取樣（nvidia-smi 最久 8 秒）時不等：用上一次的結果，/api/status 不會卡住
+    if not _GPU_LOAD_LOCK.acquire(blocking=False):
+        return GPU_LOAD["busy"]
+    try:
+        return _gpu_busy_locked(now)
+    finally:
+        _GPU_LOAD_LOCK.release()
+
+
+def _gpu_busy_locked(now: float) -> str:
     if now - GPU_LOAD["checked"] > 20:
         GPU_LOAD["checked"] = now
         _sample_gpu_load()
+    if GPU_LOAD["free"] is not None and now - GPU_LOAD["ok_at"] > GPU_STALE:
+        # fork：取樣一直失敗，舊的數字不能再用：忘掉它們（log 已經記了讀不到的原因）
+        GPU_LOAD.update(free=None, util=None, hot=0, calm=0, busy="")
     free = GPU_LOAD["free"]
-    if free is not None and free < GPU_MIN_FREE:
-        return f"顯示卡記憶體只剩 {free / 1e9:.1f} GB（被其他程式佔用）"
-    if GPU_LOAD["hot"] >= 2:
-        return f"顯示卡已被其他程式用到 {GPU_LOAD['util']:.0f}%"
-    return ""
+    if free is not None and free < _gpu_min_free(GPU_LOAD["total"]):
+        GPU_LOAD["busy"] = f"顯示卡記憶體只剩 {free / 1e9:.1f} GB（被其他程式佔用）"
+    elif GPU_LOAD["hot"] >= 2:
+        GPU_LOAD["busy"] = f"顯示卡已被其他程式用到 {GPU_LOAD['util']:.0f}%"
+    elif GPU_LOAD["calm"] >= GPU_CALM_SAMPLES:
+        GPU_LOAD["busy"] = ""
+    return GPU_LOAD["busy"]
 
 
 _LIVE_LAST = {"reason": None}
 
 
 def _live_log(st: dict) -> dict:
+    # fork（複審 P3-5、Codex r6-3）：每一種狀態都帶，偵測到直播軟體時少了這欄，畫面會當成恢復、之後重複提示
+    # 沒有可用顯示卡的電腦本來就讀不到，不提示；不用 cuda_ok()：主程式裡會等顯示卡子程式探測完（/api/status 每秒經過這裡）
+    if GPU_LOAD["err"] and (gpu_info(block=False) or {}).get("ok"):
+        st["gpu_err"] = GPU_LOAD["err"]
     r = st.get("reason") or ""
     key = ("gpu" if st.get("gpu") else r)   # 顯示卡用量的數字每次都不一樣，只在狀態改變時記
     if key != _LIVE_LAST["reason"]:
@@ -165,6 +232,7 @@ def live_status(cfg: dict | None = None) -> dict:
 
 # 直播中要先停住的背景工作（使用者沒有在等結果的）
 LIVE_BACKGROUND = {"upgrade", "fine", "compact", "max", "leadfix", "resume"}
+OVERLAP_GRACE = 60.0   # fork（36）：別首做完後這麼久內記憶體不夠，仍當成重疊處理造成的（子程式清理模型、回報錯誤要時間）
 
 
 class JobDeferred(JobCancelled):
@@ -209,6 +277,24 @@ def parallel_ok() -> bool:
     所以記憶體不到 10 GB 就不啟用（設定勾了也一樣）。還不知道顯示卡資訊時先當作不適合。"""
     info = gpu_info(block=False) or {}
     return bool(info.get("ok")) and (info.get("vram") or 0) >= PARALLEL_MIN_VRAM
+
+
+def _cpu_fallback_note(song_id: str | None, why: str) -> None:
+    """fork（第 7 批）：顯示卡處理程式開不起來、這首改用 CPU 處理時，歌曲的說明寫原因（同一種只留最新一則，
+    和 2.3.5 的 _hq_fail_note 相同做法）。寫不了只記 log，不影響這首的結果。"""
+    if not song_id:
+        return
+    try:
+        d = song_dir(song_id)
+        if not (d / "meta.json").exists():
+            return
+        msg = f"顯示卡處理程式無法啟動，這首改用 CPU 處理：{str(why)[:160]}"
+        with _META_LOCK:
+            meta = read_meta(d)
+            meta["notes"] = [x for x in meta.get("notes", []) if not x.startswith("顯示卡處理程式無法啟動")] + [msg]
+            write_meta(d, meta)
+    except Exception as e:
+        log_error("cpu fallback note", e)
 
 
 class Jobs:
@@ -279,6 +365,8 @@ class Jobs:
     def _can_start(self, st: dict, slots: int) -> bool:
         if not self.running:
             return True
+        if st.get("oom_retry"):
+            return False   # fork（Codex r2-2）：重疊處理記憶體不夠的重做要等別的工作（含上一首的旋律分析）都做完
         if not self.pipeline or st.get("kind") != "process" or st.get("label") not in PIPELINE_LABELS:
             return False   # 其他工作（錄音評分、匯出、壓縮）等前面的都做完才開始
         others = [self.state.get(j) or {} for j in self.running]
@@ -411,6 +499,15 @@ class Jobs:
                         j["cancel"] = True   # 執行中的工作會在下一段處理完時停下
                         n += 1
         return n
+
+    def _overlapping(self, jid: str) -> bool:
+        """和別首同時在跑，或別首剛做完不久（Codex r2-1：OOM 從子程式傳回來要先清理模型，這段時間另一首可能剛好做完）。
+        這首已經因為記憶體不夠重做過就不算（重做時照原本的方式退回標準模型）。"""
+        with self.lock:
+            st = self.state.get(jid) or {}
+            if st.get("oom_retry"):
+                return False
+            return len(self.running) > 1 or time.time() - st.get("overlap_end", 0.0) < OVERLAP_GRACE
 
     def song_running(self, song_id: str) -> bool:
         """fork（D2）：這首歌有沒有工作在執行。呼叫端要拿著 self.lock。"""
@@ -580,6 +677,9 @@ class Jobs:
                 raise JobDeferred("paused")
         import gpu_worker as G
         G.CURRENT.check = check
+        # fork（36）：和別首同時在跑、而且這首還沒因為記憶體不夠重做過（重做時照原本的方式退回標準模型）
+        G.CURRENT.overlapping = lambda: self._overlapping(jid)
+        G.CURRENT.cpu_fallback = None   # fork（第 7 批）：gpu_worker 改用 CPU 處理程式時記下原因
         try:
             fn(report)
             self.update(jid, status="done", step="完成", progress=1.0)
@@ -600,7 +700,10 @@ class Jobs:
             self.update(jid, status="error", error=str(e))
         except Exception as e:
             traceback.print_exc()
-            if "out of memory" in str(e).lower() and not self.state[jid].get("oom_retry") and len(self.running) > 1:
+            if ("out of memory" in str(e).lower() and not self.state[jid].get("oom_retry")
+                    and (self._overlapping(jid) or getattr(e, "overlap_oom", False))):
+                # fork（36）：判定時是重疊處理；複審 P3-8：別首剛做完（OVERLAP_GRACE 內）也算，旋律分析這類
+                # 沒經過 _overlap_oom 的 OOM 才不會因為另一首剛好先做完就直接變成錯誤
                 # 兩首同時處理時顯示卡記憶體不夠：接下來十分鐘只處理一首，這首排回最前面重做
                 self.oom_until = time.time() + 600
                 free_gpu()
@@ -611,7 +714,10 @@ class Jobs:
             else:
                 self.update(jid, status="error", error=f"{type(e).__name__}: {e}")
         finally:
-            G.CURRENT.check = None
+            why = getattr(G.CURRENT, "cpu_fallback", None)
+            G.CURRENT.check = G.CURRENT.overlapping = G.CURRENT.cpu_fallback = None
+            if why:
+                _cpu_fallback_note((self.state.get(jid) or {}).get("song"), why)
             with self.cv:
                 self.running.pop(jid, None)
                 (self.state.get(jid) or {}).pop("pause", None)
