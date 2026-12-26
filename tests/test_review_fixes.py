@@ -230,6 +230,23 @@ def test_move_verify_failure_removes_every_copy(tmp_path, monkeypatch, app_modul
     assert not (tgt / "models").exists()
 
 
+# ---------------------------------------------------------------- ui_prefs.json 不是 dict
+
+
+@pytest.mark.parametrize("bad", ["[]", "null", "3"])
+def test_ui_prefs_set_with_non_dict_file(client, monkeypatch, tmp_path, bad):
+    """檔案內容是 JSON 但不是物件時，原本 cur[k] = v 丟 TypeError（500），音量設定再也存不了。"""
+    from leihu.web import system
+
+    p = tmp_path / "ui_prefs.json"
+    p.write_text(bad, "utf-8")
+    monkeypatch.setattr(system, "UI_PREFS", p)
+    key = sorted(system.UI_PREF_KEYS)[0]
+    r = client.post("/api/ui-prefs", json={key: 0.5})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert json.loads(p.read_text("utf-8")) == {key: 0.5}
+
+
 # ================================================================ 第二輪審查（2026-11-24）
 
 

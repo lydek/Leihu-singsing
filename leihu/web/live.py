@@ -22,10 +22,15 @@ bp = Blueprint("live", __name__)
 
 # 1.4.3：直播歌詞（去背）。練唱畫面把目前狀態送來，/overlay 頁面再來讀
 OVERLAY = {"sid": None, "title": "", "t": 0.0, "playing": False, "rate": 1.0, "color": True,
-           "lines": [], "ver": 0, "at": 0.0}
+           "lines": [], "ver": 0, "at": 0.0, "win": None}
 
 
 _ov_lock = threading.Lock()
+
+
+# fork：播放中這麼久沒收到同步（練唱頁當掉），就停住不再往後推。正常 2 秒一次；
+# 視窗縮小又靜音時瀏覽器會把計時器降到每分鐘一次，所以要超過 60 秒
+OVERLAY_LOST = 70
 
 
 @bp.get("/overlay")
@@ -33,10 +38,36 @@ def overlay_page():
     return send_from_directory(current_app.static_folder, "overlay.html", max_age=0)
 
 
+def _ov_yields(d: dict) -> bool:
+    """fork：直播歌詞正由另一個練唱視窗送，這一筆不收（在 _ov_lock 裡呼叫）。win＝視窗編號，沒帶的一律照收。
+    播放中的優先；都在播或都停著時，有動作（開歌、播放、跳轉）的才接手，定時同步和循環跳回（beat）不搶，不然兩首會來回跳。"""
+    if not d.get("win") or OVERLAY["sid"] is None or d["win"] == OVERLAY["win"]:
+        return False
+    if d.get("sid") is None:
+        return True   # 別的視窗離開或關掉：不清掉這個視窗的歌
+    if time.time() - OVERLAY["at"] >= OVERLAY_LOST:
+        return False
+    playing = bool(d.get("playing"))
+    return bool(d.get("beat")) if playing == OVERLAY["playing"] else not playing
+
+
 @bp.post("/api/overlay")
 def overlay_set():
-    d = request.get_json(force=True) or {}
+    d = json_body()
+    # fork（A8）：數字先轉，格式不對回 400，歌詞、版本都還沒動
+    nums = dict(key=num_arg(d.get("key") or 0, int, "KEY"), t=num_arg(d.get("t") or 0, float, "t"),
+                rate=num_arg(d.get("rate") or 1, float, "rate"))
     with _ov_lock:
+        # fork：if_sid＝只在直播歌詞目前是這首時才更新。2.4.3.1 以前的頁面離開練唱畫面時帶的，更新後還開著也不能清掉別的視窗：
+        # 那些頁面不帶 win，目前的歌詞有 win 就不是它送的
+        if "if_sid" in d and (OVERLAY["win"] or d["if_sid"] != OVERLAY["sid"]):
+            return jsonify(ok=True)
+        if _ov_yields(d):
+            return jsonify(ok=True)
+        # fork：換了視窗或換了歌卻沒帶歌詞（那個視窗以為送過了）：請它補送整份，收到才換，直播畫面不會先空一下
+        if d.get("win") and d.get("sid") is not None and "lines" not in d and (
+                d["win"] != OVERLAY["win"] or d["sid"] != OVERLAY["sid"]):
+            return jsonify(ok=True, need_lines=True)
         if d.get("sid") != OVERLAY["sid"] and "lines" not in d:
             OVERLAY["lines"] = []
         if "lines" in d:
@@ -44,9 +75,7 @@ def overlay_set():
         if "lines" in d or d.get("sid") != OVERLAY["sid"]:
             OVERLAY["ver"] += 1
         OVERLAY.update(sid=d.get("sid"), title=str(d.get("title") or ""), artist=str(d.get("artist") or ""),
-                       key=int(d.get("key") or 0), t=float(d.get("t") or 0),
-                       playing=bool(d.get("playing")), rate=float(d.get("rate") or 1),
-                       color=bool(d.get("color", True)), at=time.time())
+                       playing=bool(d.get("playing")), color=bool(d.get("color", True)), at=time.time(), win=d.get("win"), **nums)
     return jsonify(ok=True)
 
 
@@ -54,9 +83,10 @@ def overlay_set():
 def overlay_get():
     with _ov_lock:
         o = dict(OVERLAY)
-    t = o["t"] + ((time.time() - o["at"]) * o["rate"] if o["playing"] else 0)
+    gone = time.time() - o["at"]
+    t = o["t"] + (min(gone, OVERLAY_LOST) * o["rate"] if o["playing"] else 0)
     out = {"sid": o["sid"], "title": o["title"], "artist": o.get("artist", ""), "key": o.get("key", 0),
-           "t": t, "playing": o["playing"], "rate": o["rate"],
+           "t": t, "playing": o["playing"] and gone < OVERLAY_LOST, "rate": o["rate"],
            "color": o["color"], "ver": o["ver"]}
     if request.args.get("ver") != str(o["ver"]):
         out["lines"] = o["lines"]
@@ -382,7 +412,8 @@ def open_app():
 # 獨立視窗（/timing）和練唱畫面可能在不同的程式裡（桌面版視窗、Edge 視窗），所以透過伺服器轉送：
 # 練唱畫面把歌詞與播放時間送上來，獨立視窗用長輪詢讀；獨立視窗按的按鈕變成指令，練唱畫面用長輪詢收。
 # owner 是練唱畫面開視窗時產生的代號，指令只送給開它的那個畫面。
-TIMING: dict = {"state": {}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {}}
+# seen：調整視窗最後一次出現（alive 只看它）；pub：練唱畫面最後一次送狀態（只用來清掉很久沒用的）
+TIMING: dict = {"state": {}, "sseq": 0, "cmds": [], "cseq": 0, "seen": {}, "pub": {}}
 
 
 _TCOND = threading.Condition()
@@ -395,8 +426,10 @@ def timing_state_put():
     if not owner:
         raise P.UserError("缺少 owner")
     with _TCOND:
-        for o in [o for o, t in TIMING["seen"].items() if time.time() - t > 3600 and o != owner]:   # 很久沒開的調整視窗
-            TIMING["seen"].pop(o, None); TIMING["state"].pop(o, None)
+        last = lambda o: max(TIMING["seen"].get(o, 0), TIMING["pub"].get(o, 0))  # noqa: E731
+        for o in [o for o in set(TIMING["seen"]) | set(TIMING["pub"]) if time.time() - last(o) > 3600 and o != owner]:   # 很久沒開的調整視窗
+            TIMING["seen"].pop(o, None); TIMING["pub"].pop(o, None); TIMING["state"].pop(o, None)
+        TIMING["pub"][owner] = time.time()   # 只寫不讀的視窗也要記時間：不然它的狀態永遠清不掉（不算調整視窗還開著）
         st = TIMING["state"].setdefault(owner, {})
         st.update(body)
         TIMING["sseq"] += 1
