@@ -616,6 +616,68 @@ def test_parallel_off_on_rocm(monkeypatch, app_module):
     assert not jobs.parallel_ok()
 
 
+# ---------------------------------------------------------------- 數值基準沙盒的 child_det
+
+
+def _child_det(tmp_path, *, notorch: bool, with_rocm: bool) -> dict:
+    """在另一個 Python 跑 child_det（它 import 時就做事），假的 torchcrepe、ctranslate2 記下載入順序。"""
+    fake = tmp_path / "fake"
+    (fake / "torchcrepe").mkdir(parents=True)
+    (fake / "torchcrepe" / "__init__.py").write_text("", "utf-8")
+    (fake / "torchcrepe" / "convert.py").write_text(
+        "import sys\nsys.ORDER.append(('torchcrepe', sys.modules.get('torch', 'absent')))\ndither = None\n", "utf-8")
+    (fake / "torch.py").write_text("", "utf-8")
+    (fake / "ctranslate2.py").write_text(
+        "import sys\nsys.ORDER.append(('ctranslate2', repr(sys.modules.get('torch', 'absent'))[:20]))\n"
+        "def set_random_seed(s):\n    sys.ORDER.append(('seed', s))\n", "utf-8")
+    if not with_rocm:   # 舊版本：有 leihu 套件但沒有 rocm
+        (fake / "leihu").mkdir()
+        (fake / "leihu" / "__init__.py").write_text("", "utf-8")
+    path = [str(fake)] + ([str(ROOT)] if with_rocm else []) + [str(ROOT / "tests" / "numeric")]
+    code = ("import sys, json; sys.ORDER = []; sys.path[:0] = json.loads(sys.argv[1]); import child_det; "
+            "print(json.dumps({'order': [list(map(str, x)) for x in sys.ORDER], "
+            "'torch': repr(sys.modules.get('torch', 'absent'))[:20]}))")
+    env = {k: v for k, v in os.environ.items() if k not in ("LEIHU_NO_TORCH", "LEIHU_CPU_WORKER")}
+    if notorch:
+        env["LEIHU_NO_TORCH"] = "1"
+    r = subprocess.run([sys.executable, "-c", code, json.dumps(path)], capture_output=True, text=True, env=env,
+                       cwd=tmp_path, check=True)
+    return json.loads(r.stdout.strip().splitlines()[-1])
+
+
+def test_child_det_no_torch_worker(tmp_path):
+    out = _child_det(tmp_path, notorch=True, with_rocm=True)
+    assert out["torch"] == "None"   # worker_setup 先擋掉，沒有載入 torch
+    assert [x[0] for x in out["order"]] == ["ctranslate2", "seed"]
+
+
+def test_child_det_gpu_worker_loads_torch_before_ct2(tmp_path):
+    out = _child_det(tmp_path, notorch=False, with_rocm=True)
+    assert [x[0] for x in out["order"]] == ["torchcrepe", "ctranslate2", "seed"]
+    assert out["order"][2] == ["seed", "0"]
+
+
+def test_child_det_without_leihu_rocm(tmp_path):
+    out = _child_det(tmp_path, notorch=False, with_rocm=False)
+    assert [x[0] for x in out["order"]] == ["torchcrepe", "ctranslate2", "seed"]
+
+
+@pytest.mark.parametrize("onnx", [True, False])
+def test_child_hook_loads_only_the_pitch_model_in_use(monkeypatch, onnx):
+    """urktv 不載 torchcrepe（會連 torch 一起載入，算進基準的時間和記憶體）；CREPE 不需要 onnxruntime。"""
+    import runpy
+
+    tasks = {"pitch": lambda P, progress, y16, cfg, strict: (y16, cfg, strict)}
+    monkeypatch.setitem(sys.modules, "gpu_worker", types.SimpleNamespace(TASKS=tasks))
+    ort, crepe = types.SimpleNamespace(InferenceSession=object), types.SimpleNamespace(predict=None)
+    monkeypatch.setitem(sys.modules, "onnxruntime", ort if onnx else None)
+    monkeypatch.setitem(sys.modules, "torchcrepe", None if onnx else crepe)   # None：import 就失敗
+    runpy.run_path(str(ROOT / "tests" / "numeric" / "child_hook.py"))
+    cfg = {"_onnx": True} if onnx else {}
+    assert tasks["pitch"](types.SimpleNamespace(__file__="p"), None, "y", cfg, True) == ("y", cfg, True)
+    assert (ort if onnx else crepe)._leihu_hooked
+
+
 # ---------------------------------------------------------------- 安裝程式
 
 
