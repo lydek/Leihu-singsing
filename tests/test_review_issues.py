@@ -279,6 +279,39 @@ def queued(song, app_module):
     return song
 
 
+@pytest.mark.parametrize("error", ["rate", "other"])
+def test_b4_cancel_survives_a_failed_prefetch(queued, monkeypatch, error):
+    import pipeline as P
+
+    monkeypatch.setitem(P.YT_PAUSE, "on", False)
+
+    def step_youtube(d, url, report):
+        P.set_dl_state(d, "cancelled")   # 下載途中按了停止
+        raise P.YouTubeRateLimited("429") if error == "rate" else OSError("斷線")
+
+    monkeypatch.setattr(P, "step_youtube", step_youtube)
+    assert P.prefetch_youtube(SID) is False
+    assert _meta(queued)["dl_state"] == "cancelled"
+    assert _meta(queued)["dl_cancelled"] is True
+
+
+def test_f6_prefetch_stops_when_library_move_starts(queued, monkeypatch):
+    import pipeline as P
+
+    monkeypatch.setitem(P.YT_PAUSE, "on", False)
+
+    def step_youtube(d, url, report):
+        monkeypatch.setitem(P.STORAGE, "moving", True)
+        report("下載中", 0.02)
+        pytest.fail("搬移開始後下載沒有停")
+
+    monkeypatch.setattr(P, "step_youtube", step_youtube)
+    assert P.prefetch_youtube(SID) is False
+    meta = _meta(queued)
+    assert meta["dl_state"] == "queued"
+    assert not meta.get("prefetch_failed")
+
+
 # ---------------------------------------------------------------- M3、N2、N4：佇列
 
 
@@ -343,6 +376,62 @@ def test_f3_r3_setlist_files_that_are_not_setlists(setlist, app_module, body):
     assert client.get(f"/api/setlist?file={old}").status_code == 400
     assert client.post("/api/export/setlist", json={"file": old}).status_code == 400
     assert client.post("/api/setlist/clear").status_code == 200
+
+
+def _xlsx(cell, row=""):
+    import io
+    import zipfile
+
+    ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    b = io.BytesIO()
+    with zipfile.ZipFile(b, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/worksheets/sheet1.xml",
+                   f'<worksheet xmlns="{ns}"><sheetData><row {row}>{cell}</row></sheetData></worksheet>')
+    return b.getvalue()
+
+
+@pytest.mark.parametrize(("cell", "row"), [('<c r="A1" t="s"><v>9</v></c>', ""), ('<c r="A1"><v>a</v></c>', 'r="x"')])
+def test_r3_broken_xlsx_is_a_user_error(app_module, cell, row):
+    import pipeline as P
+
+    with pytest.raises(P.UserError, match="讀不到"):
+        P.read_sheet(_xlsx(cell, row), "a.xlsx")
+
+
+def test_l4_huge_column_reference_is_ignored(app_module):
+    import pipeline as P
+
+    cells = '<c r="A1"><v>某首</v></c><c r="ZZZZZZ1"><v>x</v></c>'
+    assert P.read_sheet(_xlsx(cells), "a.xlsx") == [{"line": "某首"}]
+
+
+def test_l4_oversized_sheet_is_refused_before_parsing(app_module, monkeypatch):
+    import xml.etree.ElementTree as ET
+
+    import pipeline as P
+
+    data = _xlsx('<c r="A1"><v>' + "a" * (21 << 20) + "</v></c>")
+    monkeypatch.setattr(ET, "fromstring", lambda *a: pytest.fail("太大的工作表不該解析"))
+    with pytest.raises(P.UserError, match="太大"):
+        P.read_sheet(data, "a.xlsx")
+
+
+# ---------------------------------------------------------------- L3：CSV 公式注入
+
+
+def test_l3_csv_formulas_are_escaped_and_survive_reimport(app_module):
+    import exporter
+    import pipeline as P
+
+    rows = [{"artist": "+歌手", "title": '=HYPERLINK("x")', "key": "-3", "category": "", "url": ""},
+            {"artist": "@a", "title": "-b", "key": "+2", "category": "", "url": "=1+1"}]
+    data = exporter.songlist_csv(rows)
+    text = data.decode("utf-8-sig")
+    assert "'+歌手" in text and "'=HYPERLINK" in text and "'@a" in text and "'-b" in text
+    assert ",-3," in text and ",+2," in text   # KEY 欄照舊
+    assert ",'=1+1" in text and ",=1+1" not in text   # 網址欄也可能被竄改（匯入的備份）
+    got = P.read_sheet(data, "a.csv")
+    assert [(r["artist"], r["song"], r["key"]) for r in got] == [("+歌手", '=HYPERLINK("x")', -3), ("@a", "-b", 2)]
 
 
 def test_l2_coach_reply_does_not_overwrite_a_rescore(song, monkeypatch, app_module):

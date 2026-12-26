@@ -9,11 +9,28 @@ import subprocess
 from types import SimpleNamespace
 
 import pytest
+from test_upstream_242 import heard
+
+SID = "reviewfix001"
 
 
 @pytest.fixture
 def client(app_module):
     return app_module.app.test_client()
+
+
+@pytest.fixture
+def song(app_module):
+    import shutil
+
+    import pipeline as P
+
+    d = P.LIB / SID
+    d.mkdir(parents=True, exist_ok=True)
+    (d / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "duration": 60, "steps": {}}), "utf-8")
+    heard(d)   # 2.4.2：Claude 對齊要有辨識結果和逐字時間
+    yield d
+    shutil.rmtree(d, ignore_errors=True)
 
 
 # ---------------------------------------------------------------- 全部暫停時不預先下載
@@ -209,3 +226,46 @@ def test_add_song_failure_removes_temp_file(client, monkeypatch):
                     content_type="multipart/form-data")
     assert r.status_code == 400
     assert {p.name for p in P.LIB.iterdir()} == before
+
+
+_NS = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
+
+
+def _xlsx(rows_xml: str) -> bytes:
+    import io
+    import zipfile
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", f"<worksheet {_NS}><sheetData>{rows_xml}</sheetData></worksheet>")
+    return buf.getvalue()
+
+
+def _cell(text: str, r: str | None) -> str:
+    attr = "" if r is None else f' r="{r}"'
+    return f'<c{attr} t="inlineStr"><is><t>{text}</t></is></c>'
+
+
+@pytest.mark.parametrize("ref", [None, ""])
+def test_xlsx_cells_without_reference(app_module, ref):
+    """規格允許儲存格省略 r（接在前一格後面）。原本省略時全部擠到 A 欄（只剩最後一格），r="" 丟 AttributeError（500）。"""
+    import pipeline as P
+
+    rows = (f'<row>{_cell("歌手", ref)}{_cell("曲名", ref)}</row>'
+            f'<row>{_cell("周杰倫", ref)}{_cell("告白氣球", ref)}</row>')
+    got = P.read_sheet(_xlsx(rows), "a.xlsx")
+    assert [(g["artist"], g["song"]) for g in got] == [("周杰倫", "告白氣球")]
+
+
+def test_xlsx_broken_xml_is_user_error(app_module):
+    """工作表的 XML 壞掉原本丟 ParseError（500）。"""
+    import io
+    import zipfile
+
+    import pipeline as P
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as z:
+        z.writestr("xl/worksheets/sheet1.xml", "<worksheet><sheetData><row>")
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(buf.getvalue(), "a.xlsx")
