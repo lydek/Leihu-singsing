@@ -668,6 +668,124 @@ def hip(inst, ri, monkeypatch):
     return devs
 
 
+def test_detect_rocm_writes_choice(inst, ri, hip, monkeypatch):
+    hip[:] = DEV_BOX
+    _argv(monkeypatch, "--repair", "--gpu=rocm")
+    assert inst.detect_gpu()[0] == "rocm"
+    assert ri.chosen() and rocm.choice() == {"gpu": "rocm", "arch": "gfx1201", "device": 0}
+    _argv(monkeypatch, "--repair")   # 之後不帶 --gpu：沿用
+    assert inst.detect_gpu()[0] == "rocm"
+    assert "HIP_VISIBLE_DEVICES" not in os.environ
+
+
+def test_detect_rocm_unsupported_card(inst, ri, hip, monkeypatch):
+    hip[:] = [_dev(0, "gfx1030", name="AMD Radeon RX 6800 XT")]
+    _argv(monkeypatch, "--gpu=rocm")
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "RX 6800 XT" in desc and "gfx1030" in desc
+    assert not ri.chosen()
+
+
+def test_detect_cpu_clears_choice(inst, ri, hip, monkeypatch):
+    ri.remember(True)
+    _argv(monkeypatch, "--gpu=cpu")
+    assert inst.detect_gpu()[0] == "cpu"
+    assert not ri.chosen()
+
+
+def test_choice_survives_torch_removed_and_marker_missing(inst, ri, hip, monkeypatch):
+    """ROCm 安裝移除 torch 後中斷：沒有 installed.json、也沒有 +rocm 的 torch，不帶 --gpu 仍要沿用。"""
+    hip[:] = [_dev(0, "gfx1201", name="AMD Radeon RX 9070")]
+    monkeypatch.setattr(inst, "installed_versions", lambda: {})
+    ri.remember(True)
+    _argv(monkeypatch, "--repair")
+    assert inst.detect_gpu()[0] == "rocm"
+
+
+# ---------------------------------------------------------------- 8d：自動偵測
+
+
+@pytest.mark.parametrize("arch", ["gfx1100", "gfx1101", "gfx1102", "gfx1103", "gfx1150", "gfx1151", "gfx1152",
+                                  "gfx1153", "gfx1200", "gfx1201"])
+def test_auto_installs_rocm_for_supported_discrete_card(inst, ri, hip, monkeypatch, arch):
+    hip[:] = [_dev(0, arch)]
+    _argv(monkeypatch, "--repair")
+    tag, desc = inst.detect_gpu()
+    assert tag == "rocm" and arch in desc and "實驗" not in desc
+    assert rocm.choice() == {"gpu": "rocm", "arch": arch, "device": 0}
+
+
+def test_auto_picks_discrete_card_behind_igpu(inst, ri, hip, monkeypatch):
+    """內顯是 0 號、獨立顯示卡是 1 號：記下 1 號，之後的檢查子程式都只看得到它。
+    安裝程式自己的 os.environ 不設：--launch 開的練唱台、它再開的安裝程式會繼承，偵測到的編號就變了（Codex 審查）。"""
+    hip[:] = [_dev(0, "gfx1036", True), _dev(1, "gfx1100", name="AMD Radeon RX 7900 XTX")]
+    _argv(monkeypatch)
+    assert inst.detect_gpu()[0] == "rocm"
+    assert rocm.choice() == {"gpu": "rocm", "arch": "gfx1100", "device": 1}
+    assert "HIP_VISIBLE_DEVICES" not in os.environ
+    assert rocm.visible_env() == {"HIP_VISIBLE_DEVICES": "1"}
+
+
+def test_probe_masks_checks_but_not_detection(inst, ri, monkeypatch):
+    """檢查子程式（顯示卡運算測試、verify）只看得到選的那張；偵測子程式不遮，編號才和選擇檔一致。"""
+    monkeypatch.delenv("HIP_VISIBLE_DEVICES", raising=False)
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    ri.remember(True, "gfx1100", 1)
+    code = "import os\nprint(os.environ.get('HIP_VISIBLE_DEVICES'))"
+    assert inst.probe(code) == (True, "1")
+    assert inst.probe(code, mask=False) == (True, "None")
+    seen = []
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: seen.append(k) or (True, "[]"))
+    ri.hip_devices(inst._SELF)
+    assert seen == [{"mask": False}]
+
+
+def test_user_mask_is_kept(inst, ri, hip, monkeypatch):
+    """使用者自己設了 HIP_VISIBLE_DEVICES：照使用者的，安裝程式、子程式都不改。"""
+    monkeypatch.setenv("HIP_VISIBLE_DEVICES", "0,2")
+    hip[:] = [_dev(0, "gfx1036", True), _dev(1, "gfx1100")]
+    _argv(monkeypatch)
+    assert inst.detect_gpu()[0] == "rocm"
+    assert os.environ["HIP_VISIBLE_DEVICES"] == "0,2" and rocm.visible_env() == {}
+
+
+@pytest.mark.parametrize("c", [{"gpu": "cpu"}, {"gpu": "cpu", "rocm_failed": "gfx1100"}])
+def test_auto_does_not_probe_when_not_installing(inst, ri, hip, monkeypatch, c):
+    """不自動裝的就不載入驅動偵測（驅動卡住時要等到逾時）。"""
+    rocm.CHOICE_FILE.write_text(json.dumps(c), "utf-8")
+    monkeypatch.setattr(ri, "hip_devices", lambda _i: pytest.fail("不用偵測"))
+    _argv(monkeypatch)
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and ("gfx1100" in desc if "rocm_failed" in c else "--gpu=cpu" in desc)
+
+
+@pytest.mark.parametrize("igpu", [True, None])   # None：讀不到是不是內顯，當成內顯
+def test_auto_skips_igpu_but_forced_installs(inst, ri, hip, monkeypatch, igpu):
+    hip[:] = [_dev(0, "gfx1150", igpu, "AMD Radeon 890M Graphics")]
+    _argv(monkeypatch)
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "890M" in desc and "修復（強制使用 AMD 顯示卡加速）" in desc
+    assert not rocm.CHOICE_FILE.exists()
+    _argv(monkeypatch, "--gpu=rocm")
+    assert inst.detect_gpu()[0] == "rocm" and rocm.choice()["arch"] == "gfx1150"
+
+
+def test_forced_prefers_discrete_card(inst, ri, hip, monkeypatch):
+    """--gpu=rocm、兩張都支援：內顯排在前面也選獨立顯示卡。"""
+    hip[:] = [_dev(0, "gfx1150", True), _dev(1, "gfx1100")]
+    _argv(monkeypatch, "--gpu=rocm")
+    assert inst.detect_gpu()[0] == "rocm"
+    assert rocm.choice() == {"gpu": "rocm", "arch": "gfx1100", "device": 1}
+
+
+def test_auto_without_amd_keeps_old_cpu_message(inst, ri, hip, monkeypatch):
+    _argv(monkeypatch)
+    assert inst.detect_gpu() == ("cpu", "沒有偵測到 NVIDIA 或支援的 AMD 顯示卡，安裝 CPU 版（處理會比較慢）")
+    hip[:] = [_dev(0, "gfx1030", name="AMD Radeon RX 6800")]
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "RX 6800" in desc and not rocm.CHOICE_FILE.exists()
+
+
 def test_nvidia_wins_over_amd(inst, ri, hip, monkeypatch):
     hip[:] = DEV_BOX
     monkeypatch.setattr(inst, "_wmi_nvidia", lambda: ("NVIDIA GeForce RTX 4070", 560.94))
@@ -675,6 +793,31 @@ def test_nvidia_wins_over_amd(inst, ri, hip, monkeypatch):
     _argv(monkeypatch)
     assert inst.detect_gpu()[0] in ("cu128", "cu126")
     assert not rocm.CHOICE_FILE.exists()
+
+
+def test_failed_gpu_test_is_not_retried_automatically(inst, ri, hip, monkeypatch):
+    """顯示卡運算測試沒過：裝回 CPU、記下來；之後的修復、更新不再自動下載，加 --gpu=rocm 才再試。"""
+    hip[:] = DEV_BOX
+    _argv(monkeypatch)
+    assert inst.detect_gpu()[0] == "rocm"
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: (False, "hipErrorNoBinaryForGpu"))
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: 0)
+    monkeypatch.setattr(inst, "install_torch", lambda t: True)
+    assert inst.check_gpu_kernels("rocm") == "cpu"
+    assert rocm.choice() == {"gpu": "cpu", "rocm_failed": "gfx1201"} and not ri.chosen()
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "修復（強制使用 AMD 顯示卡加速）" in desc
+    _argv(monkeypatch, "--gpu=rocm")
+    assert inst.detect_gpu()[0] == "rocm" and ri.chosen()
+
+
+def test_forced_cpu_opts_out_of_auto(inst, ri, hip, monkeypatch):
+    hip[:] = DEV_BOX
+    _argv(monkeypatch, "--gpu=cpu")
+    assert inst.detect_gpu()[0] == "cpu"
+    _argv(monkeypatch, "--repair")
+    tag, desc = inst.detect_gpu()
+    assert tag == "cpu" and "--gpu=cpu" in desc
 
 
 class _FakeHip:
@@ -737,6 +880,21 @@ def test_hip_probe_code_with_fake_driver(monkeypatch, capsys, ri, dlls, want):
     assert loaded and all(p.startswith(os.path.join(r"X:\Win", "System32")) for p in loaded)
 
 
+def test_hip_probe_runs_without_amd_driver(inst, ri, monkeypatch):
+    """真的跑偵測子程式：沒有 AMD 驅動（CI）時回空清單，有的話每張卡都有架構和名稱。不能讓安裝程式中止。"""
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    devs = ri.hip_devices(inst._SELF)
+    assert isinstance(devs, list)
+    assert all(d["name"] and d["arch"].startswith("gfx") and d["igpu"] in (True, False, None) for d in devs)
+
+
+@pytest.mark.parametrize("out", [(False, "Traceback"), (True, "不是 JSON"), (True, '{"i": 0}'), (True, "[1]"),
+                                 (False, "逾時（卡住）")])
+def test_hip_probe_bad_output_is_no_device(inst, ri, monkeypatch, out):
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: out)
+    assert ri.hip_devices(inst._SELF) == []
+
+
 def test_old_choice_file_means_gfx1201(inst, ri):
     """8c 的選擇檔只有 {"gpu": "rocm"}，那時只支援 RX 9070 系列。"""
     rocm.CHOICE_FILE.write_text('{"gpu": "rocm"}', "utf-8")
@@ -764,6 +922,45 @@ def test_wheels_per_arch(ri, arch):
 def test_ct2_only_for_built_archs(ri):
     """CTranslate2 4.9.2 的 Windows ROCm 版沒有編 gfx1152、gfx1153（PYTORCH_ROCM_ARCH）。"""
     assert {a for a in ri.ARCHS if not ri.needs_ct2(a)} == {"gfx1152", "gfx1153"}
+
+
+def test_install_without_ct2_arch_skips_ct2(inst, ri, monkeypatch, tmp_path):
+    """gfx1152：不下載 CTranslate2 的 zip、不建 rocm-ct2，留著的舊資料夾清掉（歌詞辨識走 NoGpuCt2 改派到 CPU）。"""
+    ri.remember(True, "gfx1152", 0)
+    _dists(monkeypatch, ri, {})
+    shutil.copy2(ROOT / "requirements-win.txt", inst.ROOT / "requirements-win.txt")
+    (rocm.CT2_DIR / "old").mkdir(parents=True)
+    got = []
+    monkeypatch.setattr(inst, "download", lambda url, dest, sha, label="", part=(0, 1): got.append(url) or dest)
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: 0)
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    monkeypatch.setattr(ri, "install_ct2", lambda *a: pytest.fail("這個架構不裝 ROCm 版 CTranslate2"))
+    assert ri.install(inst._SELF)
+    assert ri.CT2_ZIP[0] not in got and any("gfx1152" in u for u in got)
+    assert not rocm.CT2_DIR.exists()
+
+
+def test_install_without_ct2_arch_fails_when_old_ct2_is_locked(inst, ri, monkeypatch):
+    """舊的 rocm-ct2 刪不掉（檔案被鎖住）：不能回報成功，否則顯示卡子程式還會載入它。"""
+    ri.remember(True, "gfx1153", 0)
+    (rocm.CT2_DIR / "ctranslate2").mkdir(parents=True)
+    monkeypatch.setattr(ri.shutil, "rmtree", lambda *a, **k: None)
+    monkeypatch.setattr(ri, "_installed", lambda: pytest.fail("清不掉就停"))
+    msgs = []
+    monkeypatch.setattr(inst, "say", msgs.append)
+    assert ri.install(inst._SELF) is False
+    assert any("沒有移除乾淨" in m for m in msgs)
+
+
+def test_verify_without_ct2_arch_skips_gpu_whisper_check(inst, ri, monkeypatch):
+    ri.remember(True, "gfx1153", 0)
+    monkeypatch.setattr(inst, "CHECKS", [])
+    monkeypatch.setattr(inst, "models_root", lambda: Path("不存在"))
+    monkeypatch.setattr(ri, "ct2_check", lambda *a, **k: pytest.fail("這個架構沒有 ROCm 版 CTranslate2"))
+    msgs = []
+    monkeypatch.setattr(inst, "say", msgs.append)
+    assert inst.verify("rocm")
+    assert any("歌詞辨識" in m and "CPU" in m for m in msgs)
 
 
 @pytest.mark.parametrize("dev, env, cpu, want", [
@@ -797,6 +994,46 @@ def test_choice_tolerates_bad_file(monkeypatch, tmp_path, text):
     assert rocm.choice() == {}
 
 
+@pytest.mark.parametrize("marker", [None, "{壞掉", "[]", '"x"'])
+def test_main_survives_any_marker(inst, monkeypatch, tmp_path, marker):
+    monkeypatch.setattr(inst, "ROOT", tmp_path / "app")
+    if marker is not None:
+        (tmp_path / "app" / "installed.json").write_text(marker, "utf-8")
+    _fake_steps(inst, monkeypatch)
+    _argv(monkeypatch, "--repair")
+    assert inst.main() == 0
+    assert json.loads((tmp_path / "app" / "installed.json").read_text("utf-8"))["torch"] == "cpu"
+
+
+def _fake_steps(inst, monkeypatch, **over):
+    steps = {"stage": lambda *a: None, "progress": lambda *a: None, "stop_app": lambda: None,
+             "clean_stale": lambda: None, "detect_gpu": lambda: ("cpu", "測試"), "install_torch": lambda tag: True,
+             "check_gpu_kernels": lambda tag: tag, "install_packages": lambda tag: True,
+             "prefetch_models": lambda tag: None, "verify": lambda tag: True, **over}
+    for k, v in steps.items():
+        monkeypatch.setattr(inst, k, v)
+
+
+@pytest.mark.parametrize("tag", ["cu128", "rocm"])
+def test_check_gpu_kernels_failed_downgrade_stops(inst, ri, monkeypatch, tag):
+    """現有的 bug：測試失敗後已經移除 torch，改裝也失敗時原本回傳原來的 tag、照樣往下裝。"""
+    ri.remember(tag == "rocm")
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: (False, "no kernel image"))
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: 0)
+    monkeypatch.setattr(inst, "install_torch", lambda t: False)
+    assert inst.check_gpu_kernels(tag) is None
+    assert not ri.chosen()
+
+
+def test_main_stops_when_downgrade_fails(inst, monkeypatch, tmp_path):
+    monkeypatch.setattr(inst, "ROOT", tmp_path / "app")
+    _fake_steps(inst, monkeypatch, detect_gpu=lambda: ("rocm", "測試"), check_gpu_kernels=lambda tag: None,
+                install_packages=lambda tag: pytest.fail("不能往下裝"))
+    _argv(monkeypatch)
+    assert inst.main() == 1
+    assert not (tmp_path / "app" / "installed.json").exists()
+
+
 def _dists(monkeypatch, ri, have: dict):
     monkeypatch.setattr(ri, "_installed", lambda: dict(have))
 
@@ -819,8 +1056,261 @@ def test_leftovers_dirs_and_clean(inst, ri, monkeypatch):
         d.rmdir()
 
 
+def test_install_torch_cpu_uninstalls_rocm_first(inst, ri, monkeypatch):
+    order = []
+    monkeypatch.setattr(ri, "leftovers", lambda sp: ["rocm-sdk-core"])
+    monkeypatch.setattr(ri, "uninstall", lambda _i: order.append("uninstall") or True)
+    monkeypatch.setattr(inst, "installed_versions", lambda: order.append("check") or
+                        {k: f"{v}+cpu" for k, v in inst.TORCH.items()})
+    monkeypatch.setattr(inst, "torch_ok", lambda: True)
+    assert inst.install_torch("cpu")
+    assert order == ["uninstall", "check"]
+
+
+def test_install_torch_rocm_goes_to_rocm_install(inst, ri, monkeypatch):
+    monkeypatch.setattr(ri, "install", lambda _i: "rocm-installed")
+    assert inst.install_torch("rocm") == "rocm-installed"
+
+
+def test_uninstall_removes_packages_and_dirs(inst, ri, monkeypatch):
+    have = {"rocm-sdk-core": "10.2.0", "amd-torch-device-gfx1201": "2.15.0+rocm10.2.0",
+            "torch": "2.15.0+rocm10.2.0", "numpy": "2.2.6"}
+    monkeypatch.setattr(ri, "_installed", lambda: dict(have))
+    calls = []
+
+    def pip(*a, **k):
+        calls.append(a)
+        for n in a[2:]:
+            have.pop(n, None)
+        return 0
+
+    monkeypatch.setattr(inst, "pip", pip)
+    for d in (rocm.CT2_DIR, rocm.CT2_DIR.with_name("rocm-ct2.new"), inst.SP / "rocm_sdk"):
+        (d / "x").mkdir(parents=True)
+    assert ri.uninstall(inst._SELF) is True
+    assert calls and calls[0][:2] == ("uninstall", "-y")
+    assert {"rocm-sdk-core", "amd-torch-device-gfx1201", "torch"} <= set(calls[0][2:])
+    assert "numpy" not in calls[0]
+    assert not rocm.CT2_DIR.exists() and not (inst.SP / "rocm_sdk").exists()
+    assert not rocm.CT2_DIR.with_name("rocm-ct2.new").exists()
+
+
+def test_uninstall_failure_stops_cpu_install(inst, ri, monkeypatch):
+    """pip 移除失敗（套件還在）：uninstall 回傳 False，install_torch("cpu") 不往下裝、不回報成功。"""
+    _dists(monkeypatch, ri, {"rocm-sdk-core": "10.2.0", "torch": f"{inst.TORCH['torch']}+cpu"})
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: 1)
+    monkeypatch.setattr(inst, "installed_versions", lambda: pytest.fail("沒清乾淨不能往下裝"))
+    msgs = []
+    monkeypatch.setattr(inst, "say", msgs.append)
+    assert ri.uninstall(inst._SELF) is False
+    assert inst.install_torch("cpu") is False
+    assert any("沒有移除乾淨" in m and "rocm-sdk-core" in m for m in msgs)
+
+
+def test_uninstall_locked_dir_is_failure(inst, ri, monkeypatch):
+    _dists(monkeypatch, ri, {})
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    (inst.SP / "rocm_sdk").mkdir()
+    monkeypatch.setattr(ri.shutil, "rmtree", lambda *a, **k: None)   # 檔案被鎖住：ignore_errors 刪不掉
+    assert ri.uninstall(inst._SELF) is False
+
+
+@pytest.mark.parametrize("fail", ["zip", "wheel_sha"])
+def test_install_ct2_fetch_failure_leaves_env_untouched(inst, ri, monkeypatch, tmp_path, fail):
+    """最後一份下載（CTranslate2 的 zip）或內層 wheel 的檢查碼不符：沒有任何 pip 安裝、移除。"""
+    import zipfile
+
+    _dists(monkeypatch, ri, {})
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    z = tmp_path / "ct2.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr(ri.CT2_WHEEL[0], b"wheel")
+
+    def download(url, dest, sha, label="", part=(0, 1)):
+        if url == ri.CT2_ZIP[0]:
+            if fail == "zip":
+                raise RuntimeError("連線中斷")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            return shutil.copy2(z, dest) and dest
+        return dest
+
+    calls = []
+    monkeypatch.setattr(inst, "download", download)
+    monkeypatch.setattr(inst, "_sha", lambda p: "0" * 64)
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: calls.append(a) or 0)
+    assert ri.install(inst._SELF) is False
+    assert calls == []
+
+
+def test_install_stops_on_checksum_mismatch(inst, ri, monkeypatch):
+    _dists(monkeypatch, ri, {})
+    calls = []
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: calls.append(a) or 0)
+
+    def bad(url, dest, sha, label="", part=(0, 1)):
+        raise RuntimeError(f"{dest.name} 下載不完整（檢查碼不符）")
+
+    monkeypatch.setattr(inst, "download", bad)
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    assert ri.install(inst._SELF) is False
+    assert calls == []
+
+
 def test_every_download_is_pinned(ri):
     for _, size, sha in [*ri.WHEELS, ri.CT2_ZIP, ri.CT2_WHEEL]:
         assert size > 0 and len(sha) == 64 and int(sha, 16) >= 0
     assert all(u.startswith("https://") for u, _, _ in [*ri.WHEELS, ri.CT2_ZIP])
     assert ri._wanted()["torch"] == "2.15.0+rocm10.2.0" and ri._wanted()["rocm"] == "10.2.0"
+
+
+def test_install_only_repairs_ct2_when_rest_ok(inst, ri, monkeypatch):
+    _dists(monkeypatch, ri, ri._wanted())
+    monkeypatch.setattr(inst, "torch_ok", lambda: True)
+    monkeypatch.setattr(ri, "ct2_ok", lambda _i, d=None, gpu=True: False)
+    monkeypatch.setattr(ri, "install_ct2", lambda _i: "ct2-only")
+    monkeypatch.setattr(inst, "download", lambda *a, **k: pytest.fail("不該重新下載 PyTorch"))
+    assert ri.install(inst._SELF) == "ct2-only"
+
+
+def _fake_ct2_download(inst, ri, monkeypatch, tmp_path, ok=True):
+    """假的 zip 下載與 pip --target：裝出一個有記號的資料夾。"""
+    import zipfile
+
+    z = tmp_path / "ct2.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr(ri.CT2_WHEEL[0], b"wheel")
+    monkeypatch.setattr(inst, "download", lambda url, dest, sha, label="", part=(0, 1): shutil.copy2(z, dest) and dest)
+    monkeypatch.setattr(inst, "_sha", lambda p: ri.CT2_WHEEL[2])
+
+    def pip(*a, **k):
+        target = Path(a[a.index("--target") + 1])
+        (target / "ctranslate2").mkdir(parents=True)
+        (target / "ctranslate2" / "NEW").write_text("", "utf-8")
+        return 0
+
+    monkeypatch.setattr(inst, "pip", pip)
+    monkeypatch.setattr(ri, "ct2_ok", lambda _i, d=None, gpu=True: ok)
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    inst.DL.mkdir(parents=True, exist_ok=True)
+
+
+def test_install_ct2_replaces_existing_dir(inst, ri, monkeypatch, tmp_path):
+    _fake_ct2_download(inst, ri, monkeypatch, tmp_path)
+    (rocm.CT2_DIR / "broken").mkdir(parents=True)
+    (rocm.CT2_DIR.with_name("rocm-ct2.new") / "half").mkdir(parents=True)   # 上次中斷
+    assert ri.install_ct2(inst._SELF)
+    assert (rocm.CT2_DIR / "ctranslate2" / "NEW").exists() and not (rocm.CT2_DIR / "broken").exists()
+    assert not rocm.CT2_DIR.with_name("rocm-ct2.new").exists()
+    assert not rocm.CT2_DIR.with_name("rocm-ct2.old").exists()
+
+
+def test_install_ct2_restores_old_after_interruption(inst, ri, monkeypatch, tmp_path):
+    _fake_ct2_download(inst, ri, monkeypatch, tmp_path, ok=False)   # 新的裝壞：舊的要留著
+    (rocm.CT2_DIR.with_name("rocm-ct2.old") / "good").mkdir(parents=True)   # 上次換到一半：CT2_DIR 不在
+    assert not ri.install_ct2(inst._SELF)
+    assert (rocm.CT2_DIR / "good").exists()
+    assert not rocm.CT2_DIR.with_name("rocm-ct2.new").exists()
+
+
+def _fake_pkg(d: Path, version: str, cuda: int):
+    (d / "ctranslate2").mkdir(parents=True)
+    (d / "ctranslate2" / "__init__.py").write_text(
+        f"__version__ = {version!r}\ndef get_cuda_device_count():\n    return {cuda}\n", "utf-8")
+    (d / "torch.py").write_text("", "utf-8")   # 測試環境沒有 torch；檢查程式會先 import torch
+
+
+@pytest.mark.parametrize("version, cuda, gpu, ok", [
+    ("4.9.2", 1, True, True), ("4.8.2", 1, True, False), ("4.9.2", 0, True, False),
+    ("4.9.2", 0, False, True), ("4.8.2", 0, False, False),
+])
+def test_ct2_check_real_probe(inst, ri, monkeypatch, tmp_path, version, cuda, gpu, ok):
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    d = tmp_path / "ct2"
+    _fake_pkg(d, version, cuda)
+    got, out = ri.ct2_check(inst._SELF, d, gpu)
+    assert got is ok, out
+
+
+def test_old_driver_rocm_install_reaches_cpu_downgrade(inst, ri, monkeypatch, tmp_path):
+    """舊驅動（CTranslate2 看不到顯示卡）：install_torch("rocm") 要成功，交給 check_gpu_kernels 改裝 CPU 版、
+    清掉選擇檔；不能在 install_ct2 就失敗、讓 main 中止（選擇檔留著 rocm，每次修復都卡住）。"""
+    import zipfile
+
+    ri.remember(True)
+    _dists(monkeypatch, ri, {})
+    shutil.copy2(ROOT / "requirements-win.txt", inst.ROOT / "requirements-win.txt")
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    z = tmp_path / "ct2.zip"
+    with zipfile.ZipFile(z, "w") as zf:
+        zf.writestr(ri.CT2_WHEEL[0], b"wheel")
+
+    def download(url, dest, sha, label="", part=(0, 1)):
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(z, dest) if url == ri.CT2_ZIP[0] else dest.write_bytes(b"whl")
+        return dest
+
+    calls = []
+
+    def pip(*a, **k):
+        calls.append(a)
+        if "--target" in a:
+            _fake_pkg(Path(a[a.index("--target") + 1]), ri.CT2_VERSION, 0)
+        return 0
+
+    monkeypatch.setattr(inst, "download", download)
+    monkeypatch.setattr(inst, "_sha", lambda p: ri.CT2_WHEEL[2])
+    monkeypatch.setattr(inst, "pip", pip)
+    assert inst.install_torch("rocm")
+    assert (rocm.CT2_DIR / "ctranslate2").is_dir()
+    deps = next(a for a in calls if "filelock" in a)
+    assert "numpy==2.4.6" in deps and "pillow==11.3.0" in deps   # torchvision 要的，照 requirements-win.txt 釘住
+
+    monkeypatch.setattr(inst, "probe", lambda *a, **k: (False, "no ROCm-capable device"))
+    downgraded = []
+    monkeypatch.setattr(inst, "install_torch", lambda t: downgraded.append(t) or True)
+    assert inst.check_gpu_kernels("rocm") == "cpu"
+    assert downgraded == ["cpu"] and not ri.chosen()
+
+
+def test_ct2_check_empty_dir_fails(inst, ri, monkeypatch, tmp_path):
+    """資料夾是空的：不能默默載入別處的 ctranslate2 還算通過。"""
+    monkeypatch.setattr(inst, "PY", Path(sys.executable))
+    other = tmp_path / "other"
+    _fake_pkg(other, "4.9.2", 1)
+    monkeypatch.setenv("PYTHONPATH", str(other))
+    d = tmp_path / "empty"
+    d.mkdir()
+    (d / "torch.py").write_text("", "utf-8")
+    assert ri.ct2_check(inst._SELF, d)[0] is False
+
+
+def test_installer_progress_survives_cp950_stdout(tmp_path):
+    """直接從 PowerShell 執行 installer.py、輸出被導向時是 cp950：進度列的「░」不能讓安裝中止。"""
+    shutil.copy2(ROOT / "installer.py", tmp_path / "installer.py")
+    code = ("import importlib.util, sys\n"
+            "s = importlib.util.spec_from_file_location('inst_cp950', sys.argv[1])\n"
+            "m = importlib.util.module_from_spec(s); s.loader.exec_module(m)\n"
+            "m.progress(0.5, '測試'); m.say('完成')\n")
+    env = dict(os.environ, PYTHONIOENCODING="cp950", PYTHONPATH=str(ROOT))
+    r = subprocess.run([sys.executable, "-c", code, str(tmp_path / "installer.py")],
+                       capture_output=True, env=env, timeout=60)
+    assert r.returncode == 0, r.stderr.decode("cp950", "replace")
+    assert "完成".encode("cp950") in r.stdout
+
+
+def test_install_ort_rocm_uses_directml(inst, monkeypatch):
+    calls = []
+    monkeypatch.setattr(inst, "pip", lambda *a, **k: calls.append(a) or 0)
+    inst.install_ort("rocm")
+    assert any(f"onnxruntime-directml=={inst.ORT_VERSION}" in a for a in calls[-1])
+    inst.install_ort("cu128")
+    assert any(f"onnxruntime-gpu=={inst.ORT_VERSION}" in a for a in calls[-1])
+
+
+def test_clean_stale_rocm_tops(inst, monkeypatch, capsys):
+    f = inst.SP / "_rocm_sdk_core" / "bin" / "amdhip64.dll"
+    f.parent.mkdir(parents=True)
+    f.write_bytes(b"x")
+    inst.clean_stale()
+    assert not f.exists()

@@ -129,6 +129,22 @@ def installer(tmp_path, monkeypatch):
     mod.LOG.close()
 
 
+def test_detect_gpu_rocm_chosen_then_switched_to_nvidia(installer, monkeypatch):
+    """上次選了 ROCm，這次換成 NVIDIA 卡：select 找不到 AMD 卡時要接著偵測 NVIDIA，不是直接裝 CPU 版。"""
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
+    monkeypatch.setattr(installer.rocm_install, "chosen", lambda: True)
+    monkeypatch.setattr(installer.rocm_install, "select", lambda _inst: ("cpu", "沒有 AMD 顯示卡"))
+    monkeypatch.setattr(installer, "_wmi_nvidia", lambda: ("NVIDIA GeForce RTX 4070", 580.0))
+    assert installer.detect_gpu()[0] == "cu128"
+
+
+def test_detect_gpu_forced_rocm_keeps_select_result(installer, monkeypatch):
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py", "--gpu=rocm"])
+    monkeypatch.setattr(installer.rocm_install, "select", lambda _inst: ("cpu", "沒有 AMD 顯示卡"))
+    monkeypatch.setattr(installer, "_wmi_nvidia", lambda: pytest.fail("--gpu=rocm 不偵測 NVIDIA"))
+    assert installer.detect_gpu() == ("cpu", "沒有 AMD 顯示卡")
+
+
 # ---------------------------------------------------------------- _sample_gpu_load
 
 
