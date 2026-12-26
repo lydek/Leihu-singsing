@@ -7,11 +7,16 @@ models/
 bin/
 downloads/
 installed.json
+queue.json
+ui_prefs.json
 # Python
 __pycache__/
 *.pyc
 .venv/
+.pytest_cache/
 python/
+# 新前端（frontend/）的建置結果，用 npm run build 產生
+static/v2/
 # 安裝檔建置
 installer/payload/
 installer/out/
@@ -25,4 +30,12 @@ setlist.json
 .duet_cleaned
 .hui_fixed
 .twp_fixed.json
-queue.json
+# 壞掉的設定、用量、歌單改名保留的備份（config.json 的備份裡有 API 金鑰）
+*.bad
+# 測試的本機資料（基準結果、素材、模型），不進 git
+tests/private/
+# 覆蓋率與 Hypothesis 的本機資料
+.coverage
+.coverage.*
+htmlcov/
+.hypothesis/
