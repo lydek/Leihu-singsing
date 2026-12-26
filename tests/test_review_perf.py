@@ -55,6 +55,47 @@ def test_probe_result_without_gpu_is_cached(probe_env, monkeypatch):
     monkeypatch.setattr(G.POOL, "call", lambda *a, **k: pytest.fail("探測正常跑完的結果要沿用"))
     assert P.gpu_info()["ok"] is False
 
+
+def test_negative_cache_left_by_old_probe_exception_is_probed_again(probe_env, monkeypatch):
+    """b3999f7..54eba45 Codex 全面審查：舊版探測逾時也寫了 ok:false，同一版 torch 永遠不再探測。
+    更新後讀到這種（沒有 probed 標記的）紀錄，重新探測一次。"""
+    import gpu_worker as G
+    import pipeline as P
+
+    (probe_env / "gpu_probe.json").write_text(json.dumps({"ok": False, "note": "", "cc": None, "torch": "2.0-test"}), "utf-8")
+    calls = []
+    monkeypatch.setattr(G.POOL, "call", lambda *a, **k: calls.append(a) or {"ok": True, "note": "", "cc": 8, "name": "GPU", "vram": 8 << 30})
+    assert P.gpu_info()["ok"] is True and len(calls) == 1
+
+
+
+def test_status_poll_does_not_wait_for_a_running_probe(probe_env, monkeypatch):
+    """Codex 再審：背景探測拿著 _GPU_INFO_LOCK 等子程式（最久 3 分鐘）時，gpu_info(block=False) 不能跟著等：
+    狀態輪詢、設定頁都呼叫它。舊的負紀錄重新探測後，更新上來的使用者第一次開都會走到這裡。"""
+    import threading
+
+    import pipeline as P
+
+    held, done = threading.Event(), threading.Event()
+
+    def holder():
+        with P._GPU_INFO_LOCK:
+            held.set()
+            done.wait(10)
+
+    th = threading.Thread(target=holder, daemon=True)
+    th.start()
+    held.wait(5)
+    out = []
+    caller = threading.Thread(target=lambda: out.append(P.gpu_info(block=False)), daemon=True)
+    caller.start()
+    caller.join(2)
+    finished = not caller.is_alive()
+    done.set()
+    th.join(5)
+    caller.join(5)
+    assert finished and out == [None]
+
 # ---------------------------------------------------------------- #2：只連網、最後才寫的長請求不佔整段寫入者
 
 

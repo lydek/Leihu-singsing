@@ -54,7 +54,8 @@ MODEL_FILES = {   # 檔名 → (大小, SHA-256, 下載網址…)
         _HF_UVR + "MDXNet/UVR_MDXNET_KARA_2.onnx", _GH_UVR + "UVR_MDXNET_KARA_2.onnx"]),
     HQ_KARAOKE: (913096801, "1de20d459332fe8869aeb01327a31df0032262706e1365114e852dc271779813", [
         _HF_UVR + "Roformer/MelBand/" + HQ_KARAOKE, _GH_UVR + HQ_KARAOKE, _GH_AS + HQ_KARAOKE]),
-    _HQ_YAML: (None, None, [_GH_AS + _HQ_YAML]),
+    # O12：釘住大小與 SHA-256（2026-11-21 下載核對過）
+    _HQ_YAML: (1726, "b35077d94861f068097cce1a5e54633c055e7dcc2613eade4e4dc7c7c9c3f48b", [_GH_AS + _HQ_YAML]),
     # 2.1.1：Hugging Face 的資料夾是 BandSplit（2.1.0 寫成 BSRoformer → 404）；再多一個 GitHub 來源
     HQ_VOCAL: (639331213, "5b84f37e8d444c8cb30c79d77f613a41c05868ff9c9ac6c7049c00aefae115aa", [
         _HF_UVR + "Roformer/BandSplit/" + HQ_VOCAL, _GH_UVR + HQ_VOCAL, _GH_AS + HQ_VOCAL]),
@@ -62,12 +63,18 @@ MODEL_FILES = {   # 檔名 → (大小, SHA-256, 下載網址…)
         _GH_AS + _HQ_VOCAL_YAML, _RAW_CFG + _HQ_VOCAL_YAML]),
 }
 # audio-separator 第一次載入模型時要的設定檔；raw.githubusercontent 不通時改走 jsDelivr
-_RAW = "https://raw.githubusercontent.com/TRvlvr/application_data/main/"
-_JSD = "https://cdn.jsdelivr.net/gh/TRvlvr/application_data@main/"
-MODEL_DATA = {
-    "download_checks.json": [_RAW + "filelists/download_checks.json", _JSD + "filelists/download_checks.json"],
-    "vr_model_data.json": [_RAW + "vr_model_data/model_data_new.json", _JSD + "vr_model_data/model_data_new.json"],
-    "mdx_model_data.json": [_RAW + "mdx_model_data/model_data_new.json", _JSD + "mdx_model_data/model_data_new.json"],
+# 釘住 commit 並核對檢查碼（O12）：抓 main 分支的話內容會變，檢查碼就對不上。
+# 2026-11-21 核對過：main 上的三個檔和這個 commit 的大小、SHA-256 相同
+_DATA_COMMIT = "3826b05b570dbd4fbedbc807758803b35348ba1b"
+_RAW = f"https://raw.githubusercontent.com/TRvlvr/application_data/{_DATA_COMMIT}/"
+_JSD = f"https://cdn.jsdelivr.net/gh/TRvlvr/application_data@{_DATA_COMMIT}/"
+MODEL_DATA = {   # 檔名 → (大小, SHA-256, 下載網址…)
+    "download_checks.json": (28267, "d3622e1fa19c161d3cf704927711b453d593a3f1eb0f2e0838c3136907935151",
+                             [_RAW + "filelists/download_checks.json", _JSD + "filelists/download_checks.json"]),
+    "vr_model_data.json": (4380, "6a2021b9aa355c10f845b68c73944d47bd9e1fdf37b8a584b14ce8f88b09bb2f",
+                           [_RAW + "vr_model_data/model_data_new.json", _JSD + "vr_model_data/model_data_new.json"]),
+    "mdx_model_data.json": (15358, "1aca8f9bcc57233bc714029663a9ec2345d9c7721f91e5e08f46392a879c6a9a",
+                            [_RAW + "mdx_model_data/model_data_new.json", _JSD + "mdx_model_data/model_data_new.json"]),
 }
 HQ_FILES = {k: MODEL_FILES[k] for k in (HQ_KARAOKE, _HQ_YAML)}
 HQ_DL = {"state": "idle", "got": 0, "total": HQ_FILES[HQ_KARAOKE][0], "error": ""}
@@ -129,11 +136,27 @@ def hq_ready() -> bool:
 
 def _files_ready(files: dict) -> bool:
     uvr = MODELS / "uvr"
-    for name, (size, _, _) in files.items():
+    for name, (size, sha, _) in files.items():
         p = uvr / name
-        if not p.exists() or (size and p.stat().st_size != size) or p.stat().st_size == 0:
+        try:
+            n = p.stat().st_size   # 只 stat 一次：ensure_model 可能剛好在刪壞掉的 yaml，消失就當成還沒好
+        except OSError:
             return False
+        if (size and n != size) or n == 0:
+            return False
+        if not _small_file_ok(p, size, sha):
+            return False   # 唯讀：狀態輪詢會呼叫這裡，刪檔重抓交給 ensure_model（在模型鎖裡）
     return True
+
+
+def _small_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
+    """小於 1 MB 的設定檔（yaml）也核對 SHA-256（O12：舊版沒核對就下載過）；大檔只看大小。讀不到當成不符。"""
+    if not (sha and size and size < (1 << 20)):
+        return True
+    try:
+        return _sha256(p) == sha
+    except OSError:
+        return False
 
 
 class _SlowSource(Exception):
@@ -155,6 +178,10 @@ def _open(url: str, start: int = 0, end: int | None = None, timeout: int = 30):
     if start or end is not None:
         hdr["Range"] = f"bytes={start}-{'' if end is None else end - 1}"
     return urllib.request.urlopen(urllib.request.Request(url, headers=hdr), timeout=timeout)
+
+
+_LINGER: dict[str, list] = {}   # fork（38）：取消時 5 秒內沒結束的下載執行緒（卡在 read），下次下載同一個檔案前先等它們
+_LINGER_LOCK = threading.Lock()
 
 
 def fetch_file(urls: list[str], dst: Path, size: int | None = None, sha256: str | None = None,
@@ -190,6 +217,10 @@ def fetch_file(urls: list[str], dst: Path, size: int | None = None, sha256: str 
                 log_error(f"download {dst.name} {url}", e)
         raise last or IOError("下載失敗")
 
+    with _LINGER_LOCK:
+        old = _LINGER.pop(str(dst), [])
+    for t in old:   # 它們的 stop 已經設了，讀完那段（最多 30 秒逾時）就離開，不會再寫入；還開著 .partK 時接不起來
+        t.join()
     seg = -(-size // conns)
     ranges = [(k * seg, min(size, (k + 1) * seg)) for k in range(conns)]
     parts = [dst.with_name(f"{dst.name}.part{k}") for k in range(conns)]
@@ -245,7 +276,7 @@ def fetch_file(urls: list[str], dst: Path, size: int | None = None, sha256: str 
                         w0, n0 = time.time(), 0
                         while not stop.is_set():
                             chunk = r.read(256 << 10)
-                            if not chunk:
+                            if not chunk or stop.is_set():   # fork（38）：讀這段的期間按了停止，不寫
                                 break
                             f.write(chunk)
                             n0 += len(chunk)
@@ -254,6 +285,9 @@ def fetch_file(urls: list[str], dst: Path, size: int | None = None, sha256: str 
                                 if n0 < 30e3 * 30 and len(alive()) > 1:
                                     raise _SlowSource()
                                 w0, n0 = time.time(), 0
+                    if not wrote and not stop.is_set():
+                        # fork：回 206 後一個位元組都沒給，算一次失敗、等一下再試（原本不停頓地重連，每條執行緒佔滿一個核心）
+                        raise OSError("來源回應後沒有資料")
                 fails = 0
             except _SlowSource:
                 ui = next_src(ui)          # 太慢：換來源，不算失敗
@@ -296,6 +330,10 @@ def fetch_file(urls: list[str], dst: Path, size: int | None = None, sha256: str 
         stop.set()
         for t in threads:
             t.join(5)
+        stuck = [t for t in threads if t.is_alive()]
+        if stuck:   # 還卡在 read：記下來，下次下載同一個檔案前先等它們（fork，38）
+            with _LINGER_LOCK:
+                _LINGER.setdefault(str(dst), []).extend(stuck)
         raise
     if errors:
         raise errors[0]
@@ -310,24 +348,59 @@ def fetch_file(urls: list[str], dst: Path, size: int | None = None, sha256: str 
     parts[0].replace(dst)
 
 
+_MODEL_DATA_LOCK = threading.Lock()
+
+
 def ensure_model_data() -> None:
     """audio-separator 需要的模型設定檔；壞掉（例如下載到一半）就重新下載。"""
+    with _MODEL_DATA_LOCK:   # fork：背景下載高品質模型和處理歌曲會同時呼叫，小檔的暫存檔名固定，同時下載會互相蓋掉
+        _ensure_model_data()
+
+
+def _ensure_model_data() -> None:
     uvr = MODELS / "uvr"
-    for name, urls in MODEL_DATA.items():
+    for name, (size, sha, urls) in MODEL_DATA.items():
         p = uvr / name
-        if p.exists():
-            try:
-                json.loads(p.read_text("utf-8"))
-                continue
-            except Exception:
-                p.unlink(missing_ok=True)
+        if p.exists() and _sha256(p) == sha:
+            continue
+        p.unlink(missing_ok=True)   # 舊版從 main 抓的、下載到一半的、內容不符的：都改抓固定版本（O12）
         try:
-            fetch_file(urls, p)
+            fetch_file(urls, p, size, sha)
         except Exception as e:
-            log_error(f"model data {name}", e)   # 讓 audio-separator 自己再試一次
+            log_error(f"model data {name}", e)
+            # 不交給 audio-separator 自己下載：它從 main 抓、不核對檢查碼（O12）
+            raise UserError(f"下載分離模型的設定檔失敗（{name}），請確認網路連線後再試") from e
 
 
 _model_locks: dict = {}
+# fork（review-refactor-dimensions.md S2）：這次執行核對過 SHA-256 的大模型檔：路徑 → _file_key
+_VERIFIED: dict = {}
+
+
+def _file_key(st) -> tuple | None:
+    """同一個檔案才沿用核對結果：大小、修改時間，加上檔案識別（Windows 是檔案 ID）。換成另一個同大小、
+    保留修改時間的檔案（複製工具會保留）也要重新核對（Codex 全面審查）。
+    檔案系統給不出識別（st_ino 是 0）時回傳 None：認不出是不是同一個檔案，每次都核對（Codex 再審）。"""
+    return (st.st_size, st.st_mtime_ns, st.st_dev, st.st_ino) if st.st_ino else None
+
+
+def _model_file_ok(p: Path, size: int | None, sha: str | None) -> bool:
+    """fork（S2）：大模型檔（.ckpt、.onnx）原本只看大小。接用別人的資料夾、手動複製來的檔案大小一樣但內容不同時，
+    會悄悄用垃圾權重分離；torch 2.6 以前的環境（以前就裝好的）載入 .ckpt 還會執行裡面的 pickle。
+    每次執行第一次用之前核對一次（900 MB 約 2 秒）；檔案換過（換成別的檔案，或大小、修改時間變了）再核對。小檔照原本每次核對。"""
+    if not (sha and size and size >= (1 << 20)):
+        return _small_file_ok(p, size, sha)
+    try:
+        st = p.stat()
+        key = _file_key(st)
+        if key and _VERIFIED.get(str(p)) == key:
+            return True
+        ok = _sha256(p) == sha
+    except OSError:
+        return False
+    if ok and key:
+        _VERIFIED[str(p)] = key
+    return ok
 
 
 def ensure_model(name: str, progress=None) -> None:
@@ -340,8 +413,13 @@ def ensure_model(name: str, progress=None) -> None:
     p = MODELS / "uvr" / name
     with _model_locks.setdefault(name, threading.Lock()):   # 兩首同時處理時不要重複下載同一個模型
         if p.exists() and (not size or p.stat().st_size == size):
-            return
+            if _model_file_ok(p, size, sha):   # fork（S2）：大檔也核對
+                return
+            p.unlink()   # O12：大小對但內容不符（舊版沒核對就下載過；S2：接用、手動複製來的）：刪掉重抓（fetch_file 只看大小）
         fetch_file(urls, p, size, sha, progress)
+        with contextlib.suppress(OSError):   # fork（S2）：fetch_file 下載完已經核對過，不再算一次
+            if key := _file_key(p.stat()):
+                _VERIFIED[str(p)] = key
 
 
 def start_hq_download() -> None:
@@ -354,19 +432,28 @@ def start_hqv_download() -> None:
     _start_download(HQV_FILES, HQV_DL, hqv_ready)
 
 
-def _start_download(files: dict, tracker: dict, ready) -> None:
+def _start_download(files: dict, tracker: dict, ready, finished=None) -> None:
+    if NO_BACKGROUND:
+        return
     with _hq_lock:
         if tracker["state"] == "downloading" or ready():
             return
-        tracker.update(state="downloading", error="")
+        with _LIB_CV:   # fork（70）：搬移中不開始（下載完的檔案會留在舊位置）；和 set_moving 同一把鎖，搬移開始後一定看得到這次的「下載中」
+            if STORAGE["moving"]:
+                return
+            tracker.update(state="downloading", error="", got=0, total=sum(size for size, _, _ in files.values()))
 
     def run():
         try:
             for name in files:
                 ensure_model(name, lambda got, total, spd: tracker.update(got=got))
             tracker.update(state="done", got=tracker["total"])
+            ok = True
         except Exception as e:
             tracker.update(state="error", error=f"{type(e).__name__}: {e}")
+            ok = False
+        if finished:
+            finished(ok)
     threading.Thread(target=run, daemon=True).start()
 
 

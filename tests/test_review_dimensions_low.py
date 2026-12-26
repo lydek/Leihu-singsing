@@ -215,3 +215,100 @@ def test_whisper_model_from_the_settings_page_is_accepted(cfg_client, value):
     client, saved = cfg_client
     assert client.post("/api/config", json={"whisper_model": value}).status_code == 200
     assert saved[-1]["whisper_model"] == value   # 空字串：設定檔裡手動填了別的，下拉選單對不到時送出的值（照舊用預設）
+
+
+# ---- S2：大模型檔（.ckpt、.onnx）每次執行第一次用之前核對 SHA-256，不只看大小 ----
+
+@pytest.fixture
+def big_model(app_module, monkeypatch):
+    import hashlib
+
+    import pipeline as P
+
+    good = bytes(range(256)) * 4097   # 大於 1 MB：原本只看大小
+    name = "s2test.ckpt"
+    monkeypatch.setitem(P.MODEL_FILES, name, (len(good), hashlib.sha256(good).hexdigest(), ["https://example.invalid/m"]))
+    monkeypatch.setattr(P, "ensure_model_data", lambda: None)
+    monkeypatch.setattr(P, "_VERIFIED", {})
+    p = P.MODELS / "uvr" / name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    fetched, hashed = [], []
+    real_sha = P._sha256
+    monkeypatch.setattr(P, "_sha256", lambda path: hashed.append(path) or real_sha(path))
+
+    def fetch_file(urls, dst, size=None, sha256=None, progress=None, conns=4):
+        fetched.append(dst)
+        dst.write_bytes(good)
+
+    monkeypatch.setattr(P, "fetch_file", fetch_file)
+    yield P, name, p, good, fetched, hashed
+    p.unlink(missing_ok=True)
+
+
+def test_same_size_wrong_model_is_replaced(big_model):
+    """接用別人的資料夾、手動複製來的：大小一樣但內容不同（垃圾權重、舊版 torch 下的惡意 pickle）要重新下載。"""
+    P, name, p, good, fetched, _ = big_model
+    p.write_bytes(b"\0" * len(good))
+    P.ensure_model(name)
+    assert fetched == [p] and p.read_bytes() == good
+
+
+def test_good_model_is_hashed_once_per_run(big_model):
+    import os
+
+    P, name, p, good, fetched, hashed = big_model
+    p.write_bytes(good)
+    P.ensure_model(name)
+    P.ensure_model(name)
+    assert fetched == [] and len(hashed) == 1   # 第二次不再算（900 MB 約 2 秒）
+    st = p.stat()
+    os.utime(p, ns=(st.st_atime_ns, st.st_mtime_ns + 10**9))   # 檔案換過（修改時間變了）：再核對一次
+    P.ensure_model(name)
+    assert len(hashed) == 2
+
+
+def test_model_swapped_keeping_size_and_mtime_is_hashed_again(big_model):
+    """b3999f7..54eba45 Codex 全面審查：換成同大小的另一個檔案、修改時間也照舊（複製工具保留時間），
+    不能沿用上一個檔案的核對結果。"""
+    import os
+
+    P, name, p, good, fetched, hashed = big_model
+    p.write_bytes(good)
+    P.ensure_model(name)
+    st = p.stat()
+    other = p.with_name(p.name + ".other")
+    other.write_bytes(b"\0" * len(good))
+    os.utime(other, ns=(st.st_atime_ns, st.st_mtime_ns))
+    os.replace(other, p)
+    assert (p.stat().st_size, p.stat().st_mtime_ns) == (st.st_size, st.st_mtime_ns)
+    P.ensure_model(name)
+    assert len(hashed) == 2 and fetched == [p] and p.read_bytes() == good
+
+
+def test_freshly_downloaded_model_is_not_hashed_again(big_model):
+    P, name, p, _good, fetched, hashed = big_model
+    P.ensure_model(name)   # 沒有檔案：下載（fetch_file 下載完已經核對過）
+    P.ensure_model(name)
+    assert fetched == [p] and hashed == []
+
+
+def test_model_on_a_filesystem_without_file_ids_is_hashed_every_time(big_model, monkeypatch):
+    """Codex 再審：st_ino 是 0（檔案系統給不出識別）時認不出換過的檔案，不沿用核對結果。"""
+    import pathlib
+    import types
+
+    P, name, p, good, fetched, hashed = big_model
+    p.write_bytes(good)
+    real = pathlib.Path.stat
+
+    def stat(self, *a, **k):
+        st = real(self, *a, **k)
+        if self != p:
+            return st
+        return types.SimpleNamespace(st_size=st.st_size, st_mtime_ns=st.st_mtime_ns, st_dev=st.st_dev, st_ino=0,
+                                     st_mode=st.st_mode)
+
+    monkeypatch.setattr(pathlib.Path, "stat", stat)
+    P.ensure_model(name)
+    P.ensure_model(name)
+    assert fetched == [] and len(hashed) == 2 and P._VERIFIED == {}

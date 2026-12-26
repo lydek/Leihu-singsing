@@ -106,6 +106,16 @@ def test_jobs_only_queue(app_module):
     assert mine == [] and not ran and jobs.get(jid)["status"] == "queued"
 
 
+def test_background_downloads_are_noops(app_module):
+    import pipeline as P
+
+    hq, hqv, kana = dict(P.HQ_DL), dict(P.HQV_DL), dict(P.KANA)
+    P.start_hq_download()
+    P.start_hqv_download()
+    P.start_kana_install()
+    assert (hq, hqv, kana) == (P.HQ_DL, P.HQV_DL, P.KANA)
+
+
 def test_no_spawn_logs_instead_of_opening(app_module):
     import pipeline as P
 

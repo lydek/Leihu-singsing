@@ -6,6 +6,7 @@ YouTube 讓位途中按停止、佇列的繼續／讓位／顯示卡記憶體不
 
 from __future__ import annotations
 
+import hashlib
 import json
 import subprocess
 import sys
@@ -123,6 +124,142 @@ def test_s8_cancel_while_ytdlp_is_silent(fake_ytdlp, monkeypatch):
         P.step_youtube(fake_ytdlp, "https://youtu.be/abcdefghijk", report)
     assert time.time() - t0 < 15
     assert not _beating(fake_ytdlp.parent / "beat")
+
+
+# ---------------------------------------------------------------- 分段下載
+
+
+class _Resp:
+    def __init__(self, reads, status=206):
+        self.status, self.reads = status, iter(reads)
+
+    def read(self, n):
+        r = next(self.reads, b"")
+        return r() if callable(r) else r
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+
+BIG = 16 << 20  # 16 MB 以上才走分段下載
+
+
+class _Stop(Exception):
+    pass
+
+
+def test_206_without_data_waits_before_retry(tmp_path, monkeypatch, app_module):
+    """回 206 後一個位元組都沒給：原本不停頓地重連，每條下載執行緒佔滿一個核心。"""
+    import pipeline as P
+
+    calls = []
+    monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: calls.append(a) or _Resp([]))
+    t0 = time.time()
+
+    def progress(got, size, speed):
+        if time.time() - t0 > 1:
+            raise _Stop()
+
+    with pytest.raises(_Stop):
+        P.fetch_file(["https://example/a"], tmp_path / "f.bin", BIG, progress=progress, conns=1)
+    assert len(calls) <= 3
+
+
+def test_no_write_after_stop(tmp_path, monkeypatch, app_module):
+    """讀一段的期間按了停止：讀完的那段不寫進 .partK。"""
+    import pipeline as P
+
+    reading = threading.Event()
+
+    def slow():
+        reading.set()
+        time.sleep(1.0)
+        return b"b" * 1000
+
+    monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"a" * 1000, slow]))
+    dst = tmp_path / "f.bin"
+
+    def progress(got, size, speed):
+        if reading.is_set():  # 第二段還在讀的時候按停止（寫入有緩衝，不能用檔案大小判斷）
+            raise _Stop()
+
+    with pytest.raises(_Stop):
+        P.fetch_file(["https://example/a"], dst, BIG, progress=progress, conns=1)
+    assert (tmp_path / "f.bin.part0").read_bytes() == b"a" * 1000
+
+
+def test_next_download_waits_for_stuck_thread(tmp_path, monkeypatch, app_module):
+    """取消時 5 秒內沒結束的下載執行緒（卡在 read）還開著 .partK：下次下載同一個檔案前先等它結束。"""
+    import pipeline as P
+
+    stuck, release = threading.Event(), threading.Event()
+
+    def very_slow():   # T11：卡到測試放行為止（原本睡 6.5 秒，扣掉取消時等的 5 秒只剩 1.5 秒餘裕，CI 吃重時會不穩）
+        stuck.set()
+        release.wait(30)
+        return b"b" * 1000
+
+    monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"a" * 1000, very_slow]))
+    dst = tmp_path / "f.bin"
+
+    def progress(got, size, speed):
+        if stuck.is_set():
+            raise _Stop()
+
+    left = []
+    try:   # 第一次下載也包進來：它意外回傳或丟別的例外時，同樣放行、收掉這次開的執行緒（Codex 再審）
+        with pytest.raises(_Stop):
+            P.fetch_file(["https://example/a"], dst, BIG, progress=progress, conns=1)
+        left = list(P._LINGER.get(str(dst), []))
+        assert left and all(t.is_alive() for t in left)
+        monkeypatch.setattr(P, "_open", lambda url, a=0, b=None, timeout=30: _Resp([b"c" * (BIG - a)]))
+        for t in left:   # 下次下載等它結束時才放行，不靠計時：沒等的話它一直卡著，下面會看到它還活著
+            real_join = t.join
+            t.join = lambda *a, _j=real_join, **k: (release.set(), _j(*a, **k))[1]
+        P.fetch_file(["https://example/a"], dst, BIG, conns=1)
+        assert not any(t.is_alive() for t in left)
+        assert dst.stat().st_size == BIG
+        assert str(dst) not in P._LINGER
+    finally:   # Codex 全面審查：上面失敗時也放行卡住的執行緒、清掉這次的登記，不留到後面的測試
+        release.set()
+        for t in left or P._LINGER.get(str(dst), []):
+            t.join(5)
+        P._LINGER.pop(str(dst), None)
+
+
+# ---------------------------------------------------------------- ensure_model_data 的鎖
+
+
+def test_ensure_model_data_runs_one_at_a_time(tmp_path, monkeypatch, app_module):
+    """背景下載高品質模型和處理歌曲同時呼叫：小檔的暫存檔名固定，同時下載會互相蓋掉。"""
+    import pipeline as P
+
+    body = b'{"ok": true}'
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+    monkeypatch.setattr(P, "MODEL_DATA", {"d.json": (len(body), hashlib.sha256(body).hexdigest(), ["https://x"])})
+    active, peak = [0], [0]
+    gate = threading.Lock()
+
+    def fetch(urls, p, size, sha):
+        with gate:
+            active[0] += 1
+            peak[0] = max(peak[0], active[0])
+        time.sleep(0.5)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(body)
+        with gate:
+            active[0] -= 1
+
+    monkeypatch.setattr(P, "fetch_file", fetch)
+    ts = [threading.Thread(target=P.ensure_model_data) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join(10)
+    assert peak[0] == 1
 
 
 # ---------------------------------------------------------------- 佇列：繼續、讓位、停止

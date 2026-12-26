@@ -32,6 +32,42 @@ def song(app_module):
     shutil.rmtree(d, ignore_errors=True)
 
 
+@pytest.fixture
+def fake_sep(monkeypatch, app_module):
+    """假的 _separate：fail(model, autocast) 回傳要丟的例外（或 None）；記下每次呼叫的模型與混合精度。"""
+    import soundfile as sf
+
+    import pipeline as P
+
+    calls, rules = [], {}
+
+    def _separate(model, inp, tmp, overlap, autocast, label, report, start, span, cpu=False, lean=False):
+        calls.append((model, autocast))
+        e = rules.get("fail", lambda m, a: None)(model, autocast)
+        if e:
+            raise e
+        out = []
+        for kind in ("Vocals", "Instrumental"):
+            p = tmp / f"{model}_{len(calls)}_({kind}).wav"
+            sf.write(str(p), np.full((N, 2), 0.1, np.float32), P.SR)
+            out.append(p)
+        return out
+
+    monkeypatch.setattr(P, "_separate", _separate)
+    monkeypatch.setattr(P, "ensure_model", lambda name, progress=None: None)
+    monkeypatch.setattr(P, "vocal_model", lambda cfg: P.HQ_VOCAL)
+    monkeypatch.setattr(P, "karaoke_model", lambda cfg: cfg["karaoke_model"])
+    monkeypatch.setattr(P, "_autocast_ok", lambda: True)
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: 0.0)
+    monkeypatch.setattr(P, "harmony_ratio", lambda d: None)
+    monkeypatch.setitem(P._AUTOCAST, "bad", False)
+    # 2.3.5：高品質失敗次數是整個程式共用的，不重設的話前一個測試的失敗會讓之後的 vocal_model 改用標準模型
+    monkeypatch.setattr(P, "_HQ_FAIL", {"vocal": 0, "kara": 0})
+    monkeypatch.setattr(P, "_check_model_file", lambda name: None)
+    monkeypatch.setattr(P, "_model_file_ok", lambda path, size, sha: True)   # S2：模型檔核對通過（假的分離不讀模型檔）
+    return calls, rules
+
+
 CFG = {"separation_model": "std_vocal.onnx", "karaoke_model": "std_kara.onnx"}
 
 
@@ -39,6 +75,59 @@ def _overlapping(monkeypatch, on):
     import gpu_worker as G
 
     monkeypatch.setattr(G.CURRENT, "overlapping", lambda: on, raising=False)
+
+
+# ---------------------------------------------------------------- 22：第一段的兩層退回
+
+
+def test_first_stage_hq_failure_falls_back_to_standard(song, fake_sep, monkeypatch):
+    """高品質人聲分離（BS-Roformer）失敗：改用標準模型，不要整首退回聲像分離。"""
+    import pipeline as P
+
+    calls, rules = fake_sep
+    rules["fail"] = lambda m, a: RuntimeError("模型載入失敗") if m == P.HQ_VOCAL else None
+    _overlapping(monkeypatch, False)
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert [m for m, _ in calls[:3]] == [P.HQ_VOCAL, P.HQ_VOCAL, "std_vocal.onnx"]
+    meta = P.read_meta(song)
+    assert meta["vocal_model"] == "mdx"
+    assert any(n.startswith("高品質人聲分離模型無法使用") for n in meta.get("notes", []))   # 2.3.5：歌曲清單上看得到原因
+    assert P._HQ_FAIL["vocal"] == 1
+
+
+def test_first_stage_autocast_failure_retries_full_precision(song, fake_sep, monkeypatch):
+    """混合精度在這張顯示卡上出問題：之後都改用一般精度，這首用高品質重分一次。"""
+    import pipeline as P
+
+    calls, rules = fake_sep
+    rules["fail"] = lambda m, a: RuntimeError("cuDNN error") if (m == P.HQ_VOCAL and a) else None
+    _overlapping(monkeypatch, False)
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert calls[:2] == [(P.HQ_VOCAL, True), (P.HQ_VOCAL, False)]
+    assert P._AUTOCAST["bad"] is True
+    assert P.read_meta(song)["vocal_model"] == "bs_roformer"
+
+
+def test_first_stage_oom_does_not_mark_autocast_bad(song, fake_sep, monkeypatch):
+    """記憶體不夠不是混合精度的問題：不能把混合精度標成壞掉，直接退回標準模型。"""
+    import pipeline as P
+
+    calls, rules = fake_sep
+    rules["fail"] = lambda m, a: RuntimeError("CUDA out of memory") if m == P.HQ_VOCAL else None
+    _overlapping(monkeypatch, False)
+    P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert P._AUTOCAST["bad"] is False
+    assert [m for m, _ in calls[:2]] == [P.HQ_VOCAL, "std_vocal.onnx"]
+
+
+def test_first_stage_cancel_is_not_a_failure(song, fake_sep, monkeypatch):
+    import pipeline as P
+
+    calls, rules = fake_sep
+    rules["fail"] = lambda m, a: P.JobDeferred("paused")
+    with pytest.raises(P.JobDeferred):
+        P.separate_uvr(song, dict(CFG), lambda *a: None)
+    assert len(calls) == 1 and P._AUTOCAST["bad"] is False
 
 
 def test_lyrics_overlap_oom_is_left_to_the_queue(song, monkeypatch, app_module):
