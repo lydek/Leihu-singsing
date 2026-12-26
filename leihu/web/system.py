@@ -68,7 +68,7 @@ def status():
                    vram=(P.gpu_info(block=False) or {}).get("vram"), parallel_ok=P.parallel_ok(),
                    hq_model=P.HQ_KARAOKE, hqv=hqv, pitch_algo=P.pitch_algo(cfg), live=live, yt=bool(cfg.get("yt_enabled")),
                    claude_ready=bool(cfg.get("anthropic_api_key") or os.environ.get("ANTHROPIC_API_KEY")),
-                   session_cost=C.summary()["session"]["cost_usd"],
+                   session_cost=C.session_cost(),
                    remote=dict(REMOTE), yt_pause=dict(P.YT_PAUSE), update=dict(UPDATE), **_jobs_for_ui())
     # 桌面版用來分辨同一份程式、不同資料夾的伺服器（放標頭：不改回應內容的格式）
     resp.headers["X-Leihu-Data"] = quote(str(P.DATA.resolve()))

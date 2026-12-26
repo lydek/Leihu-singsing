@@ -3,7 +3,12 @@
 
 from __future__ import annotations
 
+import contextlib
+import sys
+from types import SimpleNamespace
+
 import numpy as np
+import pytest
 
 from leihu import pitch as PT
 
@@ -249,3 +254,48 @@ def test_segment_notes_drops_short_and_low_notes():
     f0 = arr((60, 7), (NAN, 3), (30, 20), (NAN, 3), (62, 10))
     # 7 格（0.07 秒）太短、MIDI 30 太低都不算；最後一段 0.10 秒保留
     assert PT.segment_notes(f0) == [[0.33, 0.43, 62]]
+
+
+# ---------------------------------------------------------------- pipeline._track_pitch_local：有聲段落往前後延伸
+
+
+@pytest.mark.parametrize(("strong", "weak", "want"), [
+    ((260, 300), (0, 40), (260, 300)),    # 結尾有聲：不能繞回去把開頭的弱音當成有聲
+    ((0, 40), (260, 300), (0, 40)),       # 開頭有聲：不能繞到結尾
+    ((100, 140), (60, 180), (75, 165)),   # 中間的段落照舊往兩邊各延伸 25 格
+    ((10, 290), (0, 300), (0, 300)),      # 旁邊就是頭尾時照樣延伸到底
+])
+def test_voiced_extension_does_not_wrap_around(app_module, monkeypatch, strong, weak, want):
+    import pipeline as P
+
+    n = 300
+    per = np.zeros(n, dtype=np.float32)
+    per[slice(*weak)] = 0.3     # 中等把握：在有聲段落旁邊才算
+    per[slice(*strong)] = 0.9
+
+    class Tensor:   # 測試環境沒有 torch、torchcrepe
+        def __init__(self, a):
+            self.a = a
+
+        def __getitem__(self, i):
+            return Tensor(self.a[i])
+
+        def cpu(self):
+            return self
+
+        def numpy(self):
+            return self.a
+
+        def unsqueeze(self, _):
+            return self
+
+    monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(
+        Tensor=Tensor, from_numpy=Tensor, no_grad=contextlib.nullcontext))
+    monkeypatch.setitem(sys.modules, "torchcrepe", SimpleNamespace(
+        predict=lambda *a, **k: (Tensor(np.full((1, n), 220.0, dtype=np.float32)), Tensor(per[None])),
+        decode=SimpleNamespace(viterbi=None), filter=SimpleNamespace(median=lambda p, _: p)))
+    monkeypatch.setattr(P, "module_status", lambda: {"crepe": True})
+    monkeypatch.setattr(P, "cuda_ok", lambda: False)
+    y = 0.3 * np.sin(2 * np.pi * 220 * np.arange((n - 1) * P.HOP) / P.PITCH_SR).astype(np.float32)
+    voiced = np.flatnonzero(~np.isnan(P._track_pitch_local(y, {"pitch_model": "tiny"})))
+    assert np.array_equal(voiced, np.arange(*want))

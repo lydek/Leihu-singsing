@@ -390,6 +390,17 @@ def queues(monkeypatch, app_module):
     return common.jobs, common.vjobs
 
 
+def test_m3_queued_scoring_is_not_reported_as_failed(song, queues, app_module):
+    jobs, _ = queues
+    (song / "takes").mkdir()
+    for tid in ("queued1", "lost1"):
+        (song / "takes" / f"{tid}.json").write_text(
+            json.dumps({"id": tid, "status": "scoring", "created": 1.0}), "utf-8")
+    jobs.submit("take", SID, lambda report: None, label="queued1")
+    takes = app_module.app.test_client().get(f"/api/songs/{SID}").get_json()["takes"]
+    assert {t["id"]: t["status"] for t in takes} == {"queued1": "scoring", "lost1": "error"}
+
+
 def test_n2_adopting_another_library_cancels_queued_take_jobs(queues, monkeypatch, app_module):
     import pipeline as P
 
@@ -496,6 +507,19 @@ def test_l3_csv_formulas_are_escaped_and_survive_reimport(app_module):
     assert ",'=1+1" in text and ",=1+1" not in text   # 網址欄也可能被竄改（匯入的備份）
     got = P.read_sheet(data, "a.csv")
     assert [(r["artist"], r["song"], r["key"]) for r in got] == [("+歌手", '=HYPERLINK("x")', -3), ("@a", "-b", 2)]
+
+
+# ---------------------------------------------------------------- L1、L2、L5：匯出與錄音
+
+
+def test_l1_queued_exports_get_different_names(song, queues, app_module):
+    import pipeline as P
+
+    for stem in P.STEMS:
+        P.save_stem(song, stem, np.zeros((2, N), np.float32))
+    client = app_module.app.test_client()
+    files = [client.post(f"/api/songs/{SID}/mixdown", json={"vol": {}}).get_json()["file"] for _ in range(2)]
+    assert files[0] != files[1]
 
 
 def test_l2_coach_reply_does_not_overwrite_a_rescore(song, monkeypatch, app_module):

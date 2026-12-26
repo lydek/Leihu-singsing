@@ -52,6 +52,19 @@ def test_read_meta_forces_folder_id(app_module, song):
     assert P.read_meta(song)["id"] == SID   # 伺服器端也有用 meta["id"] 找資料夾的地方（separation.py）
 
 
+def test_take_id_comes_from_file_name(app_module, song):
+    c = app_module.app.test_client()
+    takes = c.get(f"/api/songs/{SID}").get_json()["takes"]
+    assert [t["id"] for t in takes] == [TID]   # 檔名不是合法錄音編號的略過
+    assert c.get(f"/api/songs/{SID}/takes/{TID}").get_json()["id"] == TID
+
+
+def test_corrupt_take_json_is_user_error(app_module, song):
+    (song / "takes" / f"{TID}.json").write_text("{壞掉", "utf-8")
+    r = app_module.app.test_client().get(f"/api/songs/{SID}/takes/{TID}")
+    assert r.status_code == 400 and "錄音資料損壞" in r.get_json()["error"]
+
+
 @pytest.mark.skipif(os.name != "nt", reason="只有不分大小寫的檔案系統開得了")
 def test_uppercase_folder_still_listed(app_module):
     import pipeline as P
@@ -109,6 +122,17 @@ def test_odd_meta_and_take_values_do_not_break_library(app_module, odd_songs):
     assert {"dimtest005", "dimtest006", "dimtest007"} <= ids
     assert next(m for m in r.get_json() if m["id"] == "dimtest006")["best"] == 0.5
     assert c.get("/api/songs/dimtest006").status_code == 200
+
+
+def test_nan_values_keep_library_json_valid(app_module, odd_songs):
+    odd_songs("dimtest008", '{"title": "NaN 歌", "created": NaN, "peak_db": -Infinity}',
+              [{"created": 1, "acc": float("nan")}, {"created": 2, "acc": 0.5}])
+    c = app_module.app.test_client()
+    for url in ("/api/songs", "/api/songs/dimtest008", "/api/songs/dimtest008/takes/20261210-1200-0000"):
+        r = c.get(url)
+        assert r.status_code == 200, url
+        json.loads(r.get_data(as_text=True), parse_constant=lambda x, u=url: pytest.fail(f"{u} 輸出 {x}"))   # 前端 JSON.parse 不接受
+    assert next(m for m in c.get("/api/songs").get_json() if m["id"] == "dimtest008")["best"] == 0.5
 
 
 def test_overflowing_numbers_keep_library_json_valid(app_module, odd_songs):
