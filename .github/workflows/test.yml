@@ -1,0 +1,83 @@
+name: test
+
+on:
+  push:
+    branches: [main, refactor]   # 其他分支開 PR 時由 pull_request 跑，不重複跑兩次
+    paths-ignore:   # 只改文件不跑（LICENSE.md 不在內：tests/test_fork_update.py 會讀）
+      - "docs/**"
+      - "README.md"
+  pull_request:
+    paths-ignore:
+      - "docs/**"
+      - "README.md"
+  workflow_call:   # installer.yml 發 release 前先跑
+
+permissions:
+  contents: read   # 只跑測試，不需要寫入權限
+
+jobs:
+  pytest:
+    # 程式只支援 Windows（ctypes.windll、具名 mutex 等），使用者也只有 Windows
+    runs-on: windows-latest
+    timeout-minutes: 30   # 測試卡住時，不要等預設的 6 小時
+    steps:
+      # action 釘 commit SHA（tag 可以被改）；版本在註解。都是 Node.js 24 的版本
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false   # 只跑測試，不需要把 token 留在 .git/config
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d   # v10.4.0
+      # Python 版本讀 .python-version；--locked：uv.lock 和 pyproject.toml 對不上就失敗
+      - run: uv sync --locked --group test
+      # 只擋語法錯誤和 pyflakes（F）：其他規則還有三百多個既有項目
+      - run: uvx ruff@0.17.6 check --select E9,F .
+      # tests/ 是 fork 自己的程式（不跟上游同步）：用 pyproject.toml 的完整規則
+      - run: uvx ruff@0.17.6 check tests
+      # 契約快照不在這裡跑（要推論套件）：改了路由的回應格式，手動跑 tests/contract/check_snapshot.py
+      - run: uv run pytest
+
+  e2e:
+    # 前端煙霧測試（tests/e2e/）：Playwright＋Chromium 只裝在這個 job，上面的 pytest 不用裝
+    # 測新前端：先建置 static/v2（沒建置時 / 會開到已廢棄的舊前端，conftest.py 直接失敗）
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npm run build
+        working-directory: frontend
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d   # v10.4.0
+      - run: uv sync --locked --group test --group e2e
+      - run: uv run --group e2e playwright install chromium
+      - run: uv run --group e2e pytest -m e2e
+
+  frontend:
+    # 新前端（frontend/ → static/v2）：型別檢查＋建置（npm run build 含 vue-tsc），以及歌詞處理的自檢（npm test）
+    # 只是 TypeScript／Vite，不碰 Windows 專屬的東西，用 Linux 比較快
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1   # v7.0.1
+        with:
+          persist-credentials: false
+      # Node 24：Vite 8 要 Node ^20.19 或 ≥22.12，npm test 用 Node 24 直接跑 .mts（不另外裝 TypeScript 執行器）
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce   # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      # 說明頁（static/help.html）是 src/help 建置出來再 commit 的：改了原始檔沒重新建置就擋下來
+      - run: git diff --exit-code -- ../static/help.html
+      - run: npm test
