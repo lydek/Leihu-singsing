@@ -709,6 +709,27 @@ def test_b7_falls_back_to_a_port_that_will_be_scanned_again(desktop):
     assert busy < got < busy + desktop.PORT_SCAN
 
 
+# ---------------------------------------------------------------- B6：程式本體載不進來時安裝要失敗
+
+
+@pytest.mark.parametrize(("core_ok", "code"), [(False, 1), (True, 0)])
+def test_b6_install_fails_only_when_the_program_cannot_load(tmp_path, monkeypatch, core_ok, code):
+    import installer
+
+    monkeypatch.setattr(installer, "ROOT", tmp_path)
+    monkeypatch.setattr(installer, "DL", tmp_path / "downloads")
+    monkeypatch.setattr(installer, "SP", tmp_path / "sp")
+    for name, value in (("say", None), ("progress", None), ("stage", None), ("stop_app", None),
+                        ("clean_stale", None), ("prefetch_models", None), ("check_gpu_kernels", "cpu"),
+                        ("install_torch", True), ("install_packages", True), ("detect_gpu", ("cpu", "")),
+                        ("installed_versions", {}), ("verify", False)):
+        monkeypatch.setattr(installer, name, lambda *a, _v=value, **k: _v)
+    monkeypatch.setattr(installer, "probe", lambda *a: (core_ok, "x"))
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
+    assert installer.main() == code
+    assert (tmp_path / "installed.json").exists() == core_ok
+
+
 # ---------------------------------------------------------------- 對齊模型：不執行檔案裡夾帶的程式
 
 

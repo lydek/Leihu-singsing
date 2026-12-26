@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib.util
+import re
 import shutil
 import sys
 import time
@@ -41,6 +42,12 @@ def test_m3_probe_passes_paths_by_argv(installer, monkeypatch, tmp_path):
     ok, out = installer.probe("print(sys.argv[2])", odd)
     assert ok, out
     assert out == str(odd)
+
+
+def test_m3_no_path_embedded_in_probe_code():
+    """installer.py 裡不再有把路徑用 r'...' 嵌進 probe 程式碼的寫法。"""
+    src = (ROOT / "installer.py").read_text("utf-8")
+    assert not re.search(r"r'\{|r'%s'", src)
 
 
 def test_stop_app_passes_prefix_by_env(installer, monkeypatch):
