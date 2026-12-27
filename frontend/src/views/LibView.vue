@@ -305,7 +305,9 @@ onUnmounted(() => DRAG.forEach(([ev, fn]) => document.removeEventListener(ev, fn
     </div>
     <LibPager v-if="!app.live && songTotal > PAGE_SIZES[0]" v-model:size="pageSize" :page="page" :total="songTotal" :sizes="PAGE_SIZES" label="歌曲庫分頁（清單上面）" live @go="goPage" />
     <div id="songs" class="songs">
-      <div v-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>
+      <div v-if="LIB.missing" id="lib-missing" class="empty">找不到歌曲庫的資料夾（外接硬碟沒接上？）
+        <button @click="loadSongs().catch(e => toast(e.message))">重新讀取</button></div>
+      <div v-else-if="!LIB.songs.length" class="empty">歌曲庫是空的。匯入第一首歌，處理完就能開始練。</div>
       <div v-else-if="!rows.length" class="empty">{{ LIB.q ? "找不到符合的歌曲。" : app.live ? "這個分類還沒有歌。" : "這個分類還沒有歌。匯入歌曲，或在其他歌的「分類」選單把歌放進來。" }}</div>
       <!-- 直播模式：精簡清單，點一下開始、＋加進待唱清單 -->
       <template v-for="(r, i) in liveRows" v-else-if="app.live" :key="'song' in r ? r.song.id : 'h' + i">

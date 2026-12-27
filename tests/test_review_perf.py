@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from pathlib import Path
 
@@ -439,6 +440,28 @@ def test_claude_align_reply_survives_song_deleted_meanwhile(song, monkeypatch, a
     got = r.get_json()
     assert got["saved"] is False and "已經刪除" in got["why"] and Path(got["path"]).read_text("utf-8") == got["lrc"] != ""
     assert not song.exists()
+
+
+def test_claude_align_reply_does_not_call_an_unreadable_song_deleted(song, monkeypatch, app_module):
+    """Codex 審查：等回覆期間網路磁碟斷線，歌曲庫讀得到、這首歌的資料夾讀不到：結果照樣另外存，不說歌已經刪除。"""
+    import claude_api as C
+
+    stat = os.stat
+
+    def bad_stat(p, *a, **k):
+        if isinstance(p, (str, os.PathLike)) and os.fspath(p) == str(song):
+            raise OSError(22, "指定的網路名稱無法使用", str(song), 64)
+        return stat(p, *a, **k)
+
+    def ask_tool(*a, **k):
+        monkeypatch.setattr(os, "stat", bad_stat)
+        return claude_reply(), {}
+
+    monkeypatch.setattr(C, "ask_tool", ask_tool)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    got = r.get_json()
+    assert r.status_code == 200 and got["saved"] is False and "一時讀不到" in got["why"], got
+    assert Path(got["path"]).read_text("utf-8") == got["lrc"] != ""
 
 
 @pytest.mark.parametrize("how", ["gone", "error", "denied", "late"])

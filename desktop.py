@@ -280,6 +280,17 @@ HOTKEY_STATUS = DATA / "hotkeys_status.json"
 HOTKEY_PAUSE = DATA / ".hotkeys_pause"
 
 
+def hotkey_config() -> dict | None:
+    """fork：設定檔現在的內容；被防毒、備份程式鎖住時回 None：當成空的會換回預設按鍵，連關掉的全域快捷鍵也會打開。"""
+    try:
+        cfg = json.loads((DATA / "config.json").read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return {}
+    except OSError:
+        return None
+    return cfg if isinstance(cfg, dict) else {}
+
+
 def global_hotkeys(window) -> None:
     """用 Windows 的 RegisterHotKey 註冊全域快捷鍵，按下時呼叫網頁的 liveHotkey()。
     某個組合被其他程式佔用時只略過那一個，結果寫在 hotkeys_status.json 給設定畫面顯示。"""
@@ -294,11 +305,7 @@ def global_hotkeys(window) -> None:
             user32.UnregisterHotKey(None, i)
         reg.clear()
 
-    def register():
-        try:
-            cfg = json.loads((DATA / "config.json").read_text("utf-8"))
-        except (OSError, ValueError):
-            cfg = {}
+    def register(cfg):
         ok, failed = [], []
         if cfg.get("global_hotkeys") is not False:
             for n, (act, combo) in enumerate(HK.current(cfg).items(), 1):
@@ -337,10 +344,12 @@ def global_hotkeys(window) -> None:
             except OSError:
                 paused = False
             if (cfg_m, paused) != sig:
-                sig = (cfg_m, paused)
-                unregister()
-                if not paused:
-                    register()
+                cfg = {} if paused else hotkey_config()
+                if cfg is not None:   # 讀不到（被鎖住）：先照原本的，0.4 秒後再試
+                    sig = (cfg_m, paused)
+                    unregister()
+                    if not paused:
+                        register(cfg)
         time.sleep(0.03)
 
 

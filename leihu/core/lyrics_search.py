@@ -426,7 +426,7 @@ def recheck_bad(after: float | None, before: float | None) -> bool:
 def clear_false_recheck() -> int:
     """2.1.0 的判斷太嚴，把很多歌詞沒問題的歌也標成「建議重新匯入歌詞」：依新的標準重新判斷一次。"""
     n = 0
-    for d in LIB.iterdir() if LIB.exists() else []:
+    for d in LIB.iterdir() if library_ready() else []:
         with library_writer():   # fork（69）：搬移中等搬完，再用新的位置
             d = LIB / d.name
             mp = d / "meta.json"

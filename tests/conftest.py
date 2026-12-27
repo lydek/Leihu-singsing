@@ -79,6 +79,18 @@ def _root_untouched():
     )
 
 
+@pytest.fixture(scope="session", autouse=True)
+def _gpu_worker_own_time():
+    """測試換掉某個模組的 time.sleep 時，是整個程式一起換。前面的測試留下的 gpu-reaper 執行緒每 3 秒醒一次，剛好醒來就會叫到
+    測試的假函式，等待次數就不對，時好時壞。給 gpu_worker 自己的一份 time。"""
+    import time
+    import types
+
+    import gpu_worker
+
+    gpu_worker.time = types.SimpleNamespace(**vars(time))
+
+
 @pytest.fixture(autouse=True)
 def _no_original_app(request):
     """接用、搬移、儲存位置都會看 %LOCALAPPDATA%\\LeihuLiantai 有沒有原版：不能讀到這台電腦上原版的設定。

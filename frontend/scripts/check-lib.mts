@@ -28,6 +28,26 @@ oldSongs.r(json([{ id: "keep", title: "留下" }, { id: "gone", title: "刪掉�
 await a;
 assert.deepEqual(LIB.songs.map(s => s.id), ["keep"]);
 
+// 歌曲庫在網路磁碟，讀清單時斷線、問的時候剛好接回來：再讀一次，不能寫成「歌曲庫是空的」，分類也要回來（review-hub、Codex 審查）
+// disk：讀清單、問在不在、再讀、再問的時候接著沒有
+for (const [disk, missing, song] of [
+  [[false, true, true], false, "back"],
+  [[false, false], true, null],
+  [[false, true, false, false], true, null],   // 又斷了：照樣說找不到資料夾
+  [[true, true, true, true], false, null],     // 真的是空的
+] as [boolean[], boolean, string | null][]) {
+  let n = 0;
+  globalThis.fetch = (async (url: string) => {
+    if (url === "/api/songs") return json(disk[n] && song ? [{ id: song, title: "回來了" }] : []);
+    const on = disk[n++];
+    return json(url === "/api/categories" ? (on ? ["日文"] : []) : { library_missing: !on });
+  }) as any;
+  LIB.cur = "日文";
+  await loadSongs();
+  assert.deepEqual([LIB.songs.map(s => s.id), LIB.missing, LIB.cur, n], [song ? [song] : [], missing, missing ? "__all__" : "日文", disk.length], String(disk));
+}
+LIB.cur = "__all__";
+
 // 同時兩次 /api/status 輪詢（例如每秒輪詢和按了停止後立即刷新）：慢回來的舊回應不能蓋掉新的，也不能多排出一條輪詢（第三份審查）
 const { JOBS, pollJobs } = await import("../src/lib/jobs.ts");
 const timers = new Set<number>();

@@ -17,6 +17,7 @@ export const bumpLibGen = () => { libGen++; };
 
 export const LIB = reactive({
   songs: [] as Song[],
+  missing: false,   // fork：歌曲庫的資料夾不在（外接硬碟沒接上）
   cats: [] as string[],
   cur: store.get("libCat", "__all__"),
   q: "",
@@ -34,9 +35,14 @@ export const LIB = reactive({
 let loadSongsSeq = 0;   // fork（F8）：慢的舊回應不能蓋掉新的（例如刪歌後被刪的歌又出現）
 export async function loadSongs() {
   const seq = ++loadSongsSeq;
-  const [songs, cats] = await Promise.all([api<Song[]>("/api/songs"), api<string[]>("/api/categories")]);
+  let songs: Song[] = [], cats: string[] = [], missing = false;
+  // 讀不到歌曲庫時伺服器回空清單：空的才多問一次在不在，不能寫成「歌曲庫是空的」。在的話再讀一遍才算數：可能問的時候剛好接回來（網路磁碟）
+  for (let i = 0; i < 2 && !songs.length && !missing; i++) {
+    [songs, cats] = await Promise.all([api<Song[]>("/api/songs"), api<string[]>("/api/categories")]);
+    missing = !songs.length && !!(await api("/api/storage/location").catch(() => null))?.library_missing;
+  }
   if (seq !== loadSongsSeq) return;
-  LIB.songs = songs; LIB.cats = cats;
+  LIB.songs = songs; LIB.cats = cats; LIB.missing = missing;
   if (!["__all__", "__none__", "__flag__"].includes(LIB.cur) && !cats.includes(LIB.cur)) LIB.cur = "__all__";   // 只改畫面，不存：外接硬碟接回來後回到原本的分類（同原版）
   if (LIB.q) libSearch();
 }

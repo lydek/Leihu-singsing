@@ -106,25 +106,33 @@ DEFAULT_LIB, DEFAULT_MODELS = LIB, MODELS
 
 _CONFIG_SEEN: dict = {}   # fork：設定檔路徑 → 上次讀到、存進去的內容
 _SEEN_LOCK = threading.Lock()
+CONFIG_WAIT = 60.0   # 秒。桌面版等伺服器、等顯示卡處理程式都是 90 秒，要比它們短
 
 
 def _config_text() -> str:
-    """fork：暫時讀不到（防毒、備份程式鎖住）：用上次的內容，不要突然變回預設值、換了歌曲庫位置；還沒讀到過就等一下再試。"""
-    for wait in (0.1, 0.3, 0.6, 0):
+    """fork：設定檔暫時讀不到（防毒、備份程式鎖住）：用上次的內容，不要突然變回預設值、換了歌曲庫位置。
+    啟動時還沒讀到過：等到讀得到，一直讀不到就不啟動。拿預設值跑的話，存設定會蓋掉金鑰和歌曲庫位置，背景工作會去動預設位置的歌曲庫。
+    下面載入模組時就讀一次，所以之後一定有上次的內容。"""
+    end = time.monotonic() + CONFIG_WAIT
+    while True:
         seen = _CONFIG_SEEN.get(CONFIG_PATH)
         try:
             text = CONFIG_PATH.read_text("utf-8")
-            with _SEEN_LOCK:
-                if _CONFIG_SEEN.get(CONFIG_PATH) is seen:   # 讀的時候剛好存了新的：讀到的可能是舊的，不要蓋掉
-                    _CONFIG_SEEN[CONFIG_PATH] = text
-            return text
         except FileNotFoundError:
+            with _SEEN_LOCK:
+                _CONFIG_SEEN.setdefault(CONFIG_PATH, "{}")
             return "{}"
-        except OSError:
+        except OSError as e:
             if seen is not None:
-                break
-            time.sleep(wait)
-    return _CONFIG_SEEN.get(CONFIG_PATH, "{}")
+                return _CONFIG_SEEN[CONFIG_PATH]
+            if time.monotonic() >= end:
+                raise SystemExit(f"設定檔 {CONFIG_PATH} 一直讀不到，沒有啟動（{e}）。可能被防毒或備份程式鎖住：稍後再開一次") from e
+            time.sleep(0.2)
+            continue
+        with _SEEN_LOCK:
+            if _CONFIG_SEEN.get(CONFIG_PATH) is seen:   # 讀的時候剛好存了新的：讀到的可能是舊的，不要蓋掉
+                _CONFIG_SEEN[CONFIG_PATH] = text
+        return text
 
 
 def _apply_storage() -> None:
@@ -143,13 +151,19 @@ def _apply_storage() -> None:
 _apply_storage()
 
 
+def library_ready() -> bool:
+    """fork：歌曲庫的資料夾現在讀得到。不用 Path.is_dir()、exists()：BitLocker 還沒解鎖、外接硬碟讀寫出錯時會丟例外。"""
+    return os.path.isdir(LIB)
+
+
 def ensure_lib() -> None:
     """寫進歌曲庫前確認資料夾在。預設位置不在就建；自訂位置（例如外接硬碟）不在就報錯，
     不悄悄建出空的歌曲庫，設定畫面的 library_missing 會提示接上磁碟或換位置。"""
-    if LIB == DEFAULT_LIB:
-        LIB.mkdir(parents=True, exist_ok=True)
-    elif not LIB.is_dir():
+    if library_ready():
+        return
+    if LIB != DEFAULT_LIB:
         raise UserError(_lib_missing())
+    LIB.mkdir(parents=True, exist_ok=True)
 
 
 def _lib_missing() -> str:
@@ -170,7 +184,7 @@ STEMS = ("lead", "back", "inst")
 DEFAULT_CONFIG = {
     "separation_model": "UVR-MDX-NET-Inst_HQ_3.onnx",
     "hq_vocal_model": "ep317",   # fork：高品質人聲分離用哪個模型：ep317（BS-Roformer）；anvuew（較小、較快）；average（兩個平均，較乾淨較慢），見 leihu/core/separation.py 的 HQ_VOCALS
-    "vocal_quality": "auto",   # 人聲／伴奏分離：auto：有顯示卡用高品質（BS-Roformer，乾淨很多但慢一倍）；standard；high
+    "vocal_quality": "auto",   # 人聲／伴奏分離：有顯示卡用高品質（BS-Roformer，乾淨很多但慢一倍）。使用者不能選（load_config 一律改成 auto）；standard、high 只給程式內部覆寫
     "pause_while_streaming": True,   # 偵測到直播軟體（OBS、VTube Studio…）或直播模式開著時，暫停背景的分離、辨識
     "parallel_separation": False,
     "low_memory": False,   # fork：省記憶體模式：分離時 ONNX Runtime 不留記憶體池；沒有 NVIDIA 時歌詞辨識用 int8
@@ -179,7 +193,7 @@ DEFAULT_CONFIG = {
     "queue_paused": False,   # 2.1.1：使用者按了「全部暫停」（重開程式後仍維持暫停）   # 2.1.1：沒在直播時兩首同時分離（顯示卡記憶體 10 GB 以上建議）
     "streaming_apps": ["obs64.exe", "obs32.exe", "VTube Studio.exe", "Streamlabs OBS.exe", "XSplit.Core.exe", "vMix64.exe"],
     "karaoke_model": "UVR_MDXNET_KARA_2.onnx",
-    "karaoke_quality": "auto",   # auto：有顯示卡用高品質（Roformer）；standard；high
+    "karaoke_quality": "auto",   # 主唱／合音分離（Roformer），同 vocal_quality
     "karaoke_overlap": 2,
     "auto_fine": True,   # 合音多的歌，處理完自動排一次最精細的主唱分離（排在佇列最後）   # 高品質主唱分離的重疊次數：2＝快（建議），4＝模型預設、約慢一倍
     "whisper_model": "large-v3-turbo",
@@ -214,7 +228,7 @@ class UserError(Exception):
 
 
 class LibraryMissing(UserError):
-    """fork：歌曲庫的資料夾現在不在（外接硬碟沒接上）。HTTP 回 503：接回來就好，畫面會留著沒存到的內容再送。"""
+    """fork：歌曲庫的資料夾現在不在（外接硬碟沒接上）或一時讀不到。HTTP 回 503：接回來就好，畫面會留著沒存到的內容再送。"""
 
 
 # ---------------------------------------------------------------- 設定
@@ -440,10 +454,16 @@ def song_dir(song_id: str) -> Path:
     if not _SONG_ID_RE.fullmatch(song_id or ""):
         raise UserError("歌曲編號不正確")
     d = LIB / song_id
-    if not d.exists():
-        if LIB != DEFAULT_LIB and not LIB.is_dir():
-            raise LibraryMissing(_lib_missing())
+    if os.path.exists(d):   # fork：Path.exists() 在硬碟出錯時會丟例外，到不了下面的 LibraryMissing
+        return d
+    if LIB != DEFAULT_LIB and not library_ready():
+        raise LibraryMissing(_lib_missing())
+    try:   # fork：可能只錯一次（網路磁碟閒置後剛重新連上）：歌曲庫讀得到了再看一次。說成沒有這首歌的話，畫面會丟掉還沒存到的歌詞
+        os.stat(d)
+    except (FileNotFoundError, NotADirectoryError):
         raise UserError("找不到這首歌")
+    except OSError as e:
+        raise LibraryMissing(f"讀不到這首歌的資料夾，請稍後再試（{e}）") from e
     return d
 
 
@@ -747,16 +767,26 @@ def usage_score(m: dict, setlist_ids: set | None = None) -> float:
     return score
 
 
-def list_songs() -> list[dict]:
-    if not LIB.is_dir():   # 歌曲庫在沒接上的外接硬碟：讀取時不建資料夾，回空清單
+def list_songs(failed: list | None = None) -> list[dict]:
+    """failed（fork）：讀不到的歌記在這裡，其他首照列。沒給就照舊：資料夾讀不到丟例外；只有 meta.json 的內容讀不到，
+    記進記錄檔、不列那首（_song_entry：一首歌不能讓整個歌曲庫打不開）。"""
+    if not library_ready():   # 歌曲庫在沒接上的外接硬碟：讀取時不建資料夾，回空清單
         return []
     out = []
     for d in LIB.iterdir():
         # fork（S3）：資料夾名不是合法編號的歌本來就開不了（song_dir 擋掉），也不列出來
-        if d.is_dir() and _SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists():
+        try:
+            if not (d.is_dir() and _SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists()):
+                continue
             m = _song_entry(d)
-            if m is not None:
-                out.append(m)
+        except OSError:
+            if failed is None:
+                raise
+            m = None
+        if m is not None:
+            out.append(m)
+        elif failed is not None:
+            failed.append(d.name)
     out.sort(key=lambda m: _num(m.get("created")), reverse=True)
     return out
 
@@ -1201,7 +1231,7 @@ def storage_report() -> dict:
     total = convertible = removable = 0
     songs = 0
     saving = 0.0
-    for d in LIB.iterdir() if LIB.exists() else []:
+    for d in LIB.iterdir() if library_ready() else []:
         if not d.is_dir() or d.name.startswith("."):   # fork（複審 P3-1）：.trash 不是歌
             continue
         songs += 1
@@ -3224,13 +3254,14 @@ def storage_info() -> dict:
             return True
     info = {"library": str(LIB), "models": str(MODELS),
             "library_default": LIB == DEFAULT_LIB, "models_default": MODELS == DEFAULT_MODELS,
-            "library_missing": not LIB.exists(), "drives": drives(),
-            "old": [p for p in cfg.get("storage_old", []) if cfg.get("storage_print", {}).get(p) and Path(p).exists() and not theirs(Path(p))],
+            "library_missing": not library_ready(), "drives": drives(),
+            "old": [p for p in cfg.get("storage_old", []) if cfg.get("storage_print", {}).get(p) and os.path.exists(p) and not theirs(Path(p))],
             "moving": STORAGE["moving"]}
     for k, p in (("library", LIB), ("models", MODELS)):
-        info[k + "_size"] = dir_size(p)[0] if p.exists() else 0
+        there = os.path.exists(p)   # fork：Path.exists() 在硬碟出錯時會丟例外，設定畫面就打不開、不能換位置
+        info[k + "_size"] = dir_size(p)[0] if there else 0
         try:
-            info[k + "_free"] = shutil.disk_usage(p if p.exists() else p.anchor).free
+            info[k + "_free"] = shutil.disk_usage(p if there else p.anchor).free
         except OSError:
             info[k + "_free"] = None
     return info
@@ -3253,7 +3284,7 @@ def move_storage(target: str, what: list[str], report) -> dict:
     tgt = Path(target.strip().strip('"'))
     if not tgt.is_absolute():
         raise UserError("請輸入完整的資料夾位置，例如 D:\\雷虎練唱台資料")
-    if not Path(tgt.anchor).exists():
+    if not os.path.exists(tgt.anchor):
         raise UserError(f"找不到磁碟 {tgt.anchor}")
     srcs = [(k, LIB if k == "library" else MODELS) for k in ("library", "models") if k in what]
     if not srcs:
@@ -3396,7 +3427,7 @@ def adopt_storage(path: str) -> dict:
     path 可以是含有 library／models 的資料夾，或 library 資料夾本身。"""
     global LIB, MODELS, _GPU_INFO
     p = Path(path.strip().strip('"'))
-    if not p.is_absolute() or not p.exists():
+    if not p.is_absolute() or not os.path.exists(p):
         raise UserError("找不到這個資料夾")
     lib = p / "library" if (p / "library").is_dir() else p
     # fork（S3 審查）：和 list_songs 一樣只算資料夾名是合法編號的，不然接用成功卻是空的歌曲庫

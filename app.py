@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import threading
+import time
 import webbrowser
 
 import pipeline as P
@@ -22,8 +23,10 @@ from leihu.web.background import (
     prefetcher,
     queue_saver,
     remove_duet_leftovers,
+    read_queue,
     restore_queue,
     resume_downloads,
+    retry_left,
     storage_cleaner,
     twp_fix_library,
     unfinished_sweep,
@@ -41,9 +44,28 @@ app = create_app()
 
 def restore():
     """2.4.4：排回上次的佇列要讀整個歌曲庫，放背景做，畫面不用等它。"""
-    with P.library_writer():   # fork（69）：搬移、換歌曲庫等排完才開始，不會把舊歌曲庫的工作排進新的
-        resume_downloads()
-        restore_queue()   # 先排回上次的佇列，queue_saver 才開始存新的
+    gen, misses = P.library_gen(), 0
+    # fork：歌曲庫在還沒接上的外接硬碟、queue.json 被鎖住：等讀得到再排。現在排的話每首都找不到，queue.json 會被存成空的
+    while (saved := read_queue() if P.library_ready() else None) is None and P.library_gen() == gen:
+        if P.library_ready():
+            misses += 1
+            if misses == 15:   # 歌曲庫在、等了約 30 秒：不是一時鎖住，留個紀錄才查得到為什麼佇列沒回來、下載沒有接著跑
+                P.log_error("restore", OSError("queue.json 一直讀不到，上次排的工作還沒排回來"))
+        time.sleep(2)
+    with P.library_writer_since(gen) as same:   # fork（69）：搬移、換歌曲庫等排完才開始，不會把舊歌曲庫的工作排進新的
+        if same:
+            left = resume_downloads()
+            queued = restore_queue(saved)   # 先排回上次的佇列，queue_saver 才開始存新的
+            if left:
+                P.log_error("resume_downloads", OSError(f"{len(left)} 首歌一時讀不到，讀得到再接著下載：{left[0]}"))
+    wait = 3
+    while same and (left or queued):
+        time.sleep(wait)
+        wait = min(60, wait * 2)
+        if left:
+            with P.library_writer_since(gen) as same:
+                left = resume_downloads() if same else []
+        queued = queued and retry_left(gen)
 
 
 def main():

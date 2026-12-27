@@ -3783,3 +3783,40 @@ def test_share_dialog_stays_open_while_exporting(page):
     _expect()(dlg).to_be_visible()
     page.click("#sh-close")
     _expect()(dlg).to_be_hidden()
+
+
+def test_unplugged_library_is_not_called_empty(page):
+    """歌曲庫在沒接上的外接硬碟：寫找不到資料夾，接上後按「重新讀取」就回來。原本寫「歌曲庫是空的」，像是歌全不見了。"""
+    gone = {"missing": True}
+    page.route("**/api/songs", lambda r: r.fulfill(json=[] if gone else r.fetch().json()))
+    page.route("**/api/storage/location", lambda r: r.fulfill(json={**r.fetch().json(), "library_missing": bool(gone.get("missing"))}))
+    page.goto("/")
+    expect = _expect()
+    msg = page.locator("#lib-missing")
+    expect(msg).to_contain_text("找不到歌曲庫的資料夾")
+    expect(page.locator("#songs")).not_to_contain_text("歌曲庫是空的")
+    gone.clear()
+    msg.get_by_role("button", name="重新讀取").click()
+    expect(msg).to_have_count(0)
+    expect(page.locator("#songs")).to_contain_text("測試歌一")
+    page.unroute("**/api/songs")   # 資料夾在、真的沒有歌：照舊
+    page.route("**/api/songs", lambda r: r.fulfill(json=[]))
+    page.reload()
+    expect(page.locator("#songs")).to_contain_text("歌曲庫是空的")
+    expect(msg).to_have_count(0)
+
+
+def test_closing_the_song_menu_cancels_the_pending_delete(page):
+    """按一次「刪除」後把選單關掉再打開：要重新按兩次，不會一按就刪。"""
+    page.goto("/")
+    more = page.get_by_role("button", name=f"「{SONGS[SID1]}」的更多操作")
+    delete = page.locator(f"#row-pop-{SID1} button.danger")
+    expect = _expect()
+    more.click()
+    delete.click()
+    expect(delete).to_contain_text("確定刪除？")
+    page.keyboard.press("Escape")
+    expect(delete).to_be_hidden()
+    more.click()
+    expect(delete).to_have_text("刪除", timeout=1000)   # 3 秒內：不是等它自己取消的
+    page.keyboard.press("Escape")
