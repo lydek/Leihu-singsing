@@ -224,7 +224,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     # 安裝檔：版號與測試版開關（3.14、3.15）
     ("installer/leihu.nsi", r"[-+]\s*!define (APPNAME|VERSION|REGKEY|INSTNAME|OUTNAME) .*", 11),
     ("installer/leihu.nsi", r"\+!(ifdef TEST_BUILD|else|endif)", 3),
-    ("installer/leihu.nsi", r"\+\s*;.*", 16),
+    ("installer/leihu.nsi", r"\+\s*;.*", 18),
     ("installer/leihu.nsi", r"[-+](OutFile|InstallDir|VIProductVersion) .*", 6),
     ("installer/leihu.nsi", r"\+\s*Delete \"\$INSTDIR\\\.test-install\"", 1),
     # 下一版第 4 批 38：停止程式時路徑用環境變數傳給 PowerShell、用 StartsWith 比對
@@ -263,7 +263,7 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("installer/leihu.nsi", r'\+\s*\$\{AndIfNot\} \$\{FileExists\} "\$INSTDIR\\(VERSION|\.test-install|setup\\install\.ps1|installed\.json|\.kept-data)"', 5),
     ("installer/leihu.nsi", r'\+\s*MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：.*', 1),
     ("installer/leihu.nsi", r'\+\s*Abort "請選其他安裝位置"', 1),
-    ("installer/leihu.nsi", r"\+\s*\$\{EndIf\}", 5),
+    ("installer/leihu.nsi", r"\+\s*\$\{EndIf\}", 6),
     # 解除安裝問要不要刪歌曲庫：預設按鈕、安靜模式都改成「否」（project-audit-2.4.4.2.md M4、M19）
     ("installer/leihu.nsi", r'-\s*MessageBox MB_YESNO\|MB_ICONQUESTION "要一併刪除歌曲庫、錄音與設定（含 API 金鑰）嗎？.*" IDYES all', 1),
     ("installer/leihu.nsi", r'\+\s*MessageBox MB_YESNO\|MB_ICONQUESTION\|MB_DEFBUTTON2 "要一併刪除歌曲庫、錄音與設定（含 API 金鑰）嗎？.*" /SD IDNO IDYES all', 1),
@@ -800,7 +800,18 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ('static/style.css', r'\+\ \ \.pick\-bar\ \.spacer\ \{\ display:\ none;\ \}', 1),
     ('static/style.css', r'\+\ \ \.pick\-bar\ >\ button:last\-child\ \{\ margin\-left:\ auto;\ \}', 1),
     # 全專案審查（ab08fc4）的修正
+    ('installer/leihu.nsi', r'\+\ \ \ \ ReadRegStr\ \$1\ HKCU\ "\$\{REGKEY\}"\ "InstallLocation"', 1),
+    ('installer/leihu.nsi', r'\+\ \ \ \ \$\{AndIf\}\ \$1\ ==\ \$INSTDIR', 1),
     ('static/style.css', r'\+:is\(\.stage\.nomel,\ body\.live\ \.stage\)\ \.loading\ \{\ inset:\ 0\ 0\ auto;\ margin:\ 0\ auto;\ width:\ fit\-content;\ max\-width:\ calc\(100%\ \-\ 180px\);\ padding:\ 6px\ 12px;\ background:\ var\(\-\-panel\);\ z\-index:\ 4;\ pointer\-events:\ none;\ display:\ block;\ white\-space:\ nowrap;\ overflow:\ hidden;\ text\-overflow:\ ellipsis;\ \}', 1),
+    ('installer/leihu.nsi', r'\-\ \ \ \ MessageBox\ MB_ICONEXCLAMATION\ "安裝沒有完成。\$\\r\$\\n\$\\r\$\\n請確認網路連線後重新執行安裝程式，選「是」接著安裝，已下載的部分不會重來。\$\\r\$\\n詳細紀錄：\$INSTDIR\\logs\\install\.log"', 1),
+    ('installer/leihu.nsi', r'\+\ \ \ \ \$\{If\}\ \$\{FileExists\}\ "\$SMPROGRAMS\\\$\{APPNAME\}\\\$\{APPNAME\}\ 修復與更新\.lnk"', 1),
+    ('installer/leihu.nsi', r'\+\ \ \ \ \ \ MessageBox\ MB_ICONEXCLAMATION\ "安裝沒有完成。\$\\r\$\\n\$\\r\$\\n請確認網路連線後，從開始功能表執行「\$\{APPNAME\}\ 修復與更新」，已下載的部分不會重來。\$\\r\$\\n詳細紀錄：\$INSTDIR\\logs\\install\.log"', 1),
+    ('installer/leihu.nsi', r'\+\ \ \ \ \$\{Else\}', 1),
+    ('installer/leihu.nsi', r'\+\ \ \ \ \ \ MessageBox\ MB_ICONEXCLAMATION\ "安裝沒有完成。\$\\r\$\\n\$\\r\$\\n請確認網路連線後重新執行安裝程式，選「是」接著安裝，已下載的部分不會重來。\$\\r\$\\n詳細紀錄：\$INSTDIR\\logs\\install\.log"', 1),
+    ('requirements-win.txt', r'\-imageio\-ffmpeg==0\.6\.0', 1),
+    ('requirements-win.txt', r'\+imageio\-ffmpeg==0\.8\.2', 1),
+    ('requirements-win.txt', r'\-pillow==11\.3\.0', 1),
+    ('requirements-win.txt', r'\+pillow==13\.0\.0', 1),
     ('static/style.css', r'\-\.rec\.live\ \{\ background:\ var\(\-\-bad\);\ color:\ \#fff;\ border\-color:\ var\(\-\-bad\);\ \}', 1),
     ('static/style.css', r'\+\.rec\.live\ \{\ background:\ var\(\-\-bad\);\ color:\ var\(\-\-panel\);\ border\-color:\ var\(\-\-bad\);\ \}', 1),
     ('static/style.css', r'\-\.stage\.nomel\ \.roll\-wrap,\ \.stage\.nomel\ \.split\ \{\ display:\ none;\ \}', 1),

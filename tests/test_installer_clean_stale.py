@@ -7,7 +7,7 @@ import importlib.util
 import re
 import shutil
 import subprocess
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import pytest
 
@@ -34,6 +34,16 @@ def test_every_top_level_module_is_packed_and_uninstalled():
     assert "app.py" in names
     assert set(re.findall(r"\.\./(\w+\.py)\b", (ROOT / "installer" / "build.sh").read_text("utf-8"))) == names
     assert set(re.findall(r'Delete "\$INSTDIR\\(\w+\.py)"', (ROOT / "installer" / "leihu.nsi").read_text("utf-8"))) == names
+
+
+def test_every_package_and_static_file_is_packed():
+    """leihu 多一個子套件、static 多一個檔案：安裝檔也要帶，不然只有從原始碼跑才正常。"""
+    out = subprocess.run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard", "leihu", "static"],
+                         cwd=ROOT, capture_output=True, check=True).stdout.decode()
+    files = [f for f in out.split("\0") if f]
+    assert "leihu/web/library.py" in files and "static/help.html" in files
+    globs = re.findall(r"\.\./((?:leihu|static)/[\w./*-]+)", (ROOT / "installer" / "build.sh").read_text("utf-8"))
+    assert [f for f in files if not any(PurePosixPath(f).match(g) for g in globs)] == []
 
 
 class _Dist:

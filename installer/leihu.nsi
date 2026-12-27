@@ -213,7 +213,15 @@ Section "Install"
   ${EndIf}
   ExecWait '"$PS" -NoProfile -ExecutionPolicy Bypass -File "$INSTDIR\setup\install.ps1" -AppDir "$INSTDIR"$1' $0
   ${If} $0 != 0
-    MessageBox MB_ICONEXCLAMATION "安裝沒有完成。$\r$\n$\r$\n請確認網路連線後重新執行安裝程式，選「是」接著安裝，已下載的部分不會重來。$\r$\n詳細紀錄：$INSTDIR\logs\install.log"
+    ; fork：從程式裡更新時，安裝檔在暫存資料夾，使用者找不到；裝過的電腦有「修復與更新」。
+    ; 捷徑修的是最後裝完的那一份：正在裝的就是那個資料夾才叫他用
+    ReadRegStr $1 HKCU "${REGKEY}" "InstallLocation"
+    ${If} ${FileExists} "$SMPROGRAMS\${APPNAME}\${APPNAME} 修復與更新.lnk"
+    ${AndIf} $1 == $INSTDIR
+      MessageBox MB_ICONEXCLAMATION "安裝沒有完成。$\r$\n$\r$\n請確認網路連線後，從開始功能表執行「${APPNAME} 修復與更新」，已下載的部分不會重來。$\r$\n詳細紀錄：$INSTDIR\logs\install.log"
+    ${Else}
+      MessageBox MB_ICONEXCLAMATION "安裝沒有完成。$\r$\n$\r$\n請確認網路連線後重新執行安裝程式，選「是」接著安裝，已下載的部分不會重來。$\r$\n詳細紀錄：$INSTDIR\logs\install.log"
+    ${EndIf}
     Abort "安裝沒有完成"
   ${EndIf}
 

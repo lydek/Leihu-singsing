@@ -3,7 +3,7 @@
 伺服器在子行程跑 `python app.py`，用環境變數隔離（和 tests/conftest.py 同一組 S28 開關）：
 資料放這次的暫存資料夾、不跑背景工作、佇列只排隊、不開外部程式；帶 --parent-pid，pytest 被強制結束時伺服器跟著結束。
 歌曲庫先放兩首合成的歌（靜音分軌、空旋律），練唱畫面打得開；第一首帶一筆評好分的錄音，分享視窗打得開。
-測的是新前端（static/v2）：沒建置時直接失敗，不會默默改測已廢棄的舊前端。
+測的是新前端（static/v2）：沒建置時直接失敗（/ 只回 503）。
 playwright 在 fixture 裡才 import：平常的 uv run pytest 不用裝 e2e group。
 """
 
