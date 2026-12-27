@@ -1,7 +1,8 @@
 <script setup lang="ts">
 // 對照 static/index.html #view-practice 的「我的演唱」面板
-import { onMounted, reactive, ref, watch } from "vue";
+import { onMounted, ref, watch } from "vue";
 import { toast } from "../lib/api";
+import { useArm } from "../lib/arm";
 import { spaceForButton } from "../lib/dialogs";
 import { fmt } from "../lib/util";
 import { changeVariant, loopLine, S, seek } from "../practice/engine";
@@ -30,13 +31,8 @@ function takeSpace(e: KeyboardEvent, t: any) {
 }
 const worst = () => ((S.take?.lines || []) as any[]).slice().sort((a, b) => a.acc - b.acc).slice(0, 3);
 
-// 刪除要按兩次（3 秒內）
-const armed = reactive({ tk: false, del: false });
-function armOr(k: "tk" | "del", run: () => void) {
-  if (!armed[k]) { armed[k] = true; setTimeout(() => (armed[k] = false), 3000); return; }
-  armed[k] = false; run();
-}
-watch(() => S.take?.id, () => (armed.del = false));   // 換了錄音：上一筆的「確定刪除？」不能沿用（原版每次選錄音都重建按鈕）
+const { armed, confirm2, reset } = useArm();   // 刪除要按兩次（3 秒內）
+watch([() => S.song?.id, () => S.take?.id, () => MIC.tkOn, () => [...MIC.picked].join()], reset);   // 換了錄音、改了勾選：上一次的「確定刪除？」不能沿用
 const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY ${fmtKey(k)}`); };
 </script>
 
@@ -80,7 +76,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
     <div v-show="MIC.takes.length >= 2" id="takes-bar" class="row takes-bar">
       <button v-show="!MIC.tkOn" id="tk-select" class="ghost" @click="tkSelect(true)">選取多筆</button>
       <span v-show="MIC.tkOn" id="tk-tools"><button id="tk-all" class="ghost" @click="tkAll">{{ MIC.picked.size === MIC.takes.length ? "全不選" : "全選" }}</button><button id="tk-del" class="ghost danger" :disabled="!MIC.picked.size"
-        @click="armOr('tk', tkDelete)">{{ armed.tk ? `確定刪除 ${MIC.picked.size} 筆？` : MIC.picked.size ? `刪除選取的 ${MIC.picked.size} 筆` : "刪除選取的錄音" }}</button><button id="tk-cancel" class="ghost" @click="tkSelect(false)">取消</button></span>
+        @click="confirm2('tk') && tkDelete()">{{ armed === 'tk' ? `確定刪除 ${MIC.picked.size} 筆？` : MIC.picked.size ? `刪除選取的 ${MIC.picked.size} 筆` : "刪除選取的錄音" }}</button><button id="tk-cancel" class="ghost" @click="tkSelect(false)">取消</button></span>
     </div>
     <div id="takes" class="takes">
       <p v-if="!MIC.takes.length" class="hint">還沒有錄音。按「錄音」開始唱，唱完按「停止」就會自動評分。</p>
@@ -100,7 +96,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
           <!-- 評分中、失敗，或沒有偵測到歌聲：都要能刪除或重新評分，不會卡住 -->
           <p class="hint">{{ S.take.status === "scoring" ? "評分中…（如果一直停在這裡，可以按「重新評分」）"
             : S.take.error || "沒有偵測到歌聲：錄音音量太小，或這段沒有唱到。請確認麥克風選對、唱歌時音量表有動。" }}</p>
-          <div class="row"><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="armOr('del', () => deleteTake(S.take.id))">{{ armed.del ? "確定刪除？" : "刪除這次錄音" }}</button></div>
+          <div class="row"><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="confirm2('del') && deleteTake(S.take.id)">{{ armed === 'del' ? "確定刪除？" : "刪除這次錄音" }}</button></div>
         </template>
         <template v-else>
           <div v-if="S.take.key_hint && S.take.key_hint.shift" class="key-hint warn"><span>這次錄音大多比 KEY {{ fmtKey(S.take.key) }} {{ S.take.key_hint.shift > 0 ? "高" : "低" }} {{ Math.abs(S.take.key_hint.shift) }} 個半音（已排除八度差，佔 {{ Math.round(S.take.key_hint.share * 100) }}%），建議改成 KEY {{ fmtKey(S.take.key_hint.suggest) }}。</span><button class="primary" id="take-key" @click="takeKey(S.take.key_hint.suggest)">改用 KEY {{ fmtKey(S.take.key_hint.suggest) }}</button></div>
@@ -110,7 +106,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
             <div v-for="(l, k) in worst()" :key="k" class="line" role="group" :aria-label="l.text"><button class="ghost" :title="l.text" @click="seek(Math.max(0, l.t - 1))">{{ fmt(l.t, 0) }}　{{ l.text }}</button><button class="ghost" title="反覆播放這一句" @click="loopLine(l.t)">循環</button><span class="num">{{ Math.round(l.acc * 100) }}%・{{ l.mean > 0 ? "+" : "" }}{{ Math.round(l.mean) }}¢</span></div>
           </div>
           <div class="row">
-            <button id="share-take" class="primary" @click="openShare(S.take)">匯出／分享這次演唱</button><button id="coach" :disabled="MIC.coachBusy" @click="coach">請 Claude 給練習建議</button><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="armOr('del', () => deleteTake(S.take.id))">{{ armed.del ? "確定刪除？" : "刪除這次錄音" }}</button></div>
+            <button id="share-take" class="primary" @click="openShare(S.take)">匯出／分享這次演唱</button><button id="coach" :disabled="MIC.coachBusy" @click="coach">請 Claude 給練習建議</button><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="confirm2('del') && deleteTake(S.take.id)">{{ armed === 'del' ? "確定刪除？" : "刪除這次錄音" }}</button></div>
           <div v-show="MIC.coach" class="coach">{{ MIC.coach }}</div>
         </template>
       </template>

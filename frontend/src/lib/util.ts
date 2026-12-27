@@ -4,9 +4,9 @@ export const NAMES = ["C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#"
 export const noteName = (m: number) =>
   NAMES[((Math.round(m) % 12) + 12) % 12] + (Math.floor(Math.round(m) / 12) - 1);
 
-// 秒數 → 分:秒
+// 秒數 → 分:秒。先四捨五入再進位分鐘，59.96 秒才不會變成 0:60.0
 export const fmt = (t: number, dec = 1) => {
-  t = Math.max(0, t);
+  t = Math.round(Math.max(0, t) * 10 ** dec) / 10 ** dec;
   const m = Math.floor(t / 60);
   const s = t - m * 60;
   return `${m}:${s.toFixed(dec).padStart(dec ? dec + 3 : 2, "0")}`;

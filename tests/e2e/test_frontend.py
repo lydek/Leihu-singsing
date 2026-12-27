@@ -1394,6 +1394,65 @@ def test_take_row_keyboard_space_selects_once(page):
     _played(page, False)
 
 
+def test_batch_delete_asks_again_after_the_selection_changes(page):
+    """Codex 全面審查：批次刪錄音按了第一次，又改勾選：要重新確認，不能直接刪掉後來勾的。"""
+    page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    takes = {"takes": [{"id": x * 8, "score": 80, "status": "done", "created": 1700000000 + i, "duration": 30, "key": 0, "speed": 1}
+                       for i, x in enumerate("abc")]}
+    page.route(re.compile(rf"/api/songs/{SID1}$"), lambda r: r.fulfill(json=r.fetch().json() | takes))
+    sent = []
+    page.route("**/takes/delete", lambda r: (sent.append(r.request.post_data_json["ids"]), r.fulfill(json={"ok": True}))[1])
+    page.reload()
+    _open_song(page, SID1)
+    row, btn = page.locator("#takes .take"), page.locator("#tk-del")
+    expect(row).to_have_count(3)
+    page.click("#tk-select")
+    row.nth(0).click()
+    btn.click()
+    expect(btn).to_contain_text("確定刪除")
+    row.nth(1).click()
+    expect(btn).to_have_text("刪除選取的 2 筆", timeout=1500)   # 3 秒後本來就會自己變回去，不能等那麼久
+    btn.click()
+    page.click("#tk-all")
+    expect(btn).to_have_text("刪除選取的 3 筆", timeout=1500)
+    assert sent == []
+    btn.click()
+    btn.click()
+    page.wait_for_function("() => document.querySelector('#tk-tools').style.display === 'none'")
+    assert [len(x) for x in sent] == [3]
+
+
+def test_setlist_deletes_the_ticked_songs_even_if_another_window_deleted_some(page):
+    """Codex 全面審查：別的視窗剛刪掉第一首，這裡照舊畫面勾第二首：刪的是勾的那首。"""
+    expect = _expect()
+    page.goto("/")
+    page.request.post("/api/setlist/clear")
+    try:
+        for x in "甲乙丙":
+            assert page.request.post("/api/setlist/add", data={"id": x, "title": x}).ok
+        page.click("#lib-more-btn")
+        page.click("#lib-setlist")
+        items = page.locator("#sl-items label")
+        expect(items).to_have_count(3)
+        page.request.post("/api/setlist/remove", data={"idx": [0]})   # 另一個視窗
+        items.nth(1).click()
+        page.click("#sl-del")
+        page.click("#sl-del")
+        expect(items).to_have_count(1)
+        expect(items).to_contain_text("丙")
+        expect(page.locator("#toast")).to_have_text("已刪除 1 首")
+        page.request.post("/api/setlist/remove", data={"idx": [0]})   # 勾的那首已經被另一個視窗刪掉
+        items.click()
+        page.click("#sl-del")
+        page.click("#sl-del")
+        expect(items).to_have_count(0)
+        expect(page.locator("#toast")).to_have_text("勾的歌已經在別的視窗刪掉了")
+    finally:
+        page.request.post("/api/setlist/clear")
+
+
 def _box(page, selector: str) -> dict:
     return page.locator(selector).evaluate("e => { const r = e.getBoundingClientRect(); return { top: r.top, bottom: r.bottom, width: r.width }; }")
 
@@ -3052,7 +3111,18 @@ def test_exporting_does_not_block_leaving_the_page(page):
     page.goto("/")
     _expect()(page.locator("#jobs")).to_contain_text("50%")   # 狀態已經拿到
     assert page.evaluate("dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+    page.evaluate("dispatchEvent(new Event('pywebviewready'))")
+    page.wait_for_function("window.busy.length")   # 真的有告訴桌面版
     assert page.evaluate("window.busy.every(w => w === '')")
+
+
+def _next(page, held: list):
+    """等到有請求被扣住，取出來。"""
+    for _ in range(100):
+        if held:
+            return held.pop()
+        page.wait_for_timeout(50)
+    raise AssertionError("5 秒內沒有送出請求")
 
 
 def test_batch_keeps_what_was_pasted_while_adding(page):
@@ -3076,8 +3146,7 @@ def test_batch_keeps_what_was_pasted_while_adding(page):
             page.fill("#yt-url", new)
             page.locator("#yt-url").press("Enter")
             expect(text).to_have_value(new)
-        page.wait_for_timeout(50)
-        held.pop().fulfill(json={"added": 1, "updated": 0, "skipped": 0})
+        _next(page, held).fulfill(json={"added": 1, "updated": 0, "skipped": 0})
         expect(page.locator(".batch-item")).to_have_count(0)
         if new:
             expect(dlg).to_be_visible()
@@ -3086,6 +3155,30 @@ def test_batch_keeps_what_was_pasted_while_adding(page):
     expect(dlg).to_be_hidden()   # 沒有再貼別的：照舊清空、關掉
     page.click("#batch-open")
     expect(text).to_have_value("")
+
+
+def test_batch_keeps_what_was_pasted_while_searching(page):
+    """查詢還沒回來時又貼了另一份歌單：列出來的是舊的，按「加入」不能把還沒查詢的新歌單清掉。"""
+    expect, held = _expect(), []
+    page.route("**/api/youtube/resolve", lambda r: held.append(r))
+    page.route("**/api/youtube/batch", lambda r: r.fulfill(json={"added": 1, "updated": 0, "skipped": 0}))
+    page.goto("/")
+    expect(page.locator(".song").first).to_be_visible()
+    page.evaluate("document.body.classList.add('yt-on')")
+    text = page.locator("#batch-text")
+    page.click("#batch-open")
+    text.fill("晴天")
+    page.click("#batch-resolve")
+    page.click("#batch-close")
+    page.fill("#yt-url", "七里香")
+    page.locator("#yt-url").press("Enter")
+    expect(text).to_have_value("七里香")
+    _next(page, held).fulfill(json={"items": [{"url": "u", "title": "晴天", "duration": 200}]})
+    expect(page.locator(".batch-item")).to_have_count(1)
+    page.click("#batch-add")
+    expect(page.locator(".batch-item")).to_have_count(0)
+    expect(page.locator("#batch-dlg")).to_be_visible()
+    expect(text).to_have_value("七里香")
 
 
 def test_long_queue_scrolls_by_itself(page):
@@ -3448,6 +3541,21 @@ def test_space_resumes_a_paused_tapping(page, lyrics):
     page.click("#tap-stop")
     expect(page.locator("#toast")).to_contain_text("已還原")
     page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
+
+
+def test_fine_tune_asks_about_a_half_done_tapping(page, lyrics):
+    """打點到一半打開逐字微調：先問要保留還是還原、結束打點；不然關掉後的下一下打點會把微調好的時間蓋掉。"""
+    lyrics(TAP_LRC)
+    _start_tap(page)
+    expect, asked = _expect(), []
+    page.keyboard.press(" ")
+    expect(page.locator("#tap-next")).to_have_text("第2句")
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+    page.click("#ft-open2")
+    expect(page.locator("#ft-done")).to_be_visible()
+    assert len(asked) == 1 and "要保留打好的時間嗎" in asked[0]
+    page.click("#ft-done")
+    expect(page.locator("#tapbox")).to_be_hidden()
 
 
 def test_space_while_tapping_keeps_waiting_for_the_audio(page, lyrics):

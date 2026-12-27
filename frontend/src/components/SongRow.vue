@@ -5,6 +5,7 @@ import { api, toast } from "../lib/api";
 import { pollJobs } from "../lib/jobs";
 import { DLG } from "../lib/dialogs";
 import { deleteSong, LIB, loadSongs, openSong, prioritize, repitch } from "../lib/library";
+import { useArm } from "../lib/arm";
 import { popToggle } from "../lib/pops";
 import { app, pitchOutdated, type Song } from "../lib/state";
 import { fmt, keyText } from "../lib/util";
@@ -37,15 +38,10 @@ const fine = () => run(async () => {
 });
 // 2.4.0（上游 96eea6f、9b4d245）：刪除要按兩次，3 秒內再按一次才刪
 // fork：第一次按改按鈕文字（同刪除分類），寫出錄音也會一起刪；只跳 toast 容易沒看到
-const armed = ref(false);
+const { armed, confirm2, reset } = useArm();
 const takes = computed(() => (props.s.takes || 0) + unsentTakes(props.s.id));   // 還沒存到的也會一起不見
-let armT: number | undefined;
 async function del() {
-  if (!armed.value) {
-    armed.value = true; armT = window.setTimeout(() => (armed.value = false), 3000);
-    return;
-  }
-  clearTimeout(armT); armed.value = false;
+  if (!confirm2()) return;
   try {
     await deleteSong(props.s.id);
     if (app.song?.id === props.s.id) app.song = null;
@@ -77,7 +73,7 @@ const doTodo = (x: Todo) => { todoPop.value?.hidePopover(); moreBtn.value?.focus
 const fromMore = (fn: () => void) => { morePop.value?.hidePopover(); moreBtn.value?.focus(); fn(); };
 // 這一列被拿掉（刪除、改名後不在搜尋結果）時焦點在列裡，交給搜尋框，不掉到頁面上
 const rowEl = ref<HTMLElement>();
-onBeforeUnmount(() => { clearTimeout(armT); if (rowEl.value?.contains(document.activeElement)) document.getElementById("lib-q")?.focus(); });
+onBeforeUnmount(() => { if (rowEl.value?.contains(document.activeElement)) document.getElementById("lib-q")?.focus(); });
 // 背景處理完提醒剩不到兩項時，「待處理」會被換掉：焦點在裡面就先給「⋯」，選單也收起來
 const todoWrap = ref<HTMLElement>();
 watch(() => todos.value.length < 2, few => {
@@ -86,7 +82,7 @@ watch(() => todos.value.length < 2, few => {
   todoPop.value?.hidePopover();
 });
 // 選單開關就取消「確定刪除？」，再打開不會一按就刪（很快關了又開時瀏覽器只發一次 newState 為 open 的 toggle）
-const moreToggle = (e: Event) => { popToggle(e); clearTimeout(armT); armed.value = false; };
+const moreToggle = (e: Event) => { popToggle(e); reset(); };
 // 用 Tab 離開選單就收起來，不留一個開著的選單
 const leave = (pop: HTMLElement | undefined, e: FocusEvent) => {
   if (!(e.currentTarget as Element).contains(e.relatedTarget as Node | null)) pop?.hidePopover();

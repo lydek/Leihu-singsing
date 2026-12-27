@@ -53,7 +53,8 @@ export function orderedLrc(text: string) {
   }).sort((a, b) => a.at - b.at).map(x => x.l);
 }
 
-export const lrcTime = (t: number) => { t = Math.max(0, t); const m = Math.floor(t / 60); return `${String(m).padStart(2, "0")}:${(t - m * 60).toFixed(2).padStart(5, "0")}`; };
+// 先四捨五入到 0.01 秒再進位分鐘（和 leihu/lyrics_text.py 的 fmt_lrc_time 一樣），59.996 秒才不會變成 00:60.00
+export const lrcTime = (t: number) => { const cs = Math.round(Math.max(0, t) * 100), m = Math.floor(cs / 6000); return `${String(m).padStart(2, "0")}:${((cs - m * 6000) / 100).toFixed(2).padStart(5, "0")}`; };
 /* 2.4.2（上游 b18d838）：歌詞文字框平常不顯示逐字時間標記（<01:23.45>），改字或改句子時間時逐字時間自動保留 */
 const LRC_TAG = /<\d+:\d+(?:\.\d+)?>/g;
 const LINE_RE = /^\[(\d+):(\d+(?:\.\d+)?)\](.*)$/;

@@ -487,6 +487,23 @@ def setlist(app_module):
         p.unlink()
 
 
+@pytest.mark.parametrize("past", [False, True])
+def test_setlist_remove_deletes_the_songs_that_were_ticked(setlist, app_module, past):
+    """Codex 全面審查：兩個視窗開著同一場，一邊刪了第一首，另一邊照舊畫面刪第二首：刪的要是勾的那首，不是現在的第二首。"""
+    live, old = setlist
+    client = app_module.app.test_client()
+    d = {"started": 1.5, "items": [{"t": i + 0.123456, "id": x, "title": x} for i, x in enumerate("ABC")]}
+    path = live.SETLIST_DIR / old if past else live.SETLIST_PATH
+    path.write_text(json.dumps(d), "utf-8")
+    url = f"/api/setlist?file={old}" if past else "/api/setlist"
+    a, b, _c = client.get(url).json["items"]   # 兩邊看到的
+    send = lambda *items: client.post("/api/setlist/remove", json={"file": old if past else None, "t": [x["t"] for x in items]})   # noqa: E731
+    assert send(a).json == {"left": 2, "removed": 1} and send(b).json == {"left": 1, "removed": 1}
+    assert send(a).json == {"left": 1, "removed": 0}   # 已經在別的視窗刪掉：畫面不能說「已刪除 1 首」
+    assert [x["id"] for x in client.get(url).json["items"]] == ["C"]
+    assert send().status_code == 400
+
+
 @pytest.mark.parametrize("body", ["[]", "null", '{"items": 3}'])
 def test_f3_r3_setlist_files_that_are_not_setlists(setlist, app_module, body):
     live, old = setlist

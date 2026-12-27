@@ -13,7 +13,7 @@ let micCtx: AudioContext | null = null;
 const mc = () => (micCtx ||= new AudioContext());
 
 /* 停止後還沒存到的一段錄音。整段過程都是同一個物件，用物件本身認：另一個歌曲庫裡可能有同編號的歌。gen：開始錄的時候的 libGen */
-type Unsent = { song: string; gen: number; fd?: FormData };
+type Unsent = { song: string; gen: number; mine: number; fd?: FormData };   // mine：停止錄音那時的 intent
 
 /* 畫面狀態 */
 export const MIC = reactive({
@@ -466,7 +466,7 @@ export async function uploadTake(r: Rec) {
   finally { settle(up); }
 }
 const track = (r: Rec) => {
-  if (!r.up) MIC.uploading.push(r.up = markRaw({ song: r.song, gen: r.gen }));   // markRaw：Vue 包過的和原本的比不相等
+  if (!r.up) MIC.uploading.push(r.up = markRaw({ song: r.song, gen: r.gen, mine: ++intent }));   // markRaw：Vue 包過的和原本的比不相等
   return r.up;
 };
 const dropped = (t: Unsent) => !MIC.uploading.includes(t);   // 收尾、等著重傳的時候那首歌刪掉了
@@ -483,7 +483,7 @@ export function dropTakesOf(song: string) {
 /** 按「再傳一次」 */
 export function resendLost() {
   return Promise.all(MIC.lost.splice(0).map(async t => {
-    MIC.uploading.push(t);
+    MIC.uploading.push(t); t.mine = ++intent;
     try { await sendTake(t); }
     catch (e: any) { toast(e.message); }
     finally { settle(t); }
@@ -491,7 +491,7 @@ export function resendLost() {
 }
 // 上傳到錄音當時的那首（上傳前換歌也存對地方）
 async function sendTake(t: Unsent) {
-  const { song, gen } = t;
+  const { song, gen, mine } = t;
   // fork（F5）：伺服器暫時連不上或出錯時留著錄音、過一下再傳，不要唱完就沒了；伺服器明確拒絕（4xx）才放棄
   let res: any;
   for (let i = 0; ; ) {
@@ -517,7 +517,7 @@ async function sendTake(t: Unsent) {
   if (S.song?.id === song && !rec) MIC.last = res.id;
   await refreshTakes();   // 換歌了也照常：refreshTakes 讀的是現在這首，評分完再刷新一次
   await waitJob(res.job);
-  await refreshTakes(S.song?.id === song ? res.id : undefined);   // 還是同一首才選取剛錄的
+  await refreshTakes(S.song?.id === song ? res.id : undefined, mine);   // 還是同一首才選取剛錄的
 }
 export function encodeWav(x: Float32Array, sr: number) {
   const n = x.length, buf = new ArrayBuffer(44 + n * 2), v = new DataView(buf);
@@ -531,7 +531,10 @@ export function encodeWav(x: Float32Array, sr: number) {
 }
 
 /* 錄音列表與評分 */
-export async function refreshTakes(selectId?: string) {
+let loading = "";   // 正在載入的那筆
+let intent = 0;   // 最後一次想看哪筆：自己點選、錄完、按重新評分都算一次
+/** selectId：評分完的那筆。mine 是停止錄音（或按重新傳送、重新評分）那時的 intent：之後又點了別筆、錄了新的就不換過去；沒在看哪筆、看的就是這筆則照換 */
+export async function refreshTakes(selectId?: string, mine = -1) {
   if (!S.song) return;
   const sid = S.song.id, gen = libGen;
   let song: any;
@@ -542,7 +545,8 @@ export async function refreshTakes(selectId?: string) {
   if (e) e.takes = (song.takes || []).length;
   if (S.song?.id !== sid) return;   // 回應前已換歌
   renderTakes(song.takes);
-  if (selectId) selectTake(selectId);
+  // 等清單回來才比：等的時候也可能點了別筆，或較新的那筆先評分完
+  if (selectId && (mine === intent || [undefined, selectId].includes(loading || S.take?.id))) selectTake(selectId, true);
 }
 export function renderTakes(takes: any[] | undefined) {
   MIC.takes = takes || [];
@@ -568,17 +572,23 @@ export async function tkDelete() {
 export async function rescoreTake(id: string, quiet?: boolean) {
   try {
     if (!quiet) toast("重新分析這次錄音…");
-    const sid = S.song!.id;
+    const sid = S.song!.id, mine = ++intent;
     const r = await api(`/api/songs/${sid}/takes/${id}/rescore`, { json: {} });
     await waitJob(r.job);
     if (S.song?.id !== sid) return;   // 評分時換了歌：這筆錄音不在現在這首的清單裡
-    await refreshTakes(id);
+    await refreshTakes(id, mine);
   } catch (e: any) { toast(e.message); }
 }
 const rescored: Record<string, boolean> = {};
 let takeReq = 0;
-export async function selectTake(id: string) {
-  const sid = S.song!.id, req = ++takeReq;   // 快速點兩筆：只有最後點的那筆有效
+export async function selectTake(id: string, auto = false) {   // auto：評分完程式自己選的
+  if (!auto) intent++;
+  const req = ++takeReq;   // 快速點兩筆：只有最後點的那筆有效
+  loading = id;
+  try { await loadTake(id, req); } finally { if (req === takeReq) loading = ""; }
+}
+async function loadTake(id: string, req: number) {
+  const sid = S.song!.id;
   let t: any;
   try { t = await api(`/api/songs/${sid}/takes/${id}`); }
   catch (e: any) { if (S.song?.id === sid && req === takeReq) toast(e.message); return; }

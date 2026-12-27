@@ -58,6 +58,26 @@ globalThis.fetch = (async (url: string) => json(url.startsWith("/api/status")
 await pollJobs(); await settle();
 assert.match(toastState.msg, /1 首沒有全部轉換/);
 
+/* 錄音評分完：正在看別筆就只更新清單，沒有在看別筆才選這一筆 */
+{
+  const { S } = await import("../src/practice/engine.ts");
+  const got: string[] = [];
+  let n = 0;
+  for (const [take, want] of [[null, true], [{ id: "mine" }, true], [{ id: "other" }, false]] as const) {
+    got.length = 0; n++;
+    S.song = { id: "s" } as any; S.take = take as any;
+    globalThis.fetch = (async (url: string) => {
+      got.push(url);
+      return url.startsWith("/api/status") ? json({ jobs: [{ id: `t${n}`, kind: "take", label: "mine", song: "s", status: "done" }] })
+        : url === "/api/songs/s" ? json({ takes: [] }) : url.endsWith("/takes/mine") ? json({ id: "mine", status: "scoring" }) : json([]);
+    }) as any;
+    await pollJobs(); await settle(); await settle();
+    assert.equal(got.includes("/api/songs/s"), true);
+    assert.equal(got.includes("/api/songs/s/takes/mine"), want, JSON.stringify(take));
+  }
+  S.song = null as any; S.take = null;
+}
+
 /* 檔案大小：空的歌曲庫是 0，不是 0.1 */
 const { gb } = await import("../src/lib/storage.ts");
 assert.deepEqual([0, 5e4, 5.2e7, 2.34e9].map(gb), ["0 MB", "0.1 MB", "52.0 MB", "2.3 GB"]);
