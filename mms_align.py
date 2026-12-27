@@ -282,12 +282,12 @@ def _romanize(units: list[tuple[int, str]]) -> list[str]:
 # ───────────────────────── 聲音 ─────────────────────────
 def load_vocal(d: Path, back_ranges=None) -> np.ndarray:
     """主唱人聲 16 kHz 單聲道，back_ranges 的段落把合音軌也加進來（平常是整首，見 mms_align_lines），唱在合音軌的歌詞才對得到。"""
-    import soundfile as sf
+    from leihu import sound as sf
     import torch
     import torchaudio.functional as AF
 
     def rd(p):
-        y, sr = sf.read(str(p), dtype="float32", always_2d=True)
+        y, sr = sf.read(str(p), dtype="float32", always_2d=True, to=SR)
         return AF.resample(torch.from_numpy(y.mean(axis=1)), sr, SR).numpy()
     lead = next((d / f"lead{e}" for e in (".flac", ".wav") if (d / f"lead{e}").exists()), None)
     if lead is None:
@@ -427,7 +427,7 @@ def force_align(em, frame_s: float, lines: list[str], models: Path, device: str,
 
 
 def _rms(d: Path, name: str):
-    import soundfile as sf
+    from leihu import sound as sf
     p = next((d / f"{name}{e}" for e in (".flac", ".wav") if (d / f"{name}{e}").exists()), None)
     if p is None:
         return None

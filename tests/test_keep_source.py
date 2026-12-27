@@ -94,6 +94,23 @@ def test_decoded_source_is_what_mix_would_have_been(P, kept, tmp_path):
     assert got.parent == out and got.read_bytes() == want.read_bytes()
 
 
+def test_unchecked_mix_is_decoded_before_the_separation_packages_open_it(P, song, tmp_path, monkeypatch):
+    """分離套件自己用 libsndfile 開檔：別人給的歌曲庫裡，改了副檔名的 mix 不能把路徑直接交給它。"""
+    y = _tone(P.SR, 2)
+    sf.write(str(song / "mix.flac"), y, P.SR, format="FLAC", subtype="PCM_16")
+    assert P.decode_mix(song, tmp_path) == song / "mix.flac"
+    sf.write(str(song / "mix.flac"), y, P.SR, format="W64", subtype="PCM_16")
+    got = P.decode_mix(song, tmp_path)
+    assert got.parent == tmp_path and sf.info(str(got)).format == "FLAC"
+
+    import leihu.audio_io as A
+
+    sf.write(str(song / "mix.flac"), y, P.SR, format="FLAC", subtype="PCM_16")
+    monkeypatch.setattr(A, "MAX_PCM", y.size * 2)   # 很小的 FLAC 也能解出幾十 GB：不交給會整檔讀的套件
+    with pytest.raises(P.UserError, match="太長"):
+        P.decode_mix(song, tmp_path)
+
+
 @pytest.mark.parametrize("ext", ["tmp", "part", "part-frag3"])
 def test_users_file_may_be_called_tmp(P, song, ext):
     """搬移歌曲庫不搬這種名稱的檔案，定期清理會刪掉：不能留成唯一的原曲。"""
@@ -240,11 +257,9 @@ def _start_late(path, n):
 
 
 def test_unreadable_source_says_why(P, song, monkeypatch):
-    """m4a 只能靠 ffmpeg 讀：找不到時 audioread 的例外沒有文字，畫面不能只寫「AI 分離失敗，保留原本的分軌：」。"""
-    from audioread.exceptions import NoBackendError
-
+    """m4a 只能靠 ffmpeg 讀：找不到時要說需要安裝 ffmpeg，不能只寫「AI 分離失敗，保留原本的分軌：」加上看不懂的錯誤。"""
     (song / "source.m4a").write_bytes(b"x")
-    monkeypatch.setattr(P, "read_audio", lambda *a, **k: (_ for _ in ()).throw(NoBackendError()))
+    monkeypatch.setattr(P, "ffmpeg_path", lambda: None)
     with pytest.raises(P.UserError, match=r"無法讀取這個音訊檔（\.m4a）.*ffmpeg"):
         P.read_mix(song)
 

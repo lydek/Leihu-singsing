@@ -233,7 +233,7 @@ def mixdown(sid):
     if not P.variant_ready(d, key, speed):
         raise P.UserError("這個 KEY／速度的版本還沒準備好，請先播放一次再匯出")
     import numpy as np
-    import soundfile as sf
+    from leihu import sound as sf
     vol = body_field(body, "vol", dict, {})
     gains = {k: min(2.0, max(0.0, num_arg(vol.get(k, 1.0) or 0, float, "音量"))) for k in P.STEMS}
     if not any(gains.values()):

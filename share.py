@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
+from leihu import sound as sf
 
 import pipeline as P
 
@@ -92,7 +92,7 @@ def vocal_track(d: Path, tid: str, opts: dict, sr: int, length: int) -> np.ndarr
     有殘響是雙聲道 (2, length)，沒有殘響或沒做美化是單聲道 (length,)。"""
     info = load_take(d, tid)
     speed = float(info.get("speed", 1.0))
-    voc, vsr = sf.read(str(d / "takes" / f"{tid}.wav"), dtype="float32", always_2d=True)
+    voc, vsr = sf.read(str(d / "takes" / f"{tid}.wav"), dtype="float32", always_2d=True, to=sr)
     voc = _resample(voc.mean(axis=1), vsr, sr)
     v = polish_vocal(voc[None, :], sr, opts.get("reverb", "light")) if opts.get("polish", True) else voc[None, :]
     peak = float(np.percentile(np.abs(v[:, :len(voc)]), 99.9)) or 1.0   # 只看錄音本身，後面的殘響尾音不算

@@ -3,7 +3,7 @@
 
 
 def ffmpeg_path() -> str | None:
-    """找 ffmpeg：系統安裝的，或 imageio-ffmpeg 附帶的。並讓 librosa/audioread 也找得到。"""
+    """找 ffmpeg：系統安裝的，或 imageio-ffmpeg 附帶的。並放進 PATH，讓 audio-separator 也找得到。"""
     found = shutil.which("ffmpeg")
     if found:
         return found

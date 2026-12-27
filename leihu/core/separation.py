@@ -830,7 +830,7 @@ def undo_misplaced_lead(d: Path) -> float:
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
     if not lp.exists() or not bp.exists():
         return 0.0
-    lead, back = read_audio(lp, fallback=False), read_audio(bp, fallback=False)   # fork（70）：讀自己的分軌不退回 audioread
+    lead, back = read_audio(lp, fallback=False), read_audio(bp, fallback=False)   # fork（70）：讀自己的分軌不改用 ffmpeg
     n = min(lead.shape[-1], back.shape[-1])
     lead, back = lead[..., :n], back[..., :n]
     H = SR // 10
@@ -1358,7 +1358,7 @@ def apply_back_ranges(d: Path) -> bool:
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
     if not lp.exists():
         return False
-    lead = read_audio(lp, fallback=False)   # fork（70）：讀自己的分軌不退回 audioread
+    lead = read_audio(lp, fallback=False)   # fork（70）：讀自己的分軌不改用 ffmpeg
     back = read_audio(bp, fallback=False) if bp.exists() else np.zeros_like(lead)
     n = min(lead.shape[-1], back.shape[-1])
     lead, back = lead[..., :n], back[..., :n]

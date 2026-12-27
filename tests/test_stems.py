@@ -1,7 +1,7 @@
 """第 6a 批：分軌一致性（69、70）。
 
 KEY 版本跟著原調分軌失效（含資料夾刪不掉時的 .stale 記號）、主唱與合音兩軌一起換、分軌改了要重新分析旋律
-（pitch_stale）、補做高品質分離時顯示卡又卡住不清掉 live_light、伺服器讀自己的分軌不退回 audioread。
+（pitch_stale）、補做高品質分離時顯示卡又卡住不清掉 live_light、伺服器讀自己的分軌不改用 ffmpeg。
 """
 
 from __future__ import annotations
@@ -403,7 +403,7 @@ def test_step_separate_reports_light_fallback(song, monkeypatch):
 
 
 def test_read_audio_without_fallback_raises_on_bad_file(tmp_path, app_module):
-    """soundfile 讀不了時，librosa 會退回 audioread（可能讀出殘缺的音訊、不報錯）；讀自己的分軌要直接報錯。"""
+    """soundfile 讀不了時，read_audio 預設會改用 ffmpeg（可能讀出殘缺的音訊、不報錯）；讀自己的分軌要直接報錯。"""
     import soundfile as sf
 
     import pipeline as P
