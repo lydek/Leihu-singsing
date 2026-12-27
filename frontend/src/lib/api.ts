@@ -20,8 +20,9 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
 export const libMoving = (e: any): boolean => e.status === 400 && e.message.startsWith("正在搬移歌曲庫");
 
 export const toastState = reactive({ msg: "", shown: false });
-let toastTimer: number | undefined;
+let toastTimer: number | undefined, toastEnd = 0;
 export function toast(msg: string, ms = 3500) {
+  toastEnd = Date.now() + ms;
   toastState.msg = msg;
   toastState.shown = true;
   // #toast 是 popover：在頂層才蓋得過 showModal() 的對話框；每次重新顯示，排到最新打開的對話框上面
@@ -29,6 +30,11 @@ export function toast(msg: string, ms = 3500) {
   el?.hidePopover?.(); el?.showPopover?.();
   clearTimeout(toastTimer);
   toastTimer = window.setTimeout(() => { toastState.shown = false; el?.hidePopover?.(); }, ms);
+}
+/** 順便做的事失敗了：還在顯示的通知是剛才的結果（例如哪幾首沒有匯入），接在後面，不蓋掉、也不縮短；已經說了同樣的原因就不再說一次 */
+export function toastAlso(what: string, why: string) {
+  if (!toastState.shown) return toast(`${what}：${why}`);   // 只說原因的話，看起來像剛才的操作失敗
+  toast(toastState.msg.includes(why) ? toastState.msg : `${toastState.msg}；${what}：${why}`, Math.max(3500, toastEnd - Date.now()));
 }
 // toast 顯示中才打開的對話框會蓋住它（頂層依顯示順序）：重新顯示一次，排到最上面（ModalDialog.vue 打開時呼叫）
 export function restackToast() {

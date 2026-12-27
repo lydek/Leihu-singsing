@@ -264,8 +264,9 @@ export function undoLyrics() {
 export let checksSent: Promise<unknown> = Promise.resolve();
 let undosLeft = 0;
 export function sendCheck(id: string, c: Check, undo = false) {
+  const gen = libGen;   // 排著等的時候改用了別的歌曲庫：不送，同編號的不一定是同一首
   // 15 秒沒回應就放棄：後面的（別首歌的也是）才不會一直等
-  const send = () => api(`/api/songs/${id}/align/check/resolve`, { json: { text: c.text, line: c.line, ...(undo && { undo }) }, signal: AbortSignal.timeout?.(15000) }).catch(() => {});
+  const send = async () => gen === libGen && api(`/api/songs/${id}/align/check/resolve`, { json: { text: c.text, line: c.line, ...(undo && { undo }) }, signal: AbortSignal.timeout?.(15000) }).catch(() => {});
   if (undo) undosLeft++;
   checksSent = undosLeft ? checksSent.then(send).then(() => { if (undo) undosLeft--; }) : Promise.all([checksSent, send()]).then(() => {});
 }

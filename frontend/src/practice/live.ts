@@ -4,7 +4,7 @@
 import { reactive, watch } from "vue";
 import { api, toast, toastState } from "../lib/api";
 import { togglePauseAll } from "../lib/jobs";
-import { LIB, songMatches } from "../lib/library";
+import { LIB, libGen, libReady, songMatches } from "../lib/library";
 import { app } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp } from "../lib/util";
@@ -160,7 +160,7 @@ async function queueNextOnce() {
   let id = undefined as string | undefined;   // 在 queueOp 的回呼裡設
   unloaded = null;   // 這次載入成功由下面拿掉
   if (!(await queueOp(q => ((id = q.find(x => songById(x))), null)))) return;
-  if (!id) return toast("待唱清單是空的");
+  if (!id) return toast(libReady() ? "待唱清單是空的" : "還沒讀到歌曲清單");
   pause();
   try { await openSong(id); }
   catch (e: any) { return toast("載入失敗，這首還留在待唱清單：" + e.message, 4000); }
@@ -202,8 +202,10 @@ export function drawSong() {
   const pick = pool[Math.floor(Math.random() * pool.length)];
   const name = (s: Record<string, any>) => s.title + (s.artist ? ` － ${s.artist}` : "");
   DRAW.busy = true;
+  const gen = libGen;
   let n = 0;
   const spin = () => {   // 越轉越慢，最後停在抽到的歌
+    if (gen !== libGen) return void (DRAW.busy = false);   // 轉的時候改用了別的歌曲庫：同編號的不一定是同一首
     if (n < 14 && pool.length > 1) {
       toast("抽歌中… " + name(pool[Math.floor(Math.random() * pool.length)]), 60000);
       setTimeout(spin, 40 + n++ * 12);
@@ -213,6 +215,7 @@ export function drawSong() {
     drawLast = pick.id;
     setTimeout(() => {
       DRAW.busy = false;
+      if (gen !== libGen) return;
       toast(toastState.msg, 2500);
       openSong(pick.id).catch(e => toast(e.message));   // fork（F15）
     }, 700);
