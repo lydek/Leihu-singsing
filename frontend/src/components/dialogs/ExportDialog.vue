@@ -18,13 +18,12 @@ watch(() => DLG.export, on => {
   if (noCur.value) scope.value = "all";
   title.value = store.get("exportTitle", "");
 });
+watch(title, t => store.set("exportTitle", t.trim()));   // 誤點外面、按 Esc 關掉，打好的標題還在
 async function go() {
-  const t = title.value.trim();
-  store.set("exportTitle", t);
   try {
     const r = await api("/api/export/songlist", { json: {
       format: fmt.value, category: scope.value === "cur" ? LIB.cur : "__all__", ready_only: ready.value,
-      show_key: showKey.value, title: t } });
+      show_key: showKey.value, title: title.value.trim() } });
     toast(`已匯出 ${r.count} 首，存到「下載\\雷虎練唱台」`, 4000);
     DLG.export = false;
   } catch (e: any) { toast(e.message); }
@@ -32,7 +31,7 @@ async function go() {
 </script>
 
 <template>
-  <ModalDialog id="export-dlg" :open="DLG.export" aria-labelledby="ex-title-h" @close="DLG.export = false">
+  <ModalDialog id="export-dlg" :open="DLG.export" closedby="any" aria-labelledby="ex-title-h" @close="DLG.export = false">
       <h1 id="ex-title-h">匯出歌單</h1>
       <div class="field"><span>格式</span>
         <label class="row"><input v-model="fmt" type="radio" name="ex-fmt" value="html"> 網頁：給觀眾看，可以搜尋、依分類切換</label>

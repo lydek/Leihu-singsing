@@ -22,7 +22,7 @@ export function escKey(e: KeyboardEvent) {
   e.preventDefault();
   // 輸入法組字中按 Esc 是取消組字：不按關閉鈕，但上面的 preventDefault 照樣要做，不然瀏覽器送 cancel 把對話框關掉。
   // Windows 輸入法送的是 key "Process"（229），走不到這裡；這裡擋的是照送 key "Escape" 的輸入法
-  if (imeBusy(e)) return;
+  if (imeBusy(e) || "busy" in top.dataset) return;   // data-busy：正在匯出，和點外面一樣不關；要關就按「關閉」
   const x = top.querySelector<HTMLButtonElement>('[id$="-close"], #ytn-ok');
   if (x && !x.disabled) x.click();
 }

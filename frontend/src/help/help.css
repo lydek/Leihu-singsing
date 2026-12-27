@@ -31,7 +31,7 @@ nav.tabs a:hover { background: var(--panel); }
 .wrap:has(#t-live:target, #t-live :target) nav.tabs a[href="#t-live"],
 .wrap:has(#t-settings:target, #t-settings :target) nav.tabs a[href="#t-settings"],
 .wrap:has(#t-faq:target, #t-faq :target) nav.tabs a[href="#t-faq"],
-.wrap:has(#t-about:target, #t-about :target) nav.tabs a[href="#t-about"] { background: var(--accent); color: #fff; }
+.wrap:has(#t-about:target, #t-about :target) nav.tabs a[href="#t-about"] { background: var(--accent); color: var(--panel); }
 /* 舊瀏覽器沒有 :has()：全部分頁照順序顯示 */
 @supports not selector(:has(a)) { .panel { display: grid; } }
 nav.side { position: sticky; top: 64px; max-height: calc(100vh - 80px); overflow-y: auto; display: flex; flex-direction: column; gap: 2px; font-size: 14px; padding-top: 6px; }

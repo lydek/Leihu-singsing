@@ -119,18 +119,26 @@ export const importCategory = () => (LIB.cats.includes(LIB.cur) ? LIB.cur : "");
 
 const AUDIO_EXT = ["mp3", "wav", "flac", "ogg", "m4a", "aac", "opus", "wma"];
 export async function importFiles(files: File[]) {
+  // fork：失敗的最後一起說。一首一首跳通知的話，會馬上被下一首的「上傳…」蓋掉
+  const failed = new Map<string, string[]>();   // 原因 → 檔名：同樣的原因只說一次
+  const fail = (f: File, why: string) => failed.set(why, [...(failed.get(why) ?? []), f.name]);
   for (const f of files) {
-    if (!AUDIO_EXT.includes((f.name.split(".").pop() || "").toLowerCase())) {
-      toast(`${f.name}：不支援的格式（支援 ${AUDIO_EXT.join("、").toUpperCase()}）`, 5000);
-      continue;
-    }
+    if (!AUDIO_EXT.includes((f.name.split(".").pop() || "").toLowerCase())) { fail(f, `不支援的格式（支援 ${AUDIO_EXT.join("、").toUpperCase()}）`); continue; }
     const fd = new FormData();
     fd.append("file", f);
     fd.append("category", importCategory());
     toast(`上傳 ${f.name}…`);
     try { await api("/api/songs", { method: "POST", body: fd }); }
-    catch (e: any) { toast(`${f.name}：${e.message}`); }
+    catch (e: any) { fail(f, e.message); }
   }
+  const n = [...failed.values()].flat().length;
+  const room = Math.floor(400 / failed.size);   // 每種原因最多幾個字：太長會超出視窗，通知不能捲
+  const line = ([why, names]: [string, string[]]) => {
+    const s = `${why}：${names.join("、")}`;
+    return s.length > room ? `${s.slice(0, room)}…${names.length > 1 ? `等 ${names.length} 首` : ""}` : s;
+  };
+  if (n) toast((files.length > 1 ? `已加入 ${files.length - n} 首，${n} 首沒有加入。` : "") + [...failed].map(line).join("；"),
+    Math.min(30000, 7000 + n * 1000));   // 越多首留越久，來得及看完
   loadSongs(); pollJobs();
 }
 

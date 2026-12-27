@@ -151,7 +151,7 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
       <!-- fork：編輯資訊、重新分離…、刪除收進「⋯」；重新分離跟練唱畫面「⋯ › 重新分離…」開同一個對話框 -->
       <span class="pop-wrap" @focusout="leave(morePop, $event)">
         <button :id="`row-more-${s.id}`" ref="moreBtn" type="button" :popovertarget="`row-pop-${s.id}`" aria-expanded="false"
-          aria-label="更多操作" title="更多操作">⋯</button>
+          :aria-label="`「${s.title}」的更多操作`" title="更多操作">⋯</button>
         <div :id="`row-pop-${s.id}`" ref="morePop" popover="auto" class="pop menu down" @toggle="moreToggle">
           <button type="button" @click="fromMore(() => emit('edit', s))">編輯資訊</button>
           <button type="button" data-a="redo" @click="fromMore(() => (DLG.rp = s))">重新分離…</button>
@@ -161,6 +161,6 @@ const noteText = (n: string) => n.replace(/(歌曲庫)?「(重新處理|更多�
     </div></td></tr>
     <!-- 2.4.1（上游 2b390f3）：說明可以按 ✕ 收掉；「已自動…」只是說明做了什麼，用灰字 -->
     <tr v-for="(n, i) in s.notes || []" :key="i"><td class="c-note" :colspan="LIB.pick ? 5 : 4"><div class="note" :class="{ info: /^已自動|已自動改用合唱模式/.test(n) }">
-      <span>{{ noteText(n) }}</span><button type="button" class="note-x" aria-label="關閉這則說明" title="關閉這則說明" @click="dismissNote(n)">✕</button></div></td></tr>
+      <span>{{ noteText(n) }}</span><button type="button" class="note-x" :aria-label="`關閉「${s.title}」的說明`" title="關閉這則說明" @click="dismissNote(n)">✕</button></div></td></tr>
   </tbody>
 </template>

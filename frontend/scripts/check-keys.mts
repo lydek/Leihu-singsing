@@ -29,8 +29,8 @@ assert.deepEqual([key({ isComposing: true }), key({ keyCode: 229 }), key({ keyCo
 
 // 對話框按 Esc：按最上層的關閉鈕；選字中不按，但要 preventDefault，瀏覽器才不會送 cancel 關掉對話框
 const clicked: string[] = [];
-const dlg = (name: string, disabled = false) =>
-  ({ querySelector: () => ({ disabled, click: () => clicked.push(name) }) }) as unknown as HTMLDialogElement;
+const dlg = (name: string, disabled = false, dataset = {}) =>
+  ({ dataset, querySelector: () => ({ disabled, click: () => clicked.push(name) }) }) as unknown as HTMLDialogElement;
 const esc = (o: Partial<KeyboardEvent> = {}) => {
   let p = false;
   escKey(key({ key: "Escape", keyCode: 27, defaultPrevented: false, preventDefault: () => (p = true), ...o }));
@@ -43,6 +43,8 @@ assert.deepEqual([esc(), esc({ isComposing: true }), esc({ keyCode: 229 }), esc(
 assert.deepEqual(clicked, ["b"]);   // 只按了一次，而且是最上層的
 modalStack.push(dlg("busy", true));
 assert.equal(esc(), true);          // 關閉鈕停用（忙碌中）：擋下、不關
+modalStack.push(dlg("export", false, { busy: "true" }));
+assert.equal(esc(), true);          // 正在匯出（data-busy）：一樣擋下、不關，關閉鈕還能按
 assert.deepEqual(clicked, ["b"]);
 modalStack.length = 0;
 

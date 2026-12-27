@@ -50,8 +50,8 @@ const addLabel = computed(() => {
       </div>
       <div id="batch-list" class="batch-list">
         <div v-for="(it, i) in BATCH.items" :key="i" class="batch-item" :class="{ bad: it.error }">
-          <input v-model="it.on" type="checkbox" :disabled="!!it.error" aria-label="加入這首">
-          <span class="mv"><button class="ghost" aria-label="往前" @click="batchMove(i, -1)">▲</button><button class="ghost" aria-label="往後" @click="batchMove(i, 1)">▼</button></span>
+          <input v-model="it.on" type="checkbox" :disabled="!!it.error" :aria-label="`加入「${title(it)}」`">
+          <span class="mv"><button class="ghost" :aria-label="`把「${title(it)}」往前移`" @click="batchMove(i, -1)">▲</button><button class="ghost" :aria-label="`把「${title(it)}」往後移`" @click="batchMove(i, 1)">▼</button></span>
           <div><div class="t" :title="title(it)">{{ title(it) }}</div><div class="s">{{ sub(it) }}</div></div><span class="num hint">{{ fmtDur(it.duration) }}</span>
         </div>
       </div>

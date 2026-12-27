@@ -187,11 +187,11 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
           <span class="hint">播放到某句開頭時按「對準」，或用 ±0.1 秒微調。改完會自動儲存。</span>
           <div id="timing" class="timing">
             <span v-if="!LP.rows.length" class="hint">還沒有含時間的歌詞。</span>
-            <div v-for="(r, i) in LP.rows" :key="i" class="trow" :class="{ cur: i === LP.timingCur }">
+            <div v-for="(r, i) in LP.rows" :key="i" class="trow" role="group" :aria-label="r.text" :class="{ cur: i === LP.timingCur }">
               <input type="text" aria-label="開始時間" :value="r.t" @input="r.t = ($event.target as HTMLInputElement).value" @change="timingInput(i, $event.target as HTMLInputElement)"><span class="btns">
-                <button title="從這句前 1 秒播放" @click="timingAction(i, 'play')">▶</button>
+                <button title="從這句前 1 秒播放" aria-label="從這句前 1 秒播放" @click="timingAction(i, 'play')">▶</button>
                 <button title="把這句的開始對準目前播放位置" @click="timingAction(i, 'now')" @keydown.enter="noRepeat">對準</button>
-                <button title="提早 0.1 秒" @click="timingAction(i, 'm')">−</button><button title="延後 0.1 秒" @click="timingAction(i, 'p')">＋</button></span><span class="tx">{{ r.text }}</span>
+                <button title="提早 0.1 秒" aria-label="提早 0.1 秒" @click="timingAction(i, 'm')">−</button><button title="延後 0.1 秒" aria-label="延後 0.1 秒" @click="timingAction(i, 'p')">＋</button></span><span class="tx">{{ r.text }}</span>
             </div>
           </div>
           <div class="row"><button id="lyr-dist" @click="distributeAll">自動分配每個字的時間</button><span class="hint">依旋律音符把每個字放到對應的音上</span></div>
