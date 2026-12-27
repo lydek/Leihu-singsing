@@ -6,7 +6,7 @@ import { LIB, libGen } from "../lib/library";
 import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp } from "../lib/util";
-import { ac, changeVariant, cur, fold, pause, play, refAt, S, seek } from "./engine";
+import { ac, changeVariant, cur, fold, pause, play, refAt, reloadAudio, S, seek } from "./engine";
 import { usageLine } from "./lyricsPanel";
 
 let micCtx: AudioContext | null = null;
@@ -407,7 +407,7 @@ export async function toggleRec() {
 }
 function startRecording() {
   if (!S.mic || updateBlocks()) return;
-  if (S.loadingAudio || !S.bufs.inst) return toast("音訊還在載入，載入完再開始錄音");
+  if (S.loadingAudio || !S.bufs.inst) { reloadAudio(); return toast("音訊還在載入，載入完再開始錄音"); }
   if (!S.playing) { if (S.loopA != null) S.t = S.loopA; S.live = []; play(); }
   judgeReset();
   MIC.last = "";

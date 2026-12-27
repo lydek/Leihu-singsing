@@ -5,10 +5,10 @@ import { S } from "../practice/engine";
 import {
   align, alignLocal, autoShift, candKeep, copyLost, distributeAll, exportLyrics, fromCur, fromNext,
   importLrcFile, LP, nudgeFirst, onLrcInput, openTimingPopup, redoLyrics, redoMax, revealExport, saveLyrics,
-  searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, tapHit, tapStart, endTap, timingAction, timingInput, UNDO, undoLyrics,
+  searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, tapStart, endTap, timingAction, timingInput, UNDO, undoLyrics,
   toggleGroup, useLyrics,
 } from "../practice/lyricsPanel";
-import { cur } from "../practice/engine";
+import { cur, tapPress } from "../practice/engine";
 import { openFineTune } from "../practice/fineTune";
 import { LIVE } from "../practice/live";
 import { DLG } from "../lib/dialogs";
@@ -108,7 +108,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
     <div v-show="LP.tapOn" id="tapbox" class="tapbox">
       <span class="hint">播放中每唱到新的一句就按空白鍵或下面的按鈕。</span>
       <span id="tap-next" class="next">{{ LP.tapNext }}</span>
-      <div class="row"><button id="tap-hit" class="primary" @click="tapHit" @keydown.enter="noRepeat">這句開始</button><button id="tap-stop" class="ghost" @click="endTap">結束打點</button></div>
+      <div class="row"><button id="tap-hit" class="primary" @click="tapPress" @keydown.enter="noRepeat">這句開始</button><button id="tap-stop" class="ghost" @click="endTap">結束打點</button></div>
     </div>
     <div class="lyr-pane" :hidden="LP.tab !== 'get'" role="tabpanel" aria-labelledby="lyr-tab-get">
       <Teleport defer to="#lsd-body" :disabled="!LIVE.lsDlg">

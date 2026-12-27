@@ -177,6 +177,14 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   AbortSignal.timeout = realTimeout;
   assert.deepEqual(sent, [["/api/timing/state", true], ["/api/overlay", true], ["/api/timing/state", true], ["/api/overlay", true]]);
 }
+// 都沒有含時間歌詞的兩首：換歌時歌名也要送給逐句調整視窗，不然一直寫著上一首；沒變就不重送
+{
+  const real = globalThis.fetch, titles: unknown[] = [];
+  globalThis.fetch = (async (_u: string, o: RequestInit) => { const b = JSON.parse(String(o.body)); if (b.lines) titles.push([b.title, b.lines]); return json({}); }) as any;
+  for (const title of ["甲", "甲", "乙"]) { S.song = { id: title, title } as any; S.lines = []; tpSync(); await sleep(10); }
+  assert.deepEqual(titles, [["甲", []], ["乙", []]]);
+  globalThis.fetch = real; S.song = { id: "s", title: "t", artist: "" } as any;
+}
 
 // ---- 直播歌詞：哪些算使用者有動作（beat:false，會接手別的視窗的直播歌詞），哪些只是定時同步（beat:true）；要求補送時馬上帶歌詞
 {
@@ -570,6 +578,7 @@ for (const [meta, want] of [
   globalThis.confirm = (m?: string) => (asked.push(m!), yes);
   globalThis.fetch = (async (url: string) => (sent.push(url), json(url.endsWith("/lyrics/apply") ? { lrc: next, how: "" } : {}))) as any;
   S.song = { id: "tap" } as any; S.lrc = old; LP.ref = "舊一\n舊二"; setLines(old);
+  S.loadingAudio = true;   // 分軌載入中：打點會按播放，沒載過的話會去載，多送出請求
   tapStart(); await flushLyrics(); tapHit();
   const half = S.lrc;
   assert.ok(tapping()); assert.notEqual(half, old);

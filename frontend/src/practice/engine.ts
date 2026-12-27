@@ -2,7 +2,7 @@
 // 播放、繪圖每秒跑 60 次，照原版直接操作 DOM／canvas；按鈕、選單等畫面狀態放在 S（shallowReactive）讓 Vue 綁定。
 import { reactive, shallowReactive, watch } from "vue";
 import { api, toast } from "../lib/api";
-import { DLG, spaceForButton } from "../lib/dialogs";
+import { DLG, inField, spaceForButton } from "../lib/dialogs";
 import { closePops } from "../lib/pops";
 import { waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
@@ -162,6 +162,8 @@ export async function audioSettled() {
     if (p === audioLoad) break;
   }
 }
+/** fork：上次載入失敗（外接硬碟斷線、檔案剛好被占用）就再載一次，不然一直顯示載入中，要重開這首歌才會好 */
+export function reloadAudio() { if (S.song && !S.loadingAudio && !S.bufs.inst) audioLoad = loadAudio(); }
 async function loadAudio() {
   const id = S.song!.id;
   const q = `key=${S.key}&speed=${S.speed}`;
@@ -278,6 +280,7 @@ export function play() {
   if (S.loadingAudio || !S.bufs.inst) {
     // 1.4.9：剛開歌或換 KEY 時分軌還在載入，先記下來，載入完自動開始播放
     S.wantPlay = true;
+    if (!S.loadingAudio) reloadAudio();
     toast("音訊載入中，好了會自動開始播放", 2000);
     return;
   }
@@ -614,8 +617,9 @@ export function nudgeLoop(e: "loopA" | "loopB", d: number, min: number, [from, t
 }
 /* 循環這一句：A 在句子開頭前 0.5 秒，B 在唱完後 0.5 秒（用 setLineEnds 算的 end）。t：句子裡的任一個時間 */
 export function loopLine(t: number) {
+  if (!S.song) return;   // 直播模式還沒開歌也按得到 L
   // 還沒載好不知道歌多長，起點終點沒辦法限在歌裡
-  if (S.loadingAudio || !S.bufs.inst || !S.dur) return toast("音訊載入中，好了再按", 2000);
+  if (S.loadingAudio || !S.bufs.inst || !S.dur) { reloadAudio(); return toast("音訊載入中，好了再按", 2000); }
   // 前奏、間奏或停在曲名／作詞這種資訊行上：循環下一句真正的歌詞
   let k = Math.max(0, lineIndexAt(t + 0.05));
   while (k < S.lines.length && (!S.lines[k].text || isInfoLine(S.lines[k].text, S.song))) k++;
@@ -1298,12 +1302,19 @@ watch(() => app.song, (s, old) => {
   if (S.playing) pause();
   closeFineTune(); shClose(); stopTap();
   if (old?.id === opening) S.openReq++;   // 刪的就是正在重開的這首才作廢；途中按了別首照常開（換歌曲庫另外由 libGen 擋）
-  S.audioReq++; S.loadingAudio = false; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
+  S.audioReq++; S.loadingAudio = false; S.loadingText = ""; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
+  S.loopA = S.loopB = null;
 });
 
+// 打點（Space、「這句開始」）：暫停時先接著播，不然每按一次都把一句記在同一個時間；播完了也不從頭播，會把後面的句子記到前奏
+export function tapPress() {
+  if (S.playing) tapHit();
+  else if (S.dur > 0 && S.t >= S.dur - 0.05) toast("歌播完了，按「結束打點」收尾");
+  else play();   // 還在載入：載好會自動播放，再按也不取消
+}
 document.addEventListener("keydown", e => {
   const el = document.activeElement, slider = el instanceof HTMLInputElement && el.type === "range";   // 滑桿點過之後焦點還在上面，快捷鍵照樣要能用
-  if (!practiceShown() || (!slider && /INPUT|TEXTAREA|SELECT/.test(el?.tagName || ""))) return;
+  if (!practiceShown() || (!slider && inField())) return;
   if (document.querySelector("dialog:modal")) return;   // fork（F3）：對話框開著時不跳歌、不播放
   // 逐字微調視窗（不是原生 dialog）開著：它沒用到的鍵也不給主畫面（Ctrl+Z 會整份換掉歌詞、關掉視窗，九宮格 1／3 會改句子）
   if (FT.open) return;
@@ -1312,10 +1323,11 @@ document.addEventListener("keydown", e => {
     e.preventDefault();
   }
   if (e.code === "Space" && spaceForButton()) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放
-  if (e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); if (!e.repeat) tapping() ? tapHit() : togglePlay(); }   // 按住不放只算一次：打點會連續打掉後面幾句
-  else if (/^Arrow(Left|Right)$/.test(e.code)) { if (!e.ctrlKey && !e.altKey && !e.metaKey) seek(cur() + (e.code === "ArrowLeft" ? -3 : 3)); }   // Alt+← 是瀏覽器的上一頁
+  if (e.code === "Space" && !e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); if (!e.repeat) tapping() ? tapPress() : togglePlay(); }   // 按住不放只算一次：打點會連續打掉後面幾句
+  else if (/^Arrow(Left|Right)$/.test(e.code)) { if (!e.ctrlKey && !e.altKey && !e.metaKey) { e.preventDefault(); seek(cur() + (e.code === "ArrowLeft" ? -3 : 3)); } }   // Alt+← 是瀏覽器的上一頁
   // 循環目前這一句／取消循環；按住不放不會一直切換；逐字微調視窗有自己的循環，開著時不動主畫面的
-  else if (e.code === "KeyL" && !e.repeat && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) toggleLoopLine();
+  // preventDefault：滑鼠選過的下拉選單還有焦點，按字母、← → 會改到它選的項目
+  else if (e.code === "KeyL" && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey && !e.shiftKey) { e.preventDefault(); if (!e.repeat) toggleLoopLine(); }
   // 快捷鍵一覽（KeysDialog）；逐字微調視窗疊在上面，開著時不開；「⋯」「顯示 ▾」選單先收起來，焦點回到按鈕，對話框關掉後回得來
   else if (e.key === "?" && !FT.open && !e.ctrlKey && !e.altKey && !e.metaKey) { closePops(); DLG.keys = true; }
   else if (e.code === "KeyZ" && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey) { e.preventDefault(); undoLyrics(); }   // 文字框裡的 Ctrl+Z 是文字框自己的（上面已經跳過）
