@@ -223,7 +223,7 @@ async function saveSettings(extra: Record<string, any> = {}) {
       balance_usd: cfg.balance.trim().replace(/^US\$|^\$/, ""), ...extra,
     } });
     applyFont(cfg.font);
-    setOutputs(cfg.out, cfg.mon);
+    await setOutputs(cfg.out, cfg.mon);
     if (S.leadPrivate) setLeadPrivate(true, false);   // 裝置改了：重新接到新的裝置
     DLG.settings = false; toast("設定已儲存"); pollJobs();
   } catch (e: any) { toast(e.message); }

@@ -3,11 +3,15 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
-const outputs = { list: ["喇叭", "耳機"], fail: false };   // 假的輸出裝置；「耳機#2」是另一個也叫耳機的
+const outputs = { list: ["喇叭", "耳機"], fail: false, wait: undefined as Promise<void> | undefined, def: "喇叭", names: true };   // 假的輸出裝置；「耳機#2」是另一個也叫耳機的
 const devices = Object.assign(new EventTarget(), {
   enumerateDevices: async () => {
     if (outputs.fail) throw new Error("查不到");
-    return outputs.list.map(id => ({ kind: "audiooutput", deviceId: id, label: id.split("#")[0] }));
+    const list = outputs.list, def = outputs.def;   // def：系統預設是哪一個
+    await outputs.wait;   // 查到之後過一陣子才回來：這時候手上是舊的清單
+    const all = list.map(id => ({ kind: "audiooutput", deviceId: id, label: id.split(/[#@]/)[0], groupId: id.split("@")[1] ?? id }));   // 「@音效卡」：同一張卡上的
+    return [...all.filter(d => d.deviceId === def).map(d => ({ ...d, deviceId: "default", label: `預設 - ${d.label}` })), ...all]
+      .map(d => outputs.names ? d : { ...d, label: "" });   // names：還沒允許麥克風時看不到名稱
   } });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: devices } });
 const { ac, setOutputs, changeVariant, fonts, frame, openSong, pause, play, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
@@ -331,7 +335,13 @@ globalThis.fetch = realFetch;
 
 // ---- 原唱只給我聽：中途拔掉耳機就停掉那一路，不會改從別的裝置播給觀眾；接回來自己接上
 {
-  const el = { log: [] as string[], pause() { this.log.push("pause"); }, async play() { this.log.push("play"); }, async setSinkId(id: string) { this.log.push(id); } };
+  const fake = () => ({
+    log: [] as string[], muted: false, error: null as unknown, fail: () => {},   // error：耳機拔掉後 play() 照樣成功但沒有聲音，要重新指定 srcObject 才會好
+    set srcObject(_: unknown) { if (this.error) this.log.push("重新載入"); this.error = null; },
+    addEventListener(k: string, f: () => void) { if (k === "error") this.fail = () => { this.error = {}; f(); }; },
+    pause() { this.log.push("pause"); }, async play() { this.log.push("play"); }, async setSinkId(id: string) { this.log.push(id); },
+  });
+  const el = fake();
   S.playing = false; S.bus = { context: { currentTime: 0 }, gain: { cancelScheduledValues() {}, setTargetAtTime() {} } } as any;   // 不真的建線路
   setOutputs("", "耳機");
   S.mon = { ok: false, el, lead: { gain: { cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {} } } } as any;
@@ -353,9 +363,68 @@ globalThis.fetch = realFetch;
   await setLeadPrivate(true, false);
   assert.match(toastState.msg, /不是原本接的那一個.*設定/);
   assert.equal(S.mon!.ok, false);
-  setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  await setOutputs("", "耳機"); await setLeadPrivate(true, true);
   assert.equal(S.mon!.ok, true);
-  setOutputs("", "耳機"); outputs.list = ["喇叭", "耳機"]; await setLeadPrivate(true, true);
+  outputs.list = ["喇叭", "耳機"]; await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  // 音樂走系統預設，而預設就是耳機：觀眾聽到的是同一個，原唱靜音並提示；換回來、選了別的輸出裝置就接上
+  outputs.def = "耳機";
+  assert.deepEqual(await change(["喇叭", "耳機"]), [false, "pause", "pause"]);   // 播到一半 Windows 換了預設
+  assert.match(toastState.msg, /「耳機」也是系統預設的輸出裝置.*選成別的.*沒有送給觀眾/);
+  await setLeadPrivate(true, false);
+  assert.equal(S.mon!.ok, false);
+  outputs.def = "喇叭";
+  assert.deepEqual(await change(["喇叭", "耳機"]), [true, "耳機", "play"]);
+  const music = ac() as any;   // 音樂那一路：記住實際切到哪裡
+  let refuseSink = false;
+  music.setSinkId = async (id: string) => { await tick(); if (refuseSink) throw new Error("切不過去"); music.sinkId = id; };
+  outputs.def = "耳機"; await setOutputs("喇叭", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual(await change(["喇叭", "耳機"]), [true]);   // 選了喇叭：預設是誰都沒關係
+  assert.deepEqual(await change(["耳機"]), [false, "pause", "pause"]);   // 選的喇叭不在了：當成走系統預設
+  assert.equal(music.sinkId, "喇叭");   // 只是不送原唱，音樂不改從別的裝置播出
+  // 選的喇叭一開始不在，音樂走系統預設（耳機）：接上後切過去，原唱才恢復；切不過去就還是靜音
+  await setOutputs("喇叭", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, music.sinkId], [false, ""]);
+  refuseSink = true;
+  assert.equal((await change(["喇叭", "耳機"]))[0], false);
+  refuseSink = false;
+  assert.deepEqual([await change(["喇叭", "耳機", "別的"]), music.sinkId], [[true, "pause", "耳機", "play"], "喇叭"]);
+  // 沒開「原唱只給我聽」，選的喇叭接回來也切過去
+  outputs.list = ["耳機"]; await setLeadPrivate(false, true); await setOutputs("喇叭", "耳機"); await change(["耳機"]);
+  assert.equal(music.sinkId, "");
+  await change(["喇叭", "耳機"]);
+  assert.equal(music.sinkId, "喇叭");
+  // 連續改兩次，先改的比較晚切完：照後來選的
+  let answer!: () => void;
+  const sink = music.setSinkId;
+  music.setSinkId = (id: string) => new Promise<void>(r => (answer = () => { music.sinkId = id; r(); }));
+  outputs.list = ["喇叭", "耳機", "別的"];
+  const slow = setOutputs("別的", "耳機"); for (let i = 0; i < 5; i++) await tick();
+  music.setSinkId = sink;
+  const fast = setOutputs("喇叭", "耳機"); for (let i = 0; i < 5; i++) await tick();
+  answer(); await Promise.all([slow, fast]);
+  assert.equal(music.sinkId, "喇叭");
+  // 音樂還在切換時就接耳機（按「儲存」）：等切完再看，不會誤以為還在系統預設
+  await setOutputs("", "別的"); for (let i = 0; i < 5; i++) await tick();
+  assert.equal(music.sinkId, "");
+  await setOutputs("喇叭", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, music.sinkId], [true, "喇叭"]);
+  // 同名的有兩個，先挑音樂不從那裡播出的：清單的第一個是系統預設
+  outputs.def = "耳機#2"; outputs.list = ["耳機#2", "耳機"]; await setOutputs("", "別的"); await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, el.log.at(-2)], [true, "耳機"]);
+  // 耳機拔掉時按「儲存」，剩下的同名裝置就是系統預設：不改認它，說明原因；耳機插回來自己接上
+  outputs.list = ["耳機#2"]; await setOutputs("", "耳機"); await setLeadPrivate(true, false);
+  assert.match(toastState.msg, /也是系統預設的輸出裝置/);
+  assert.deepEqual(await change(["耳機#2", "耳機"]), [true, "耳機", "play"]);
+  // 認了同名的另一個，之後它變成系統預設：再按一次「儲存」就改認原本的耳機
+  outputs.def = "喇叭"; outputs.list = ["喇叭", "耳機#2"]; await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, el.log.at(-2)], [true, "耳機#2"]);
+  outputs.def = "耳機#2"; await change(["耳機#2", "耳機"]);
+  assert.equal(S.mon!.ok, false);
+  await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, el.log.at(-2)], [true, "耳機"]);
+  outputs.def = "喇叭@音效卡"; outputs.list = ["喇叭@音效卡", "耳機@音效卡"]; await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual(await change(outputs.list), [true]);   // 同一張音效卡的喇叭和耳機孔：不是同一個
+  outputs.def = "喇叭"; outputs.list = ["喇叭", "耳機"]; await setOutputs("", "耳機"); await setLeadPrivate(true, true);
   // 查不到裝置：先靜音
   outputs.fail = true;
   assert.deepEqual(await change(["喇叭", "耳機"]), [false, "pause"]);
@@ -371,15 +440,210 @@ globalThis.fetch = realFetch;
   el.play = play0;
   assert.deepEqual(await change(["喇叭", "耳機"]), [true, "耳機", "play"]);
   // 開程式時耳機沒接、從來沒接好過：插上就自己接
-  const c = ac() as any, node = () => ({ connect: (n: unknown) => n, stream: {}, gain: {} }), hadAudio = globalThis.Audio;
+  const c = ac() as any, node = () => ({ connect: (n: unknown) => n, stream: {}, gain: { cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {} } }), hadAudio = globalThis.Audio;
   const before = { g: c.createGain, d: c.createMediaStreamDestination, master: S.master };
   c.createGain = c.createMediaStreamDestination = node; S.master = node() as any; globalThis.Audio = function () { return el; } as any;
-  S.mon = null; setOutputs("", "耳機"); outputs.list = ["喇叭"];
+  S.mon = null; setOutputs("", ""); setOutputs("", "耳機"); outputs.list = ["喇叭"];
   await setLeadPrivate(true, true);
   assert.equal(S.mon, null);
   el.log.length = 0; outputs.list = ["喇叭", "耳機"]; devices.dispatchEvent(new Event("devicechange"));
   for (let i = 0; i < 5; i++) await tick();
   assert.deepEqual([(S.mon as any)?.ok, ...el.log], [true, "耳機", "play"]);
+  // 拔掉時那一路壞掉：接回來要重新載入，不然顯示接好了卻沒有聲音
+  assert.deepEqual(await change(["喇叭"]), [false, "pause"]);
+  el.fail();
+  assert.deepEqual(await change(["喇叭", "耳機"]), [true, "重新載入", "耳機", "play"]);
+  // 接好之後才報錯：自己再接一次；馬上又壞就停下來提示，不會一直重試
+  const now = Date.now, late = async () => { el.log.length = 0; toastState.msg = ""; el.fail(); for (let i = 0; i < 5; i++) await tick(); return [S.mon!.ok, ...el.log]; };
+  Date.now = () => now() + 60_000;
+  assert.deepEqual(await late(), [true, "pause", "重新載入", "耳機", "play"]);
+  assert.deepEqual(await late(), [false, "pause"]);
+  assert.match(toastState.msg, /「耳機」中斷了/);
+  // 接到一半壞掉：重來一次；再壞就算接不上，不能當成接好了
+  Date.now = () => now() + 120_000;
+  let bad = 2;
+  el.play = async () => { el.log.push("play"); if (bad-- > 0) el.fail(); };
+  await setLeadPrivate(true, false);
+  assert.deepEqual([S.mon!.ok, bad], [false, 0]);
+  assert.match(toastState.msg, /「耳機」放不出聲音/);
+  el.play = play0; Date.now = now;
+  await setLeadPrivate(true, true);
+  assert.equal(S.mon!.ok, true);
+  // 接不上的結果還沒回來，耳機已經接回來：不能漏掉，要再接一次
+  const sink0 = el.setSinkId;
+  let refuse!: (e: Error) => void;
+  assert.deepEqual(await change(["喇叭"]), [false, "pause"]);
+  el.setSinkId = id => { el.log.push(id); return new Promise<void>((_, no) => (refuse = no)); };
+  assert.deepEqual(await change(["喇叭", "耳機"]), [false, "耳機"]);
+  assert.deepEqual(await change(["喇叭"]), [false, "pause"]);
+  assert.deepEqual(await change(["喇叭", "耳機"]), [false]);
+  el.setSinkId = sink0; refuse(new Error("x")); for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual([S.mon!.ok, el.log.at(-1), toastState.msg], [true, "play", ""]);
+  // 在設定按「儲存」：原本的耳機還在就繼續用它，不會換成排在前面的同名裝置
+  outputs.list = ["耳機#2", "耳機"]; await setOutputs("", "耳機"); el.log.length = 0;
+  await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, el.log[0]], [true, "耳機"]);
+  // 關著的時候按過「儲存」（原本的耳機在）：之後拔掉、剩同名的，不能接過去；儲存時就不在的，才改接同名的
+  await setLeadPrivate(false, true); await setOutputs("", "耳機");
+  outputs.list = ["耳機#2"]; el.log.length = 0;
+  await setLeadPrivate(true, false);
+  assert.deepEqual([S.mon!.ok, ...el.log], [false, "pause"]);
+  assert.match(toastState.msg, /不是原本接的那一個.*設定/);
+  await setLeadPrivate(false, true); outputs.list = ["喇叭"]; await setOutputs("", "耳機");
+  outputs.list = ["耳機#2"]; await setLeadPrivate(true, true);
+  assert.equal(S.mon!.ok, false);   // 儲存時一個同名的都沒有：之後才出現的沒有人確認過
+  await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, el.log.at(-2)], [true, "耳機#2"]);
+  outputs.list = ["喇叭", "耳機"]; await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  // 拔掉後馬上接回來，兩次查詢倒過來回來：舊的清單不能把接好的停掉
+  let first!: () => void;
+  outputs.wait = new Promise<void>(r => (first = r));
+  outputs.list = ["喇叭"]; el.log.length = 0; devices.dispatchEvent(new Event("devicechange"));
+  outputs.wait = undefined;
+  assert.deepEqual([el.log, el.muted], [[], true]);   // 還在查：先靜音，不停掉
+  assert.equal((await change(["喇叭", "耳機"]))[0], true);
+  first(); for (let i = 0; i < 9; i++) await tick();
+  assert.deepEqual([S.mon!.ok, el.log, el.muted], [true, [], false]);
+  // 系統預設換成耳機，裝置清單很慢才回來：等的時候就要靜音
+  outputs.wait = new Promise<void>(r => (first = r)); outputs.def = "耳機";
+  devices.dispatchEvent(new Event("devicechange")); outputs.wait = undefined;
+  assert.equal(el.muted, true);
+  first(); for (let i = 0; i < 9; i++) await tick();
+  assert.equal(S.mon!.ok, false);
+  outputs.def = "喇叭"; await change(["喇叭", "耳機"]);
+  assert.deepEqual([S.mon!.ok, el.muted], [true, false]);
+  // 在設定把音樂改到正在播原唱的耳機：先停原唱，才切音樂（新的那個怎麼接、接不接得上都一樣）
+  const sink1 = music.setSinkId;
+  music.setSinkId = async (id: string) => { el.log.push(`音樂 ${id}`); await sink1(id); };
+  outputs.list = ["喇叭", "耳機", "別的"]; el.log.length = 0;
+  await setOutputs("耳機", "別的"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, ...el.log], [true, "pause", "pause", "音樂 耳機", "別的", "play"]);   // 換耳機、切音樂各停一次
+  await setOutputs("喇叭", "耳機"); await setLeadPrivate(true, true);
+  outputs.def = "耳機"; el.log.length = 0;
+  await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, ...el.log.slice(0, 2)], [false, "pause", "音樂 "]);
+  music.setSinkId = sink1; outputs.def = "喇叭"; outputs.list = ["喇叭", "耳機"]; await change(outputs.list);
+  assert.equal(S.mon!.ok, true);
+  // 換另一副耳機，還沒切過去時系統預設變成原本那副：新的查過沒問題，但聲音還在原本那副，不能取消靜音
+  const sink3 = el.setSinkId;
+  let moved!: () => void;
+  outputs.list = ["喇叭", "耳機", "別的"];
+  el.setSinkId = id => { el.log.push(id); return new Promise<void>(ok => (moved = ok)); };
+  const moving = setOutputs("", "別的").then(() => setLeadPrivate(true, true)); for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual([S.mon!.ok, el.log.at(-1)], [false, "別的"]);
+  outputs.def = "耳機";
+  assert.deepEqual([...await change(outputs.list), el.muted], [false, true]);
+  el.setSinkId = sink3; moved(); await moving;
+  assert.deepEqual([S.mon!.ok, el.log.at(-2), el.muted], [true, "別的", false]);
+  // 系統預設變成正在用的耳機，還沒查完就按「儲存」改認同名的另一個：接過去之前也不能取消靜音
+  outputs.def = "喇叭"; outputs.list = ["喇叭", "耳機", "耳機#2"]; await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, el.log.at(-2)], [true, "耳機"]);
+  outputs.wait = new Promise<void>(r => (first = r)); outputs.def = "耳機"; el.log.length = 0;
+  devices.dispatchEvent(new Event("devicechange")); outputs.wait = undefined;
+  await setOutputs("", "耳機"); first(); for (let i = 0; i < 9; i++) await tick();
+  assert.deepEqual([S.mon!.ok, el.muted, ...el.log], [true, false, "pause", "耳機#2", "play"]);
+  outputs.def = "喇叭"; outputs.list = ["喇叭"]; await setOutputs("", ""); outputs.list = ["喇叭", "耳機"]; await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  // 連續存兩次，先存的比較晚查完：第二次存的時候原本的耳機已經接回來，不能改認同名的另一個
+  outputs.wait = new Promise<void>(r => (first = r)); outputs.list = ["耳機#2"];
+  const saving = setOutputs("", "耳機");
+  outputs.wait = undefined; outputs.list = ["耳機#2", "耳機"];
+  await setOutputs("", "耳機"); first(); await saving; await setLeadPrivate(true, true);
+  assert.deepEqual([S.mon!.ok, el.log.at(-2)], [true, "耳機"]);
+  // 接到一半又要接（播放、跳轉、再按一次）：等同一次的結果，不會各接各的、互相停掉
+  await setLeadPrivate(false, true);
+  el.play = () => { el.log.push("play"); return new Promise<void>(ok => (ready = ok)); };
+  el.log.length = 0;
+  const both = [setLeadPrivate(true, true), setLeadPrivate(true, true)];
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual(el.log, ["耳機", "play"]);
+  // 等的時候關掉再打開：從頭接，最後是接好的
+  await setLeadPrivate(false, true); both.push(setLeadPrivate(true, true));
+  el.play = play0; ready(); await Promise.all(both);
+  assert.deepEqual([S.mon!.ok, el.log.at(-1)], [true, "play"]);
+  // 裝置一直沒有回應：10 秒後說明原因，下次可以重接；晚到的結果不會讓丟掉的那一組出聲
+  const timer = globalThis.setTimeout, untimer = globalThis.clearTimeout, armed = new Map<unknown, () => void>();   // armed：還在倒數的 10 秒
+  globalThis.setTimeout = ((f: () => void, ms: number) => { if (ms !== 10000) return timer(f, ms); const id = {}; armed.set(id, f); return id; }) as any;
+  globalThis.clearTimeout = ((id: any) => { if (!armed.delete(id)) untimer(id); }) as any;
+  const wait = async () => { for (let i = 0; i < 9; i++) await tick(); };
+  const expire = async () => { const all = [...armed.values()]; armed.clear(); all.forEach(f => f()); await wait(); };
+  const cut: unknown[] = [];
+  (S.master as any).disconnect = (n: unknown) => cut.push(n);
+  let done!: () => void;
+  const hang = (name: string) => (id?: string) => { el.log.push(id ?? name); return new Promise<void>(ok => (done = ok)); };
+  for (const step of ["setSinkId", "play"] as const) {
+    await setLeadPrivate(false, true); await setLeadPrivate(true, true);
+    await setLeadPrivate(false, true);
+    const real = el[step], dest = S.mon!.dest;
+    el[step] = hang(step) as any; el.log.length = cut.length = 0;
+    const trying = setLeadPrivate(true, false);
+    await wait(); assert.equal(armed.size, 1);
+    await expire(); await trying;
+    assert.deepEqual([S.mon, el.log, cut], [null, step === "play" ? ["耳機", "play", "pause"] : ["耳機", "pause"], [dest]], step);
+    assert.match(toastState.msg, /沒有回應.*沒有送給觀眾/);
+    el[step] = real as any; done(); await wait();
+    assert.equal(el.log.at(-1), "pause", step);
+    await setLeadPrivate(true, true);
+    assert.equal((S.mon as any)?.ok, true, step);
+  }
+  assert.equal(armed.size, 0);   // 接好了就不再倒數
+  // 丟掉的那一組晚一點才好、之後又壞掉：不出聲，也不影響後來接好的
+  const made: ReturnType<typeof fake>[] = [], sameEl = globalThis.Audio;
+  globalThis.Audio = function () { const x = fake(); if (!made.length) x.play = hang("play"); made.push(x); return x; } as any;
+  S.mon = null; el.log.length = 0;
+  const tried = setLeadPrivate(true, false);
+  await wait(); await expire(); await tried;
+  assert.deepEqual([S.mon, made.length], [null, 1]);
+  await setLeadPrivate(true, true);
+  const [old, now2] = made, quiet = [...old.log];
+  done(); await wait(); old.fail(); await wait();
+  assert.deepEqual([made.length, (S.mon as any)?.el === now2, (S.mon as any)?.ok, now2.muted, now2.log], [2, true, true, false, ["耳機", "play"]]);
+  assert.deepEqual([old.log, old.log.at(-1)], [quiet, "pause"]);
+  globalThis.Audio = sameEl; S.mon = null; await setLeadPrivate(true, true);
+  // 裝置有變動，清單一直查不回來：不能當成沒事，停掉重接；之後在設定換音樂輸出裝置也還換得過去
+  const stuck = async (f: () => unknown) => { outputs.wait = new Promise<void>(() => {}); const r = f(); await tick(); outputs.wait = undefined; await wait(); return r; };
+  outputs.list = ["喇叭", "耳機", "別的"]; await setOutputs("喇叭", "耳機"); await setLeadPrivate(true, true);
+  el.log.length = 0;
+  await stuck(() => devices.dispatchEvent(new Event("devicechange")));
+  assert.deepEqual([el.log, el.muted], [[], true]);
+  await expire();
+  assert.deepEqual([(S.mon as any)?.ok, ...el.log], [true, "pause", "耳機", "play"]);
+  await setOutputs("別的", "耳機"); await setLeadPrivate(true, true);
+  assert.deepEqual([(S.mon as any)?.ok, music.sinkId], [true, "別的"]);
+  // 按「儲存」時清單查不回來：不會一直卡住
+  let saved = false;
+  const save = (out: string) => { saved = false; return { done: setOutputs(out, "耳機").then(() => { saved = true; }) }; };
+  await stuck(() => save("別的"));
+  assert.equal(saved, false);
+  await expire(); await expire();
+  assert.equal(saved, true);
+  // 音樂那一路切換沒有回應：「儲存」不會卡住；裝置變動時不知道音樂從哪裡播，先停掉
+  const sink2 = music.setSinkId;
+  await setLeadPrivate(true, true);
+  music.setSinkId = () => new Promise<void>(ok => (done = ok));
+  save("喇叭"); await wait();
+  assert.equal(saved, false);
+  await expire();
+  assert.equal(saved, true);
+  toastState.msg = "";
+  devices.dispatchEvent(new Event("devicechange")); await wait(); await expire();
+  assert.equal((S.mon as any)?.ok, false);
+  await expire();
+  assert.match(toastState.msg, /沒有回應.*沒有送給觀眾/);
+  music.setSinkId = sink2; done(); await wait();
+  await setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.equal((S.mon as any)?.ok, true);
+  // 等使用者按「允許」麥克風（才看得到裝置名稱）不限時間，按了就接上
+  let allow!: () => void;
+  outputs.names = false;
+  (devices as any).getUserMedia = () => new Promise(ok => (allow = () => { outputs.names = true; ok({ getTracks: () => [] }); }));
+  await setLeadPrivate(false, true);
+  const asking = setLeadPrivate(true, false);
+  await wait();
+  assert.equal(armed.size, 0);
+  allow(); await asking;
+  assert.equal((S.mon as any)?.ok, true);
+  delete (devices as any).getUserMedia;
+  globalThis.setTimeout = timer; globalThis.clearTimeout = untimer;
   c.createGain = before.g; c.createMediaStreamDestination = before.d; S.master = before.master; globalThis.Audio = hadAudio;
   S.leadPrivate = false;
   assert.deepEqual(await change(["喇叭"]), [true]);   // 沒開：不管

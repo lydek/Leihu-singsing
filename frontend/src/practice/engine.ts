@@ -64,28 +64,69 @@ export const S = shallowReactive({
 /* ------------------------------------------------------------ 音訊輸出裝置 */
 let ctx: AudioContext | null = null;
 let OUT_LABEL = "", MON_LABEL = "";
-let monId = "", monGen = 0;   // fork：接上過的耳機認 ID，不只認名稱（觀眾那邊可能是同名的裝置）；monGen：耳機不見、改設定時加一，接到一半的要重來
+// fork：接上過的耳機認 ID（monId），不只認名稱：觀眾那邊可能是同名的裝置。空字串是還沒認過，接同名的第一個
+// monGen：裝置有變動、改設定、那一路壞掉時加一，接到一半的要重來；monDied：那一路上次壞掉的時間
+let monId = "", monGen = 0, monDied = 0;
 export const ac = () => { if (!ctx) { ctx = new AudioContext(); applySink(); } return ctx; };
 // 設定裡的音樂輸出裝置、自己聽的裝置（main.ts 讀 /api/config 後呼叫）
-export function setOutputs(out: string, mon: string) { OUT_LABEL = out || ""; MON_LABEL = mon || ""; monId = ""; monGen++; applySink(); }
-/* 音樂輸出裝置。記住裝置名稱（裝置 ID 換瀏覽器就會變），找不到時用系統預設 */
-export async function outDevices() {
-  if (!navigator.mediaDevices?.enumerateDevices) return [];
-  let list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audiooutput");
-  if (list.length && !list.some(d => d.label)) {   // 還沒允許麥克風時看不到裝置名稱
-    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); } catch {}
-    list = (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === "audiooutput");
-  }
-  return list.filter(d => d.label && d.deviceId !== "default" && d.deviceId !== "communications");
+export async function setOutputs(out: string, mon: string) {
+  OUT_LABEL = out || "";
+  // 接好的那一路（S.mon.ok）一定接在 monId：要換就先停。不然裝置一有變動，查過沒問題的是新的耳機，取消靜音的卻是舊的，它可能正好變成觀眾聽的
+  if (MON_LABEL !== (mon || "")) { stopMonitor(); MON_LABEL = mon || ""; monId = ""; }
+  const gen = ++monGen;
+  applySink();
+  if (!monId) return;
+  // 在設定按「儲存」：原本的耳機不在、或音樂也從它播出，就改認同名的另一個（使用者確認過）；沒有能用的、查不到、等的時候又有變動：照舊只認原本的
+  const all = await allOutputs().catch(() => [] as MediaDeviceInfo[]);
+  if (!(await within(sinkRun).then(() => true, () => false))) return;
+  const same = all.filter(x => x.label === MON_LABEL && !isMusicOut(x, all));
+  if (gen === monGen && same.length && !same.some(x => x.deviceId === monId)) { stopMonitor(); monId = same[0].deviceId; }
 }
-async function applySink() {
+/* 音樂輸出裝置。記住裝置名稱（裝置 ID 換瀏覽器就會變），找不到時用系統預設 */
+export const outDevices = async () => (await allOutputs()).filter(d => d.label && d.deviceId !== "default" && d.deviceId !== "communications");
+async function allOutputs() {
+  if (!navigator.mediaDevices?.enumerateDevices) return [];
+  const query = async () => (await within(navigator.mediaDevices.enumerateDevices())).filter(d => d.kind === "audiooutput");
+  let list = await query();
+  if (list.length && !list.some(d => d.label)) {   // 還沒允許麥克風時看不到裝置名稱
+    try { (await navigator.mediaDevices.getUserMedia({ audio: true })).getTracks().forEach(t => t.stop()); } catch {}   // 不限時間：等使用者按「允許」
+    list = await query();
+  }
+  return list;
+}
+// fork：音樂是不是也從這個裝置播出。看實際的輸出（sinkId），不看設定：選的裝置晚接上、切換失敗時，音樂還在系統預設。
+// 系統預設是清單裡 default 那一筆（名稱是「預設 - 裝置名稱」）。先等 sinkRun 再問
+const isMusicOut = (d: MediaDeviceInfo, all: MediaDeviceInfo[]) => {
+  const sink = (ctx as { sinkId?: string } | null)?.sinkId, out = all.find(x => sink && x.deviceId === sink);
+  return out ? out === d : all.some(x => x.deviceId === "default" && x.groupId === d.groupId && x.label.includes(d.label));
+};
+/** 自己聽的裝置：接上過的只認 ID；還沒認過就拿同名的，先挑音樂不從那裡播出的 */
+const monDevice = (all: MediaDeviceInfo[]) => {
+  const same = all.filter(x => x.label === MON_LABEL);
+  return monId ? same.find(x => x.deviceId === monId) : same.find(x => !isMusicOut(x, all)) ?? same[0];
+};
+// fork：一次切換一個，比較慢的舊設定不會蓋掉新的。back：裝置有變動時，選的那個接回來了就切過去，不在就不動
+let sinkRun = Promise.resolve();
+const SLOW = "聲音裝置沒有回應，請再試一次；一直這樣請重開練唱台";
+/** fork：裝置一直沒有回應時不永遠等下去：後面的切換、重接都在等它。只包一個步驟，等使用者按「允許」麥克風的時間不算 */
+const within = <T>(p: Promise<T>, late = () => {}) => {
+  let timer: ReturnType<typeof setTimeout>;
+  return Promise.race([p, new Promise<never>((_, no) => {
+    timer = setTimeout(() => { late(); no(new Error(SLOW)); }, 10000);
+  })]).finally(() => clearTimeout(timer));
+};
+const applySink = (back = false) => sinkRun = sinkRun.then(() => switchSink(back));
+async function switchSink(back: boolean) {
   const c = ctx as (AudioContext & { setSinkId?: (id: string) => Promise<void>; sinkId?: string }) | null;
   if (!c || typeof c.setSinkId !== "function") return;
   try {
     const d = OUT_LABEL ? (await outDevices()).find(x => x.label === OUT_LABEL) : null;
+    if (back && !d) return;
     if (OUT_LABEL && !d) toast(`找不到輸出裝置「${OUT_LABEL}」，先用系統預設播放`, 4000);
     const id = d ? d.deviceId : "";
-    if ((c.sinkId || "") !== id) await c.setSinkId(id);
+    if ((c.sinkId || "") === id) return;
+    stopMonitor();   // 要切過去的可能就是正在播原唱的耳機：先停，切完再由等 sinkRun 的那一邊看能不能接
+    await c.setSinkId(id);
   } catch (e: any) { toast("切換輸出裝置失敗：" + e.message); }
 }
 
@@ -424,28 +465,48 @@ function syncMonGain(at = 0) {   // at：什麼時候換，不給就是現在
   S.mon.lead.gain.cancelScheduledValues(at);
   S.mon.lead.gain.setValueAtTime(monGain(), at);
 }
-async function setupMonitor(): Promise<boolean> {
-  if (!S.leadPrivate) { if (S.mon) { S.mon.ok = false; S.mon.el.pause(); } return false; }
+const stopMonitor = (mon = S.mon) => { if (mon) { mon.ok = false; mon.el.pause(); } };
+// fork：同一時間只接一次，大家等同一個結果：各接各的話，先失敗的會把另一個接好的停掉
+let monRun: Promise<boolean> | null = null;
+const setupMonitor = () => monRun ??= runMonitor().finally(() => { monRun = null; });
+async function runMonitor(): Promise<boolean> {
+  for (;;) {
+    const gen = monGen;
+    try { return await connectMonitor(gen); }
+    catch (e) { if (gen === monGen) { stopMonitor(); throw e; } }   // 等的時候耳機拔掉、接回來或改了設定：剛才接不上的不算，重來
+  }
+}
+async function connectMonitor(gen: number): Promise<boolean> {
+  if (!S.leadPrivate) { stopMonitor(); return false; }
   if (!MON_LABEL) throw new Error("還沒選「自己聽的裝置」：請到設定選你的耳機");
   if (MON_LABEL === OUT_LABEL) throw new Error("「自己聽的裝置」和「音樂輸出裝置」是同一個，觀眾也會聽到原唱；請到設定選不同的裝置");
-  const gen = monGen, same = (await outDevices()).filter(x => x.label === MON_LABEL);
-  const d = monId ? same.find(x => x.deviceId === monId) : same[0];
-  if (!d) throw new Error(same.length ? `「${MON_LABEL}」不是原本接的那一個。確定是你的耳機，請到設定按「儲存」`
-    : `找不到自己聽的裝置「${MON_LABEL}」，請確認耳機有接上`);
+  const all = await allOutputs(), same = all.filter(x => x.label === MON_LABEL);
+  if (!same.length) throw new Error(`找不到自己聽的裝置「${MON_LABEL}」，請確認耳機有接上`);
   const c = ac();
+  await within(sinkRun);
+  if (gen !== monGen) throw new Error("裝置有變動");
+  const d = monDevice(all);
+  if (d ? isMusicOut(d, all) : same.every(x => isMusicOut(x, all))) throw new Error(`「${MON_LABEL}」也是系統預設的輸出裝置，和觀眾聽到的是同一個；請到設定把「音樂輸出裝置」選成別的，或關掉「原唱只給我聽」`);
+  if (!d) throw new Error(`「${MON_LABEL}」不是原本接的那一個。確定是你的耳機，請到設定按「儲存」`);
   songBus();
   if (!S.mon) {
     const dest = c.createMediaStreamDestination(), lead = c.createGain(), el = new Audio();
     lead.connect(dest); S.master!.connect(dest);
     el.srcObject = dest.stream;
+    el.addEventListener("error", () => { if (S.mon?.el === el) monFailed(); });
     S.mon = { dest, lead, el, ok: false };
   }
-  if (typeof S.mon.el.setSinkId !== "function") throw new Error("這個視窗不支援指定第二個輸出裝置");
-  await S.mon.el.setSinkId(d.deviceId);
-  if (S.leadPrivate && gen === monGen) await S.mon.el.play();
-  if (!S.leadPrivate) { S.mon.el.pause(); return false; }   // 等的時候關掉了
-  if (gen !== monGen) { S.mon.ok = false; S.mon.el.pause(); return setupMonitor(); }   // 等的時候耳機拔掉、設定改了
-  S.mon.ok = true; monId = d.deviceId;
+  const mon = S.mon;
+  // 等太久：這一組丟掉，下次用新的重接；它晚一點才好也不會出聲
+  const drop = () => { stopMonitor(mon); S.master!.disconnect(mon.dest); S.mon = null; };
+  if (typeof mon.el.setSinkId !== "function") throw new Error("這個視窗不支援指定第二個輸出裝置");
+  if (mon.el.error) mon.el.srcObject = mon.dest.stream;   // 耳機拔掉時壞掉的：不重新載入的話，play() 照樣成功但沒有聲音
+  await within(mon.el.setSinkId(d.deviceId), drop);
+  if (S.leadPrivate && gen === monGen) await within(mon.el.play(), drop);
+  if (!S.leadPrivate) { stopMonitor(mon); return false; }   // 等的時候關掉了
+  if (gen !== monGen) { stopMonitor(mon); throw new Error("裝置有變動"); }   // 等的時候耳機拔掉、設定改了：交給 runMonitor 重來
+  if (mon.el.error) throw new Error(`「${MON_LABEL}」放不出聲音，請確認耳機有接上`);
+  mon.ok = true; mon.el.muted = false; monId = d.deviceId;
   return true;
 }
 let monPending = false, monErr = { msg: "", at: 0 };
@@ -454,6 +515,16 @@ function monToast(msg: string) {
   if (msg === monErr.msg && Date.now() - monErr.at < 30000) return;
   monErr = { msg, at: Date.now() };
   toast(msg + "。原唱和導引音目前靜音（沒有送給觀眾）", 7000);
+}
+const monLost = () => monToast(`自己聽的裝置「${MON_LABEL}」中斷了，請確認耳機有接上`);
+// 那一路壞掉（耳機拔掉，或接回來之後才報錯）：重新接一次。5 秒內又壞就不再自己試，下次播放、跳轉時再接
+function monFailed() {
+  const was = S.mon!.ok, again = Date.now() - monDied < 5000;
+  if (was) stopMonitor();   // 還在播的可能會改從別的裝置出來
+  monDied = Date.now();
+  if (again) { if (was) monLost(); return; }
+  monGen++;
+  if (was && S.leadPrivate) ensureMonitor();
 }
 function ensureMonitor() {
   if (monPending) return;
@@ -464,15 +535,30 @@ function ensureMonitor() {
 }
 // fork：唱到一半拔掉耳機，瀏覽器可能改從系統預設的裝置播，觀眾就聽到原唱：馬上停掉；接回來再接上
 navigator.mediaDevices?.addEventListener?.("devicechange", async () => {
-  if (!S.leadPrivate || !MON_LABEL || !ctx) return;   // ctx：還沒放過聲音，按播放時會接
-  const list = await outDevices().catch(() => [] as MediaDeviceInfo[]);   // 查不到也當成不在：寧可先靜音
-  if (!S.leadPrivate) return;   // 等的時候關掉了
-  if (list.some(x => x.label === MON_LABEL && (!monId || x.deviceId === monId))) { if (!S.mon?.ok) ensureMonitor(); return; }
+  if (!ctx) return;   // 還沒放過聲音，按播放時會接
+  if (S.mon) S.mon.el.muted = true;   // 查清楚之前先靜音：可能是系統預設換成了耳機，或耳機拔掉後改從別的裝置播出
+  applySink(true);
+  if (!S.leadPrivate || !MON_LABEL) return;
   monGen++;
+  let list: MediaDeviceInfo[] | null, gen;
+  do {
+    gen = monGen;
+    try {
+      list = await allOutputs();
+      if (list.some(x => x.label === MON_LABEL)) await within(sinkRun);   // 耳機不在的不等，馬上停
+    } catch (e: any) { list = e.message === SLOW ? null : []; }   // 沒有回應：下面重接一次，接不上會說原因；查不到當成不在：寧可先靜音
+  } while (gen !== monGen);   // 等的時候又有變動：手上是舊的清單，重查，不然會把剛接回來的停掉
+  if (!S.leadPrivate) return;   // 等的時候關掉了
+  const d = list && monDevice(list);
+  if (!list || d) {
+    if (!list || isMusicOut(d!, list)) stopMonitor();   // 音樂也從耳機播出（例如系統預設換成了它）：停掉，由 ensureMonitor 提示原因
+    if (S.mon?.ok) S.mon.el.muted = false; else ensureMonitor();
+    return;
+  }
   if (!S.mon) return;
   const was = S.mon.ok;
-  S.mon.ok = false; S.mon.el.pause();
-  if (was) monToast(`自己聽的裝置「${MON_LABEL}」中斷了，請確認耳機有接上`);
+  stopMonitor();
+  if (was) monLost();
 });
 let privReq = 0;
 export async function setLeadPrivate(on: boolean, quiet: boolean) {
@@ -481,11 +567,9 @@ export async function setLeadPrivate(on: boolean, quiet: boolean) {
   if (on) { Object.values(audOut).forEach(o => o.disconnect()); audOut = {}; }   // 不等下面接耳機：按下去觀眾那邊就沒有原唱和導引音
   let ok = false;
   // 接不上時照樣保持開著：原唱靜音、不送給觀眾（說明頁的承諾），要送給觀眾得自己按掉
-  try { ok = await setupMonitor(); if (ok) monErr = { msg: "", at: 0 }; }
-  catch (e: any) {
-    // 換成接不上的裝置：原本那個也停掉，不然伴奏會繼續從舊的耳機播出來
-    if (req === privReq) { if (S.mon) { S.mon.ok = false; S.mon.el.pause(); } if (!quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
-  }
+  if (!on) { monGen++; stopMonitor(); }
+  else try { ok = await setupMonitor(); if (ok) monErr = { msg: "", at: 0 }; }
+  catch (e: any) { if (req === privReq && !quiet) { monErr.at = 0; monToast(e.message); } }   // 自己按的：一定提示
   if (req !== privReq) return;   // 等耳機接好的時候又按了一次：交給那一次
   syncNorm();
   rewire();
