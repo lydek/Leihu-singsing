@@ -2,8 +2,8 @@
 // 移植自 tests/test_frontend_live.py 的 api、loadSongs 測試
 import assert from "node:assert/strict";
 await import("./stub-dom.mts");
-const { api, toastState } = await import("../src/lib/api.ts");
-const { LIB, loadSongs } = await import("../src/lib/library.ts");
+const { api, toast, toastState } = await import("../src/lib/api.ts");
+const { batchCategory, bumpLibGen, deleteSong, importFiles, LIB, libSearch, loadSongs } = await import("../src/lib/library.ts");
 
 const settle = () => new Promise(r => setImmediate(r));
 const json = (x: unknown, status = 200) =>
@@ -47,6 +47,92 @@ for (const [disk, missing, song] of [
   assert.deepEqual([LIB.songs.map(s => s.id), LIB.missing, LIB.cur, n], [song ? [song] : [], missing, missing ? "__all__" : "日文", disk.length], String(disk));
 }
 LIB.cur = "__all__";
+
+// 讀不到、也問不到資料夾在不在：是讀取失敗，不能寫成「歌曲庫是空的」。第一次問不到、再讀就有的照常（Codex 審查）
+// 失敗由 loadSongs 自己跳通知，不丟例外：順便重讀的地方都沒有等它
+for (const back of [false, true]) {
+  let n = 0;
+  LIB.load = "loading"; Object.assign(toastState, { msg: "", shown: false });
+  globalThis.fetch = (async (url: string) => url === "/api/songs" ? json(n++ && back ? [{ id: "back", title: "回來了" }] : [])
+    : url === "/api/categories" ? json([]) : json({ error: "斷線" }, 500)) as any;
+  await loadSongs();
+  assert.deepEqual([LIB.load, LIB.songs.length, n, toastState.msg], back ? ["ok", 1, 2, ""] : ["failed", 0, 2, "歌曲清單沒有更新：斷線"]);
+}
+// 改用別的歌曲庫：舊的清單、勾選馬上清掉，新的讀不到也不會留著（按「刪除」會刪到新歌曲庫裡同 ID 的歌）。同一個歌曲庫讀不到時清單留著（Codex 審查）
+for (const adopt of [false, true]) {
+  LIB.songs = [{ id: "same", title: "舊的" }] as any; LIB.cats = ["日文"]; LIB.pick = new Set(["same"]); LIB.load = "ok";
+  if (adopt) bumpLibGen();
+  toastState.shown = false;
+  globalThis.fetch = (async () => json({ error: "斷線" }, 500)) as any;
+  await loadSongs();
+  assert.equal(toastState.msg, "歌曲清單沒有更新：斷線");
+  assert.deepEqual([LIB.songs.length, LIB.cats.length, !!LIB.pick, LIB.load], adopt ? [0, 0, false, "failed"] : [1, 1, true, "ok"]);
+}
+LIB.songs = []; LIB.cats = []; LIB.pick = null;
+// 改用歌曲庫時會同時讀兩次：先送出的失敗、後送出的還在等，照樣是「載入中」（review-hub 審查）
+{
+  LIB.load = "loading"; Object.assign(toastState, { msg: "", shown: false });
+  pending.length = 0;
+  globalThis.fetch = ((url: string) => new Promise<Response>(r => pending.push({ url, r }))) as any;
+  const first = loadSongs(), second = loadSongs();
+  await settle();
+  const [songs1, cats1, songs2, cats2] = pending;
+  songs1.r(json({ error: "斷線" }, 500)); cats1.r(json([]));
+  await first;
+  assert.deepEqual([LIB.load, toastState.msg], ["loading", ""]);   // 後面那次會說
+  songs2.r(json([{ id: "new", title: "新的" }])); cats2.r(json([]));
+  await second;
+  assert.deepEqual([LIB.load, LIB.songs.map(s => s.id)], ["ok", ["new"]]);
+}
+// 做完別的事順便重讀清單、剛好讀不到：剛跳的結果（哪幾首沒有匯入）不能被蓋掉、提早消失（review-hub 審查）
+{
+  const real = globalThis.setTimeout, realFetch = globalThis.fetch;
+  const ends: number[] = [];   // 每次通知顯示多久
+  globalThis.setTimeout = ((_: () => void, ms: number) => ends.push(ms)) as any;
+  globalThis.fetch = (async () => { throw new TypeError("Failed to fetch"); }) as any;
+  const why = "連不上練唱台，請確認程式還開著";
+  await importFiles([new File(["x"], "甲.mp3"), new File(["x"], "乙.mp3")]); await settle();
+  assert.equal(toastState.msg, `已加入 0 首，2 首沒有加入。${why}：甲.mp3、乙.mp3`);   // 原因一樣：不用再說一次
+  assert.equal(ends.filter(ms => ms > 8500).length, 2, String(ends));   // 重讀失敗後照樣留 9 秒
+  await batchCategory(["a", "b"], ""); await settle();
+  assert.equal(toastState.msg, `移到未分類：成功 0 首，失敗 2 首（${why}）`);
+  toast("已刪除「甲」", 2500);
+  await loadSongs();
+  assert.equal(toastState.msg, `已刪除「甲」；歌曲清單沒有更新：${why}`);
+  assert.equal(ends.at(-1), 3500);   // 多了一句：至少留這麼久
+  await loadSongs();
+  assert.equal(toastState.msg, `已刪除「甲」；歌曲清單沒有更新：${why}`);   // 又失敗：不會越接越長
+  globalThis.setTimeout = real; globalThis.fetch = realFetch; toastState.shown = false;
+}
+// 改用別的歌曲庫：上一個的搜尋結果、還沒回來和還沒送出的搜尋都作廢；慢的舊搜尋失敗也不能清掉新的結果（Codex 審查）
+{
+  const wait = () => new Promise(r => setTimeout(r, 200));   // 打完字 180 毫秒才送
+  const found = (id: string) => json({ match: [id], similar: [id], kind: { [id]: "lyrics" }, snip: { [id]: "一句歌詞" } });
+  const left = () => [LIB.hits, LIB.similar.length, Object.keys(LIB.kind).length, Object.keys(LIB.snip).length, LIB.rank.size];
+  pending.length = 0;
+  LIB.q = "歌";
+  libSearch(); await wait(); pending[0].r(found("same")); await settle();
+  assert.equal(LIB.snip.same, "一句歌詞");
+  libSearch(); await wait(); bumpLibGen();   // 送出了，還沒回來
+  assert.deepEqual(left(), [null, 0, 0, 0, 0]);
+  pending[1].r(found("same")); await settle();
+  assert.deepEqual(left(), [null, 0, 0, 0, 0]);
+  libSearch(); bumpLibGen(); await wait();   // 還沒送出
+  assert.equal(pending.length, 2);
+  libSearch(); await wait(); libSearch(); await wait();
+  pending[3].r(found("new")); await settle();
+  pending[2].r(json({ error: "斷線" }, 500)); await settle();
+  assert.deepEqual([LIB.hits?.has("new"), LIB.snip.new], [true, "一句歌詞"]);
+  LIB.q = ""; libSearch();
+}
+// 刪好的歌馬上拿掉，不等重讀清單：讀不到的話會一直留在畫面上。沒刪成的留著（Codex 審查）
+for (const ok of [true, false]) {
+  LIB.songs = [{ id: "keep", title: "留下" }, { id: "gone", title: "刪掉了" }] as any;
+  globalThis.fetch = (async () => ok ? json({ ok: true }) : json({ error: "刪不掉" }, 500)) as any;
+  if (ok) await deleteSong("gone"); else await assert.rejects(deleteSong("gone"), /刪不掉/);
+  assert.deepEqual(LIB.songs.map(s => s.id), ok ? ["keep"] : ["keep", "gone"]);
+}
+LIB.songs = [];
 
 // 同時兩次 /api/status 輪詢（例如每秒輪詢和按了停止後立即刷新）：慢回來的舊回應不能蓋掉新的，也不能多排出一條輪詢（第三份審查）
 const { JOBS, pollJobs } = await import("../src/lib/jobs.ts");

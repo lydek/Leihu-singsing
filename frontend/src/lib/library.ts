@@ -1,6 +1,6 @@
 // 移植自 static/app.js 的「歌曲庫」段：分類、搜尋、排序、搜尋結果排列
 import { reactive } from "vue";
-import { api, toast } from "./api";
+import { api, toast, toastAlso } from "./api";
 import { JOBS, pollJobs } from "./jobs";
 import { app, DELETING, type Song } from "./state";
 import { store } from "./store";
@@ -13,10 +13,16 @@ export type Item = Song | { head: string };
 // fork（Codex 審查）：這個視窗接用過幾次別的歌曲庫。等回應或等錄音上傳時變了就不套用、不傳：同編號的不一定是同一首
 // shortcut: 只認這個視窗做的接用，別的分頁接用時擋不到；要擋得讓伺服器回傳歌曲庫世代、上傳時一起送
 export let libGen = 0;
-export const bumpLibGen = () => { libGen++; };
+/** 改用別的歌曲庫了。舊的清單、勾選、搜尋結果馬上清掉：新的讀不到時還留著的話，按「刪除」會刪到新歌曲庫裡同 ID 的歌 */
+export function bumpLibGen() {
+  libGen++;
+  clearTimeout(searchTimer); searchSeq++;   // 等著送、還沒回來的搜尋也作廢
+  Object.assign(LIB, { songs: [], cats: [], pick: null, hits: null, similar: [], kind: {}, snip: {}, rank: new Map(), missing: false, load: "loading" });
+}
 
 export const LIB = reactive({
   songs: [] as Song[],
+  load: "loading" as "loading" | "failed" | "ok",   // fork：這個歌曲庫的清單讀到過沒有；沒讀到過的不能寫成「歌曲庫是空的」
   missing: false,   // fork：歌曲庫的資料夾不在（外接硬碟沒接上）
   cats: [] as string[],
   cur: store.get("libCat", "__all__"),
@@ -32,17 +38,27 @@ export const LIB = reactive({
   sort: store.get("libSort", "new"),
 });
 
+/** 這個歌曲庫的清單讀到了：沒讀到時清單是空的，不能說成沒有歌，也不能清掉看不到的待唱清單 */
+export const libReady = () => LIB.load === "ok" && !LIB.missing;
+
 let loadSongsSeq = 0;   // fork（F8）：慢的舊回應不能蓋掉新的（例如刪歌後被刪的歌又出現）
+/** 讀不到時自己跳通知，不丟例外：很多地方是做完別的事順便重讀，不會等它 */
 export async function loadSongs() {
   const seq = ++loadSongsSeq;
   let songs: Song[] = [], cats: string[] = [], missing = false;
-  // 讀不到歌曲庫時伺服器回空清單：空的才多問一次在不在，不能寫成「歌曲庫是空的」。在的話再讀一遍才算數：可能問的時候剛好接回來（網路磁碟）
-  for (let i = 0; i < 2 && !songs.length && !missing; i++) {
-    [songs, cats] = await Promise.all([api<Song[]>("/api/songs"), api<string[]>("/api/categories")]);
-    missing = !songs.length && !!(await api("/api/storage/location").catch(() => null))?.library_missing;
+  try {
+    // 讀不到歌曲庫時伺服器回空清單：空的才多問一次在不在，不能寫成「歌曲庫是空的」。在的話再讀一遍才算數：可能問的時候剛好接回來（網路磁碟）
+    for (let i = 0; i < 2 && !songs.length && !missing; i++) {
+      [songs, cats] = await Promise.all([api<Song[]>("/api/songs"), api<string[]>("/api/categories")]);
+      missing = !songs.length && !!(await api("/api/storage/location").catch(e => { if (i) throw e; }))?.library_missing;   // 第二次還問不到：不知道在不在，算讀取失敗
+    }
+  } catch (e: any) {
+    if (seq !== loadSongsSeq) return;   // 後面還有一次在讀，由它說
+    if (LIB.load !== "ok") LIB.load = "failed";   // 讀到過的留著原本的清單
+    return toastAlso("歌曲清單沒有更新", e.message);
   }
   if (seq !== loadSongsSeq) return;
-  LIB.songs = songs; LIB.cats = cats; LIB.missing = missing;
+  LIB.songs = songs; LIB.cats = cats; LIB.missing = missing; LIB.load = "ok";
   if (!["__all__", "__none__", "__flag__"].includes(LIB.cur) && !cats.includes(LIB.cur)) LIB.cur = "__all__";   // 只改畫面，不存：外接硬碟接回來後回到原本的分類（同原版）
   if (LIB.q) libSearch();
 }
@@ -84,7 +100,7 @@ export function libSearch() {
       LIB.hits = new Set(r.match); LIB.similar = LIB.scope === "lyrics" ? [] : (r.similar || []);
       LIB.kind = r.kind || {}; LIB.snip = r.snip || {};
       LIB.rank = new Map(r.match.map((id: string, i: number) => [id, i]));
-    } catch { LIB.hits = null; LIB.similar = []; LIB.kind = {}; LIB.snip = {}; LIB.rank = new Map(); }
+    } catch { if (seq !== searchSeq) return; LIB.hits = null; LIB.similar = []; LIB.kind = {}; LIB.snip = {}; LIB.rank = new Map(); }
   }, 180);
 }
 
@@ -187,6 +203,7 @@ export const batchPrioritize = (ids: string[]) =>
 export async function deleteSong(id: string) {
   DELETING.add(id);
   try { await api(`/api/songs/${id}`, { method: "DELETE" }); } finally { DELETING.delete(id); }
+  LIB.songs = LIB.songs.filter(s => s.id !== id);   // 不等重讀清單：讀不到的話，刪掉的歌會一直留在畫面上
   dropTakesOf(id);
 }
 // 練唱畫面開著的那首不批次刪（正在播放或錄音時刪會留下播放狀態），要刪請用那首歌的「⋯ › 刪除」

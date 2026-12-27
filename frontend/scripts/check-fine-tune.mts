@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 await import("./stub-dom.mts");
 const { bindFineTune, closeFineTune, FT, ftAB, ftBounds, ftDown, ftEnv, ftEnvBuf, ftGo, ftLineNow, ftLoopFrame, ftMoveAcross, ftMovePtr, ftNextCheck, ftNoAB, ftNudge, ftOk, ftPlay, ftRange, ftToggleLoop, ftUndo, ftUp, openFineTune } = await import("../src/practice/fineTune.ts");
 const { lineIndexAt, nudgeLoop, openSong, S, setLines } = await import("../src/practice/engine.ts");
-const { clearUndo, flushLyrics, LP, pushUndo, resetPanel, UNDO, undoLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { clearUndo, flushLyrics, LP, pushUndo, resetPanel, sendCheck, UNDO, undoLyrics } = await import("../src/practice/lyricsPanel.ts");
+const panel = await import("../src/practice/lyricsPanel.ts");
+const { bumpLibGen } = await import("../src/lib/library.ts");
 const { splitUnits } = await import("../src/practice/lyrics.ts");
 
 // ---- 歌聲音量跟著音訊走：換到同速度的另一首歌要重算（test_fine_tune_voice_envelope_follows_the_audio_buffer）
@@ -543,6 +545,23 @@ for (const [name, lines, texts, now, want] of [
   const shown = S.lines.map(l => l.chars!.map(u => u.t)); setLines(S.lrc);
   assert.deepEqual(S.lines.map(l => l.chars!.map(u => u.t)), shown);
   await flushLyrics();
+}
+
+// ---- 「需檢查」放回去排在前一筆後面等：這時改用了別的歌曲庫就不送，同編號的不一定是同一首（Codex 審查）
+for (const adopt of [false, true]) {
+  const sent: boolean[] = [];
+  let release = () => {};
+  globalThis.fetch = (async (_: string, o: RequestInit = {}) => {
+    sent.push(!!JSON.parse(o.body as string).undo);
+    if (sent.length === 1) await new Promise<void>(r => { release = r; });
+    return new Response("{}", { headers: { "content-type": "application/json" } });
+  }) as any;
+  sendCheck("same", { line: 0, text: "第一句" } as any);
+  sendCheck("same", { line: 0, text: "第一句" } as any, true);
+  await new Promise(r => setImmediate(r));
+  if (adopt) bumpLibGen();
+  release(); await panel.checksSent;
+  assert.deepEqual(sent, adopt ? [false] : [false, true]);
 }
 
 // ---- 音訊還在載入時按播放，再按一次取消，不會等載入完又自己播起來

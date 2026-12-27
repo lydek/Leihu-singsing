@@ -59,7 +59,7 @@ function toTop(e: MouseEvent) {
 let clicks: number[] = [];
 // 原版每按一次「歌曲庫」都重新讀清單；切換畫面時由 LibView 的 watch 讀
 function navLib() {
-  if (app.view === "lib" && !app.live) loadSongs().catch(e => toast(e.message));
+  if (app.view === "lib" && !app.live) loadSongs();
   app.view = "lib";
 }
 // 錄音、歌詞還沒存好就離開會不見：先問。桌面版關視窗不會觸發 beforeunload，由 desktop.py 問，這裡先告訴它

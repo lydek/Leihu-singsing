@@ -16,8 +16,8 @@ const devices = Object.assign(new EventTarget(), {
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: devices } });
 const { ac, setOutputs, changeVariant, fonts, frame, openSong, pause, play, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
-const { LIVE, queueAtEnd, queueNext } = await import("../src/practice/live.ts");
-const { LIB } = await import("../src/lib/library.ts");
+const { DRAW, drawSong, LIVE, queueAtEnd, queueNext } = await import("../src/practice/live.ts");
+const { bumpLibGen, LIB } = await import("../src/lib/library.ts");
 const { app, DELETING } = await import("../src/lib/state.ts");
 const { toastState } = await import("../src/lib/api.ts");
 
@@ -263,6 +263,22 @@ globalThis.fetch = realFetch;
   assert.ok(toastState.msg.startsWith("載入失敗，這首還留在待唱清單"), toastState.msg);
   app.live = false; LIVE.queue = []; LIB.songs = []; globalThis.setTimeout = realSetTimeout;
 }
+// ---- 抽歌轉到一半、停下來之前改用了別的歌曲庫：不開新歌曲庫裡同編號的歌（Codex 審查）
+for (const n of [1, 3]) for (const adopt of [false, true]) {
+  const opened: string[] = [], timers: (() => void)[] = [];
+  globalThis.fetch = (async (url: string) => { opened.push(url); return new Response("{}", { status: 404, headers: { "content-type": "application/json" } }); }) as any;
+  globalThis.setTimeout = ((f: () => void) => timers.push(f)) as any;
+  LIB.songs = ["d1", "d2", "d3"].slice(0, n).map(id => ({ id, title: id, steps: { pitch: true } })) as any; LIB.load = "ok"; LIB.q = ""; LIB.cur = "__all__";
+  drawSong();
+  if (adopt) { bumpLibGen(); toastState.msg = "已改用"; }
+  for (let i = 0; i < 40; i++) { timers.shift()?.(); await new Promise(r => setImmediate(r)); }
+  globalThis.setTimeout = realSetTimeout;
+  assert.equal(DRAW.busy, false);
+  if (adopt) assert.equal(toastState.msg, "已改用");   // 不再轉，不蓋掉換歌曲庫的通知
+  assert.equal(opened.some(u => /^\/api\/songs\/d\d$/.test(u)), !adopt, `${n} 首，${adopt ? "換了" : "沒換"}`);
+}
+LIB.songs = [];
+
 // ---- 被取代的舊 KEY 請求較晚失敗：不能清掉最新這次的播放意圖（全專案 Codex 審查）
 {
   const answers: ((r: Response) => void)[] = [];

@@ -3798,12 +3798,131 @@ def test_unplugged_library_is_not_called_empty(page):
     gone.clear()
     msg.get_by_role("button", name="重新讀取").click()
     expect(msg).to_have_count(0)
+    expect(page.locator("#lib-q")).to_be_focused()   # 按鈕不見了：焦點不能掉到空白處
     expect(page.locator("#songs")).to_contain_text("測試歌一")
     page.unroute("**/api/songs")   # 資料夾在、真的沒有歌：照舊
     page.route("**/api/songs", lambda r: r.fulfill(json=[]))
     page.reload()
     expect(page.locator("#songs")).to_contain_text("歌曲庫是空的")
     expect(msg).to_have_count(0)
+
+
+def test_songs_of_the_previous_library_are_gone_even_if_the_new_one_cannot_be_read(page):
+    """Codex 審查：改用別的歌曲庫後讀不到新的清單：舊的歌不能留在畫面上，按「刪除」會刪到新歌曲庫裡同 ID 的歌。"""
+    expect = _expect()
+    page.route("**/api/storage/adopt", lambda r: r.fulfill(json={"library": "D:\\x", "songs": 3}))
+    page.goto("/")
+    songs = page.locator("#songs")
+    expect(songs).to_contain_text(SONGS[SID1])
+    page.click("#btn-settings")
+    page.click("#set-tab-storage")
+    page.click("#st-open")
+    page.fill("#st-target", "D:\\x")
+    page.route("**/api/songs", lambda r: r.fulfill(status=500, json={"error": "讀不到"}))
+    page.click("#st-adopt")
+    page.click("#st-adopt")
+    expect(songs).to_contain_text("讀不到歌曲清單")
+    expect(songs).not_to_contain_text(SONGS[SID1])
+    page.unroute("**/api/songs")
+    page.click("#cfg-close")
+    songs.get_by_role("button", name="重新讀取").click()
+    expect(songs).to_contain_text(SONGS[SID1])
+    page.errors[:] = [e for e in page.errors if "500" not in e]   # 故意讓清單讀取失敗
+
+
+@pytest.mark.parametrize("answer", ["ok", "refused", "error", "lost"])
+def test_the_old_library_cannot_be_used_while_switching(page, answer):
+    """Codex 審查：改用別的歌曲庫的要求送出後，伺服器可能已經換了：有結果前視窗不能關，不然還能對舊歌曲庫的歌按刪除、編輯。
+    回應斷在路上也照換了處理，重讀現在用的那一份；伺服器拒絕（沒有換）時照舊。"""
+    expect = _expect()
+    held = []
+    page.route("**/api/storage/adopt", lambda r: held.append(r))
+    page.goto("/")
+    songs, dlg, close = page.locator("#songs"), page.locator("#storage-dlg"), page.locator("#st-close")
+    expect(songs).to_contain_text(SONGS[SID1])
+    page.click("#btn-settings")
+    page.click("#set-tab-storage")
+    page.click("#st-open")
+    page.fill("#st-target", "D:\\x")
+    page.click("#st-adopt")
+    page.click("#st-adopt")
+    expect(close).to_be_disabled()
+    expect(page.locator("#st-go")).to_be_disabled()
+    page.click("#st-adopt")   # 再按（第一下、確認）不會又送
+    page.click("#st-adopt")
+    page.keyboard.press("Escape")
+    page.keyboard.press("Escape")
+    page.wait_for_timeout(100)
+    expect(dlg).to_be_visible()
+    assert len(held) == 1
+    page.route("**/api/songs", lambda r: r.fulfill(json=[{"id": SID1, "title": "新歌曲庫的歌", "steps": {}}]))
+    if answer == "lost":
+        held[0].abort()
+    else:
+        held[0].fulfill(**{"ok": {"json": {"library": "D:\\x", "songs": 1}}, "refused": {"status": 400, "json": {"error": "還有工作在處理"}},
+                           "error": {"status": 500, "json": {"error": "壞了"}}}[answer])
+    if answer == "refused":
+        expect(close).to_be_enabled()
+        expect(dlg).to_be_visible()
+        expect(songs).to_contain_text(SONGS[SID1])
+    else:
+        expect(dlg).to_be_hidden()
+        expect(songs).to_contain_text("新歌曲庫的歌")
+        expect(songs).not_to_contain_text(SONGS[SID1])
+    expect(page.locator("#toast")).to_contain_text({"ok": "已改用", "refused": "還有工作在處理", "error": "壞了", "lost": "連不上練唱台"}[answer])
+    page.errors[:] = [e for e in page.errors if not any(x in e for x in ("status of 400", "status of 500", "ERR_FAILED"))]   # 上面故意失敗的
+
+
+def test_a_deleted_song_is_gone_even_if_the_list_cannot_be_read_again(page):
+    """Codex 審查：刪好後重讀清單失敗：刪掉的歌不能還留在畫面上；說原因，不丟沒人接的例外（page.errors 會記）。"""
+    expect = _expect()
+    page.route(f"**/api/songs/{SID1}", lambda r: r.fulfill(json={"ok": True}) if r.request.method == "DELETE" else r.continue_())
+    page.goto("/")
+    songs = page.locator("#songs")
+    expect(songs).to_contain_text(SONGS[SID1])
+    page.route("**/api/songs", lambda r: r.fulfill(status=500, json={"error": "讀不到"}))
+    page.get_by_role("button", name=f"「{SONGS[SID1]}」的更多操作").click()
+    delete = page.locator(f"#row-pop-{SID1} button.danger")
+    delete.click()
+    delete.click()
+    expect(page.locator("#toast")).to_contain_text("讀不到")
+    expect(songs).not_to_contain_text(SONGS[SID1])
+    expect(songs).to_contain_text(SONGS[SID2])
+    page.errors[:] = [e for e in page.errors if "status of 500" not in e]   # 上面故意讓清單讀取失敗
+
+
+def test_the_queue_cannot_be_cleared_while_its_songs_are_unknown(page):
+    """Codex 審查：歌曲清單讀不到時看不到待唱清單有哪些歌：不能按「清空」把看不到的清掉，也不能說歌曲庫裡沒有歌可以抽。"""
+    expect = _expect()
+    page.route("**/api/ui-prefs", lambda r: r.fulfill(json={**r.fetch().json(), "liveQueue": [SID1, SID2]}) if r.request.method == "GET" else r.abort())
+    page.route("**/api/songs", lambda r: r.fulfill(status=500, json={"error": "讀不到"}))
+    page.goto("/")
+    page.click("#live-toggle")
+    expect(page.locator("#lib-missing")).to_have_attribute("role", "alert")
+    page.wait_for_timeout(300)   # 等待唱清單從伺服器讀進來
+    for button in ("#lq-clear", "#lib-draw", "#lq-next"):
+        expect(page.locator(button)).to_be_disabled()
+    page.unroute("**/api/songs")
+    page.locator("#lib-missing").get_by_role("button", name="重新讀取").click()
+    expect(page.locator("#lq-list .lq-item")).to_have_count(2)
+    for button in ("#lq-clear", "#lib-draw", "#lq-next"):
+        expect(page.locator(button)).to_be_enabled()
+    page.errors[:] = [e for e in page.errors if "status of 500" not in e]   # 上面故意讓清單讀取失敗
+
+
+def test_saved_edit_does_not_look_failed_when_the_list_cannot_be_read(page):
+    """review-hub 審查：只改曲名，存好時不跳通知；接著重讀清單失敗，要說是清單沒有更新，不然像是沒存到。"""
+    page.route(f"**/api/songs/{SID1}", lambda r: r.fulfill(json={"ok": True}) if r.request.method == "PATCH" else r.continue_())
+    page.goto("/")
+    _expect()(page.locator("#songs")).to_contain_text(SONGS[SID1])
+    page.get_by_role("button", name=f"「{SONGS[SID1]}」的更多操作").click()
+    page.locator(f"#row-pop-{SID1}").get_by_role("button", name="編輯").click()
+    page.fill("#ed-title", "新曲名")
+    page.route("**/api/songs", lambda r: r.fulfill(status=500, body=""))
+    page.click("#ed-save")
+    _expect()(page.locator("#edit-dlg")).to_be_hidden()
+    _expect()(page.locator("#toast")).to_have_text("歌曲清單沒有更新：請求失敗（500）")
+    page.errors[:] = [e for e in page.errors if "status of 500" not in e]   # 上面故意讓清單讀取失敗
 
 
 def test_closing_the_song_menu_cancels_the_pending_delete(page):

@@ -35,7 +35,7 @@ assert.ok(dialogs.length >= 12, String(dialogs));
 
 // ---- 接用別的歌曲庫：接用成功後才標記等著重傳的錄音作廢（test_adopting_a_library_marks_pending_uploads_stale）
 assert.match(read("components/dialogs/StorageDialog.vue"),
-  /async function adopt\(\) \{[\s\S]*?await api\("\/api\/storage\/adopt"[^\n]*\n\s*bumpLibGen\(\);/);
+  /async function adopt\(\) \{[\s\S]*?await api\("\/api\/storage\/adopt"[^\n]*\n {6}\.then\([\s\S]*?if \(e\.status < 500\) throw e;[\s\S]*?\n {6}\}\);\n {4}bumpLibGen\(\);/);   // 伺服器拒絕的不算
 
 // ---- 寫進 HTML 的地方只有這幾個，內容都跳脫過或不含使用者文字（kana 檢查測 furiHTML 的跳脫本身）
 {
