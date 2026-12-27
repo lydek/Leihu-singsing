@@ -59,6 +59,7 @@
 | 2.4.5 | cf1ffe1 | 開歌時響度正在重算，算好就換成新的音量（`loudness_stale`、`/api/songs/<id>/loudness`）；加大上限 12 → 24 dB | 修正 | 移植 | `practice/engine.ts` 的 `waitLoudness`；音量標準化旁的數字也會跟著變 | 是 | 低 |
 | 2.4.5 | 844f1f8 | 已經自動對齊過的歌，在「貼上正確歌詞，自動對齊時間」顯示什麼時候、用哪種方式對齊過 | 新功能 | 移植 | `LyricsPanel.vue`（`#align-done`）、`lyricsPanel.ts` 的 `alignedText`；fork 對齊後不會再存一次，沒有用上游的 `aligned` 參數；復原到對齊前會一起收掉 | 是 | 低 |
 | 2.4.5 | 844f1f8 | 換歌時未存的歌詞不會存到別首 | 修正 | 已有 | fork 的歌詞儲存佇列本來就照歌曲分開 | — | — |
+| 2.4.5 | c765e19 | 版號、help.html | 版號／文案 | 移植 | 版號 2.4.5.1；版本紀錄照 fork 的位置和名稱改寫，拿掉「改完歌詞馬上換歌」那條（fork 沒有這個問題） | 否 | — |
 
 初版誤列了「2.4.0 沒設定 Claude 就隱藏歌詞對齊區塊」：96eea6f 的 `c.hidden = !ready` 是右上角 Claude chip，已併入 2.4.1 那列，上表已刪。
 
