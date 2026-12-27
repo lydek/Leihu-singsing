@@ -11,7 +11,9 @@ import contextlib
 import sys
 import types
 
+import numpy as np
 import pytest
+import soundfile as sf
 
 CPU = ["CPUExecutionProvider"]
 
@@ -154,6 +156,7 @@ def test_separate_uvr_passes_low_memory_to_both_models(app_module, monkeypatch, 
             out.append(p)
         return out
 
+    sf.write(str(tmp_path / "mix.flac"), np.zeros((441, 2)), 44100)
     for name, value in (("_separate", separate), ("ensure_model", lambda *a, **k: None),
                         ("vocal_model", lambda cfg: "v.onnx"), ("karaoke_model", lambda cfg: "k.onnx"),
                         ("_autocast_ok", lambda: False)):

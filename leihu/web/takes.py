@@ -197,7 +197,7 @@ def take_mixprep(sid, tid):
 
 
 def sf_info(path):
-    import soundfile as sf
+    from leihu import sound as sf
     i = sf.info(str(path))
     return i.samplerate, i.frames
 

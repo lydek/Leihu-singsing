@@ -31,7 +31,7 @@ import uuid
 from pathlib import Path
 
 import numpy as np
-import soundfile as sf
+from leihu import sound as sf   # fork：讀檔前先看格式，其他和 soundfile 一樣
 
 # 不常改的純運算搬到 leihu/（E 組步驟 4）；這裡轉出同樣的名稱，P.<名稱> 和 gpu_worker 的用法不變
 from leihu.lyrics_text import (  # noqa: F401
@@ -956,18 +956,19 @@ _load_part("youtube")
 
 def read_audio(path: Path, sr: int = SR, mono: bool = False, fallback: bool = True) -> np.ndarray:
     """回傳 (ch, n) 或 mono 時 (n,) 的 float32。
-    fallback=False（fork）：讀自己的分軌時，soundfile 讀不了就報錯，不退回 audioread（可能讀出殘缺的音訊又不報錯）。
+    fallback=False（fork）：讀自己的分軌時，soundfile 讀不了就報錯，不改用 ffmpeg（可能讀出殘缺的音訊又不報錯）。
     fork（7b-1）：不看副檔名一律先用 leihu.audio_io（不載入 librosa，數值和 librosa.load 相同）；soundfile 讀不了時
-    fallback=True 才退回 librosa.load（audioread，m4a、aac 這類 libsndfile 不支援的格式需要 ffmpeg）。"""
-    from leihu.audio_io import load_audio
+    （m4a、aac 這類），fallback=True 才改用 ffmpeg，只准用音訊的解碼器。"""
+    from leihu.audio_io import TooLong, load_audio, load_ffmpeg
     try:
         y = load_audio(path, sr, mono)
+    except TooLong:
+        raise
     except sf.SoundFileRuntimeError:
-        if not fallback:
+        exe = ffmpeg_path() if fallback else None
+        if not exe:
             raise
-        import librosa
-        ffmpeg_path()
-        y, _ = librosa.load(str(path), sr=sr, mono=mono)
+        y = load_ffmpeg(exe, path, sr, mono)
     y = np.asarray(y, dtype=np.float32)
     if mono:
         return y
@@ -1082,9 +1083,10 @@ def read_mix(d: Path) -> np.ndarray:
 
 
 def decode_mix(d: Path, tmp: Path) -> Path:
-    """fork：分離用的原曲。保留原檔的歌（source.*）解碼成 tmp 裡的 mix.flac，和匯入時另存一份的做法相同。"""
+    """fork：分離用的原曲。保留原檔的歌（source.*）解碼成 tmp 裡的 mix.flac，和匯入時另存一份的做法相同。
+    分離套件自己開檔、不看格式：不是可以直接讀取的 mix（接用的歌曲庫可能有）也先解碼。"""
     src = mix_path(d)
-    if not src.name.startswith("source."):
+    if not src.name.startswith("source.") and sf.direct(src, SR):
         return src
     out = tmp / "mix.flac"
     write_wav(out, read_mix(d))
@@ -1616,8 +1618,11 @@ def _keep_source(d: Path, src: Path, n: int) -> bool:
 
 
 def _read_original(src: Path) -> np.ndarray:
+    from leihu.audio_io import TooLong
     try:
         return read_audio(src)
+    except TooLong as e:
+        raise UserError("這個檔案太長，沒辦法匯入。請先剪成一首一首的檔案") from e
     except Exception as e:
         raise UserError(
             f"無法讀取這個音訊檔（{src.suffix}）。wav、mp3、flac、ogg 可直接讀；"
