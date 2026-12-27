@@ -1229,6 +1229,31 @@ def test_compact_button_shows_for_small_saving_and_asks_twice(page):
     assert posts == [{"reduce_stems": True}]
 
 
+def test_lyrics_sources_can_be_turned_off(page):
+    """網易雲、酷狗預設開著；關掉後存得進去，重開設定還是關的。"""
+    expect = _expect()
+    page.goto("/")
+
+    def shown(netease, kugou):
+        page.click("#btn-settings")
+        page.click("#set-tab-lyrics")
+        expect(page.locator("#cfg-netease")).to_be_checked(checked=netease)
+        expect(page.locator("#cfg-kugou")).to_be_checked(checked=kugou)
+    try:
+        shown(True, True)
+        page.uncheck("#cfg-kugou")
+        page.click("#cfg-save")
+        expect(page.locator("#settings")).to_be_hidden()
+        shown(True, False)
+        page.uncheck("#cfg-netease")
+        page.check("#cfg-kugou")
+        page.click("#cfg-save")
+        expect(page.locator("#settings")).to_be_hidden()
+        shown(False, True)
+    finally:   # 伺服器是整個測試檔共用的
+        page.request.post("/api/config", data={"lyrics_netease": True, "lyrics_kugou": True})
+
+
 def test_compact_button_follows_the_library_in_use(page):
     """設定開著時改用另一份歌曲庫：估算要重查，不能拿舊歌曲庫的數字去按不能復原的壓縮。查詢失敗時也不留按鈕。"""
     expect = _expect()

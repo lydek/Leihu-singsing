@@ -409,7 +409,7 @@ def local_align(sid):
 
 @bp.get("/api/songs/<sid>/lyrics/search")
 def lyrics_search(sid):
-    """手動搜尋：LRCLIB＋網易雲＋酷狗（原文與簡體各搜一次），依和辨識結果的相似度排序。"""
+    """手動搜尋：LRCLIB＋網易雲＋酷狗（設定裡關掉的不搜；原文與簡體各搜一次），依和辨識結果的相似度排序。"""
     d = P.song_dir(sid)
     q = (request.args.get("q") or "").strip()
     if not q and not P.lyric_queries(P.read_meta(d)):

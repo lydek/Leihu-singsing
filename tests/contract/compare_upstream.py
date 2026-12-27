@@ -135,6 +135,11 @@ RULES: list[tuple[str, str, object]] = [
         lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/low_memory=false", d) is not None,
     ),
     (
+        "歌詞來源",
+        "fork：網易雲、酷狗可以關掉（lyrics_netease、lyrics_kugou，預設開）：設定多這兩個鍵",
+        lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/lyrics_(netease|kugou)=true", d) is not None,
+    ),
+    (
         "分軌壓縮",
         "fork：新歌的分軌降位元（compress_stems，預設關，docs/stem-compression-plan.md）：設定多這一個鍵",
         lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/compress_stems=false", d) is not None,

@@ -623,7 +623,7 @@ export async function candKeep() {
 export async function searchLyrics(q: string) {
   const req = ++lsReq;   // 自動搜尋還沒回來就自己打字再搜：只套用最後一次
   LP.candOpen = false;   // 換成這次搜尋的結果；背景找到的版本之後還是搜得到
-  LP.lsMsg = "搜尋中（LRCLIB、網易雲、酷狗，原文與簡體各搜一次）…"; LP.lsResults = [];
+  LP.lsMsg = "搜尋中（原文與簡體各搜一次）…"; LP.lsResults = [];
   const sid = S.song!.id;
   try {
     const r = await api(`/api/songs/${sid}/lyrics/search?q=${encodeURIComponent(q || "")}`);
