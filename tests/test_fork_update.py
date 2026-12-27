@@ -54,6 +54,20 @@ def test_version_matches_everywhere(app_module):
     assert log and log[1] == VERSION.rsplit(".", 1)[0]
 
 
+def test_titles_say_fork(app_module):
+    """標題寫「雷虎練唱台 Fork <版號>」，和原版同時開著也分得出來；同步上游時被換回原版的寫法要抓到。"""
+    import desktop
+
+    assert desktop.app_title() == f"雷虎練唱台 Fork {VERSION}"
+    files = [ROOT / p for p in ("app.py", "desktop.py", "installer.py", "setup/install.ps1", "static/timing.html", "static/overlay.html",
+                                "static/help.html", "frontend/index.html", "frontend/src/App.vue", "frontend/src/lib/jobs.ts",
+                                "frontend/src/help/render.ts", "frontend/src/help/HelpPage.vue")]
+    # 名稱後面直接接版號（變數或數字）的，和視窗、頁面標題
+    bare = (r"(?:雷虎練唱台|APP_NAME\}) (?:\$?\{+ ?(?:st\.)?(?i:version)|\d+\.)|雷虎練唱台 ?<(?:small|span class=\"ver\")"
+            r"|<title>[^<]*雷虎練唱台(?! Fork)|WindowTitle = \"雷虎練唱台(?! Fork)")
+    assert [(p.name, m) for p in files for m in re.findall(bare, p.read_text("utf-8-sig"))] == []
+
+
 def test_repo_urls_point_to_fork(app_module):
     """A5：repo 網址散在好幾個檔案，同步上游時被換回 LeihuTW 的話，更新、外部連結會指到上游。"""
     from leihu.web import common

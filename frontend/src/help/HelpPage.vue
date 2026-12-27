@@ -10,7 +10,7 @@ const VERSION = VERSION_RAW.trim();
 <div class="wrap">
   <div class="top"><a href="/" id="back">← 回到雷虎練唱台</a></div>
   <header>
-  <h1>雷虎練唱台 <span class="ver">{{ VERSION }}</span></h1>
+  <h1>雷虎練唱台 Fork <span class="ver">{{ VERSION }}</span></h1>
 
   <p class="lede">在自己電腦上練歌的工具：把歌曲拆成主唱、合音、伴奏，畫出主唱旋律，準備好歌詞，讓你調 KEY、放慢速度，邊唱邊看自己的音準。所有處理都在電腦上完成，只有兩個選用功能會連網使用 Claude。</p>
   </header>
@@ -618,6 +618,6 @@ const VERSION = VERSION_RAW.trim();
   </div>
   </section>
 
-  <p class="lede" style="margin-top:40px">雷虎練唱台 {{ VERSION }}</p>
+  <p class="lede" style="margin-top:40px">雷虎練唱台 Fork {{ VERSION }}</p>
 </div>
 </template>

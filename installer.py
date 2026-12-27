@@ -114,7 +114,7 @@ def progress(frac: float, detail: str = "") -> None:
     line = f"  總進度 [{'█' * filled}{'░' * (30 - filled)}] {pct:3d}%  {detail}"
     print("\r" + line.ljust(98), end="", flush=True)
     _bar["on"] = True
-    _title(f"雷虎練唱台 安裝中 {pct}%（請勿關閉）")
+    _title(f"雷虎練唱台 Fork 安裝中 {pct}%（請勿關閉）")
     try:
         (ROOT / "logs" / "progress.json").write_text(json.dumps({"percent": pct, "detail": detail}, ensure_ascii=False), "utf-8")
     except OSError:
@@ -785,7 +785,7 @@ def launch() -> None:
 def main() -> int:
     repair = "--repair" in sys.argv
     version = (ROOT / "VERSION").read_text("utf-8").strip() if (ROOT / "VERSION").exists() else "?"
-    say(f"\n===== 雷虎練唱台 {version} {'修復與更新' if repair else '安裝'}　{time.strftime('%Y-%m-%d %H:%M')} =====")
+    say(f"\n===== 雷虎練唱台 Fork {version} {'修復與更新' if repair else '安裝'}　{time.strftime('%Y-%m-%d %H:%M')} =====")
     done_file = ROOT / "installed.json"
     if done_file.exists():
         try:

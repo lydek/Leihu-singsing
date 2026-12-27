@@ -208,6 +208,10 @@ OWN_CHANGES: list[tuple[str, str] | tuple[str, str, int]] = [
     ("VERSION", r"-2\.4\.4", 1),
     ("VERSION", r"\+2\.4\.4\.\d+", 1),
     ("static/help.html", r"[-+].*2\.4\.2.*", 8),  # 標題、版號、安裝檔名
+    # 視窗標題寫「雷虎練唱台 Fork」，和原版分得出來
+    ("static/timing.html", r"[-+]<title>逐句調整 · 雷虎練唱台( Fork)?</title>", 2),
+    ("static/overlay.html", r"[-+]<title>雷虎練唱台( Fork)? 直播歌詞</title>", 2),
+    ("setup/install.ps1", r'[-+]\$Host\.UI\.RawUI\.WindowTitle = "雷虎練唱台( Fork)? 安裝中…（請勿關閉）"', 2),
     # 第 8 批 8d：AMD 顯示卡加速轉正式；整行比對，改到同一行的其他內容也會報漏移
     ("static/help.html", r'\-\ \ \ \ <tr><td>硬碟空間</td><td>有\ NVIDIA\ 顯示卡約\ 7\ GB；沒有約\ 4\ GB。之後每首歌約\ 50–100\ MB</td></tr>', 1),
     ("static/help.html", r'\-\ \ \ \ <tr><td>顯示卡</td><td>選配。有\ NVIDIA\ 顯示卡（驅動程式要支援\ CUDA\ 12\.6\ 以上）時，處理速度會快很多；沒有也能用，只是比較慢</td></tr>', 1),
