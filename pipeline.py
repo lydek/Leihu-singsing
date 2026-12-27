@@ -3096,6 +3096,85 @@ def _other_install(p: Path) -> bool:
     return (p.parent / "desktop.py").exists() and not _inside(p, ROOT)
 
 
+def _same_place(a: Path, b: Path) -> bool:
+    """fork：a、b 是不是同一個位置，還不存在的也算（搬移目的地）：往上找到存在的那一層用 samefile 比，底下的名稱不分大小寫比。"""
+    def split(p: Path):
+        tail = []
+        while not p.exists() and p != p.parent:
+            tail.append(p.name.rstrip(". ").lower())   # Windows 寫檔時會去掉名稱結尾的點和空白
+            p = p.parent
+        return p, tail
+
+    try:
+        (a, tail_a), (b, tail_b) = split(a), split(b)
+        return tail_a == tail_b and a.samefile(b)
+    except (OSError, ValueError):   # 磁碟不在、沒有權限：當成不是同一個
+        return False
+
+
+def _resolved(p: Path) -> Path:
+    """fork：連結實際指到的位置；看不出來（連結互相指來指去）就用原本的路徑。"""
+    try:
+        return p.resolve()
+    except (OSError, RuntimeError, ValueError):
+        return p
+
+
+def _read_theirs(p: Path) -> str | None:
+    """fork：讀原版的檔案；不在、不是文字回傳 None。被鎖住就等一下再讀，還是讀不到就丟 UserError：
+    不知道原版用哪個資料夾，不能當成沒有重疊（會刪到它的歌曲庫）。"""
+    got: list[str] = []
+    try:
+        _retry_locked(lambda: got.append(p.read_text("utf-8")))
+    except (FileNotFoundError, UnicodeDecodeError):
+        return None
+    except OSError as e:
+        raise UserError("讀不到原版練唱台的設定（可能正被其他程式使用），沒辦法確認會不會動到它的歌曲庫，所以先不做。請稍後再試一次") from e
+    return got[0]
+
+
+def _original_uses(p: Path) -> bool:
+    """fork：p 和原版在用的歌曲庫、模型有沒有重疊（同一個、在它裡面、或包住它），或在原版的程式資料夾裡。
+    接用、搬進去會讓兩邊改同一批檔案；當成搬移前的舊位置刪掉，會刪到原版的。
+    fork 的 VERSION 是 4 段，不是 4 段的就是原版（3 段；上游 1.1～1.6 是 2 段）：早期 fork 的資料夾照樣可以接用。
+    沒有 VERSION 的不擋（installer/fork.nsh 的 FolderKind 則把有程式、沒 VERSION 的當成看不出來、不給裝）。
+    原版的檔案暫時讀不到時丟 UserError。"""
+    def original(d: Path) -> bool:
+        try:
+            if not (d / "desktop.py").exists():
+                return False
+        except (OSError, ValueError):
+            return False
+        v = _read_theirs(d / "VERSION")
+        return v is not None and len(v.strip().split(".")) != 4
+
+    p = Path(os.path.normpath(p))   # 「..」先收掉：Windows 寫檔照收掉後的路徑，還不存在的部分卻是逐層比名稱
+    r = _resolved(p)
+    chain = {p, *p.parents, r, *r.parents}
+    # shortcut: 搬到別處的歌曲庫、模型只認得裝在預設位置的原版；裝在別處的要從登錄檔找安裝資料夾
+    appdata = os.environ.get("LOCALAPPDATA")
+    if appdata and original(home := Path(appdata) / "LeihuLiantai"):
+        try:   # 原版的設定檔裡有 API 金鑰：只取這兩欄，不記 log
+            cfg = json.loads(_read_theirs(home / "config.json") or "{}")
+        except ValueError:   # 內容壞掉：原版自己也讀不到，用的是預設位置
+            cfg = {}
+        for kind in ("library", "models"):
+            moved = cfg.get(f"{kind}_dir") if isinstance(cfg, dict) else None
+            # 原版實際用的那一個（相對路徑以它的資料夾為準）
+            q = Path(os.path.normpath(home / (moved if isinstance(moved, str) and moved else kind)))
+            s = _resolved(q)
+            # 重疊：p 是它或在它裡面（p 的各層對它），或包住它（它的各層對 p）。
+            # 兩邊都要拿連結本身和指到的位置來比：指到的資料夾還不存在時，_same_place 看不出連結和它是同一個。
+            # 要在下面排除自己的預設位置之前比：原版也可能搬進這裡
+            if (any(_same_place(d, x) for d in chain for x in {q, s})
+                    or any(_same_place(x, d) for x in {p, r} for d in {*q.parents, *s.parents})):
+                return True
+    # 只豁免自己的預設資料夾本身：原版也可能裝在這份的資料夾底下，連預設歌曲庫、模型裡面也算
+    if _same_place(p, DEFAULT_LIB) or _same_place(p, DEFAULT_MODELS):
+        return False
+    return any(original(d) for d in chain)
+
+
 def _dir_id(p: Path) -> str:
     """fork：哪一份練唱台的哪一個資料夾。刪掉或搬走後在原處重新建的，檔案編號不一樣。"""
     return f"{ROOT}|{p.stat().st_ino}"
@@ -3127,10 +3206,16 @@ def _storage_print(p: Path) -> str:
 
 def storage_info() -> dict:
     cfg = load_config()
+
+    def theirs(p: Path) -> bool:   # fork：原版指到舊位置時不給刪；暫時看不出來也一樣
+        try:
+            return _other_install(p) or _original_uses(p)
+        except UserError:
+            return True
     info = {"library": str(LIB), "models": str(MODELS),
             "library_default": LIB == DEFAULT_LIB, "models_default": MODELS == DEFAULT_MODELS,
             "library_missing": not LIB.exists(), "drives": drives(),
-            "old": [p for p in cfg.get("storage_old", []) if cfg.get("storage_print", {}).get(p) and Path(p).exists() and not _other_install(Path(p))],
+            "old": [p for p in cfg.get("storage_old", []) if cfg.get("storage_print", {}).get(p) and Path(p).exists() and not theirs(Path(p))],
             "moving": STORAGE["moving"]}
     for k, p in (("library", LIB), ("models", MODELS)):
         info[k + "_size"] = dir_size(p)[0] if p.exists() else 0
@@ -3143,11 +3228,12 @@ def storage_info() -> dict:
 
 def _inside(a: Path, b: Path) -> bool:
     """a 是不是 b 本身或在 b 裡面。"""
+    a, b = _resolved(a), _resolved(b)
     try:
-        a.resolve().relative_to(b.resolve())
+        a.relative_to(b)
         return True
-    except ValueError:
-        return False
+    except ValueError:   # fork：同一個位置的不同寫法（\\?\ 開頭、網路分享的路徑）比字串看不出來
+        return any(_same_place(x, b) for x in (a, *a.parents))
 
 
 def move_storage(target: str, what: list[str], report) -> dict:
@@ -3167,6 +3253,11 @@ def move_storage(target: str, what: list[str], report) -> dict:
         dst = tgt / k
         if _inside(dst, src) or _inside(src, dst):
             raise UserError("新位置不能在原本的資料夾裡面（或包含原本的資料夾）")
+        # fork：程式資料夾裡面，解除安裝（選「保留歌曲庫」也一樣）、全新重裝會整個刪掉 static、models 這些資料夾
+        if _inside(dst, ROOT) and not _same_place(dst, DEFAULT_LIB if k == "library" else DEFAULT_MODELS):
+            raise UserError("新位置不能在練唱台的程式資料夾裡面，解除安裝時會一起刪掉。請換一個位置")
+        if _original_uses(dst):   # fork：原版的歌曲庫、模型位置就算是空的、還不存在也不能搬進去
+            raise UserError(f"{'歌曲庫' if k == 'library' else '模型'}的新位置和原版雷虎練唱台正在用的資料夾重疊，請換一個位置")
         if dst.exists() and any(dst.iterdir()):
             raise UserError(f"{dst} 已經有檔案，請換一個空的資料夾")
         if not src.exists():
@@ -3185,7 +3276,8 @@ def move_storage(target: str, what: list[str], report) -> dict:
         for root, _dirs, fs in os.walk(src, onerror=unreadable):
             for f in fs:
                 s = Path(root) / f
-                if re.search(r"\.(tmp|part(-Frag\d+)?)$", f):   # fork：只看結尾。「歌詞.part2.lrc」是使用者的檔案，漏掉的話刪舊位置就永久遺失
+                # fork：只看結尾。「歌詞.part2.lrc」、匯入的檔案就叫 .tmp、.part 的（original.tmp）是使用者的，漏掉的話刪舊位置就永久遺失
+                if re.search(r"\.(tmp|part(-Frag\d+)?)$", f) and not re.fullmatch(r"original\.(tmp|part)", f):
                     continue   # 下載到一半的暫存檔不搬
                 try:
                     size = s.stat().st_size
@@ -3225,7 +3317,7 @@ def move_storage(target: str, what: list[str], report) -> dict:
     report("核對檔案", 0.96)
     for k, src, dst in plan:
         a, b = dir_size(dst)
-        exp = sum(sz for s, d, sz in files if _inside(d, dst))
+        exp = sum(sz for s, d, sz in files if d.is_relative_to(dst))
         if a != exp:
             for _k, _src, dst2 in plan:   # fork：先複製好的那一項也要清，不然重試同一個位置會被擋（已經有檔案）
                 shutil.rmtree(dst2, ignore_errors=True)
@@ -3264,8 +3356,9 @@ def delete_old_storage(path: str) -> None:
     if not known or known != _storage_print(p):
         raise not_ours
     # 例如搬走後又在原處（或它裡面）裝了原版：裡面已經是原版的檔案
-    if _other_install(p) or any("desktop.py" in files for _root, _dirs, files in os.walk(p)):
-        raise UserError("這個資料夾裝著另一份練唱台，還在用這裡的檔案，不能刪除")
+    # fork：原版的設定指到這裡時，檔案可能一個都沒變，上面的比對擋不到
+    if _other_install(p) or _original_uses(p) or any("desktop.py" in files for _root, _dirs, files in os.walk(p)):
+        raise UserError("另一份練唱台還在用這裡的檔案，不能刪除")
     # fork：先改名再刪。有檔案開著就改不了名，不會刪到一半；改名後別的程式也不會再寫進來，這時比對的才算數
     tmp = p.with_name(f"{p.name}.deleting-{uuid.uuid4().hex[:8]}")
     stuck = "有些檔案刪不掉（可能被其他程式開著），關掉相關程式後再試一次"
@@ -3300,12 +3393,19 @@ def adopt_storage(path: str) -> dict:
     n = sum(1 for d in lib.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists()) if lib.is_dir() else 0
     if not n:
         raise UserError("這個資料夾裡沒有練唱台的歌曲庫（找不到任何歌曲）")
+    if _original_uses(lib):   # fork
+        # 複製到這份正在用的歌曲庫才看得到；這份正在用的就是原版的（以前接用過），改用預設位置再接用回來
+        to, then = (DEFAULT_LIB, "，再到「儲存位置」接用它") if _original_uses(LIB) else (LIB, "")
+        raise UserError("這是原版雷虎練唱台正在用的歌曲庫，接用會變成兩邊改同一批檔案。請先關掉兩邊，"
+                        f"把裡面的歌曲資料夾複製到 {to}，同名的資料夾不要覆蓋{then}。做法見說明頁「可以和原版一起裝嗎？」")
     out = {"library": str(lib), "songs": n}
+    models = lib.parent / "models"
+    # fork：別份安裝的模型不接（那一份解除安裝時會刪掉），原版搬到別處、正在用的也不接。先看好再鎖設定：原版的檔案被鎖住時要等
+    take = lib.name == "library" and (models / "uvr").is_dir() and not _other_install(models) and not _original_uses(models)
     with CONFIG_LOCK:
         cfg = load_config()
         cfg["library_dir"] = str(lib)
-        models = lib.parent / "models"
-        if lib.name == "library" and (models / "uvr").is_dir() and not _other_install(models):   # fork：那一份解除安裝時會刪掉它的模型
+        if take:
             cfg["models_dir"] = str(models)
             out["models"] = str(models)
         for q in (lib, models):   # fork：接用來的不算自己的

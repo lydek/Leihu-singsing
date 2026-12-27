@@ -79,6 +79,16 @@ def _root_untouched():
     )
 
 
+@pytest.fixture(autouse=True)
+def _no_original_app(request):
+    """接用、搬移、儲存位置都會看 %LOCALAPPDATA%\\LeihuLiantai 有沒有原版：不能讀到這台電腦上原版的設定。
+    瀏覽器測試除外：Playwright 的瀏覽器裝在那裡面。"""
+    with pytest.MonkeyPatch.context() as mp:   # 不用共用的 monkeypatch，原因同 _no_mms_align
+        if not request.node.get_closest_marker("e2e"):
+            mp.setenv("LOCALAPPDATA", str(_TMP / "appdata"))
+        yield
+
+
 @pytest.fixture(scope="session")
 def app_module():
     import app
