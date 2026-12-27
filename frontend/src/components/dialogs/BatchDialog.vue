@@ -3,20 +3,22 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { BATCH, batchAdd, batchFile, batchMove, batchTemplate, resolveBatch } from "../../lib/batch";
 import { DLG } from "../../lib/dialogs";
+import { fmt } from "../../lib/util";
 import ModalDialog from "../ModalDialog.vue";
 
 const textEl = ref<HTMLTextAreaElement>();
 watch(() => DLG.batch, on => { if (on) nextTick(() => textEl.value?.focus()); });
 
-const allOn = ref(true);
-function setAll(on: boolean) { allOn.value = on; BATCH.items.forEach(it => { if (!it.error) it.on = on; }); }
+const usable = computed(() => BATCH.items.filter(it => !it.error));
+const allOn = computed(() => usable.value.length > 0 && usable.value.every(it => it.on));
+function setAll(on: boolean) { usable.value.forEach(it => { it.on = on; }); }
 function onFile(e: Event) {
   const inp = e.target as HTMLInputElement, f = inp.files?.[0];
   inp.value = "";
   if (f) batchFile(f);
 }
 
-const fmtDur = (v: number) => (v ? `${Math.floor(v / 60)}:${String(Math.round(v % 60)).padStart(2, "0")}` : "");
+const fmtDur = (v: number) => (v ? fmt(v, 0) : "");
 function title(it: any) {
   const sh = it.sheet || {};
   return it.error ? it.input : (sh.song ? `${sh.song}${sh.artist ? " — " + sh.artist : ""}` : (it.title || it.url));
@@ -59,8 +61,8 @@ const addLabel = computed(() => {
       <!-- 最後一列固定在對話框下緣：清單很長、視窗很矮時「加入下載佇列」照樣按得到 -->
       <div class="row">
         <span v-show="BATCH.items.length" id="batch-actions" class="row">
-          <label class="hint"><input id="batch-all" type="checkbox" :checked="allOn" @change="setAll(($event.target as HTMLInputElement).checked)"> 全選</label>
-          <button id="batch-add" class="primary" :disabled="!sel.length" @click="batchAdd">{{ addLabel }}</button>
+          <label class="hint"><input id="batch-all" type="checkbox" :disabled="!usable.length" :checked="allOn" @change="setAll(($event.target as HTMLInputElement).checked)"> 全選</label>
+          <button id="batch-add" class="primary" :disabled="!sel.length || BATCH.busy" @click="batchAdd">{{ addLabel }}</button>
         </span>
         <span class="spacer"></span>
         <button id="batch-close" class="ghost" @click="DLG.batch = false">關閉</button>

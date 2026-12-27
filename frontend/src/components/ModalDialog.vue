@@ -36,7 +36,8 @@ watch(() => props.open, sync, { flush: "post" });
 onMounted(sync);
 onBeforeUnmount(() => { if (el.value?.open) el.value.close(); unstack(); });
 // 瀏覽器自己關掉時（例如連按 Esc 被當成濫用而不能取消）走一樣的關閉函式；它沒關（未儲存確認按取消）就重新打開
-const onClose = () => { unstack(); if (props.open) { emit("close"); nextTick(sync); } };
+// 剛關又開：上一次的 close 事件晚到，不能把新開的關掉
+const onClose = () => { if (el.value?.open) return; unstack(); if (props.open) { emit("close"); nextTick(sync); } };
 </script>
 
 <template>

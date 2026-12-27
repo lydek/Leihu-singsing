@@ -8,6 +8,8 @@ import { importCategory, loadSongs } from "./library";
 type Item = Record<string, any> & { on: boolean };
 export const BATCH = reactive({ items: [] as Item[], text: "", msg: "", busy: false });
 
+let listed = "";   // 現在這份清單是用哪段文字查的：加入後只清掉這段，還沒查詢的留著
+
 const pick = (items: Record<string, any>[]) => items.map(it => ({ ...it, on: !it.error && !it.dup }));
 
 /* 單一網址欄貼了歌單網址或歌手＋歌名：交給批次加入 */
@@ -17,13 +19,14 @@ export function openBatch(text: string) {
 }
 
 export async function resolveBatch() {
-  const lines = BATCH.text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
+  const text = BATCH.text;
+  const lines = text.split(/\r?\n/).map(x => x.trim()).filter(Boolean);
   if (!lines.length) return toast("先輸入網址或歌名");
   BATCH.busy = true;
   BATCH.msg = `查詢 ${lines.length} 行中，歌單和搜尋需要一點時間…`;
   try {
     const r = await api("/api/youtube/resolve", { json: { lines } });
-    BATCH.items = pick(r.items);
+    BATCH.items = pick(r.items); listed = text;
     const bad = r.items.filter((it: any) => it.error).length, dup = r.items.filter((it: any) => it.dup).length;
     BATCH.msg = `找到 ${r.items.length - bad} 首` + (dup ? `，${dup} 首已經有了（預設不勾）` : "") + (bad ? `，${bad} 行找不到` : "") + "。搜尋到的歌請確認標題是不是你要的版本。";
   } catch (e: any) { BATCH.msg = e.message; }
@@ -31,7 +34,9 @@ export async function resolveBatch() {
 }
 
 export async function batchFile(f: File) {
+  if (BATCH.busy) return toast("上一次的還沒好，等一下再匯入");   // 和「查詢」共用同一份清單：後回來的會蓋掉先回來的
   const fd = new FormData(); fd.append("file", f);
+  BATCH.busy = true;
   try {
     const r = await api("/api/youtube/sheet", { method: "POST", body: fd });
     if (!r.lines.length) return toast("檔案裡沒有讀到歌曲");
@@ -46,12 +51,13 @@ export async function batchFile(f: File) {
     const noUrl = rows.filter(x => !x.url).length, withKey = rows.filter(x => x.key != null).length;
     BATCH.msg = `從「${f.name}」讀到 ${rows.length} 首` + (noUrl ? `，其中 ${noUrl} 首沒有網址，正在 YouTube 搜尋…` : "，整理中…");
     const res = await api("/api/youtube/resolve", { json: { sheet: rows } });
-    BATCH.items = pick(res.items);
+    BATCH.items = pick(res.items); listed = "";
     const bad = res.items.filter((it: any) => it.error).length, dup = res.items.filter((it: any) => it.dup).length, up = res.items.filter((it: any) => it.update).length;
     BATCH.msg = `「${f.name}」共 ${rows.length} 首：${rows.length - noUrl} 首用表單的網址` + (noUrl ? `、${noUrl} 首用搜尋` : "")
       + `，${withKey} 首有升降 KEY` + (up ? `，${up} 首已在歌曲庫（只更新資訊）` : "") + (dup ? `，${dup} 首重複（預設不勾）` : "")
       + (bad ? `，${bad} 首找不到` : "") + "。每一列下方會顯示讀到的 KEY 和網址，確認後按下方按鈕。";
-  } catch (e: any) { toast(e.message); }
+  } catch (e: any) { BATCH.msg = e.message; }
+  finally { BATCH.busy = false; }
 }
 
 export async function batchTemplate() {
@@ -61,12 +67,15 @@ export async function batchTemplate() {
 
 export async function batchAdd() {
   const items = BATCH.items.filter(it => it.on && !it.error).map(it => ({ url: it.url, title: it.title, sheet: it.sheet || null, update: it.update ? it.update.id : null }));
+  BATCH.busy = true;
   try {
     const r = await api("/api/youtube/batch", { json: { items, category: importCategory() } });
     toast(`已加入 ${r.added} 首到下載佇列` + (r.updated ? `，更新 ${r.updated} 首舊歌的資訊` : "") + (r.skipped ? `（${r.skipped} 首已經有了，略過）` : ""), 4000);
-    BATCH.items = []; BATCH.text = ""; BATCH.msg = "";
-    DLG.batch = false; loadSongs(); pollJobs();
+    BATCH.items = []; BATCH.msg = "";
+    if (!BATCH.text.trim() || BATCH.text === listed) { BATCH.text = ""; DLG.batch = false; }   // 又貼了別的歌單（查詢中、加入中）：留著讓使用者查詢
+    loadSongs(); pollJobs();
   } catch (e: any) { toast(e.message); }
+  finally { BATCH.busy = false; }
 }
 
 export function batchMove(i: number, d: number) {
