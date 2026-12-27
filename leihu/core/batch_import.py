@@ -154,6 +154,25 @@ def _unescape_formula(s: str) -> str:
 
 SHEET_MAX_COLS = 100   # 歌單只用到前面幾欄
 SHEET_MAX_XML = 20 << 20   # 工作表、共用字串解壓後的上限
+SHEET_MAX_ROWS = 20 * BATCH_MAX   # 有內容的列讀到這麼多就停：幾十 KB 的 .xlsx 可以有近百萬列，全部留著會吃掉 1 GB 以上
+SHEET_MAX_CELL = 1000   # 一個共用字串最多幾個字：很長的可以被幾十萬格引用，每格各存一份就會吃光記憶體。其他寫法每格的字都在檔案裡，檔案大小已經限制了
+
+
+def _find_youtube(text: str) -> str:
+    """fork：這一格裡第一個單一影片的 YouTube 網址，沒有就是空的。
+    前面的網域不寫進正規式：碰到很長的一格文字，時間會是字數的平方。找到後再往前補齊，other.youtube.com、evil-youtube.com
+    才不會被當成 YouTube；前面是 / @ ?u= 的是別的網址的一部分，也不算。有寫 https:// 的照樣用：Google 試算表匯出的連結會包成
+    google.com/url?q=https://www.youtube.com/…，要的就是裡面那支影片。
+    網址只到網址會用的字為止：後面緊接著括號、逗號、中文，或再接一個網址都可以。"""
+    import string
+    for m in re.finditer(r"youtu(be\.com|\.be)/[\w./?=&%#@:~+-]+", text, re.I | re.A):
+        before = text[max(0, m.start() - 100):m.start()]
+        head = before.rstrip(string.ascii_letters + string.digits + "._-")
+        if re.search(r"(?<!:/)/$|[@%#]$|[?&][\w.-]*=?$", head):
+            continue
+        with contextlib.suppress(UserError):   # 頻道、歌單：同一格後面可能還有影片
+            return clean_youtube_url(before[len(head):] + m.group().rstrip(".:"))
+    return ""
 
 
 def read_sheet(data: bytes, name: str) -> list[dict]:
@@ -166,32 +185,46 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
     nums: list[int] = []   # 每一列在表單裡是第幾列（給使用者對照）
     if ext == ".xlsx":
         import zipfile
+        import zlib
         import xml.etree.ElementTree as ET
+        # CRC、壓縮資料、檔名壞掉，有密碼、不支援的版本和壓縮方式，XML 壞掉、宣告不認得或不支援的編碼
+        broken = (zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, LookupError, ValueError, ET.ParseError)
         ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
         try:
             z = zipfile.ZipFile(io.BytesIO(data))
-        except zipfile.BadZipFile:
+        except broken:
             raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試")
 
         def xml(name: str):   # fork：XML 壞掉原本丟 ParseError（500）
-            import zlib
             try:
+                # Excel 只用這兩種。bzip2、LZMA 一次會解出整塊，下面的上限擋不住（Python 3.11.17 才修，3.11.9 之後沒有 Windows 安裝檔）
+                if z.getinfo(name).compress_type not in (zipfile.ZIP_STORED, zipfile.ZIP_DEFLATED):
+                    raise NotImplementedError
                 with z.open(name) as f:   # 檔頭寫的大小可以是假的：邊解壓邊限制，不會先吃掉幾百 MB 記憶體
                     raw = f.read(SHEET_MAX_XML + 1)
                 if len(raw) > SHEET_MAX_XML:
                     raise UserError("這個 Excel 檔太大，請只保留歌單需要的欄位和列再匯入")
+                # Excel 不會寫 DOCTYPE。有的話可以自訂實體，幾百 KB 展開成幾 GB，上面的上限擋不住：不交給解析器，直接找這串字。
+                # 拿掉 \0 是為了 UTF-16；其他編碼的這幾個字和 ASCII 不一樣的話，Expat 本來就不收
+                if b"<!DOCTYPE" in raw.replace(b"\0", b""):
+                    raise NotImplementedError
                 return ET.fromstring(raw)
-            except (ET.ParseError, zipfile.BadZipFile, zlib.error, EOFError, RuntimeError, NotImplementedError, LookupError):   # CRC、壓縮資料壞掉，有密碼、不支援的壓縮方式、XML 宣告不認得的編碼也一樣
+            except broken:
                 raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
         shared = []
         if "xl/sharedStrings.xml" in z.namelist():
             for si in xml("xl/sharedStrings.xml").findall("m:si", ns):
-                shared.append("".join(t.text or "" for t in si.iter("{%s}t" % ns["m"])))
+                shared.append("".join(t.text or "" for t in si.iter("{%s}t" % ns["m"])).strip()[:SHEET_MAX_CELL].strip())   # 前後沒有空白，下面的 strip() 才不會每格複製一份
         sheets = sorted(n for n in z.namelist() if re.fullmatch(r"xl/worksheets/sheet\d+\.xml", n))
         if not sheets:
             raise UserError("Excel 檔裡沒有工作表")
         first = "xl/worksheets/sheet1.xml" if "xl/worksheets/sheet1.xml" in sheets else sheets[0]
+        no = 0
         for r in xml(first).iter("{%s}row" % ns["m"]):
+            try:
+                no = int(r.get("r") or no + 1)   # 規格允許省略 r，接在前一列後面
+            except ValueError:
+                raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
             cells = {}
             col = 0
             for c in r.findall("m:c", ns):
@@ -207,7 +240,9 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
                 t, v = c.get("t"), c.find("m:v", ns)
                 if t == "s" and v is not None:
                     try:
-                        val = shared[int(v.text)]
+                        if (i := int(v.text)) < 0:   # 負的會從後面數，變成別首歌的字
+                            raise IndexError
+                        val = shared[i]
                     except (IndexError, ValueError, TypeError):
                         raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
                 elif t == "inlineStr":
@@ -215,12 +250,11 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
                 else:
                     val = v.text if v is not None else ""
                 cells[col] = (val or "").strip()
-            if cells:
+            if any(cells.values()):
                 rows.append([cells.get(i, "") for i in range(1, max(cells) + 1)])
-                try:
-                    nums.append(int(r.get("r") or len(rows)))
-                except ValueError:
-                    raise UserError("讀不到這個 Excel 檔，請另存成 .xlsx 或 .csv 再試") from None
+                nums.append(no)
+                if len(rows) >= SHEET_MAX_ROWS:
+                    break
     elif ext in (".csv", ".txt", ".tsv"):
         text = None
         for enc in ("utf-8-sig", "cp950", "gbk"):   # cp950：台灣 Excel 存的 Big5，比 big5 多「恒」「碁」等字
@@ -232,14 +266,20 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
         if text is None:
             raise UserError("讀不到這個檔案的文字編碼")
         dialect = "excel-tab" if ext == ".tsv" or ("\t" in text and "," not in text) else "excel"
-        rows = [[c.strip() for c in r] for r in csv.reader(io.StringIO(text), dialect=dialect)]
-        nums = list(range(1, len(rows) + 1))
+        try:
+            for no, r in enumerate(csv.reader(io.StringIO(text), dialect=dialect), 1):
+                r = [c.strip() for c in r]
+                if any(r):
+                    rows.append(r)
+                    nums.append(no)
+                    if len(rows) >= SHEET_MAX_ROWS:
+                        break
+        except csv.Error:   # 例如一格超過 131,072 個字（多半是引號沒有成對）
+            raise UserError("讀不到這個檔案：有一格的文字太長，或引號沒有成對。請檢查後再匯入") from None
     elif ext == ".xls":
         raise UserError("舊版 Excel（.xls）請先另存成 .xlsx 或 .csv")
     else:
         raise UserError("只支援 .xlsx、.csv 或 .txt")
-    keep = [i for i, r in enumerate(rows) if any(r)]
-    rows, nums = [rows[i] for i in keep], [nums[i] for i in keep]
     if not rows:
         return []
     head = [c.lower() for c in rows[0]]
@@ -252,26 +292,20 @@ def read_sheet(data: bytes, name: str) -> list[dict]:
     li = find(["語言", "language", "lang"])
     ui = find(["ytlink", "youtube", "yt"])
     cell = lambda r, i: r[i].strip() if i is not None and i < len(r) else ""
-    yt_re = re.compile(r"(https?://)?([\w-]+\.)*(youtube\.com|youtu\.be)/\S+", re.I)
     out = []
     if ai is not None or ti is not None:
         for r, rowno in zip(rows[1:], nums[1:]):
+            if len(out) >= BATCH_MAX:
+                break
             artist, song = _unescape_formula(cell(r, ai)), _unescape_formula(cell(r, ti))
             if not (artist or song):
                 continue
-            url = ""
-            for c in ([cell(r, ui)] if ui is not None else []) + list(r):   # 先看網址欄，沒有再找整列
-                m = yt_re.search(c or "")
-                if m:
-                    try:
-                        url = clean_youtube_url(m.group(0))
-                        break
-                    except UserError:
-                        continue
+            # 先看網址欄，沒有再找整列
+            url = next(filter(None, map(_find_youtube, ([cell(r, ui)] if ui is not None else []) + r)), "")
             lang = sheet_language(cell(r, li))
             out.append({"line": " ".join(x for x in (artist, song) if x), "artist": artist, "song": song,
                         "key": parse_key(cell(r, ki)), "lang": lang[0] if lang else None,
                         "category": lang[1] if lang else None, "url": url, "row": rowno})
     else:
-        out = [{"line": " ".join(c for c in r if c)} for r in rows]
+        out = [{"line": " ".join(c for c in r if c)} for r in rows[:BATCH_MAX]]
     return out[:BATCH_MAX]

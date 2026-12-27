@@ -115,6 +115,155 @@ def test_xlsx_shared_inline_number_and_sparse_cells(P):
     ]
 
 
+def test_xlsx_long_shared_string_used_by_many_cells(P, monkeypatch):
+    """很長、前後有空白的共用字串被很多格引用：每格各存一份的話，幾百 KB 的檔案就能吃掉幾 GB 記憶體。"""
+    import time
+    import tracemalloc
+
+    keys = []
+    monkeypatch.setattr(P, "parse_key", keys.append)
+    rows = '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>' + '<row><c t="s"><v>2</v></c><c t="s"><v>2</v></c></row>' * 3000
+    data = _xlsx(rows, ["歌手", "曲名", " " + "字" * 30000 + " "])
+    t0 = time.monotonic()
+    P.read_sheet(data, "a.xlsx")
+    assert time.monotonic() - t0 < 3   # 找網址的正規式碰到很長的一格不能卡住
+    keys.clear()
+    tracemalloc.start()
+    try:
+        got = P.read_sheet(data, "a.xlsx")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(got) == len(keys) == P.BATCH_MAX and len(got[0]["artist"]) == P.SHEET_MAX_CELL
+    assert peak < 50 << 20, peak >> 20
+
+
+@pytest.mark.parametrize("name, row, n, limit", [   # limit（MB）：xlsx 主要是 XML 本身
+    ("a.xlsx", '<row><c r="CV"/></row>', 0, 35), ("a.xlsx", '<row><c r="CV"><v>1</v></c></row>', 1000, 40),
+    ("a.csv", "\n", 0, 5), ("a.csv", "x\n", 1000, 5)])
+def test_huge_number_of_rows_does_not_eat_memory(P, monkeypatch, name, row, n, limit):
+    """幾十 KB 的 .xlsx 可以有近百萬列：空的不留，有內容的讀夠了就停。"""
+    import tracemalloc
+
+    monkeypatch.setattr(P, "SHEET_MAX_ROWS", 2000)
+    data = _xlsx(row * 40_000) if name == "a.xlsx" else (row * 100_000).encode()
+    tracemalloc.start()
+    try:
+        got = P.read_sheet(data, name)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert len(got) == n and peak < limit << 20, peak >> 20
+
+
+def test_row_numbers_count_the_blank_rows(P):
+    """畫面上的「第幾列」要和 Excel 裡看到的一樣：空白列也算；省略 r 的接在前一列後面。"""
+    cell = '<c r="A{0}" t="inlineStr"><is><t>{1}</t></is></c>'
+    rows = f'<row r="1">{cell.format(1, "曲名")}</row><row><c r="A2"/></row><row>{cell.format(3, "甲")}</row><row/><row>{cell.format(5, "乙")}</row><row r="9">{cell.format(9, "丙")}</row><row>{cell.format(10, "丁")}</row>'
+    assert [(r["song"], r["row"]) for r in P.read_sheet(_xlsx(rows), "a.xlsx")] == [("甲", 3), ("乙", 5), ("丙", 9), ("丁", 10)]
+    assert [(r["song"], r["row"]) for r in P.read_sheet("曲名\n\n甲\n , \n乙\n".encode(), "a.csv")] == [("甲", 3), ("乙", 5)]
+
+
+@pytest.mark.parametrize("tail", ["youtu", "youtube.com/"])
+def test_long_cells_almost_like_a_link_are_quick(P, tail):
+    """看起來快要是網址的長文字：找網址的時間不能是字數的平方。"""
+    import time
+
+    word = "字" * (P.SHEET_MAX_CELL - len(tail)) + tail
+    rows = '<row><c t="s"><v>0</v></c><c t="s"><v>1</v></c></row>' + ("<row>" + '<c t="s"><v>2</v></c>' * 90 + "</row>") * P.BATCH_MAX
+    files = [(_xlsx(rows, ["歌手", "曲名", word]), "a.xlsx"),
+             (("歌手,曲名\n" + f"{'字' * 60000}{tail},a\n" * 20).encode(), "a.csv")]
+    for data, name in files:
+        t0 = time.monotonic()
+        assert all(r["url"] == "" for r in P.read_sheet(data, name))
+        assert time.monotonic() - t0 < 5, name
+
+
+@pytest.mark.parametrize("cell", ["https://www.youtube.com/watch?v=dQw4w9WgXcQ&list=x", "youtu.be/dQw4w9WgXcQ", "HTTPS://YouTu.be/dQw4w9WgXcQ",
+                                  "music.youtube.com/watch?v=dQw4w9WgXcQ", "原曲：https://m.youtube.com/watch?v=dQw4w9WgXcQ 男聲",
+                                  "連結=youtu.be/dQw4w9WgXcQ", "https://www.youtube.com/@channel https://youtu.be/dQw4w9WgXcQ",   # 頻道擋不住後面的影片
+                                  "(https://youtu.be/dQw4w9WgXcQ)", "看 https://youtu.be/dQw4w9WgXcQ.", "https://youtu.be/dQw4w9WgXcQ男聲",
+                                  "https://youtu.be/dQw4w9WgXcQ,https://youtu.be/12345678901", "https://youtube.com/@channel,https://youtu.be/dQw4w9WgXcQ",
+                                  "「youtube.com/watch?v=dQw4w9WgXcQ」", "https://www.google.com/url?q=https://www.youtube.com/watch?v=dQw4w9WgXcQ&sa=D"])   # Google 試算表匯出的連結
+def test_links_inside_a_cell(P, cell):
+    assert [r["url"] for r in P.read_sheet(f'歌手,曲名,備註\n甲,乙,"{cell}"'.encode(), "a.csv")] == ["https://www.youtube.com/watch?v=dQw4w9WgXcQ"]
+
+
+@pytest.mark.parametrize("url", ["https://other.youtube.com/watch?v=dQw4w9WgXcQ", "https://evil-youtube.com/watch?v=dQw4w9WgXcQ",
+                                 "notyoutube.com/watch?v=dQw4w9WgXcQ", "https://www.notyoutu.be/dQw4w9WgXcQ", "evil_youtube.com/watch?v=dQw4w9WgXcQ",
+                                 "https://evil.com/youtube.com/watch?v=dQw4w9WgXcQ", "evil.com/?u=youtube.com/watch?v=dQw4w9WgXcQ",
+                                 "evil.com/?a=1&u=youtu.be/dQw4w9WgXcQ", "user@youtube.com/watch?v=dQw4w9WgXcQ", "https://www.youtube.com/@channel"])
+def test_links_to_other_hosts_are_not_taken_for_youtube(P, url):
+    """當成網址的話就不會用歌名搜尋，匯進來的可能不是那首歌。"""
+    assert [r["url"] for r in P.read_sheet(f"歌手,曲名,ytlink\n甲,乙,{url}".encode(), "a.csv")] == [""]
+
+
+def test_csv_with_an_endless_cell_says_so(P):
+    """引號沒有成對，後面整份檔案變成一格：csv 模組丟的錯誤原本變成 500。"""
+    with pytest.raises(P.UserError, match="引號沒有成對"):
+        P.read_sheet(("歌手,曲名\n甲,\"乙\n" + "字" * 140_000).encode(), "a.csv")
+
+
+def _with_shared(shared: bytes) -> bytes:
+    """共用字串檔直接給內容的 .xlsx。"""
+    rows = '<row><c t="s"><v>0</v></c></row><row><c t="s"><v>1</v></c></row>'
+    buf = io.BytesIO(_xlsx(rows))
+    with zipfile.ZipFile(buf, "a", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("xl/sharedStrings.xml", shared)
+    return buf.getvalue()
+
+
+_SST = f"<sst {_NS}><si><t>曲名</t></si><si><t>%s</t></si></sst>"
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16"])
+@pytest.mark.parametrize("size, times, where", [(200_000, 90, "text"), (4000, 5000, "text"), (4000, 5000, "attribute")])
+def test_xlsx_with_custom_entities_is_refused_before_expanding(P, encoding, size, times, where):
+    """幾十 KB 的 XML 用自訂實體可以展開成幾百 MB：解壓後的大小上限擋不住。很短、寫在屬性裡、前面有很長的註解也一樣。"""
+    import tracemalloc
+
+    refs = "&a;" * times
+    body = _SST % refs if where == "text" else f'<sst {_NS} b="{refs}"/>'
+    data = _with_shared((f'<?xml version="1.0" encoding="{encoding}"?><!--{"c" * 300_000}--><!DOCTYPE sst [<!ENTITY a "{"x" * size}">]>' + body).encode(encoding))
+    tracemalloc.start()
+    try:
+        with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+            P.read_sheet(data, "a.xlsx")
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 5 << 20, peak >> 20
+
+
+def test_xlsx_xml_encodings(P):
+    """UTF-16、開頭很長的註解照樣讀得到；XML 不支援的編碼（Big5）說讀不到，不是 500。"""
+    head = '<?xml version="1.0" encoding="{}"?>'
+    for shared in ((head.format("utf-16") + _SST % "甲").encode("utf-16"), (f"<!--{'x' * 200_000}-->" + _SST % "甲").encode()):
+        assert [r["song"] for r in P.read_sheet(_with_shared(shared), "a.xlsx")] == ["甲"]
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(_with_shared((head.format("big5") + _SST % "甲").encode("big5")), "a.xlsx")
+
+
+def test_xlsx_with_a_broken_file_list_says_so(P):
+    """壓縮檔的檔案清單壞掉（版本不支援、檔名不是 UTF-8）：打開時就丟別種錯誤，原本變成 500。"""
+    good = _xlsx('<row><c t="inlineStr"><is><t>甲</t></is></c></row>')
+    at = good.index(b"PK\x01\x02")
+    for where, value in ((6, 99), (9, 8), (46, 0xFF)):   # 需要的版本、檔名是 UTF-8 的旗標、檔名第一個字
+        bad = bytearray(good)
+        bad[at + 9], bad[at + where] = 8, value
+        if where == 9:
+            assert P.read_sheet(bytes(bad), "a.xlsx") == [{"line": "甲"}]   # 只多了旗標：照樣讀得到
+            continue
+        with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+            P.read_sheet(bytes(bad), "a.xlsx")
+
+
+def test_xlsx_negative_shared_string_index_is_refused(P):
+    """從後面數的話會變成別首歌的字。"""
+    with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+        P.read_sheet(_xlsx('<row><c t="s"><v>0</v></c></row><row><c t="s"><v>-1</v></c></row>', ["曲名", "甲"]), "a.xlsx")
+
+
 def test_xlsx_uses_first_sheet_when_no_sheet1(P):
     rows = '<row r="1"><c r="A1" t="inlineStr"><is><t>周杰倫 告白氣球</t></is></c></row>'
     assert P.read_sheet(_xlsx(rows, sheet="xl/worksheets/sheet2.xml"), "a.xlsx") == [{"line": "周杰倫 告白氣球"}]
@@ -263,6 +412,23 @@ def test_csv_saved_by_taiwanese_excel(P):
     """台灣 Excel 存的 CSV 是 cp950：「恒」「碁」等字 big5 讀不到，會整份失敗或用 GBK 讀成亂碼。"""
     got = P.read_sheet("歌手,曲名\n張恒,宏碁之歌\n".encode("cp950"), "a.csv")
     assert [r["line"] for r in got] == ["張恒 宏碁之歌"]
+
+
+@pytest.mark.parametrize("method", [zipfile.ZIP_BZIP2, zipfile.ZIP_LZMA])
+def test_xlsx_with_other_compression_does_not_eat_memory(P, method):
+    """bzip2、LZMA 一次解出整塊，SHEET_MAX_XML 擋不住：幾百位元組的檔案就能吃掉幾百 MB。Excel 不會用這兩種。"""
+    import tracemalloc
+
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", method) as z:
+        z.writestr("xl/worksheets/sheet1.xml", b" " * (60 << 20))
+    tracemalloc.start()
+    try:
+        with pytest.raises(P.UserError, match="讀不到這個 Excel 檔"):
+            P.read_sheet(buf.getvalue(), "a.xlsx")
+        assert tracemalloc.get_traced_memory()[1] < 5 << 20
+    finally:
+        tracemalloc.stop()
 
 
 def test_xlsx_with_a_false_size_does_not_eat_memory(P, monkeypatch):
