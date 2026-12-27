@@ -499,9 +499,10 @@ def test_splash_is_replaced_and_falls_back_when_not_ready():
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="訊息視窗只有 Windows")
-@pytest.mark.parametrize(("busy", "answer", "closes", "asked"), [("", 7, True, 0), (None, 7, True, 0), ("正在錄音", 7, False, 1), ("正在錄音", 6, True, 1)])
+@pytest.mark.parametrize(("busy", "answer", "closes", "asked"), [("", 7, True, 0), (None, 7, True, 0), ("正在錄音", 7, False, 1), ("正在錄音", 6, True, 1),
+                                                                  ("歌詞還沒存好", 7, False, 1)])
 def test_closing_the_window_asks_when_a_recording_would_be_lost(monkeypatch, busy, answer, closes, asked):
-    """錄音中或錄音還沒存到時關視窗：先問，選「否」就不關；沒有錄音不多問（project-audit-2.4.4.2.md M6）。"""
+    """錄音、歌詞還沒存好時關視窗：先問，選「否」就不關；沒有要存的不多問（project-audit-2.4.4.2.md M6）。"""
     import ctypes
     import types
 
@@ -515,7 +516,7 @@ def test_closing_the_window_asks_when_a_recording_would_be_lost(monkeypatch, bus
     assert api._confirm_close() is closes   # pywebview：處理函式回傳 False 才會取消關閉
     assert len(shown) == asked
     if asked:
-        assert busy in shown[0][0] and shown[0][1] & 0x100   # 預設按鈕是「否」
+        assert busy in shown[0][0] and "錄音會" not in shown[0][0] and shown[0][1] & 0x100   # 預設按鈕是「否」
 
 
 def _main_window(monkeypatch):

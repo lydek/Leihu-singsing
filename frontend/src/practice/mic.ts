@@ -607,7 +607,8 @@ export async function coach() {
   const sid = S.song!.id;
   const same = () => S.song?.id === sid && S.take?.id === t.id;   // 等回應時換了錄音或歌：不蓋掉現在這筆的畫面
   MIC.coachBusy = true; MIC.coach = "Claude 分析中…";
-  try { const r = await api(`/api/songs/${sid}/claude/coach`, { json: { take: t.id } }); t.coach = r.text; if (same()) MIC.coach = r.text + (r.usage ? "\n\n" + usageLine(r.usage) : ""); pollJobs(); }
+  try { const r = await api(`/api/songs/${sid}/claude/coach`, { json: { take: t.id } }); t.coach = r.text; if (same()) MIC.coach = r.text + (r.usage ? "\n\n" + usageLine(r.usage) : ""); pollJobs();
+    if (r.saved === false) toast("建議沒能存進這次錄音，要留著請先複製", 6000); }
   catch (e: any) { if (same()) MIC.coach = e.message; }
   finally { if (same()) MIC.coachBusy = false; }
 }

@@ -55,6 +55,28 @@ def test_custom_missing_library_is_not_created(P, client, monkeypatch, tmp_path)
     assert not lib.exists() and not lib.parent.exists()   # 讀取、匯入都沒有悄悄建出空的歌曲庫
 
 
+def test_saving_lyrics_without_the_library_drive_can_be_retried(P, client, monkeypatch, tmp_path):
+    """歌曲庫的外接硬碟斷線時存歌詞：回 503 和原因，畫面才會留著沒存到的歌詞再送；歌真的不在的照舊 400。"""
+    lib = tmp_path / "usb" / "library"
+    monkeypatch.setattr(P, "LIB", lib)
+    r = client.put("/api/songs/abcdef123456/lyrics", json={"lrc": "[00:01.00]改過的"})
+    assert r.status_code == 503 and "外接硬碟" in r.get_json()["error"]
+    assert not lib.exists()
+    lib.mkdir(parents=True)
+    r = client.put("/api/songs/abcdef123456/lyrics", json={"lrc": "[00:01.00]改過的"})
+    assert r.status_code == 400 and r.get_json()["error"] == "找不到這首歌"
+
+
+def test_atomic_write_reaches_the_disk_before_replacing(P, monkeypatch, tmp_path):
+    """取代正式檔之前內容要先寫進磁碟，不然剛存完就斷電會變成空檔。"""
+    steps, sync, replace = [], os.fsync, P._replace_retry
+    monkeypatch.setattr(P.os, "fsync", lambda fd: (steps.append(("sync", os.fstat(fd).st_size)), sync(fd)))
+    monkeypatch.setattr(P, "_replace_retry", lambda a, b: (steps.append("replace"), replace(a, b)))
+    P.atomic_write_text(tmp_path / "a.json", "內容")
+    assert steps == [("sync", len("內容".encode())), "replace"]
+    assert (tmp_path / "a.json").read_text("utf-8") == "內容"
+
+
 # ---------------------------------------------------------------- gpu_worker.t_whisper
 
 

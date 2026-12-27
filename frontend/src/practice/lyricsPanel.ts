@@ -1,8 +1,8 @@
 // 移植自 static/app.js 的歌詞面板：歌詞來源切換、儲存、匯入匯出、校時（第一句、逐句、這句以後）、
 // 跟拍打點、線上歌詞候選與搜尋、Claude 對齊、自動分配逐字時間、逐句調整視窗（/timing）
-import { reactive } from "vue";
+import { reactive, shallowReactive } from "vue";
 import { api, libMoving, toast } from "../lib/api";
-import { pollJobs, waitJob } from "../lib/jobs";
+import { isUpdating, pollJobs, waitJob } from "../lib/jobs";
 import { LIB, libGen, reprocessMax, setVocalMode } from "../lib/library";
 import { app, practiceShown } from "../lib/state";
 import { store } from "../lib/store";
@@ -16,7 +16,8 @@ export type Cand = Record<string, any> & { track?: string; artist?: string; sour
 
 export const LP = reactive({
   // 歌詞來源
-  srcName: "—", useAuto: false, useAutoText: "改用辨識結果", useOnline: false,
+  srcName: "—", useAuto: false, useAutoText: "改用辨識結果", useOnline: false, useAligned: false,
+  lost: "",   // 哪裡都寫不進去的 Claude 對齊結果：付過費，留到複製走為止（換歌、換歌曲庫也留著）
   warn: false, warnTitle: "", warnWhy: "", warnShow: false, candHint: "",
   lang: "__cfg", group: false,
   // 線上歌詞
@@ -53,19 +54,27 @@ let saveTimer: number | undefined, saving: Promise<boolean> = Promise.resolve(tr
 // 伺服器還沒有的歌詞，每首一筆：存到了才拿掉，所以排著的、送出中的、存檔失敗等下次再送的都在這裡
 // gen：等待中改用別的歌曲庫時，不能存進新歌曲庫裡同 ID 的歌；sending：正在送的那一次
 // tried：送過但沒有確定存到的內容；有的話這次是重送
-type Unsaved = { gen: number; lrc: string; clearCheck: boolean; sending?: Promise<boolean>; tried?: string[] };
-const unsaved = new Map<string, Unsaved>();
-const onServer = new Map<string, string>();   // 每首歌：這個視窗最後知道的伺服器內容。重送前比一次，看別的視窗這段時間有沒有存過
+// manual：不是從伺服器現在那份改來的（等換歌詞時改的、復原到換掉前的、蓋過別的視窗的）：存成手動編輯，不寫進線上歌詞那一份
+type Unsaved = { gen: number; lrc: string; clearCheck: boolean; sending?: Promise<boolean>; tried?: string[]; manual?: boolean };
+const unsaved = shallowReactive(new Map<string, Unsaved>());
+// 每首歌：畫面上這份歌詞是從哪個伺服器內容改來的。存的時候帶著，看別的視窗這段時間有沒有存過。
+// 只有換上伺服器的歌詞、存好、問過使用者時才更新；只是重讀來源、語言時不能動，不然別的視窗剛存的會被當成已經看過
+const onServer = new Map<string, string>();
+// onServer 是別的視窗存的，不是畫面上這份改來的（問過、選了留這個視窗的）：之後存檔算手動編輯，不能存進那邊的線上歌詞那一份
+const foreign = new Set<string>();
+const seen = (id: string, lrc: string) => { onServer.set(id, lrc); foreign.delete(id); };
+/** 關視窗、離開頁面會弄丟的歌詞；沒有就是空字串 */
+export const lyricsAtRisk = () => unsaved.size || LP.lost || (LP.tapOn && tap?.i) ? "歌詞還沒存好" : "";   // 打點打到一半的，打完或結束時才存
 /** 這首還沒存到的歌詞（沒有就是 undefined）：重新開這首時用這份，不用伺服器上的舊內容 */
 export const unsavedLyrics = (id: string) => { const p = unsaved.get(id); return p?.gen === libGen ? p.lrc : undefined; };
 export const LYR_SAVING = new Map<string, number>();   // fork（F7 審查）：每首歌還沒存完的歌詞次數；openSong 要開的這首還在存就等它
-export function saveLyricsSoon(ms = 700, clearCheck = false) {   // clearCheck：伺服器的「需檢查」清單一起清掉
+export function saveLyricsSoon(ms = 700, clearCheck = false, manual = false) {   // clearCheck：伺服器的「需檢查」清單一起清掉；manual 見 Unsaved
   const id = S.song!.id, old = unsaved.get(id);
   if (tap) tap.saved = true;
   clearTimeout(saveTimer);
-  clearCheck ||= !!old?.clearCheck && old.gen === libGen;   // 復原後馬上又改：還沒存到的清除不能漏掉
-  unsaved.set(id, { gen: libGen, lrc: S.lrc, clearCheck, tried: old?.gen === libGen ? old.tried : undefined });
-  saveTimer = window.setTimeout(sendUnsaved, ms);
+  const was: Partial<Unsaved> = old?.gen === libGen ? old : {};   // 復原後馬上又改：還沒存到的清除、手動編輯不能漏掉
+  unsaved.set(id, { gen: libGen, lrc: S.lrc, clearCheck: clearCheck || !!was.clearCheck, tried: was.tried, manual: manual || was.manual || foreign.has(id) || undefined });
+  saveTimer = window.setTimeout(sendUnsaved, isUpdating() ? 0 : ms);   // 正在更新：安裝檔隨時會直接關掉程式，不等停手
 }
 /* 還沒存到的都送出（已經在送的不重送，等它）；回傳是不是都存到 */
 const sendUnsaved = async () => (await Promise.all([...unsaved].map(([id, p]) => p.sending ??= sendLyrics(id, p)))).every(Boolean);
@@ -75,22 +84,85 @@ export async function flushLyrics(): Promise<boolean> {
   do if (!(await sendUnsaved())) return false; while (unsaved.size);
   return true;
 }
+/* 後端會直接寫這首的歌詞（換來源、套用、匯入、對齊）之前：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果。
+   回傳 false 就先不做：打點打到一半、選了接著打，沒存到（已經提示原因），或等的時候歌詞變了——又改過，或問到別的視窗改過、選了留著那一份——做下去會蓋掉 */
+async function flushFor(sid: string): Promise<boolean> {
+  if (tap?.i && !confirm(`跟拍打點打到一半（${tap.i}／${tap.lines.length} 句），打好的時間會不見，不能復原。還是要換掉嗎？\n按「取消」可以接著打。`)) return false;
+  const lrc = S.lrc, gen = libGen;
+  if (!(await flushLyrics())) return false;
+  return still(sid, lrc, gen);
+}
+function still(sid: string, lrc: string, gen: number): boolean {   // gen：改用別的歌曲庫後 S.song 還在，同 ID 的是另一首
+  if (S.song?.id === sid && S.lrc === lrc && libGen === gen) return true;
+  toast("等存檔的時候歌詞又變了，或已經換歌，剛才按的沒有做；還要的話再按一次", 5000);
+  return false;
+}
+/* 送出會換掉這首歌詞的請求（flushFor 之後）。帶著畫面上這份（lrc）是從哪個內容改來的，現在不是它就是別的視窗又存過，先問；沒有回傳就是不做了 */
+async function askServer(sid: string, lrc: string, path: string, body: object, what: string, ms?: number): Promise<any> {
+  const gen = libGen;
+  for (;;) {
+    try { return await api(`/api/songs/${sid}/${path}`, { json: { ...body, expect: onServer.get(sid) }, signal: ms ? AbortSignal.timeout?.(ms) : undefined }); }
+    catch (e: any) { if (e.status !== 409) throw e; }
+    const now = await serverLyrics(sid);
+    if (!still(sid, lrc, gen) || !keepMine(sid, lrc, now, `還是要${what}嗎？\n按「取消」會改用另外那一份，先不${what}。`)) return;
+  }
+}
+/* 伺服器已經把歌詞換成 fresh 了，畫面要不要跟著換：等的時候畫面上的（送出時是 lrc）又改過就先問。不換就把畫面上的存回去 */
+function takeFresh(sid: string, lrc: string, fresh: string, what: string): boolean {
+  seen(sid, fresh);
+  if (S.lrc !== lrc && S.lrc !== fresh && !confirm(`等著${what}的時候，這首的歌詞又改過了。還是要換嗎？\n按「取消」會留著剛改的，不換。`)) {
+    saveLyricsSoon(0, false, true);
+    return false;
+  }
+  unsaved.delete(sid);
+  return true;
+}
+let replacing = false;   // 換歌詞中再按別版：後端會依序寫兩次，慢回來的舊版會蓋掉後選的
+/* 請伺服器把這首換成另一份歌詞（換來源、套用、匯入），回傳它的回應；沒有回傳就是畫面不用換。
+   排進存檔佇列：等的時候改的在後面才存，不會先存好又被這次蓋掉 */
+async function replaceLyrics(sid: string, how: "use" | "apply" | "import", json: object): Promise<any> {
+  if (replacing) return void toast("上一版還在套用，等它好了再選");
+  replacing = true;
+  const lrc = S.lrc, gen = libGen;
+  try {
+    if (!(await flushFor(sid))) return;
+    const done = saving.then(async () => {
+      // 60 秒：依歌聲分配時間要算一下；沒回應就放棄，後面排著的存檔才不會一直等
+      const r = await askServer(sid, lrc, `lyrics/${how}`, json, "換歌詞", 60000)
+        .catch(e => { throw e.name === "TimeoutError" ? new Error("換歌詞沒有回應，可能沒有換好") : e; });
+      if (!r || libGen !== gen) return;
+      const p = unsaved.get(sid);   // 前面都存完了：有的話是等的時候改的
+      if (p) p.manual = true;
+      if (S.song?.id !== sid) return;   // 換歌前改的，存的時候會問
+      return takeFresh(sid, lrc, r.lrc, "換歌詞") ? r : undefined;
+    });
+    saving = done.then(() => true, () => false);
+    return await done;
+  } finally { replacing = false; }
+}
 function sendLyrics(id: string, p: Unsaved): Promise<boolean> {
-  if (S.song?.id === id) p.lrc = S.lrc;
   const drop = () => { if (unsaved.get(id) === p) unsaved.delete(id); };   // 等的時候又改了：換成較新的那筆了，不動它
+  const gone = () => p.gen !== libGen && (drop(), toast("已改用別的歌曲庫，上一個歌曲庫還沒存的歌詞沒有存到", 4000), true);
   LYR_SAVING.set(id, (LYR_SAVING.get(id) || 0) + 1);
   saving = saving.then(async () => {
     try {
-      if (p.gen !== libGen) { drop(); toast("已改用別的歌曲庫，上一個歌曲庫還沒存的歌詞沒有存到", 4000); return false; }
+      if (gone()) return false;
       if (unsaved.get(id) !== p) return true;   // 排著等的時候又改了（較新的那份會送），或前一份問過、改用別的視窗的了：這份不用送
       for (;;) {
-        const expect = p.tried && await checkOther(id, p);
-        if (expect === null) return true;
+        // 有一份和伺服器現在的相同就能存。tried：上次送的可能其實存到了，只是回應沒收到
+        const base = onServer.get(id), known = [base, ...(p.tried ?? [])].filter(x => x != null), expect = known.length ? [...known, p.lrc] : undefined;
         // fork（F7 審查）：15 秒沒回應就放棄，後面排著的存檔與開歌才不會一直等
-        try { await api(`/api/songs/${id}/lyrics`, { method: "PUT", json: { lrc: p.lrc, clear_check: p.clearCheck || undefined, expect }, signal: AbortSignal.timeout?.(15000) }); break; }
-        catch (e: any) { if (e.status !== 409) throw e; }   // 剛問完別的視窗又存了：用新的內容再問一次
+        try { await api(`/api/songs/${id}/lyrics`, { method: "PUT", json: { lrc: p.lrc, clear_check: p.clearCheck || undefined, manual: p.manual || foreign.has(id) || undefined, expect }, signal: AbortSignal.timeout?.(15000) }); break; }
+        catch (e: any) { if (e.status !== 409) throw e; }   // 別的視窗又存過了
+        const now = await serverLyrics(id);
+        if (gone()) return false;
+        if (onServer.get(id) !== base) {   // 送出之後別處問過了：這份還排著就是要留（再送一次；直接結束的話 flushLyrics 會一直空轉），不在就是換掉了
+          if (unsaved.get(id) !== p) return true;
+        } else if (!keepMine(id, p.lrc, now)) return true;
+        foreign.add(id);
+        if (unsaved.get(id) !== p) return true;   // 等的時候又改了：舊的這份不用再送，送較新的那筆
       }
-      drop(); onServer.set(id, p.lrc);
+      drop(); seen(id, p.lrc);
       if (S.song?.id === id) reloadLyrState().catch(() => {});
       toast("歌詞已儲存", 1500);
       return true;
@@ -98,7 +170,7 @@ function sendLyrics(id: string, p: Unsaved): Promise<boolean> {
       toast(e.name === "TimeoutError" ? "歌詞存檔沒有回應，可能沒有存到" : e.message);
       p.sending = undefined;   // 留著，下次再送
       const q = unsaved.get(id);   // 等的時候又改了：記在較新的那筆上
-      if (q?.gen === p.gen) (q.tried ??= []).push(p.lrc);
+      if (q?.gen === p.gen && !q.tried?.includes(p.lrc)) (q.tried ??= []).push(p.lrc);
       if (e.status < 500 && !libMoving(e)) drop();   // 伺服器不收的（例如歌已經刪掉）：再送一樣會失敗
       return false;
     } finally {
@@ -108,20 +180,21 @@ function sendLyrics(id: string, p: Unsaved): Promise<boolean> {
   });
   return saving;
 }
-/* 重送前：別的視窗在這段時間存過這首，直接送會蓋掉那份較新的，先問。回傳伺服器現在的內容；null 是留別的視窗的（這份已經放掉） */
-async function checkOther(id: string, p: Unsaved): Promise<string | undefined | null> {
-  const now: string | undefined = (await api(`/api/songs/${id}/lyrics`, { signal: AbortSignal.timeout?.(15000) })).lrc ?? undefined;
-  if (now === undefined || now === p.lrc || now === onServer.get(id) || p.tried!.includes(now)) return now;   // tried：其實存到了，只是回應沒收到
+const serverLyrics = async (id: string): Promise<string> => (await api(`/api/songs/${id}/lyrics`, { signal: AbortSignal.timeout?.(15000) })).lrc ?? "";
+/* 別的視窗存過這首（伺服器現在是 now），直接送會蓋掉那份較新的，先問。回傳要不要照做；不要的話換上別的視窗的，沒存的放掉。
+   lrc 是這個視窗的，ask 是問的話 */
+function keepMine(id: string, lrc: string, now: string, ask = ""): boolean {
   const here = S.song?.id === id, name = here ? "這首" : `「${LIB.songs.find(s => s.id === id)?.title || id}」的`;   // 換歌後才重送的要寫是哪一首
-  onServer.set(id, now);   // 問過的同一份，不管怎麼答，下次重送不再問
-  if (confirm(`${name}歌詞沒存到的時候，別的視窗又改過。要用這個視窗的蓋過去嗎？\n按「取消」會改用別的視窗存的歌詞${here ? "" : "，這個視窗改的不會留著"}。`)) return now;
-  if (unsaved.get(id)?.gen === p.gen) unsaved.delete(id);   // 等伺服器回應時又改的也一起放掉，不然等一下又會存一次
+  seen(id, now);   // 問過的同一份，不管怎麼答，下次重送不再問
+  if (now === lrc) return true;
+  if (confirm(`${name}歌詞在別的視窗（或背景處理）也改過。${ask || `要用這個視窗的蓋過去嗎？\n按「取消」會改用另外那一份${here ? "" : "，這個視窗改的不會留著"}。`}`)) { foreign.add(id); return true; }
+  if (unsaved.get(id)?.gen === libGen) unsaved.delete(id);   // 等伺服器回應時又改的也一起放掉，不然等一下又會存一次
   if (here) {
-    stopTap(); pushUndo();   // 這個視窗改的還能用「復原」拿回來
+    stopTap(); pushUndo(false, undefined, true);   // 這個視窗改的還能用「復原」拿回來
     editLrc(now); setLines(now); renderTiming(); S.dirty = true;
     reloadLyrState().catch(() => {});
   }
-  return null;
+  return false;
 }
 // 按「儲存歌詞」也走同一條存檔佇列：直接送 PUT 的話，較晚抵達的舊內容可能蓋掉之後的自動儲存或復原，openSong 也等不到它
 export function saveLyrics() {
@@ -140,15 +213,16 @@ const UNDO_MAX = 30;
 // ft：逐字微調視窗的改動：復原時回到那一句、那個字，這一步從「需檢查」拿掉的句子也放回去
 export type Check = { line: number; reasons?: string[]; low?: number[]; text?: string };   // text：清單存的那句原文
 type FtStep = { k: number; sel: { li: number; i: number } | null; checks: Check[] };
-let undoStack: { id: string; gen: number; lrc: string; align: boolean; ft?: FtStep; ref: string }[] = [];   // ref：那時「貼上正確歌詞」框裡的字
+// ref：那時「貼上正確歌詞」框裡的字；swap：這一步是換成另一份歌詞，退回去的不能存進換上的線上歌詞那一份
+let undoStack: { id: string; gen: number; lrc: string; align: boolean; ft?: FtStep; ref: string; swap: boolean }[] = [];
 export const UNDO = reactive({ n: 0 });
-export function pushUndo(align = false, ft?: FtStep) {
+export function pushUndo(align = false, ft?: FtStep, swap = false) {
   const id = S.song?.id, last = undoStack[undoStack.length - 1];
   if (!id) return;
   const ref = LP.ref;
   // 「這句沒問題」不改歌詞，內容和前後一步相同，也要自己算一步
-  if (last?.lrc === S.lrc && last.ref === ref && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.ft = ft; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
-  undoStack.push({ id, gen: libGen, lrc: S.lrc, align, ft, ref });
+  if (last?.lrc === S.lrc && last.ref === ref && !last.ft?.checks.length && !ft?.checks.length) { last.align ||= align; last.swap ||= swap; last.ft = ft; return; }   // 上一步其實沒改到內容：復原要回到這一步改的地方
+  undoStack.push({ id, gen: libGen, lrc: S.lrc, align, ft, ref, swap });
   if (undoStack.length > UNDO_MAX) undoStack.shift();
   UNDO.n = undoStack.length;
 }
@@ -162,7 +236,7 @@ export function undoLyrics() {
   if (refInSync()) LP.ref = p.ref;   // 框裡還是跟著歌詞的：回到那時的字（可能是自己貼的）；之後又貼過別的就留著
   S.lrc = p.lrc;
   setLines(p.lrc); renderTiming(); S.dirty = true;
-  if (save) saveLyricsSoon(undefined, p.align);
+  if (save) saveLyricsSoon(undefined, p.align, p.swap);
   for (const c of p.ft?.checks || []) sendCheck(p.id, c, true);
   if (p.align) clearAlignResult();
   toast(UNDO.n ? `已復原上一次的修改（還可以再復原 ${UNDO.n} 次）` : "已復原上一次的修改", 2000);
@@ -187,9 +261,9 @@ function clearAlignResult() { if (!LP.alignBusy) { LP.alignState = ""; LP.alignD
 /* 1.4.7：辨識結果和線上歌詞各自保存，可以切換；辨識不可靠時留白並建議找線上歌詞 */
 const SRC_NAMES: Record<string, string> = { whisper: "自動辨識結果", online: "線上歌詞", import: "匯入的歌詞檔", manual: "手動編輯的歌詞", claude: "Claude 對齊的歌詞", aligned: "本機對齊的歌詞" };
 let lyrState: Record<string, any> | null = null;
-export function applyLyrState(lyr: Record<string, any>) {
+export function applyLyrState(lyr: Record<string, any>, shown = true) {   // shown：畫面上的歌詞也換成這一份
   lyrState = lyr;
-  if (S.song && !unsaved.has(S.song.id)) onServer.set(S.song.id, lyr.lrc);   // 有沒存到的：畫面是自己那份，保留當時知道的，才看得出別的視窗改過
+  if (shown && S.song && unsavedLyrics(S.song.id) === undefined) seen(S.song.id, lyr.lrc);   // 有沒存到的：畫面是自己那份，保留當時知道的，才看得出別的視窗改過
   KS.langUser = lyr.song_language || null; KS.lang = lyr.song_language || lyr.language || null;
   KS.fix = lyr.kana_fix || {};
   KS.at = lyr.kana_at || {};
@@ -200,6 +274,7 @@ export function applyLyrState(lyr: Record<string, any>) {
   LP.useAuto = !!lyr.auto && lyr.source !== "whisper";
   LP.useAutoText = lyr.unreliable ? "改用辨識結果（不準確）" : "改用辨識結果";
   LP.useOnline = !!lyr.online && lyr.source !== "online";
+  LP.useAligned = !!lyr.aligned;
   LP.warn = !!(lyr.unreliable && empty);
   LP.warnWhy = (lyr.reasons || []).length ? `原因：${lyr.reasons.join("、")}。建議用線上歌詞或匯入歌詞檔。` : "";
   const rec = lyr.recognized !== false;   // 1.6.5：匯入時沒有自動辨識的歌
@@ -211,23 +286,24 @@ export function applyLyrState(lyr: Record<string, any>) {
     ? (rec ? "辨識結果不可靠，依歌名和歌曲長度排序；選有「時間軸」的版本最省事。" : "依歌名和歌曲長度排序；選有「時間軸」的版本最省事。")
     : "相似度是和自動辨識結果比對的程度，越高越可能是同一首歌、同一個版本。";
 }
+let lyrReq = 0;
 async function reloadLyrState() {
-  const sid = S.song!.id, gen = libGen;
+  const sid = S.song!.id, gen = libGen, req = ++lyrReq;
   const lyr = await api(`/api/songs/${sid}/lyrics`);
-  if (S.song?.id !== sid || libGen !== gen) return lyr;   // 回應前已換歌，或改用了別的歌曲庫
-  S.autoLrc = lyr.auto; applyLyrState(lyr);
+  if (S.song?.id !== sid || libGen !== gen || req !== lyrReq) return lyr;   // 回應前已換歌、改用了別的歌曲庫，或又讀了一次（較新的那次才算）
+  S.autoLrc = lyr.auto; applyLyrState(lyr, false);
   return lyr;
 }
-export async function useLyrics(which: "auto" | "online") {
+export async function useLyrics(which: "auto" | "online" | "aligned") {
   try {
-    const sid = S.song!.id;
-    if (!(await flushLyrics())) return;   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果；沒存到（已經提示原因）就先不做
-    const r = await api(`/api/songs/${sid}/lyrics/use`, { json: { which } });
-    if (S.song?.id !== sid) return;
-    dropTap(); clearUndo();   // 復原點是另一份歌詞的：退回去會存進現在這一份，蓋掉調好的時間
+    const r = await replaceLyrics(S.song!.id, "use", { which });
+    if (!r) return;
+    dropTap();
+    if (which === "aligned") pushUndo(true, undefined, true);   // 換掉的是對齊期間改的：要拿得回來
+    else clearUndo();   // 復原點是另一份歌詞的：退回去會存進現在這一份，蓋掉調好的時間
     editLrc(r.lrc); setLines(r.lrc); clearAlignResult();
     await reloadLyrState();
-    toast(which === "online" ? "已改用線上歌詞" : "已改用辨識結果", 2000);
+    toast({ auto: "已改用辨識結果", online: "已改用線上歌詞", aligned: "已改用對齊結果" }[which], 2000);
   } catch (e: any) { toast(e.message); }
 }
 export async function setLyrLang(v: string) {
@@ -268,10 +344,9 @@ export async function importLrcFile(f: File) {
     text = [text, ...tries].sort((a, b) => bad(a) - bad(b))[0];
   }
   try {
-    if (!(await flushLyrics())) return;   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果；沒存到（已經提示原因）就先不做
-    const r = await api(`/api/songs/${sid}/lyrics/import`, { json: { text, name: f.name } });
-    if (S.song?.id !== sid) return;
-    dropTap(); pushUndo();
+    const r = await replaceLyrics(sid, "import", { text, name: f.name });
+    if (!r) return;
+    dropTap(); pushUndo(false, undefined, true);
     S.lrc = r.lrc; setLines(r.lrc); S.dirty = true; clearAlignResult();
     LP.ref = refFromLrc(r.lrc);
     LP.candOpen = false; reloadLyrState().catch(() => {});
@@ -511,16 +586,11 @@ export function candHead(it: Cand) {
   return `${it.artist || "未知歌手"}・${dur}${it.diff != null ? `（長度差 ${it.diff} 秒）` : ""}`;
 }
 export const candPreview = (it: Cand) => it.preview || (it.plain || "").split(/\n/).filter(Boolean).slice(0, 3).join("\n");
-let applying = false;   // 套用中再按別版：後端會依序寫兩次，慢回來的舊版會蓋掉後選的
 export async function applyCandidate(it: Cand) {
-  if (applying) return toast("上一版還在套用，等它好了再選");
-  applying = true;
   try {
-    const sid = S.song!.id;
-    if (!(await flushLyrics())) return;   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果；沒存到（已經提示原因）就先不做
-    const r = await api(`/api/songs/${sid}/lyrics/apply`, { json: { candidate: it } });
-    if (S.song?.id !== sid) return;
-    dropTap(); pushUndo();
+    const r = await replaceLyrics(S.song!.id, "apply", { candidate: it });
+    if (!r) return;
+    dropTap(); pushUndo(false, undefined, true);
     S.lrc = r.lrc; setLines(r.lrc); clearAlignResult();
     LP.candOpen = false;
     reloadLyrState().catch(() => {});
@@ -530,7 +600,6 @@ export async function applyCandidate(it: Cand) {
     if (r.job) followAutoAlign(r.job, r.lrc);
     return true;   // 有套用：「換歌詞」對話框可以關了
   } catch (e: any) { toast(e.message); }
-  finally { applying = false; }
 }
 let lsReq = 0;   // 線上歌詞清單（LP.lsResults）的請求編號：背景候選、搜尋、都不用共用
 async function checkCandidates(id: string) {
@@ -572,8 +641,9 @@ export const tapping = () => !!tap;
 export function tapStart() {
   const lines = parseLrc(S.lrc).map(l => l.text).filter(Boolean);
   if (!lines.length) return toast("先在「文字／匯出」貼上歌詞，每行一句");
+  if (isUpdating()) return toast("正在更新，裝好會自動關閉再開啟：更新完再打點");
   flushLyrics();   // 打字排著的自動儲存先送出：不然打點中途存到的是只打了一半的版本
-  tap = { lines, i: 0, out: [], orig: S.lrc };
+  tap = shallowReactive({ lines, i: 0, out: [], orig: S.lrc });
   LP.tapOn = true; LP.tapNext = lines[0];
   seek(S.loopA ?? 0); if (!S.playing) play();
 }
@@ -618,24 +688,20 @@ function rollNotice(text: string, ms = 3000) {
   clearNotice(); LP.notice = text;
   noticeT = [window.setTimeout(() => (LP.noticeFade = true), ms), window.setTimeout(clearNotice, ms + 400)];
 }
-function afterAlign(lrc: string, msg: string, save = true, sent = "") {   // sent：送去對齊的文字
-  dropTap(); pushUndo(true);
-  onServer.set(S.song!.id, lrc);   // 對齊的結果伺服器已經存好
+// own：自己按的對齊，不是自動對齊：復原時存成手動編輯，伺服器會把對齊結果留著，還能「改用對齊結果」。sent：送去對齊的文字
+function afterAlign(lrc: string, msg: string, own = true, sent = "") {
+  dropTap(); pushUndo(true, undefined, own);
+  // fork：不再存一次（上游會存）：伺服器已經存好，沒有逐字時間的句子 setLines 會分配。再存的話來源變成「手動編輯」，也可能蓋掉別的視窗剛改的
   S.lrc = lrc; setLines(lrc);
-  if (save) {   // fork：自動對齊的不再存一次：伺服器已經存好，晚一點才送出的存檔會蓋掉別的視窗剛改的
-    S.lines.forEach((l, i) => {   // 有逐字時間就用；沒有的句子才依旋律分配
-      if (!l.chars || !l.chars.length || l.chars.every(c => c.t == null)) autoChars(l, i);
-    });
-    setLineEnds(); commitLines(true, false);   // 復原點在最上面已經記過（對齊前的歌詞），這裡再記會多一步對齊後的內容
-  }
   if (sent && LP.ref.trim() === sent) LP.ref = refFromLrc(S.lrc);   // fork：對齊後空白、方括號會不一樣：換成同一份，之後改字框裡才會跟著改
   LP.alignDone = true;   // 面板在結果旁邊放「逐字微調」按鈕
   LP.alignState = msg;   // 顯示方式維持使用者原本的設定（上游 384a4f5：不再自動改成「字在旋律上」）
   rollNotice("自動對齊完成");
 }
+const notSwapped = (why = "等待期間歌詞改過") => `對齊完成，但${why}，沒有換上；要換的話按「改用對齊結果」`;
 const pct = (r: number | null | undefined) => r == null ? "" : `，對到 ${Math.round(r * 100)}% 的字`;
 export async function align() {
-  let text = LP.ref.trim();
+  const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
   const sid = S.song!.id, title = S.song!.title || sid, gen = libGen;
   const thinking = "Claude 逐字比對中（會仔細想，約 1～3 分鐘）…", t0 = Date.now();
@@ -644,18 +710,32 @@ export async function align() {
     if (S.song?.id === sid && libGen === gen) LP.alignState = `${thinking} ${Math.round((Date.now() - t0) / 1000)} 秒`;
   }, 1000);
   try {
-    if (!(await flushLyrics())) { LP.alignState = ""; return; }   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果；沒存到（已經提示原因）就先不做
-    if (S.song?.id === sid) text = LP.ref.trim();   // 重送時改用了別的視窗的歌詞：框裡的字也換了
-    const r = await api(`/api/songs/${sid}/claude/align`, { json: { text } });
-    if (libGen !== gen) { LP.alignState = ""; return toast("對齊結果沒有套用：等待期間改用了別的歌曲庫"); }
-    if (S.song?.id !== sid) { LP.alignState = ""; return toast(`「${title}」對齊完成，已儲存`); }   // 伺服器已存進原來那首，不要套到新歌
-    afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。${r.note ? r.note + " " : ""}可以打開「調整歌詞」微調`, true, text);
+    if (!(await flushFor(sid))) { LP.alignState = ""; return; }
+    const lrc = S.lrc, r = await askServer(sid, lrc, "claude/align", { text }, "對齊");
+    if (!r) { LP.alignState = ""; return; }
+    // path：歌曲庫裡沒有地方存（歌刪掉了、換了歌曲庫、檔案寫不進去），付費的結果改存在下載資料夾
+    const lost = r.path != null && `對齊完成，但${r.why}，沒有換上；${r.path ? `結果存在 ${r.path}，可以用「匯入歌詞檔」換上` : "結果沒有存到，請按「換歌詞」裡的「複製對齊結果」"}`;
+    if (r.path === "") LP.lost = r.lrc;
+    if (libGen !== gen || S.song?.id !== sid) {   // 伺服器已存進原來那首，不要套到新歌、別的歌曲庫裡同 ID 的歌
+      LP.alignState = "";
+      return toast(`「${title}」${lost || (r.saved === false ? notSwapped(r.why || undefined) + "（在那首的「換歌詞」）" : "對齊完成，已儲存")}`, lost ? 15000 : 5000);
+    }
+    if (r.saved === false) { LP.alignState = lost || notSwapped(r.why || undefined); reloadLyrState().catch(() => {}); }
+    else if (!takeFresh(sid, lrc, r.lrc, "對齊")) LP.alignState = notSwapped();   // 存回剛改的時，伺服器會把對齊結果留著
+    else {
+      afterAlign(r.lrc, `對齊完成，已儲存${pct(r.ratio)}。${r.note ? r.note + " " : ""}可以打開「調整歌詞」微調`, true, text);
+      reloadLyrState().catch(() => {});
+    }
     LP.alignCost = usageLine(r.usage); pollJobs();
   } catch (e: any) {
     if (S.song?.id === sid && libGen === gen) LP.alignState = e.message;
     else toast(`「${title}」對齊失敗：${e.message}`);   // 等待期間換了歌：不寫進別首的面板
   }
   finally { clearInterval(tick); LP.alignBusy = false; }
+}
+export async function copyLost() {
+  try { await navigator.clipboard.writeText(LP.lost); LP.lost = ""; toast("已複製。貼到記事本存成 .lrc 檔，就可以用「匯入歌詞檔」換上", 10000); }
+  catch { toast("沒有複製成功，請再按一次"); }
 }
 const alignMsg = (m: any) => m.align_method === "mms"
   ? `對齊完成，已儲存。${m.align_check == null ? "有幾句沒把握，但需檢查清單沒有存到；再按一次本機對齊就會有"
@@ -664,10 +744,10 @@ const alignMsg = (m: any) => m.align_method === "mms"
 const alignShown = new Set<string>();   // 已經換上（或不用換）的對齊工作
 const ownAlign = new Map<string, string>();   // 這個視窗套用、匯入時排的對齊 → 先套上的粗略歌詞
 /* fork：對齊做完，把伺服器上的結果換到畫面，不然留著舊的時間，之後一存就蓋掉對齊結果。
-   歌詞動過就不換；現在不能換（打點中、正在拖字或改時間、逐字微調或別的對齊還沒完、還沒存完、連線失敗）就等下一次輪詢（pollJobs 每次都會叫） */
+   歌詞動過就不換；現在不能換（打點中、正在換別版、正在拖字或改時間、逐字微調或別的對齊還沒完、還沒存完、連線失敗）就等下一次輪詢（pollJobs 每次都會叫） */
 export async function showAligned(job: string) {
   const sid = S.song!.id, gen = libGen, old = S.lrc;
-  const here = () => S.song?.id === sid && libGen === gen && S.lrc === old && !tap && !unsaved.has(sid) && !LYR_SAVING.has(sid) && !LP.alignBusy && !FT.open
+  const here = () => S.song?.id === sid && libGen === gen && S.lrc === old && !tap && !replacing && unsavedLyrics(sid) === undefined && !LYR_SAVING.has(sid) && !LP.alignBusy && !FT.open
     && !rollEditing() && !typingTime();
   if (alignShown.has(job) || !here() || old !== (ownAlign.get(job) ?? lyrState?.lrc)) return;
   alignShown.add(job);
@@ -710,22 +790,27 @@ async function followAutoAlign(job: string, lrc: string) {
   }
 }
 export async function alignLocal() {
-  let text = LP.ref.trim();
+  const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
   const sid = S.song!.id, gen = libGen, here = () => S.song?.id === sid && libGen === gen;   // 每次等待後都要還是同一首、同一個歌曲庫，才套用、自動存檔
   LP.alignBusy = true; LP.alignDone = false; LP.alignState = "本機對齊中…";
   try {
-    if (!(await flushLyrics())) { LP.alignState = ""; return; }   // 後端會直接寫歌詞：排著的自動儲存先存完，不然較晚抵達的舊內容會蓋掉這次的結果；沒存到（已經提示原因）就先不做
-    if (here()) text = LP.ref.trim();   // 重送時改用了別的視窗的歌詞：框裡的字也換了
-    const { job } = await api(`/api/songs/${sid}/align/local`, { json: { text } });
+    if (!(await flushFor(sid))) { LP.alignState = ""; return; }
+    const lrc = S.lrc, r = await askServer(sid, lrc, "align/local", { text }, "對齊");
+    if (!r) { LP.alignState = ""; return; }
+    const { job } = r;
     pollJobs();
-    await waitJob(job, j => { if (here()) LP.alignState = j.step || "本機對齊中…"; });
+    const j = await waitJob(job, j => { if (here()) LP.alignState = j.step || "本機對齊中…"; });
     if (!here()) return;
     const lyr = await reloadLyrState();
     if (!lyr || !here()) return;
+    if (j.skipped) { LP.alignState = notSwapped(); return; }
     const m = await api(`/api/songs/${sid}`);
     if (!here()) return;
     alignShown.add(job);
+    // 剛換上就又有人存過、換成別份：讀到的不是對齊的結果。畫面不換，之後這個視窗要存時會問
+    if (lyr.source !== "aligned") { LP.alignState = lyr.aligned ? notSwapped() : "對齊完成，但歌詞又改過了，畫面沒有換"; return; }
+    if (!takeFresh(sid, lrc, lyr.lrc || S.lrc, "對齊")) { LP.alignState = notSwapped(); return; }
     afterAlign(lyr.lrc || S.lrc, alignMsg(m), true, text);
     LP.alignCost = "";
   } catch (e: any) { if (here()) LP.alignState = e.cancelled ? "已取消" : e.message; }

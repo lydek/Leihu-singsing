@@ -182,10 +182,10 @@ def _balance(v) -> float | None:
     return x
 
 
-# fork（review-refactor-dimensions.md S6）：設定頁下拉選單的選項；空字串＝設定檔裡手動填了別的、選單對不到（照舊用預設）。
+# fork（review-refactor-dimensions.md S6）：設定頁下拉選單的選項；空字串＝照舊用預設。
 # 不收任意的 HF repo、本機路徑：設定 API 被別的網頁打到時（配合 XSS）可以換掉模型來源
 WHISPER_MODELS = ("large-v3-turbo", "large-v3", "medium", "small", "")
-# 分離、音高模型同理：只收程式認得、能下載核對的。設定畫面原樣送回目前的值，所以「和目前一樣」也收（舊設定檔的值不會讓存檔失敗）
+# 分離、音高模型同理：只收程式認得、能下載核對的。設定畫面原樣送回目前的值，所以「和目前一樣」也收（手動填的、舊設定檔的值不會讓存檔失敗）
 CHOICES = {
     "separation_model": (P.STD_VOCAL, P.HQ_VOCAL),
     "karaoke_model": (P.DEFAULT_CONFIG["karaoke_model"], P.HQ_KARAOKE),
@@ -226,7 +226,7 @@ def set_config():
                 continue
             cfg[k] = v
         elif k == "whisper_model":   # fork（S6）
-            if not isinstance(body[k], str) or body[k] not in WHISPER_MODELS:
+            if body[k] != cfg.get(k) and (not isinstance(body[k], str) or body[k] not in WHISPER_MODELS):
                 raise P.UserError("歌詞辨識模型不正確")
             cfg[k] = body[k]
         elif k == "streaming_apps":   # fork（S6）

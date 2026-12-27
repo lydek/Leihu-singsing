@@ -62,6 +62,7 @@ async function go() {
   if (LIB.busy) return toast("歌曲庫正在批次處理，做完再搬移");
   if (!confirm2("go")) return;
   try {
+    endTap();
     if (!(await flushLyrics())) return;   // 搬移中不能存歌詞：排著的先存好
     await api("/api/storage/move", { json: { target: t, library: lib.value, models: models.value } });
     DLG.storage = false; DLG.settings = false;

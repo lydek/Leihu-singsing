@@ -331,6 +331,18 @@ def test_whisper_model_from_the_settings_page_is_accepted(cfg_client, value):
     assert saved[-1]["whisper_model"] == value   # 空字串：設定檔裡手動填了別的，下拉選單對不到時送出的值（照舊用預設）
 
 
+def test_hand_written_whisper_model_does_not_block_the_settings_page(cfg_client, monkeypatch):
+    """設定檔手動填了清單外的模型：設定頁原樣送回來，別的修改照樣存得進去。"""
+    import pipeline as P
+
+    client, saved = cfg_client
+    old = P.load_config()
+    monkeypatch.setattr(P, "load_config", lambda: {**old, "whisper_model": "distil-large-v3"})
+    r = client.post("/api/config", json={"whisper_model": "distil-large-v3", "low_memory": True})
+    assert r.status_code == 200 and saved[-1]["whisper_model"] == "distil-large-v3" and saved[-1]["low_memory"] is True
+    assert client.post("/api/config", json={"whisper_model": "distil-large-v2"}).status_code == 400
+
+
 @pytest.mark.parametrize("value", ["openai/whisper-large-v3", "C:/models/evil", "../x", 3, None, ["small"]])
 def test_whisper_model_outside_the_list_is_rejected(cfg_client, value):
     client, saved = cfg_client

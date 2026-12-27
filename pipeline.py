@@ -148,7 +148,11 @@ def ensure_lib() -> None:
     if LIB == DEFAULT_LIB:
         LIB.mkdir(parents=True, exist_ok=True)
     elif not LIB.is_dir():
-        raise UserError(f"找不到歌曲庫資料夾 {LIB}：外接硬碟請先接上，或到設定換位置")
+        raise UserError(_lib_missing())
+
+
+def _lib_missing() -> str:
+    return f"找不到歌曲庫資料夾 {LIB}：外接硬碟請先接上，或到設定換位置"
 
 
 def spawned(kind: str, target: str) -> bool:
@@ -204,6 +208,10 @@ if sys.platform == "win32":
 
 class UserError(Exception):
     """可直接顯示給使用者的錯誤。"""
+
+
+class LibraryMissing(UserError):
+    """fork：歌曲庫的資料夾現在不在（外接硬碟沒接上）。HTTP 回 503：接回來就好，畫面會留著沒存到的內容再送。"""
 
 
 # ---------------------------------------------------------------- 設定
@@ -430,6 +438,8 @@ def song_dir(song_id: str) -> Path:
         raise UserError("歌曲編號不正確")
     d = LIB / song_id
     if not d.exists():
+        if LIB != DEFAULT_LIB and not LIB.is_dir():
+            raise LibraryMissing(_lib_missing())
         raise UserError("找不到這首歌")
     return d
 
@@ -496,7 +506,10 @@ def atomic_write_text(path: Path, text: str, encoding: str = "utf-8", throttle: 
         _lyrics_backup(path, text, throttle)
     tmp = path.with_name(f"{path.name}.{uuid.uuid4().hex[:8]}.tmp")
     try:
-        tmp.write_text(text, encoding)
+        with open(tmp, "w", encoding=encoding) as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())   # fork：取代之前內容先真的寫進磁碟，剛存完就斷電才不會變成空檔
         _replace_retry(tmp, path)
     finally:
         tmp.unlink(missing_ok=True)
@@ -2208,6 +2221,8 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
                 meta["lyrics_source"] = None
             meta["lyrics_unreliable"] = True
             notes.append("自動辨識的歌詞不夠準確（" + "、".join(q["reasons"]) + "），已先留白。建議用練唱畫面的「換歌詞」找線上歌詞或匯入歌詞檔。")
+        if not keep_user:   # fork：歌詞寫好了才收，寫不進去時留著的對齊結果還在
+            drop_aligned(d)
         meta["notes"] = notes
         meta["steps"]["lyrics"] = True
         meta["language"] = language

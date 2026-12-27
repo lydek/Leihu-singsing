@@ -1,7 +1,9 @@
 """歌詞：讀寫、假名、Claude 對時、線上搜尋、匯出。"""
 from __future__ import annotations
 
+import contextlib
 import json
+import os
 
 from flask import Blueprint, jsonify, request
 
@@ -19,6 +21,16 @@ def get_lyrics(sid):
         return _get_lyrics(sid, w)
 
 
+def _known(body: dict) -> list[str] | None:
+    """fork：expect 是這個視窗知道的歌詞內容，檔案現在不是它就是別的視窗又改過，不換（409）。可以是好幾份：重送時上次送的可能其實存到了。
+    空字串是「剛才讀到空的」，不是沒帶。"""
+    expect = body.get("expect")
+    known = [expect] if isinstance(expect, str) else expect
+    if known is not None and not (isinstance(known, list) and all(isinstance(x, str) for x in known)):
+        raise P.UserError("expect 格式不正確")
+    return known and [P.lf(x) for x in known]
+
+
 def _get_lyrics(sid, w):
     d = P.song_dir(sid)
 
@@ -27,25 +39,19 @@ def _get_lyrics(sid, w):
     def rd(n):
         if not (d / n).exists():
             return ""
-        def fix(t, m):
-            if n == "lyrics_auto.lrc" or (n == "lyrics.lrc" and m.get("lyrics_source") in (None, "whisper")):
-                t = P.strip_hallucinations(t)   # 辨識結果裡「優優獨播劇場」之類的幻覺句子
-            if P.is_japanese(t):   # 1.5 以前把日文歌詞轉成了台灣繁體（来→來）：改回日文字形並存回去
-                t = P.tw_to_ja(t)
-            return t
         t = (d / n).read_text("utf-8")
-        c = fix(t, meta)
+        c = P.fixed_lyrics(n, t, meta)
         if c != t and w:   # 在 _META_LOCK 裡重讀歌詞和來源再寫回：同時存進來的手動歌詞不會被當成辨識結果改掉
-            P.rewrite_text(d / n, lambda t2: fix(t2, P.read_meta(d)))
+            P.rewrite_text(d / n, lambda t2: P.fixed_lyrics(n, t2, P.read_meta(d)))
         return c
-    meta = P.read_meta(d)
     return jsonify(lrc=rd("lyrics.lrc"), auto=rd("lyrics_auto.lrc"), online=rd("lyrics_online.lrc"),
                    source=meta.get("lyrics_source"), online_info=meta.get("lyrics_online"),
                    unreliable=not P.recognition_reliable(meta),
                    recognized=meta.get("lyrics_recognized") is not False or (d / "lyrics_auto.lrc").exists(),
                    reasons=(meta.get("lyrics_quality") or {}).get("reasons", []),
                    language=meta.get("language"), song_language=meta.get("lyrics_language"),
-                   kana_fix=meta.get("kana_fix") or {}, kana_at=meta.get("kana_at") or {})
+                   kana_fix=meta.get("kana_fix") or {}, kana_at=meta.get("kana_at") or {},
+                   **({"aligned": True} if (d / P.ALIGNED_FILE).exists() else {}))   # fork：有沒換上的對齊結果
 
 
 @bp.post("/api/furigana")
@@ -99,17 +105,24 @@ def set_kana(sid):
 
 @bp.post("/api/songs/<sid>/lyrics/use")
 def use_lyrics(sid):
-    """切換目前使用的歌詞：辨識結果或線上歌詞（兩份各自保存，切換不會互相覆蓋）。"""
+    """切換目前使用的歌詞：辨識結果或線上歌詞（兩份各自保存，切換不會互相覆蓋）。
+    fork：aligned 是對齊期間歌詞改過、沒有換上的對齊結果。"""
     d = P.song_dir(sid)
-    which = body_field(json_body(), "which", str, None)
+    body = json_body()
+    which, known = body_field(body, "which", str, None), _known(body)
+    if which == "aligned":
+        r = P.use_aligned(d, known)
+        return jsonify(lrc=r["lrc"], source=r["source"])
     src = {"auto": "lyrics_auto.lrc", "online": "lyrics_online.lrc"}.get(which)
     if not src or not (d / src).exists():
         raise P.UserError("沒有這份歌詞")
     lrc = (d / src).read_text("utf-8")
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
-        P.atomic_write_text(d / "lyrics.lrc", lrc)
-        P.clear_check(d)
+        P.expect_lyrics(d, known)
         meta = P.read_meta(d)
+        with P.keep_aligned(d, meta):   # fork：從剛對齊好的切走：先留著，才切得回來
+            P.atomic_write_text(d / "lyrics.lrc", lrc)
+        P.clear_check(d)
         meta.pop("align_check", None)
         meta["lyrics_source"] = "online" if which == "online" else "whisper"
         meta["lyrics_pending"] = False
@@ -122,23 +135,23 @@ def use_lyrics(sid):
 def put_lyrics(sid):
     d = P.song_dir(sid)
     body = json_body()
-    lrc = body_field(body, "lrc", str, "")
+    lrc = P.lf(body_field(body, "lrc", str, ""))
     clear = body_field(body, "clear_check", bool, False)   # fork：復原到對齊前的歌詞
-    expect = body.get("expect")   # fork：重送沒存到的歌詞時帶著剛讀到的內容，別的視窗又改過就不存。空字串是「剛才讀到空的」，不是沒帶
-    if not isinstance(expect, (str, type(None))):
-        raise P.UserError("expect 格式不正確")
+    manual = body_field(body, "manual", bool, False)   # fork：不是從現在這份改來的（等換歌詞時改的）：不寫進線上歌詞那一份
+    known = _known(body)
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
-        f = d / "lyrics.lrc"
-        if expect is not None and expect != (f.read_text("utf-8") if f.exists() else ""):
-            return jsonify(error="別的視窗剛改過這首歌詞"), 409
-        P.atomic_write_text(d / "lyrics.lrc", lrc, throttle=True)   # fork：連續調整不必每次都備份
-        P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
+        P.expect_lyrics(d, known)
         meta = P.read_meta(d)
-        if clear:
+        online = meta.get("lyrics_source") == "online" and bool(lrc.strip()) and not manual
+        # fork：manual 蓋掉的可能是剛對齊好的：先留著。寫不進去就整個不存
+        with P.keep_aligned(d, meta, mark=not online, hold=manual) as kept:
+            P.atomic_write_text(d / "lyrics.lrc", lrc, throttle=True)   # fork：連續調整不必每次都備份
+        P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
+        if clear or kept:
             P.clear_check(d)
             meta.pop("align_check", None)
         meta["steps"]["lyrics"] = bool(lrc.strip())
-        if meta.get("lyrics_source") == "online" and lrc.strip():
+        if online:
             P.atomic_write_text(d / "lyrics_online.lrc", lrc)   # 調整線上歌詞的時間：存回線上歌詞那一份
         else:
             meta["lyrics_source"] = "manual"
@@ -171,7 +184,9 @@ def claude_align(sid):
     用比較強的模型並讓它先想清楚：比較貴（一首約台幣十元上下）也比較久（一兩分鐘），但不用再花時間手動修。"""
     gen = P.library_gen()   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
     d = P.song_dir(sid)
-    ref_lines = _ref_lines(request.get_json(force=True))
+    body = request.get_json(force=True)
+    ref_lines = _ref_lines(body)
+    before = P.expect_lyrics(d, _known(body))   # fork：付費之前先比對；做完換上時再比對一次
     meta = P.read_meta(d)
     words = P.load_words(d)
     if not words:
@@ -284,16 +299,42 @@ def claude_align(sid):
     # Claude 回應要等一陣子，不能整段鎖住；fork：寫回時鎖內重讀，只改 lyrics，不蓋掉期間背景記下的步驟
     # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，搬完再寫、重新取路徑
     with P.library_writer_since(gen) as same:
-        if not same:
-            return jsonify(lrc=lrc, usage=usage, ratio=ratio, note=note)
         # fork：等回覆期間歌被刪掉，照樣回傳（已經付費），跟練唱建議一致。刪歌不拿 _META_LOCK，
         # 檢查通過之後才刪掉時寫檔會找不到資料夾（Codex 全面審查）
+        done, why = None, "這首歌已經刪除" if same else "等待期間改用了別的歌曲庫"   # done：True 換上了，False 另外留著，None 都沒有
+        r = {"lrc": lrc, "source": "claude", "fields": {"align_method": method, "align_ratio": round(ratio, 2)},   # 2.4.2
+             "check": check, "lines": ref_lines}
+
+        # os.path.isdir：硬碟壞掉、沒有權限時 Path.is_dir() 會丟例外，後面就不會把付費的結果另外存起來
+        why_not = lambda other: other if os.path.isdir(P.LIB) else "歌曲庫的資料夾不在（外接硬碟請先接上）"  # noqa: E731
+
+        def save(m: dict) -> bool:   # A2：歌詞和來源在同一把鎖裡一起換
+            nonlocal done, why
+            if not m:   # meta.json 已經被刪掉：歌詞也不寫，不要寫出只有這兩個欄位的 meta
+                why = why_not(why)
+                return False
+            done, why = P.save_aligned(d, m, r, before) is not None, ""
+            return False   # 換上的話 write_aligned 寫好了
         try:
-            d = P.song_dir(sid)
-            P.mutate_meta(d, lambda m: _save_aligned(d, m, lrc, ratio, method, check, ref_lines))   # A2：歌詞和來源在同一把鎖裡一起換
+            if same:
+                d = P.song_dir(sid)
+                P.mutate_meta(d, save)
         except (P.UserError, FileNotFoundError):
-            pass
-    return jsonify(lrc=lrc, usage=usage, ratio=ratio, note=note)
+            done, why = None, why_not("這首歌已經刪除")
+        except OSError as e:   # fork：歌詞檔被別的程式（防毒、雲端同步）開著：已經付費，不能回 500，結果另外留著
+            P.log_error("claude align save", e)
+            done, why = None, why_not("歌詞檔正被別的程式使用")
+            with contextlib.suppress(OSError):
+                P.hold_aligned(d, r)
+                done = False
+    more = {} if done else {"saved": False, "why": why}   # 沒有換上；why 是空的就是期間改過歌詞
+    if done is None:   # 歌曲庫裡沒有地方存：已經付費，存一份到下載資料夾。path 是空的就是連這裡也寫不進去
+        more["path"] = ""
+        try:
+            more["path"] = _to_downloads(f"{_safe_name(meta.get('title') or '歌詞')}（Claude 對齊）.lrc", lrc)
+        except OSError as e:
+            P.log_error("claude align rescue", e)
+    return jsonify(lrc=lrc, usage=usage, ratio=ratio, note=note, **more)
 
 
 @bp.get("/api/songs/<sid>/align/check")
@@ -359,26 +400,11 @@ def set_back_ranges(sid):
 @bp.post("/api/songs/<sid>/align/local")
 def local_align(sid):
     """2.4.2：本機對齊（不用 Claude、不花錢）。舊歌第一次要重新聽一次取得逐字時間，所以排進處理佇列。"""
-    lines = _ref_lines(request.get_json(force=True))
-    P.song_dir(sid)
-    jid = jobs.submit("process", sid, P.local_align_job(sid, lines), label="align")
+    body = request.get_json(force=True)
+    lines = _ref_lines(body)
+    before = P.expect_lyrics(P.song_dir(sid), _known(body))   # fork：做完換上時再比對一次
+    jid = jobs.submit("process", sid, P.local_align_job(sid, lines, before=before), label="align")
     return jsonify(job=jid)
-
-
-def _save_aligned(d, m: dict, lrc: str, ratio: float, method: str, check: list | None, lines: list[str]) -> bool:
-    if not m:   # meta.json 已經被刪掉：歌詞也不寫，不要寫出只有這兩個欄位的 meta
-        return False
-    P.atomic_write_text(d / "lyrics.lrc", lrc)
-    if check is None:   # fork：這次沒做成強制對齊，上一次的需檢查清單不算數
-        P.clear_check(d)
-    else:
-        P.save_check(d, check, lines)
-    m["align_method"] = method
-    m.pop("align_check", None)
-    m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
-    m["lyrics_source"] = "claude"
-    m["align_ratio"] = round(ratio, 2)   # 2.4.2
-    return True
 
 
 @bp.get("/api/songs/<sid>/lyrics/search")
@@ -430,14 +456,15 @@ def lyrics_autoshift(sid):
 @bp.post("/api/songs/<sid>/lyrics/apply")
 def lyrics_apply(sid):
     d = P.song_dir(sid)
-    cand = body_field(json_body(), "candidate", dict, {})
+    body = json_body()
+    cand = body_field(body, "candidate", dict, {})
     for k, kind in (("synced", str), ("plain", str), ("duration", (int, float))):
         body_field(cand, k, kind, None)   # 只檢查型別：不對丟 400
     if isinstance(cand.get("duration"), bool):
         raise P.UserError("duration 格式不正確")
     if not (cand.get("synced") or cand.get("plain")):
         raise P.UserError("這筆歌詞沒有內容")
-    lrc, how = P.apply_candidate(d, cand)
+    lrc, how = P.apply_candidate(d, cand, known=_known(body))
     return jsonify(lrc=lrc, how=how, **({} if P.timed_lines(cand.get("synced") or "") else _auto_align(d, lrc)))
 
 
@@ -452,7 +479,7 @@ def lyrics_import(sid):
     d = P.song_dir(sid)
     body = json_body()
     text = body_field(body, "text", str, "")
-    lrc, how = P.import_lyrics(d, text, P.load_config(), body_field(body, "name", str, ""))
+    lrc, how = P.import_lyrics(d, text, P.load_config(), body_field(body, "name", str, ""), known=_known(body))
     return jsonify(lrc=lrc, how=how, **(_auto_align(d, lrc) if how.startswith(P.UNTIMED) else {}))
 
 
@@ -468,6 +495,15 @@ def lyrics_keep(sid):
 def _srt_time(t: float) -> str:
     ms = int(round(max(0.0, t) * 1000))
     return f"{ms // 3600000:02d}:{ms // 60000 % 60:02d}:{ms // 1000 % 60:02d},{ms % 1000:03d}"
+
+
+def _to_downloads(name: str, text: str, encoding: str = "utf-8") -> str:
+    folder = P.downloads_dir() / P.APP_NAME
+    folder.mkdir(parents=True, exist_ok=True)
+    with P.EXPORT_LOCK:   # fork：兩個視窗同時存同一首：看檔名和寫檔之間不能插進別人，不然後面的會蓋掉前面的
+        path = P.unique_path(folder / name)
+        path.write_text(text, encoding=encoding)
+    return str(path)
 
 
 @bp.post("/api/songs/<sid>/lyrics/export")
@@ -505,8 +541,4 @@ def export_lyrics(sid):
             end = max(end - 0.05, l["t"] + 0.5)
             rows.append(f"{i + 1}\n{_srt_time(l['t'])} --> {_srt_time(end)}\n{l['text']}\n")
         out = "\n".join(rows)
-    folder = P.downloads_dir() / P.APP_NAME
-    folder.mkdir(parents=True, exist_ok=True)
-    path = P.unique_path(folder / f"{_safe_name(meta.get('title', '歌詞'))}.{fmt}")
-    path.write_text(out, encoding="utf-8-sig" if fmt in ("txt", "srt") else "utf-8")
-    return jsonify(path=str(path))
+    return jsonify(path=_to_downloads(f"{_safe_name(meta.get('title', '歌詞'))}.{fmt}", out, "utf-8-sig" if fmt in ("txt", "srt") else "utf-8"))
