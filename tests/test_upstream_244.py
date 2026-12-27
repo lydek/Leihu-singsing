@@ -9,6 +9,7 @@ import socket
 import sys
 import threading
 import time
+from pathlib import Path
 
 import pytest
 
@@ -250,15 +251,327 @@ def test_song_cache_round_trip_and_tag(song, monkeypatch, P):
         assert P._SONG_CACHE == {}
 
 
-def test_restore_skips_songs_already_queued(app_module, monkeypatch, P):
-    from leihu.web import background
-
+def test_restore_skips_songs_already_queued(bg, downloads, monkeypatch):
     sent = []
-    monkeypatch.setattr(P, "pending_downloads", lambda: [{"id": i, "dl_state": "queued", "source_url": "u"} for i in ("aaaaaa", "bbbbbb")])
-    monkeypatch.setattr(background, "yt_submit", lambda sid, url: sent.append(sid))
-    monkeypatch.setattr(background.jobs, "song_queued_or_running", lambda sid, **k: sid == "aaaaaa")
-    background.resume_downloads()
-    assert sent == ["bbbbbb"]
+    monkeypatch.setattr(bg, "yt_submit", lambda sid, url: sent.append(sid))
+    monkeypatch.setattr(bg.jobs, "touched_songs", lambda: {SID})
+    bg.resume_downloads()
+    assert sent == [downloads]
+
+
+def _unreadable(monkeypatch, path):
+    """讀這個檔案、資料夾就丟網路磁碟斷線的錯誤；回傳的清單清空就恢復。"""
+    stat, bad = os.stat, [str(path)]
+
+    def bad_stat(p, *a, **k):
+        if isinstance(p, (str, os.PathLike)) and os.fspath(p) in bad:
+            raise OSError(22, "指定的網路名稱無法使用", str(p), 64)
+        return stat(p, *a, **k)
+
+    monkeypatch.setattr(os, "stat", bad_stat)
+    return bad
+
+
+def _locked(monkeypatch, P, song, name, bad):
+    """清單快取裡已經有這首還在排隊的下載；bad 清空之前，它的 name 查得到、讀不了（防毒、備份程式鎖住）。"""
+    (song / "meta.json").write_text(json.dumps({"id": SID, "title": "甲（排隊下載）", "source_url": "u", "dl_state": "queued", "created": -1}), "utf-8")
+    (song / "lyrics.lrc").write_text("[00:01.00]一", "utf-8")
+    P.list_songs()
+    read = Path.read_text
+
+    def read_text(self, *a, **k):
+        if self == song / name and bad:
+            raise PermissionError(13, "被鎖住", str(self))
+        return read(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", read_text)
+
+
+@pytest.fixture
+def downloads(song, P):
+    """兩首還在排隊的下載：song 是舊版留下、沒記狀態的（要補寫），other 有記。"""
+    other = P.LIB / "upstr24405"
+    other.mkdir()
+    (song / "meta.json").write_text(json.dumps({"id": SID, "title": "YouTube 下載中", "source_url": "u"}), "utf-8")
+    (other / "meta.json").write_text(json.dumps({"id": other.name, "title": "乙（排隊下載）", "source_url": "u", "dl_state": "queued"}), "utf-8")
+    yield other.name
+    shutil.rmtree(other, ignore_errors=True)
+
+
+@pytest.mark.parametrize("what", ["folder", "meta", "state", "library", "cached", "lyrics"])
+def test_one_unreadable_song_does_not_stop_the_other_downloads(app_module, song, bg, queue, downloads, monkeypatch, P, what):
+    """Codex、review-hub 審查：開程式時一首歌一時讀不到：其他排隊中的下載照樣接著跑，那首讀得到再排。
+    原本列清單時就整個失敗，這次開程式都不會再下載。library：清單讀到一半斷線，後面的歌像不在。
+    cached：歌在清單快取裡，meta.json 被鎖住也列得出來；lyrics：排的時候才讀不到（review-hub 審查）。"""
+    waits, ready = [], P.library_ready
+    bad = _unreadable(monkeypatch, {"folder": song, "meta": song / "meta.json"}.get(what, "x"))
+    if what in ("cached", "lyrics"):
+        _locked(monkeypatch, P, song, "meta.json" if what == "cached" else "lyrics.lrc", bad)
+    if what == "state":
+        real = P.set_dl_state
+
+        def set_dl_state(d, state):
+            if bad:
+                raise PermissionError(13, "被鎖住", str(d))
+            real(d, state)
+        monkeypatch.setattr(P, "set_dl_state", set_dl_state)
+    if what == "library":
+        listing = P.list_songs
+        monkeypatch.setattr(P, "list_songs", lambda *a: [m for m in listing(*a) if not bad or m["id"] != SID])
+        monkeypatch.setattr(P, "library_ready", lambda: ready() and not (bad and bg._active_labels(downloads)))
+
+    def labels():
+        return [list(bg._active_labels(s).values()) for s in (SID, downloads)]
+
+    def sleep(_s):
+        waits.append(labels())
+        if len(waits) == 2:
+            bad.clear()
+
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    app_module.restore()
+    assert waits == [[[], ["youtube"]]] * 2 and labels() == [["youtube"], ["youtube"]]
+    assert P.read_meta(song)["dl_state"] == "queued"
+
+
+def test_downloads_wait_longer_each_time_the_list_cannot_be_read(app_module, song, bg, queue, downloads, monkeypatch, P):
+    """整個清單讀不到（列到一半斷線）：一樣再試，間隔從 3 秒加到 60 秒，不會空轉。"""
+    waits, listing = [], P.list_songs
+
+    def list_songs(*a):
+        if len(waits) < 7 and a:
+            raise OSError(22, "指定的網路名稱無法使用")
+        return listing(*a)
+
+    monkeypatch.setattr(P, "list_songs", list_songs)
+    monkeypatch.setattr(app_module.time, "sleep", waits.append)
+    app_module.restore()
+    assert waits == [3, 6, 12, 24, 48, 60, 60]
+    assert [list(bg._active_labels(s).values()) for s in (SID, downloads)] == [["youtube"], ["youtube"]]
+
+
+def test_waiting_downloads_stop_when_another_library_is_used(app_module, song, bg, queue, downloads, monkeypatch, P):
+    """等讀得到時改用別的歌曲庫：不能再排，同編號的不是同一首。"""
+    waits, gen, bad = [], P.library_gen(), _unreadable(monkeypatch, song)
+
+    def sleep(_s):
+        waits.append(1)
+        bad.clear()
+        monkeypatch.setattr(P, "library_gen", lambda: gen + 1)
+
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    app_module.restore()
+    assert len(waits) == 1 and bg._active_labels(SID) == {}
+
+
+@pytest.mark.parametrize("how", ["cancelled", "failed"])
+def test_download_that_ends_while_the_list_is_read_is_not_queued_again(song, bg, queue, downloads, monkeypatch, P, how):
+    """Codex、review-hub 審查：隔一下再試時要重讀整個歌曲庫，讀的時候取消、失敗的下載不能又排回去（手上的清單還寫著排隊中）。"""
+    q, _ = queue
+    bg.resume_downloads()
+    listing = P.pending_downloads
+
+    def ended_meanwhile(*a):
+        out, jid = listing(*a), q.find("process", downloads, "youtube")
+        if how == "cancelled":
+            assert q.cancel(jid)
+        else:
+            P.set_dl_state(P.song_dir(downloads), "failed")
+            q.update(jid, status="error")
+            q.pending[:] = [x for x in q.pending if x[0] != jid]
+        return out
+
+    monkeypatch.setattr(P, "pending_downloads", ended_meanwhile)
+    bg.resume_downloads()
+    assert bg._active_labels(downloads) == {} and list(bg._active_labels(SID).values()) == ["youtube"]
+
+
+@pytest.mark.parametrize("what", [".", "meta.json"])
+def test_queued_work_waits_for_a_song_that_cannot_be_read(app_module, song, bg, queue, monkeypatch, P, what):
+    """Codex 審查：重開時歌曲庫讀得到、其中一首歌一時讀不到：排隊清單要留著它，讀得到再排回去。原本 3 秒後就從 queue.json 消失。"""
+    _, save = queue
+    save((SID, "upgrade"))
+    entry, waits, bad = [{"song": SID, "label": "upgrade"}], [], _unreadable(monkeypatch, song / what)
+
+    def saved():
+        return json.loads(bg.QUEUE_FILE.read_text("utf-8"))
+
+    def sleep(_s):
+        assert bg._active_labels(SID) == {} and bg._QUEUE_READY.is_set()
+        bg.save_queue()   # 背景每 3 秒存一次
+        waits.append(saved())
+        if len(waits) == 2:
+            bad.clear()
+
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    app_module.restore()
+    bg.save_queue()
+    assert waits == [entry] * 2 and saved() == entry
+    assert list(bg._active_labels(SID).values()) == ["upgrade"] and bg._LEFT == []
+    bg._LEFT.append({"song": "bbbbbb", "label": "max"})
+    bg.save_queue(force=True)   # 換了歌曲庫：還沒排回去的是舊歌曲庫的
+    assert saved() == entry and bg._LEFT == []
+
+
+def test_saving_the_queue_does_not_wait_for_an_unreadable_song(bg, queue, monkeypatch, P):
+    """Codex 審查：讀不到的那首可能每次都要等幾十秒：存佇列的執行緒不能去讀它，不然這段時間加的、取消的工作都沒存到。"""
+    read, waits, song_dir = [], [], P.song_dir
+
+    def sleep(_s):
+        waits.append(1)
+        if len(waits) == 2:
+            raise StopIteration
+
+    left = {"song": SID, "label": "upgrade"}
+    bg._LEFT.append(left)
+    bg._QUEUE_READY.set()
+    monkeypatch.setattr(P, "song_dir", lambda sid: read.append(sid) or song_dir(sid))
+    monkeypatch.setattr(P, "library_ready", lambda: True)
+    monkeypatch.setattr(bg.time, "sleep", sleep)
+    with pytest.raises(StopIteration):
+        bg.queue_saver()
+    assert json.loads(bg.QUEUE_FILE.read_text("utf-8")) == [left] and read == []
+
+
+@pytest.mark.parametrize(("saved", "user", "after"), [
+    (["separate,pitch,lyrics", "separate,pitch"], None, ["separate,pitch,lyrics", "separate,pitch"]),   # 前一個是這裡排回去的，不算使用者排的
+    (["pitch"], {"status": "done"}, []),         # 使用者已經自己重做好了
+    (["pitch"], {"status": "done", "skipped": True}, ["pitch"]),   # 工作自己決定不做：沒有做到
+    (["pitch"], {"status": "error"}, ["pitch"]),
+    (["pitch"], {"status": "cancelled"}, []),    # 使用者剛停掉同一種（review-hub 審查）
+    (["pitch"], {"status": "running", "cancel": True}, []),   # 按了停止、還在收尾
+    (["pitch"], {"status": "running", "cancel": True, "label": "separate,pitch"}, ["pitch"]),   # 停掉的是別種：不算做到
+    (["upgrade"], {"status": "cancelled"}, ["upgrade"]),      # 停掉的是別種
+    (["resume"], {"status": "cancelled", "label": "separate,pitch"}, []),   # 按「優先處理」又停掉：和自動補做是同樣的步驟（Codex 審查）
+    (["upgrade"], {"status": "cancelled", "label": "separate,pitch"}, ["upgrade"]),   # 升級有自己的做法，不算同一種
+    (["max"], {"status": "done", "label": "max"}, []),        # 有自己做法的也不重做（Codex 審查）
+    (["upgrade"], {"status": "done", "label": "upgrade"}, []),
+])
+def test_work_that_waited_is_compared_with_what_the_user_did(app_module, song, bg, queue, monkeypatch, saved, user, after):
+    """Codex 審查：讀不到、晚一點才排回去的：上次就有的不能漏，等的時候使用者做完、停掉的不再排。"""
+    q, save = queue
+    save(*((SID, x) for x in saved))
+    real, waits = bg._resubmit, []
+
+    def resubmit(sid, label):
+        if label == saved[-1] and not waits:
+            raise PermissionError(13, "被鎖住")
+        return real(sid, label)
+
+    def sleep(_s):
+        waits.append(1)
+        if user is not None:
+            jid = q.submit("process", SID, lambda r: None, label="pitch")
+            q.pending.clear()
+            q.update(jid, **user)
+
+    monkeypatch.setattr(bg, "_resubmit", resubmit)
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    app_module.restore()
+    assert len(waits) == 1 and list(bg._active_labels(SID).values()) == after
+
+
+@pytest.mark.parametrize("status", ["cancelled", "done"])
+def test_work_the_user_handled_is_not_saved_for_the_next_start(bg, queue, monkeypatch, P, status):
+    """Codex 審查：等的時候使用者自己停掉、做完的，下一次重試前就關掉程式：不能還留在 queue.json，重開又排回去。"""
+    q, _ = queue
+    monkeypatch.setattr(P, "library_ready", lambda: True)
+    left = [{"song": SID, "label": "pitch"}, {"song": SID, "label": "upgrade"}]
+    bg._LEFT.extend(left)
+    bg._QUEUE_READY.set()
+    bg.save_queue()
+    assert json.loads(bg.QUEUE_FILE.read_text("utf-8")) == left
+    jid = q.submit("process", SID, lambda r: None, label="pitch")
+    q.pending.clear()
+    q.update(jid, status=status)
+    bg.save_queue()
+    assert json.loads(bg.QUEUE_FILE.read_text("utf-8")) == left[1:]
+
+
+def test_work_queued_by_the_user_while_restoring_still_counts(song, bg, queue, monkeypatch):
+    """Codex 審查：排回第一個的時候使用者剛好按了高品質分離：不能當成這裡自己排的，不然第二個又會用一般設定分離一次。"""
+    q, save = queue
+    save((SID, "pitch"), (SID, "separate,pitch"))
+    real = bg._resubmit
+
+    def resubmit(sid, label):
+        q.submit("process", SID, lambda r: None, label="max")
+        return real(sid, label)
+
+    monkeypatch.setattr(bg, "_resubmit", resubmit)
+    bg.restore_queue()
+    assert sorted(bg._active_labels(SID).values()) == ["max", "pitch"]
+
+
+def test_old_download_cancelled_while_the_list_is_read_stays_cancelled(song, downloads, monkeypatch, P):
+    """Codex 審查：舊版留下、沒記狀態的下載要補記：讀清單的時候剛好取消了，不能又寫成排隊中（重開會自動下載）。"""
+    listing = P.list_songs
+
+    def cancelled_meanwhile(*a):
+        out = listing(*a)
+        P.set_dl_state(song, "cancelled")
+        return out
+
+    monkeypatch.setattr(P, "list_songs", cancelled_meanwhile)
+    assert {m["id"]: m["dl_state"] for m in P.pending_downloads()} == {SID: "cancelled", downloads: "queued"}
+    assert P.read_meta(song)["dl_state"] == "cancelled" and P.read_meta(song)["dl_cancelled"]
+
+
+def test_background_scans_leave_songs_that_wait_to_be_queued_again(song, bg, queue, monkeypatch, P):
+    """review-hub 審查：上次的工作還等著排回去時，自動補做先排的話，同一首會分離兩次。"""
+    q, _ = queue
+    (song / "meta.json").write_text(json.dumps({"id": SID, "title": "甲", "steps": {"import": True}}), "utf-8")
+    left = {"song": SID, "label": "separate,pitch"}
+    bg._LEFT.append(left)
+    tried: set = set()
+    assert bg._unfinished_scan(tried) == 0 and bg._busy(SID) and not bg._busy("upstr24402")
+    assert bg.retry_left(P.library_gen()) is False
+    assert bg._unfinished_scan(tried) == 0 and len(q.of_song(SID)) == 1
+    q.pending.clear()
+    q.state.clear()
+    assert bg._unfinished_scan(tried) == 1   # 沒有在等的：照樣補做
+
+
+@pytest.mark.parametrize("requeued", ["before", "after"])
+@pytest.mark.parametrize("noted", [True, False])
+def test_queue_file_keeps_work_that_moves_from_waiting_to_queued(bg, queue, monkeypatch, requeued, noted):
+    """存排隊清單時，等著的那個剛好排回去：不能兩邊都沒看到，漏在 queue.json 外面。
+    noted=False：排了，還沒記成是這裡排的（review-hub 審查：當成使用者排的，兩邊都不算）。"""
+    q, _ = queue
+    left, in_order = {"song": SID, "label": "upgrade"}, q.in_order
+
+    def requeue():
+        jid = q.submit("process", SID, lambda r: None, label="upgrade")
+        if noted:
+            bg._OURS.add(jid)
+            bg._LEFT.clear()
+
+    def in_order_then_requeued():
+        out = in_order()
+        requeue()
+        return out
+
+    bg._LEFT.append(left)
+    if requeued == "before":
+        requeue()
+    else:
+        monkeypatch.setattr(q, "in_order", in_order_then_requeued)
+    assert bg._queue_snapshot() == [left]
+
+
+def test_retrying_lets_another_library_in_between_songs(bg, queue, monkeypatch, P):
+    """Codex 審查：讀不到的一個一個試，中間可以換歌曲庫；換了就停，後面的不排進新的歌曲庫。"""
+    gen, tried = P.library_gen(), []
+
+    def resubmit(sid, _label):
+        tried.append((sid, P._LIB_WRITERS[0]))
+        monkeypatch.setattr(P, "library_gen", lambda: gen + 1)
+
+    bg._LEFT.extend({"song": s, "label": "upgrade"} for s in ("aaaaaa", "bbbbbb"))
+    monkeypatch.setattr(bg, "_resubmit", resubmit)
+    writers = P._LIB_WRITERS[0]
+    assert bg.retry_left(gen) is False
+    assert tried == [("aaaaaa", writers + 1)] and P._LIB_WRITERS[0] == writers
 
 
 def test_same_download_is_queued_once(app_module, monkeypatch):
@@ -298,6 +611,8 @@ def queue(bg, monkeypatch, tmp_path):
     monkeypatch.setattr(q, "running", {})
     monkeypatch.setattr(bg, "QUEUE_FILE", tmp_path / "queue.json")
     monkeypatch.setattr(bg, "_QUEUE_READY", threading.Event())
+    monkeypatch.setattr(bg, "_LEFT", [])
+    monkeypatch.setattr(bg, "_OURS", set())
     return q, lambda *items: bg.QUEUE_FILE.write_text(json.dumps([{"song": s, "label": x} for s, x in items]), "utf-8")
 
 
@@ -340,8 +655,8 @@ def test_restore_queue_sees_jobs_queued_while_restoring(song, bg, queue, monkeyp
     def resubmit(sid, label):
         if sid == "upstr24402":   # 排回第一首時，使用者按了最後一首
             q.submit("process", "upstr24403", lambda r: None, label="separate,pitch")
-        else:
-            real(sid, label)
+            return None
+        return real(sid, label)
     monkeypatch.setattr(bg, "_resubmit", resubmit)
     bg.restore_queue()
     assert list(bg._active_labels("upstr24403").values()) == ["separate,pitch"]
@@ -351,9 +666,336 @@ def test_restore_queue_sees_jobs_queued_while_restoring(song, bg, queue, monkeyp
 def test_restore_registers_as_library_writer(app_module, monkeypatch, P):
     seen = []
     monkeypatch.setattr(app_module, "resume_downloads", lambda: seen.append(P._LIB_WRITERS[0]))
-    monkeypatch.setattr(app_module, "restore_queue", lambda: seen.append(P._LIB_WRITERS[0]))
+    monkeypatch.setattr(app_module, "restore_queue", lambda *a: seen.append(P._LIB_WRITERS[0]))
     app_module.restore()
     assert len(seen) == 2 and min(seen) >= 1
+
+
+def test_restore_waits_until_the_drive_with_the_library_is_plugged_in(app_module, song, bg, queue, monkeypatch, P, tmp_path):
+    """歌曲庫在還沒接上的外接硬碟：上次的佇列留在 queue.json，接上後才排回去（原本每首都找不到，清單被存成空的）。"""
+    _, save = queue
+    save((SID, "upgrade"))
+    saved, lib, waits = bg.QUEUE_FILE.read_bytes(), P.LIB, []
+
+    def sleep(_s):
+        waits.append(1)
+        bg.save_queue()   # 背景每 3 秒存一次：還沒排回來不能蓋掉
+        assert bg.QUEUE_FILE.read_bytes() == saved
+        if len(waits) == 2:
+            monkeypatch.setattr(P, "LIB", lib)
+
+    monkeypatch.setattr(P, "LIB", tmp_path / "unplugged")
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: None)
+    app_module.restore()
+    assert len(waits) == 2 and list(bg._active_labels(SID).values()) == ["upgrade"]
+    assert bg._QUEUE_READY.is_set()
+
+
+def test_restore_waits_until_the_queue_file_can_be_read(app_module, song, bg, queue, monkeypatch):
+    """Codex 全面審查：開程式時 queue.json 剛好被防毒、備份程式鎖住：等得到再排回去。原本當成空的，接著存檔就把清單蓋掉。"""
+    _, save = queue
+    save((SID, "upgrade"))
+    saved, real, waits = bg.QUEUE_FILE.read_bytes(), Path.read_text, []
+
+    def read(self, *a, **k):
+        if self == bg.QUEUE_FILE and len(waits) < 2:
+            raise PermissionError(13, "x")
+        return real(self, *a, **k)
+
+    def sleep(_s):
+        waits.append(1)
+        bg.save_queue()
+        assert bg.QUEUE_FILE.read_bytes() == saved
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: None)
+    app_module.restore()
+    assert len(waits) == 2 and list(bg._active_labels(SID).values()) == ["upgrade"]
+
+
+def test_a_queue_file_that_stays_unreadable_is_logged_once(app_module, song, bg, queue, monkeypatch, P, tmp_path):
+    """全面審查：queue.json 一直讀不到：佇列沒排回、下載不接著跑，原本沒有任何紀錄。硬碟沒接上不算，設定畫面本來就會說。
+    Codex 審查：記過之後才拔掉硬碟，每兩秒又記一次。"""
+    _, save = queue
+    save((SID, "upgrade"))
+    lib, waits, logged = P.LIB, [], []
+
+    def sleep(_s):
+        waits.append(1)
+        if len(waits) == 40:
+            assert not logged
+        monkeypatch.setattr(P, "LIB", lib if (len(waits) >= 40 and not logged) or len(waits) >= 75 else tmp_path / "unplugged")
+
+    monkeypatch.setattr(P, "LIB", tmp_path / "unplugged")
+    monkeypatch.setattr(P, "log_error", lambda where, e: logged.append(str(e)))
+    monkeypatch.setattr(app_module, "read_queue", lambda: None if len(waits) < 80 else [])
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: None)
+    app_module.restore()
+    assert len(waits) == 80 and len(logged) == 1 and "queue.json" in logged[0]
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 的檔案鎖定")
+def test_startup_waits_for_a_locked_settings_file(tmp_path):
+    """Codex、全面審查：開程式時設定檔被防毒、備份程式鎖住：等到讀得到再繼續。原本約 1 秒就拿預設值跑：
+    歌曲庫、模型在預設位置，上次按的「全部暫停」不算數，這時存設定還會把金鑰和歌曲庫位置蓋掉。"""
+    import ctypes
+    import subprocess
+    from ctypes import wintypes
+
+    cfg = tmp_path / "config.json"
+    cfg.write_text(json.dumps({"library_dir": str(tmp_path / "mine"), "models_dir": str(tmp_path / "ai"),
+                               "queue_paused": True, "anthropic_api_key": "k"}), "utf-8")
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    h = k32.CreateFileW(str(cfg), 0x80000000, 0, None, 3, 0, None)   # 不分享：別的程式讀不到
+    assert h != wintypes.HANDLE(-1).value
+    # 第一次讀設定檔時才說 go：光是載入套件就可能要好幾秒
+    code = ("import pathlib\nreal, went = pathlib.Path.read_text, []\n"
+            "def read(self, *a, **k):\n"
+            "    if self.name == 'config.json' and not went:\n        went.append(print('go', flush=True))\n"
+            "    return real(self, *a, **k)\n"
+            "pathlib.Path.read_text = read\nimport pipeline as P\nfrom leihu.web.background import jobs\n"
+            "print(P.LIB.name, P.MODELS.name, jobs.paused, flush=True)\njobs.set_paused(False)")
+    env = {**os.environ, "LIANTAI_DATA": str(tmp_path), "LIANTAI_NO_BACKGROUND": "1", "LIANTAI_NO_JOBS": "1", "PYTHONUTF8": "1"}
+    p = subprocess.Popen([sys.executable, "-c", code], cwd=Path(__file__).parents[1], env=env, stdout=subprocess.PIPE, text=True, encoding="utf-8")
+    try:
+        assert p.stdout.readline().strip() == "go"
+        time.sleep(4)
+        assert p.poll() is None
+    finally:
+        k32.CloseHandle(wintypes.HANDLE(h))
+    out, _ = p.communicate(timeout=60)
+    assert out.strip() == "mine ai True"
+    saved = json.loads(cfg.read_text("utf-8"))
+    assert (saved["library_dir"], saved["anthropic_api_key"], saved["queue_paused"]) == (str(tmp_path / "mine"), "k", False)
+
+
+def test_settings_that_stay_locked_stop_the_start(monkeypatch, P, tmp_path):
+    """一直讀不到：不啟動、寫明原因，不能拿預設值跑。"""
+    cfg, real, now = tmp_path / "config.json", Path.read_text, [0.0]
+    cfg.write_text(json.dumps({"library_dir": str(tmp_path / "mine")}), "utf-8")
+
+    def read(self, *a, **k):
+        if self == cfg:
+            raise PermissionError(13, "x")
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(P, "CONFIG_PATH", cfg)
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    monkeypatch.setattr(time, "sleep", lambda s: now.__setitem__(0, now[0] + s))
+    lib = P.LIB
+    for use in (P._apply_storage, P.load_config):   # 啟動時走前一個；後一個沒有上次的內容時也不能回預設值，接著存就蓋掉了
+        now[0] = 0.0
+        with pytest.raises(SystemExit, match=r"設定檔.*沒有啟動"):
+            use()
+        assert P.CONFIG_WAIT <= now[0] < 90   # 桌面版只等伺服器 90 秒
+    assert lib == P.LIB
+
+
+def test_settings_file_missing_for_a_moment_does_not_replace_what_was_read(monkeypatch, P, tmp_path):
+    """同步程式先刪再寫，中間被鎖住：沿用的是上次讀到的，不是「沒有檔案」的預設值。一開始就沒有檔案的，之後鎖住也不用等。"""
+    cfg, real, locked = tmp_path / "config.json", Path.read_text, []
+
+    def read(self, *a, **k):
+        if self == cfg and locked:
+            raise PermissionError(13, "x")
+        return real(self, *a, **k)
+
+    waits: list[float] = []
+    monkeypatch.setattr(P, "CONFIG_PATH", cfg)
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(time, "sleep", lambda s: waits.append(s) or locked.clear())
+    default = P.load_config()["font"]   # 還沒有設定檔
+    locked.append(1)
+    assert P.load_config()["font"] == default
+    locked.clear()
+    cfg.write_text('{"font": "mine"}', "utf-8")
+    assert P.load_config()["font"] == "mine"
+    cfg.unlink()
+    assert P.load_config()["font"] == default
+    locked.append(1)
+    assert P.load_config()["font"] == "mine"
+    assert not waits
+
+
+def test_hotkeys_do_not_fall_back_to_the_defaults_while_the_settings_are_locked(monkeypatch, tmp_path):
+    """全面審查：註冊快捷鍵那一刻設定檔被鎖住：原本當成空的，關掉的全域快捷鍵會打開、改過的按鍵變回預設，直到設定檔再改。"""
+    import ctypes
+    from types import SimpleNamespace
+
+    import desktop
+    import hotkeys as HK
+
+    cfg, real, locked, now = tmp_path / "config.json", Path.read_text, [1], [100.0]
+    reg: dict[int, tuple] = {}
+    seen, act = [], next(iter(HK.current({})))
+
+    def read(self, *a, **k):
+        if self == cfg and locked:
+            raise PermissionError(13, "x")
+        return real(self, *a, **k)
+
+    def write(data, at):
+        cfg.write_text(json.dumps(data), "utf-8")
+        os.utime(cfg, (at, at))
+
+    def sleep(_s):   # 迴圈走一輪：記下現在註冊了哪些，再換下一種情況
+        seen.append(dict(reg))
+        now[0] += 0.5
+        if len(seen) == 10:
+            raise KeyboardInterrupt
+        steps.get(len(seen), lambda: None)()
+
+    steps = {
+        2: locked.clear,   # 讀得到了：使用者關掉了全域快捷鍵
+        4: lambda: write({"hotkeys": {act: "Ctrl+Alt+F9"}}, 200),
+        6: lambda: (write({"hotkeys": {act: "Ctrl+Alt+F8"}}, 300), locked.append(1)),
+        8: locked.clear,
+    }
+    write({"global_hotkeys": False}, 100)
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(desktop, "DATA", tmp_path)
+    monkeypatch.setattr(desktop, "HOTKEY_STATUS", tmp_path / "status.json")
+    monkeypatch.setattr(desktop, "HOTKEY_PAUSE", tmp_path / "pause")
+    monkeypatch.setattr(desktop, "time", SimpleNamespace(time=lambda: now[0], sleep=sleep))
+    monkeypatch.setattr(ctypes, "windll", SimpleNamespace(user32=SimpleNamespace(
+        PeekMessageW=lambda *a: 0, UnregisterHotKey=lambda _w, i: reg.pop(i, None),
+        RegisterHotKey=lambda _w, i, mod, vk: reg.__setitem__(i, (mod, vk)) or 1)), raising=False)
+    with pytest.raises(KeyboardInterrupt):
+        desktop.global_hotkeys(None)
+    keys = [{v[1] for v in r.values()} for r in seen]
+    assert not any(keys[:4])                       # 鎖住時、讀到「關掉」之後：都沒有註冊
+    assert 0x78 in keys[4]                         # F9
+    assert keys[6] == keys[7] == keys[5] and 0x77 not in keys[7]   # 又被鎖住：先照原本的
+    assert 0x77 in keys[8] and 0x78 not in keys[8]                 # 讀得到就換成 F8
+
+
+@pytest.mark.parametrize(("text", "want"), [(None, {}), ("{", {}), ("[]", {}), ('{"a": 1}', {"a": 1})])
+def test_hotkey_settings_that_are_missing_or_broken_use_the_defaults(monkeypatch, tmp_path, text, want):
+    import desktop
+
+    monkeypatch.setattr(desktop, "DATA", tmp_path)
+    if text is not None:
+        (tmp_path / "config.json").write_text(text, "utf-8")
+    assert desktop.hotkey_config() == want
+
+
+def test_unreadable_settings_that_do_not_exist_or_are_broken_use_the_defaults(monkeypatch, P, tmp_path):
+    """沒有設定檔、內容壞掉（不是 UTF-8）：照樣用預設位置，不能一直說歌曲庫不在。"""
+    for k in ("LIB", "MODELS"):
+        monkeypatch.setattr(P, k, getattr(P, k))
+    monkeypatch.setattr(P, "DEFAULT_LIB", tmp_path / "default")
+    for text in (None, b"\xff\xfe{", b"{"):
+        cfg = tmp_path / f"{text}.json".replace("\\", "")
+        if text is not None:
+            cfg.write_bytes(text)
+        monkeypatch.setattr(P, "CONFIG_PATH", cfg)
+        P._apply_storage()
+        P.ensure_lib()
+        assert P.library_ready() and tmp_path / "default" == P.LIB
+        P.LIB.rmdir()
+
+
+def test_queue_is_not_saved_while_the_library_is_unplugged(song, bg, queue, monkeypatch, P, tmp_path):
+    """用到一半硬碟斷線：排著的會一個個失敗，這時把清單存成空的，接回來重開就沒得繼續。"""
+    _, save = queue
+    save((SID, "upgrade"))
+    saved, lib = bg.QUEUE_FILE.read_bytes(), P.LIB
+    bg._QUEUE_READY.set()
+    monkeypatch.setattr(P, "LIB", tmp_path / "unplugged")
+    bg.save_queue()
+    assert bg.QUEUE_FILE.read_bytes() == saved
+    monkeypatch.setattr(P, "LIB", lib)
+    bg.save_queue()
+    assert json.loads(bg.QUEUE_FILE.read_text("utf-8")) == []
+
+
+def test_library_on_a_locked_drive_counts_as_missing(app_module, song, bg, queue, client, monkeypatch, P, tmp_path):
+    """review-hub 審查：BitLocker 還沒解鎖、外接硬碟讀寫出錯時，Path.is_dir()、exists() 會丟例外（Python 3.11）：
+    程式開不起來，或背景執行緒停掉，之後排的工作都不會存。要和沒接上一樣處理。"""
+    _, save = queue
+    save((SID, "upgrade"))
+    saved, locked, waits, stat = bg.QUEUE_FILE.read_bytes(), str(P.LIB), [], os.stat
+
+    def bad_stat(p, *a, **k):
+        if isinstance(p, (str, os.PathLike)) and os.fspath(p).startswith(locked) and len(waits) < 2:
+            raise OSError(0, "磁碟機已被 BitLocker 磁碟機加密鎖定", str(p), -2144272384)
+        return stat(p, *a, **k)
+
+    def sleep(_s):
+        bg.save_queue()
+        assert bg.QUEUE_FILE.read_bytes() == saved
+        waits.append(1)
+
+    monkeypatch.setattr(os, "stat", bad_stat)
+    with pytest.raises(OSError):
+        P.LIB.is_dir()   # 真的會丟例外，下面才有意義
+    monkeypatch.setattr(P, "DEFAULT_LIB", tmp_path / "default")   # 歌曲庫在自訂位置
+    cfg = {**P.load_config(), "storage_old": [locked], "storage_print": {locked: "x"}}
+    monkeypatch.setattr(P, "load_config", lambda: cfg)
+    with pytest.raises(P.UserError):
+        P.ensure_lib()   # app.main() 接得住：照常啟動
+    with pytest.raises(P.LibraryMissing):
+        P.song_dir(SID)
+    with pytest.raises(P.UserError):
+        P.adopt_storage(locked)
+    info = P.storage_info()   # 設定畫面要打得開，才能換位置
+    assert info["library_missing"] and info["old"] == [] and P.list_songs() == [] and P.clear_false_recheck() == 0
+    P.storage_report()
+    assert bg._clean_library() == 0
+    bg._QUEUE_READY.set()
+    bg.save_queue()
+    assert bg.QUEUE_FILE.read_bytes() == saved
+    bg._QUEUE_READY.clear()
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: None)
+    app_module.restore()
+    assert len(waits) == 2 and list(bg._active_labels(SID).values()) == ["upgrade"]
+
+
+@pytest.mark.parametrize("fails", [1, 99])
+def test_a_song_folder_that_cannot_be_read_is_not_called_deleted(song, client, monkeypatch, P, fails):
+    """review-hub 審查：歌曲庫在網路磁碟、閒置後第一次讀取失敗（WinError 64）：再看一次就讀得到，照樣存。
+    一直讀不到要回 503，畫面留著歌詞再送；說「找不到這首歌」（400）的話，畫面會丟掉還沒存到的歌詞。"""
+    d, stat, left = str(P.LIB / SID), os.stat, [fails]
+
+    def bad_stat(p, *a, **k):
+        if left[0] and isinstance(p, (str, os.PathLike)) and os.fspath(p) == d:
+            left[0] -= 1
+            raise OSError(22, "指定的網路名稱無法使用", d, 64)
+        return stat(p, *a, **k)
+
+    monkeypatch.setattr(os, "stat", bad_stat)
+    r = client.put(f"/api/songs/{SID}/lyrics", json={"lrc": "[00:01.00]改好的"})
+    left[0] = 0
+    assert r.status_code == (200 if fails == 1 else 503), r.json
+    assert ("改好的" in (song / "lyrics.lrc").read_text("utf-8") if fails == 1 else "請稍後再試" in r.json["error"])
+    assert client.put("/api/songs/nosuchsong1/lyrics", json={"lrc": "x"}).status_code == 400   # 真的沒有這首：不用再送
+
+
+def test_old_queue_is_dropped_when_another_library_is_used_while_waiting(app_module, song, bg, queue, client, monkeypatch, P, tmp_path):
+    """等硬碟接上時改用別的歌曲庫：舊的佇列不能排進新的（同編號的不是同一首），馬上關掉也不能留在 queue.json。"""
+    _, save = queue
+    save((SID, "upgrade"))
+    lib, waits = P.LIB, []
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", P.library_gen())   # 測完還原
+    monkeypatch.setattr(P, "adopt_storage", lambda path: (monkeypatch.setattr(P, "LIB", lib), {"library": str(lib)})[1])
+
+    def sleep(_s):
+        waits.append(1)
+        if len(waits) == 1:
+            assert client.post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+            assert json.loads(bg.QUEUE_FILE.read_text("utf-8")) == []
+
+    monkeypatch.setattr(P, "LIB", tmp_path / "unplugged")
+    monkeypatch.setattr(app_module.time, "sleep", sleep)
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: waits.append("downloads"))
+    app_module.restore()
+    assert waits.count("downloads") == 0 and bg._active_labels(SID) == {}
 
 
 def test_find_instance_skips_free_ports_without_connecting(monkeypatch):
@@ -551,6 +1193,8 @@ def test_closing_the_window_asks_the_server_about_exports_and_moves(monkeypatch,
         assert api._confirm_close() is False
         export = add("export")
         assert api._confirm_close() is False
+        shared = desktop.Api(api._base, own=False)   # 共用別的練唱台開的伺服器：關這個視窗不會停，不問
+        assert shared._confirm_close() is True and len(shown) == 2
         api.set_busy("正在錄音")
         assert api._confirm_close() is False
         assert shown == ["歌曲庫、模型還沒搬完", "匯出還沒做完", "正在錄音"]

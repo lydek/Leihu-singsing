@@ -44,15 +44,31 @@ def prefetcher() -> None:
             P.log_error("prefetcher", e)
 
 
-def resume_downloads() -> None:
-    """程式關掉時還在排隊的 YouTube 下載，重新開啟後自動接著排隊（失敗、取消的不會自動重試）。"""
+def resume_downloads() -> list[str]:
+    """程式關掉時還在排隊的 YouTube 下載，重新開啟後自動接著排隊（失敗、取消的不會自動重試）。
+    fork：回傳這次讀不到的（網路磁碟斷線、檔案被鎖住），隔一下要再叫一次；排過的不會重複排。"""
+    failed: list[str] = []
+    todo: list[dict] = []
     try:
-        for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
-            # fork：排回佇列時畫面已經能用，使用者可能先按了重新下載或加入新歌
-            if m["dl_state"] == "queued" and not jobs.song_queued_or_running(m["id"], kind="process"):
-                yt_submit(m["id"], m["source_url"])
+        todo = sorted(P.pending_downloads(failed), key=lambda m: m.get("created") or 0)
+    except OSError as e:
+        failed.append(str(e))
     except Exception as e:
         P.log_error("resume_downloads", e)
+    for m in todo:
+        try:
+            # fork：排回佇列時畫面已經能用，使用者可能先按了重新下載、加入新歌或取消。清單是剛才讀的，也可能來自快取：
+            # 排之前再讀一次，讀清單時剛好失敗的不再排，現在讀不到的下次再試（排下去會馬上失敗，也不會再試）
+            if m["dl_state"] == "queued" and m["id"] not in jobs.touched_songs() \
+                    and P.read_meta(P.song_dir(m["id"])).get("dl_state") == "queued":
+                yt_submit(m["id"], m["source_url"])
+        except (P.LibraryMissing, OSError):
+            failed.append(m["id"])
+        except Exception as e:   # 例如剛好刪掉了：後面的照排
+            P.log_error("resume_downloads", e)
+    if not P.library_ready():   # 讀到一半斷線：後面的歌看起來像不在
+        failed.append(str(P.LIB))
+    return failed
 
 
 # ---------------------------------------------------------------- 啟動
@@ -254,8 +270,8 @@ _PITCH_RETRIED: set[str] = set()   # 這次開程式已經排過補做旋律的�
 
 
 def _busy(sid: str) -> bool:
-    """這首歌有排隊中或處理中的處理工作（任何標籤）。"""
-    return jobs.song_queued_or_running(sid, kind="process", skip_cancelling=True)   # fork（A7）
+    """這首歌有排隊中或處理中的處理工作（任何標籤），或上次的還等著排回去（_LEFT）：背景先排的話會做兩次。"""
+    return sid in _left_songs() or jobs.song_queued_or_running(sid, kind="process", skip_cancelling=True)   # fork（A7）
 
 
 def _submit_leadfix(sid: str, lib0, job=None) -> bool:
@@ -400,7 +416,7 @@ def storage_cleaner() -> None:
 def _clean_library() -> int:
     idle = 12 * 3600 if P.live_status()["hold"] else 1800
     freed = n = 0
-    if not P.LIB.is_dir():   # fork：歌曲庫在沒接上的外接硬碟
+    if not P.library_ready():   # fork：歌曲庫在沒接上的外接硬碟
         return 0
     lib0 = P.LIB.resolve()
     for d in list(P.LIB.iterdir()):
@@ -452,7 +468,7 @@ def _unfinished_scan(tried: set) -> int:
 
 
 def _unfinished_scan_now(tried: set) -> int:
-    busy = jobs.touched_songs()   # 排隊中、處理中，或這次開程式被按過停止的：不自動排（fork A7）
+    busy = _left_songs() | jobs.touched_songs()   # 排隊中、處理中，或這次開程式被按過停止的：不自動排（fork A7）。先取 _left_songs，理由同 _queue_snapshot
     todo = []
     for s in P.list_songs():
         sid = s["id"]
@@ -575,6 +591,12 @@ def loudness_backfill() -> None:
 # 重開後照原本的順序排回去。YouTube 下載、主唱檢查、下播後補做高品質分離本來就會自己接續，不在這裡。
 QUEUE_FILE = P.DATA / "queue.json"   # fork（S28）：使用者資料放 DATA；沒設 LIANTAI_DATA 時和上游一樣是程式資料夾
 _QUEUE_READY = threading.Event()
+_LEFT: list[dict] = []   # fork：要排回去、但那首歌一時讀不到的工作：照樣留在 queue.json，retry_left 會再試
+_OURS: set[str] = set()   # fork：這裡自己排回去的工作（編號），不算使用者排的
+
+
+def _left_songs() -> set[str]:
+    return {it["song"] for it in _LEFT[:]}
 
 
 def _restorable(label: str) -> bool:
@@ -582,22 +604,29 @@ def _restorable(label: str) -> bool:
 
 
 def _queue_snapshot() -> list[dict]:
-    out, seen = [], set()
+    # 先取 _LEFT：排回去是先排、再從 _LEFT 拿掉，後取的話可能兩邊都沒有。使用者自己做完、停掉的不存（下一次重試前就關掉程式的話，
+    # 重開又會排回去），也要先篩：剛排回去、還沒記進 _OURS 的看起來像使用者排的，後面看佇列時一定還在
+    out, seen, left = [], set(), [it for it in _LEFT[:] if not _superseded(it["song"], it["label"])]
     for st in jobs.in_order():   # fork（A6）：一次在鎖內取好複本
         key = (st.get("song"), st.get("label"))
         if (st.get("kind") == "process" and st.get("song") and _restorable(st.get("label") or "")
                 and st.get("status") in ("queued", "running") and not st.get("cancel") and key not in seen):
             seen.add(key)
             out.append({"song": st["song"], "label": st["label"]})
-    return out
+    return out + [it for it in left if (it["song"], it["label"]) not in seen]
 
 
 _SAVE_LOCK = threading.Lock()   # 取快照和寫檔一起做：較舊的快照不能晚寫、蓋掉較新的
 
 
-def save_queue() -> None:
-    """佇列寫進 queue.json。上次的還沒排回來之前不寫（會蓋掉它）。"""
+def save_queue(force: bool = False) -> None:
+    """佇列寫進 queue.json。上次的還沒排回來之前不寫（會蓋掉它）；force：換了歌曲庫，上次的不要了。"""
+    if force:
+        _LEFT.clear()
+        _QUEUE_READY.set()
     if not _QUEUE_READY.is_set():
+        return
+    if not P.library_ready():   # 外接硬碟中途斷線：排著的會一個個失敗，存成空的話接回來重開就沒得繼續
         return
     with _SAVE_LOCK:
         try:
@@ -615,43 +644,36 @@ def queue_saver() -> None:
         time.sleep(3)
 
 
-def _resubmit(sid: str, label: str) -> None:
-    if not P.song_dir(sid).exists() or jobs.find("process", sid, label):
-        return
-    meta = P.read_meta(P.song_dir(sid))
+def _resubmit(sid: str, label: str) -> str | None:
+    """fork：回傳排了哪個工作（編號）；沒有排是 None。"""
+    d = P.song_dir(sid)
+    if jobs.find("process", sid, label):
+        return None
+    meta = P.read_meta(d)
     if label == "back":
-        submit_back(sid)
-        return
+        return submit_back(sid)
     if label == "fine":
-        if not meta.get("fine_done"):
-            queue_fine(sid)
-        return
+        return None if meta.get("fine_done") else queue_fine(sid)
     if label == "max":
         try:
-            queue_max(sid)
+            return queue_max(sid)
         except P.UserError:
-            pass   # 高品質分離模型不在了：不排
-        return
+            return None   # 高品質分離模型不在了：不排
     if label == "upgrade":
-        submit_upgrade(sid)   # fork：queue.json 分不出是誰排的，當成使用者排的：能做就做，不能做要說原因
-        return
+        return submit_upgrade(sid)   # fork：queue.json 分不出是誰排的，當成使用者排的：能做就做，不能做要說原因
     if label == "resume":
-        submit_unfinished(sid, resume_steps(meta), label="resume")
-        return
+        return submit_unfinished(sid, resume_steps(meta), label="resume")
     if label == "unfinished":   # fork（Codex r5-5）：全部歌曲升級高品質分離排的補做，重開後照樣直播中暫停
-        submit_unfinished(sid, unfinished_steps(meta), label="unfinished")
-        return
+        return submit_unfinished(sid, unfinished_steps(meta), label="unfinished")
     if label == "all":
-        submit_all(sid)
-        return
+        return submit_all(sid)
     parts = label.split(",")
     st = meta.get("steps") or {}
     # 聲像分離的（AI 分離失敗）也算沒處理完，和「全部歌曲升級高品質分離」一樣
     done = st.get("separate") and st.get("pitch") and meta.get("separation") == "uvr"
     if "import" not in parts and "lyrics" not in parts and not done:
-        submit_unfinished(sid, parts)   # 補做分離／旋律，做完沒歌詞的順便找線上歌詞
-    else:   # fork：已經處理完的歌是使用者要求重做，和重開前一樣只做這些步驟
-        submit_steps(sid, parts)
+        return submit_unfinished(sid, parts)   # 補做分離／旋律，做完沒歌詞的順便找線上歌詞
+    return submit_steps(sid, parts)   # fork：已經處理完的歌是使用者要求重做，和重開前一樣只做這些步驟
 
 
 def _active_labels(sid: str) -> dict[str, str]:
@@ -661,28 +683,83 @@ def _active_labels(sid: str) -> dict[str, str]:
             and j.get("status") in ("queued", "running") and not j.get("cancel")}
 
 
-def restore_queue() -> None:
-    """重開後把上次還在排的工作照順序排回去（只看 queue.json）。"""
+def read_queue() -> list | None:
+    """上次還在排的工作。檔案在但暫時讀不到（防毒、備份程式鎖住）回 None：當成空的話，接著存檔會把清單蓋掉。"""
     try:
-        try:
-            saved = json.loads(QUEUE_FILE.read_text("utf-8")) if QUEUE_FILE.exists() else []
-        except Exception:
-            saved = []
+        return json.loads(QUEUE_FILE.read_text("utf-8"))
+    except (FileNotFoundError, ValueError):
+        return []
+    except OSError:
+        return None
+
+
+def _steps(label: str) -> frozenset | None:
+    """一般處理和補做（resume、unfinished）要做哪些步驟；有自己做法的（升級、精細分離等）是 None。"""
+    return P.job_kind(label)["needs"] if label in ("resume", "unfinished") or label not in P.JOB_KINDS else None
+
+
+def _superseded(sid: str, label: str) -> bool:
+    """fork：上次的這個工作不用再排：排回來時畫面已經能用，使用者這次開程式可能自己動過同一首。只看工作紀錄，不讀歌曲。
+    同一種還在排、做完了或剛停掉；停掉的是步驟相同的另一種（按「優先處理」和自動補做）；或排的、做完的已經包含同樣的步驟
+    （再排會重做一次分離，或用一般設定蓋掉高品質的結果）。其他的照排，不能漏。"""
+    need, steps, covers = P.job_kind(label)["needs"], _steps(label), set()
+    for j in jobs.of_song(sid):
+        if j["id"] in _OURS or j["status"] == "error" or j.get("skipped"):   # skipped：工作自己決定不做，沒有做到
+            continue
+        if j["label"] == label:
+            return True
+        if j["status"] != "cancelled" and not j.get("cancel"):
+            covers |= P.job_kind(j["label"])["covers"]
+        elif steps and _steps(j["label"]) == steps:
+            return True
+    return bool(need) and need <= covers
+
+
+def _requeue(it: dict) -> bool:
+    """把上次的一個工作排回去，回傳有沒有排。歌曲一時讀不到（網路磁碟斷線、檔案被鎖住）丟 LibraryMissing、OSError。"""
+    try:
+        sid, label = str(it["song"]), str(it["label"])
+        if _superseded(sid, label):
+            return False
+        before = _active_labels(sid)
+        jid = _resubmit(sid, label)
+        if jid and jid not in before:   # 只記自己排的：同時間使用者排的不算
+            _OURS.add(jid)
+        return True
+    except (P.LibraryMissing, OSError):
+        raise
+    except Exception as e:
+        P.log_error("restore_queue", e)
+        return False
+
+
+def retry_left(gen: int) -> bool:
+    """上次讀不到的再試一次，回傳還有沒有。一個一個登記成寫入者：一首讀很久時，換歌曲庫不用等整批。"""
+    for it in _LEFT[:]:
+        with P.library_writer_since(gen) as same:
+            if not same:   # 換了歌曲庫：同編號的不是同一首
+                return False
+            try:
+                _requeue(it)
+            except (P.LibraryMissing, OSError):
+                continue
+            _LEFT.remove(it)
+    return bool(_LEFT)
+
+
+def restore_queue(saved: list | None = None) -> bool:
+    """重開後把上次還在排的工作照順序排回去（只看 queue.json），回傳有沒有歌曲一時讀不到、要用 retry_left 再試的。saved：已經讀好的。"""
+    try:
+        if saved is None:
+            saved = read_queue() or []
         n = 0
-        # fork：排回來時畫面已經能用。使用者先排的工作已經包含同樣的步驟，就不再排舊的（會重做一次分離，
-        # 或用一般設定蓋掉高品質的結果）；沒包含的照排，不能漏。ours：這裡自己排回去的，不算使用者排的
-        ours: set[str] = set()
         for it in saved:
             try:
-                sid, label = str(it["song"]), str(it["label"])
-                before, need = _active_labels(sid), P.job_kind(label)["needs"]
-                if need and need <= set().union(*(P.job_kind(x)["covers"] for i, x in before.items() if i not in ours)):
-                    continue
-                _resubmit(sid, label)
-                ours |= _active_labels(sid).keys() - before.keys()
-                n += 1
-            except Exception as e:
-                P.log_error("restore_queue", e)
+                n += _requeue(it)
+            except (P.LibraryMissing, OSError):
+                _LEFT.append({"song": str(it["song"]), "label": str(it["label"])})
+        if _LEFT:
+            P.log_error("restore_queue", OSError(f"{len(_LEFT)} 個工作的歌曲一時讀不到，讀得到再排回去"))
         # 舊版留下的「精細分離排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
         # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細分離」按鈕，要做再按
         for m in P.list_songs():
@@ -694,3 +771,4 @@ def restore_queue() -> None:
         P.log_error("restore_queue", e)
     finally:
         _QUEUE_READY.set()
+    return bool(_LEFT)

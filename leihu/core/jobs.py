@@ -587,6 +587,11 @@ class Jobs:
             ids = [*self.running, *(j for j, _ in self.pending)]
             return [dict(self.state[j]) for j in ids if j in self.state]
 
+    def of_song(self, song_id: str) -> list[dict]:
+        """fork：這首歌這次開程式排過的處理工作，做完、取消、失敗的也在內（submit 會清掉一小時前的）：狀態的複本。"""
+        with self.lock:
+            return [dict(j) for j in self.state.values() if j["kind"] == "process" and j["song"] == song_id]
+
     def any_running(self) -> bool:
         with self.lock:
             return bool(self.running)

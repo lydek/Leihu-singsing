@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import contextlib
 import json
-import os
 from types import SimpleNamespace
 
 from flask import Blueprint, jsonify, request
@@ -309,8 +308,7 @@ def claude_align(sid):
         r = {"lrc": lrc, "source": "claude", "fields": {"align_method": method, "align_ratio": round(ratio, 2)},   # 2.4.2
              "check": check, "lines": ref_lines}
 
-        # os.path.isdir：硬碟壞掉、沒有權限時 Path.is_dir() 會丟例外，後面就不會把付費的結果另外存起來
-        why_not = lambda other: other if os.path.isdir(P.LIB) else "歌曲庫的資料夾不在（外接硬碟請先接上）"  # noqa: E731
+        why_not = lambda other: other if P.library_ready() else "歌曲庫的資料夾不在（外接硬碟請先接上）"  # noqa: E731
 
         def save(m: dict) -> bool:   # A2：歌詞和來源在同一把鎖裡一起換
             nonlocal done, why
@@ -323,8 +321,8 @@ def claude_align(sid):
             if same:
                 d = P.song_dir(sid)
                 P.mutate_meta(d, save)
-        except (P.UserError, FileNotFoundError):
-            done, why = None, why_not("這首歌已經刪除")
+        except (P.UserError, FileNotFoundError) as e:
+            done, why = None, why_not("這首歌的資料夾一時讀不到" if isinstance(e, P.LibraryMissing) else "這首歌已經刪除")
         except OSError as e:   # fork：歌詞檔被別的程式（防毒、雲端同步）開著：已經付費，不能回 500，結果另外留著
             P.log_error("claude align save", e)
             done, why = None, why_not("歌詞檔正被別的程式使用")

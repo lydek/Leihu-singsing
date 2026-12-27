@@ -35,11 +35,11 @@ def set_dl_state(d: Path, state: str | None) -> None:
         write_meta(d, meta)
 
 
-def pending_downloads() -> list[dict]:
+def pending_downloads(failed: list | None = None) -> list[dict]:
     """還沒下載完成的 YouTube 歌曲（程式關掉時還在排隊的、失敗的、取消的）。
-    舊版沒有記錄狀態：歌名結尾是（排隊下載）的就當作排隊中，有錯誤訊息的當作失敗。"""
+    舊版沒有記錄狀態：歌名結尾是（排隊下載）的就當作排隊中，有錯誤訊息的當作失敗。failed：見 list_songs。"""
     out = []
-    for m in list_songs():
+    for m in list_songs(failed):
         if not m.get("source_url") or (m.get("steps") or {}).get("import"):
             continue
         st = m.get("dl_state")
@@ -47,8 +47,18 @@ def pending_downloads() -> list[dict]:
             title = m.get("title") or ""
             if not (title.endswith("（排隊下載）") or title.startswith("YouTube 下載")):
                 continue
-            st = "failed" if m.get("notes") else "queued"
-            set_dl_state(song_dir(m["id"]), st)
+            try:
+                d = song_dir(m["id"])
+                with _META_LOCK:   # fork：清單是剛才讀的，中間可能按了取消：現在有狀態就用那個，不要蓋掉
+                    st = read_meta(d).get("dl_state")
+                    if not st:
+                        st = "failed" if m.get("notes") else "queued"
+                        set_dl_state(d, st)
+            except (UserError, OSError) as e:   # fork：這首一時讀不到：其他首照樣接著下載
+                log_error("pending_downloads", e)
+                if failed is not None:
+                    failed.append(m["id"])
+                continue
         out.append({**m, "dl_state": st})
     return out
 

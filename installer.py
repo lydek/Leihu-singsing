@@ -53,6 +53,7 @@ TORCH = {"torch": "2.11.0", "torchaudio": "2.11.0", "torchvision": "0.26.0"}
 ORT_VERSION = "1.22.0"
 SEP_MODELS = ["UVR-MDX-NET-Inst_HQ_3.onnx", "UVR_MDXNET_KARA_2.onnx"]
 WHISPER = "large-v3-turbo"
+CONFIG_WAIT = 60.0   # 秒；同 pipeline.CONFIG_WAIT
 HQ_MODELS_ARG = "--hq-models"   # 安裝頁勾了「先下載高品質分離模型」（install.ps1 -HqModels）
 
 if sys.platform == "win32":
@@ -65,15 +66,20 @@ _bar = {"on": False, "base": 0.0, "span": 0.0, "pct": -1, "detail": ""}
 
 
 def models_root() -> Path:
-    """2.3.0：模型可以搬到別的位置（config.json 的 models_dir）。"""
-    try:
-        import json as _json
-        d = _json.loads((ROOT / "config.json").read_text("utf-8")).get("models_dir")
-        if d:
-            return Path(d)
-    except Exception:
-        pass
-    return ROOT / "models"
+    """2.3.0：模型可以搬到別的位置（config.json 的 models_dir）。
+    fork：檔案暫時讀不到（防毒、備份程式鎖住）就等，同 pipeline._config_text；一直讀不到丟 OSError。
+    當成沒搬過的話，會把 1.7 GB 的模型下載到預設位置。"""
+    end = time.monotonic() + CONFIG_WAIT
+    while True:
+        try:
+            d = json.loads((ROOT / "config.json").read_text("utf-8")).get("models_dir")
+            return Path(d) if d else ROOT / "models"
+        except (FileNotFoundError, ValueError, AttributeError, TypeError):   # 沒有設定檔，或內容壞掉、不是物件
+            return ROOT / "models"
+        except OSError:
+            if time.monotonic() >= end:
+                raise
+            time.sleep(0.2)
 
 def _clear_bar() -> None:
     if _bar["on"]:
@@ -800,6 +806,11 @@ def main() -> int:
     total = 6
     stage(1, total, "準備", 0, 2)
     stop_app()
+    try:   # fork：設定檔一直讀不到就先停：後面檢查「程式本體」也會讀它，會當成套件壞掉、整批重裝
+        models_root()
+    except OSError as e:
+        say(f"\n設定檔讀不到（{e}），可能被防毒或備份程式鎖住，安裝沒有完成。請稍後重新執行安裝程式，選「是」接著安裝。")
+        return 1
     clean_stale()
     tag, desc = detect_gpu()
     say("  " + desc)

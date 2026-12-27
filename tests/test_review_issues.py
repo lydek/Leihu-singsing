@@ -776,6 +776,61 @@ def test_b6_install_fails_only_when_the_program_cannot_load(tmp_path, monkeypatc
     assert (tmp_path / "installed.json").exists() == core_ok
 
 
+def _locked(monkeypatch, installer, cfg, tries):
+    """設定檔前 tries 次讀不到；時間由 sleep 推進。"""
+    import time
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    real, now, left = Path.read_text, [0.0], [tries]
+
+    def read(self, *a, **k):
+        if self == cfg and left[0]:
+            left[0] -= 1
+            raise PermissionError(13, "被鎖住", str(cfg))
+        return real(self, *a, **k)
+
+    monkeypatch.setattr(Path, "read_text", read)
+    monkeypatch.setattr(installer, "time", SimpleNamespace(monotonic=lambda: now[0], strftime=time.strftime,
+                                                           sleep=lambda s: now.__setitem__(0, now[0] + s)))
+    return now
+
+
+def test_the_installer_waits_for_a_locked_settings_file(tmp_path, monkeypatch):
+    """Codex 審查：模型搬到別的磁碟，更新時設定檔剛好被鎖住：不能當成沒搬過，把 1.7 GB 下載到預設位置。"""
+    import installer
+
+    cfg = tmp_path / "config.json"
+    monkeypatch.setattr(installer, "ROOT", tmp_path)
+    assert installer.models_root() == tmp_path / "models"
+    for text in ("{壞掉", "[]", '{"models_dir": 3}', '{"models_dir": ""}'):
+        cfg.write_text(text, "utf-8")
+        assert installer.models_root() == tmp_path / "models", text
+    cfg.write_text(json.dumps({"models_dir": str(tmp_path / "ai")}), "utf-8")
+    now = _locked(monkeypatch, installer, cfg, 50)
+    assert installer.models_root() == tmp_path / "ai" and 9 < now[0] < 11
+
+
+def test_the_installer_stops_when_the_settings_file_stays_locked(tmp_path, monkeypatch):
+    """一直讀不到：先停、寫明原因。繼續的話「程式本體」也載不進來，會當成套件壞掉整批重裝。"""
+    import installer
+
+    cfg, said = tmp_path / "config.json", []
+    cfg.write_text("{}", "utf-8")
+    (tmp_path / "installed.json").write_text('{"version": "1", "torch": "cpu"}', "utf-8")
+    monkeypatch.setattr(installer, "ROOT", tmp_path)
+    monkeypatch.setattr(installer, "SP", tmp_path / "sp")
+    monkeypatch.setattr(installer, "say", lambda m="": said.append(m))
+    for name in ("progress", "stage", "stop_app"):
+        monkeypatch.setattr(installer, name, lambda *a: None)
+    for name in ("clean_stale", "detect_gpu", "install_torch", "pip", "probe"):
+        monkeypatch.setattr(installer, name, lambda *a, **k: pytest.fail("不能動到套件"))
+    monkeypatch.setattr(installer.sys, "argv", ["installer.py"])
+    now = _locked(monkeypatch, installer, cfg, 10 ** 6)
+    assert installer.main() == 1 and 59 < now[0] < 62
+    assert "設定檔讀不到" in said[-1] and not (tmp_path / "installed.json").exists()   # 沒有完成標記：下次接著安裝
+
+
 # ---------------------------------------------------------------- 對齊模型：不執行檔案裡夾帶的程式
 
 
