@@ -51,8 +51,8 @@ const owner = new URLSearchParams(location.search).get("owner") || "";
 try { const f = localStorage.getItem("font"); if (f) document.documentElement.dataset.font = JSON.parse(f); } catch {}
 fetch("/api/config").then(r => r.json()).then(c => { document.documentElement.dataset.font = c.font || "huninn"; }).catch(() => {});
 const ST = { lines: [], t: 0, playing: false, rate: 1, at: Date.now(), seq: 0, cur: -1, userScroll: 0 };
-const fmt = t => { t = Math.max(0, t); const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(1).padStart(4, "0")}`; };
-const lrcT = t => { const m = Math.floor(t / 60), s = t - m * 60; return `${String(m).padStart(2, "0")}:${s.toFixed(2).padStart(5, "0")}`; };
+const fmt = t => { t = Math.round(Math.max(0, t) * 10) / 10; const m = Math.floor(t / 60), s = t - m * 60; return `${m}:${s.toFixed(1).padStart(4, "0")}`; };
+const lrcT = t => { t = Math.round(t * 100) / 100; const m = Math.floor(t / 60), s = t - m * 60; return `${String(m).padStart(2, "0")}:${s.toFixed(2).padStart(5, "0")}`; };
 function now() { return ST.playing ? ST.t + (Date.now() - ST.at) / 1000 * ST.rate : ST.t; }
 
 function send(cmd) {

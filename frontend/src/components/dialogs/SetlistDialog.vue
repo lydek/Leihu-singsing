@@ -83,12 +83,12 @@ const histLabel = (h: typeof SL.hist[number]) => { const d = new Date(h.started 
 const allOn = computed({ get: () => !!items.value.length && picked.value.length === items.value.length, set: v => (picked.value = v ? items.value.map((_, i) => i) : []) });
 
 async function del() {
-  const file = SL.loaded, idx = [...picked.value];   // 勾選的序號屬於畫面上那場
-  if (!idx.length) return toast("請先勾選要刪除的歌");
+  const file = SL.loaded, t = picked.value.map(i => SL.data!.items[i].t);   // 送每首的時間：別的視窗剛刪過幾首的話，同一個序號已經是別首了
+  if (!t.length) return toast("請先勾選要刪除的歌");
   if (!confirm2("del")) return;
   try {
-    const r = await api("/api/setlist/remove", { json: { file, idx } });
-    toast(`已刪除 ${idx.length} 首`, 2000);
+    const r = await api("/api/setlist/remove", { json: { file, t } });
+    toast(r.removed ? `已刪除 ${r.removed} 首` : "勾的歌已經在別的視窗刪掉了", 2000);
     if (!r.left && file) return openSetlist();   // 過去的場次刪光了：整場一起刪掉
     if (SL.file === file) await slLoad(file);
   } catch (e: any) { toast(e.message); }

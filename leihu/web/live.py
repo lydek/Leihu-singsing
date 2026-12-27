@@ -216,22 +216,25 @@ def _setlist_write(name: str | None, d: dict) -> None:
 
 @bp.post("/api/setlist/remove")
 def setlist_remove():
-    """刪除一場裡勾選的歌（idx：第幾首，從 0 開始）。刪光了就連這一場一起刪。"""
+    """刪除一場裡勾選的歌（idx：第幾首，從 0 開始）。刪光了就連這一場一起刪。
+    fork：畫面改送 t（每首記進歌單的時間）：別的視窗剛刪過幾首的話，同一個序號已經是別首了。"""
     b = json_body()
     name = body_field(b, "file", str, None)
     idx = {int(i) for i in body_field(b, "idx", list, []) if str(i).removeprefix("-").isdecimal()}   # "--1" 之類不算
-    if not idx:
+    ts = [t for t in body_field(b, "t", list, []) if isinstance(t, (int, float))]
+    if not idx and not ts:
         raise P.UserError("請先勾選要刪除的歌")
     with _SETLIST_LOCK:
         d = _setlist_load(name)
-        d["items"] = [it for i, it in enumerate(d["items"]) if i not in idx]
+        n = len(d["items"])
+        d["items"] = [it for i, it in enumerate(d["items"]) if i not in idx and (not ts or it.get("t") not in ts)]
         if name and not d["items"]:
             (SETLIST_DIR / name).unlink(missing_ok=True)
         else:
             if not d["items"]:
                 d["started"] = None
             _setlist_write(name, d)
-    return jsonify(left=len(d["items"]))
+    return jsonify(left=len(d["items"]), removed=n - len(d["items"]))
 
 
 @bp.post("/api/setlist/delete")

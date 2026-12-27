@@ -37,7 +37,7 @@ const clock = globalThis.AudioContext.prototype as any;
 clock.currentTime = 0;
 globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
 
-const { deleteTake, detect, dropTakesOf, nsdf, MIC, resendLost, micFrame, selectTake, setMicDev, takeAtRisk, tkDelete, toggleMic, toggleRec, unsentTakes, uploadTake } = await import("../src/practice/mic.ts");
+const { deleteTake, detect, dropTakesOf, nsdf, MIC, resendLost, micFrame, refreshTakes, rescoreTake, selectTake, setMicDev, takeAtRisk, tkDelete, toggleMic, toggleRec, unsentTakes, uploadTake } = await import("../src/practice/mic.ts");
 const { S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const LIBRARY = await import("../src/lib/library.ts"), { bumpLibGen } = LIBRARY;
 const { markRaw } = await import("vue");
@@ -303,6 +303,83 @@ for (const [status, algo, want] of [["done", 4, 1], ["done", 5, 0], ["empty", 4,
 }
 S.take = null;
 
+// ---- 等評分（剛錄完、重新評分）時自己點了別筆：評分完只更新清單，不跳回去；沒有點就選評分完的這筆
+for (const [how, pick] of [["rescore", true], ["rescore", false], ["upload", true], ["upload", false]] as const) {
+  let scored: ((r: Response) => void) | null = null;
+  globalThis.fetch = ((url: string) => {
+    if (url.endsWith("/rescore")) return Promise.resolve(json({ job: "j" }));
+    if (url === "/api/jobs/j") return new Promise<Response>(r => { scored = r; });
+    if (url === "/api/songs/s") return Promise.resolve(json({ takes: [{ id: "a" }, { id: "b" }, { id: "c" }] }));
+    if (url === "/api/songs/s/takes") return Promise.resolve(json({ id: "a", job: "j" }));
+    const id = url.match(/takes\/(\w)$/)?.[1];
+    return Promise.resolve(id ? json({ id, status: "done", algo: 5 }) : json({ error: "沒有" }, 404));
+  }) as any;
+  S.song = { id: "s" } as any; S.take = null; MIC.takes = [];
+  const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+  await selectTake(how === "rescore" ? "a" : "c");
+  const done = how === "rescore" ? rescoreTake("a", true)
+    : uploadTake({ pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, song: "s", gen: LIBRARY.libGen } as any);
+  await settle();
+  if (pick) await selectTake("b");
+  scored!(json({ status: "done" })); await done; await settle();
+  assert.deepEqual([S.take?.id, MIC.takes.length], [pick ? "b" : "a", 3], `${how} ${pick}`);
+  await refreshTakes("a"); await settle();   // 工作輪詢晚一步也看到評分完：一樣不搶
+  assert.equal(S.take?.id, pick ? "b" : "a");
+}
+S.take = null;
+
+// ---- 評分完、清單還沒回來時（或別筆還在載入時）也不能搶走畫面；連錄兩筆，較舊的晚到也不蓋掉較新的（Codex 審查）
+{
+  const held: Record<string, (() => void)[]> = {}, hold = new Set<string>();   // hold 裡的網址先扣住，由測試放行
+  const free = async (url: string) => { hold.delete(url); held[url]?.splice(0).forEach(f => f()); await settle(); };
+  const settle = async () => { for (let i = 0; i < 20; i++) await tick(); };
+  let posts = 0, refuse = false;
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    if (hold.has(url)) await new Promise<void>(r => (held[url] ??= []).push(r));
+    if (refuse && url === "/api/songs/s/takes") return json({ error: "壞了" }, 400);
+    if (o.method === "POST" && url === "/api/songs/s/takes") return json({ id: "ab"[posts], job: "ab"[posts++] });
+    if (url.endsWith("/rescore")) return json({ job: "r" });
+    if (url.startsWith("/api/jobs/")) return json({ status: "done" });
+    if (url === "/api/songs/s") return json({ takes: [{ id: "a" }, { id: "b" }] });
+    const id = url.match(/takes\/(\w)$/)?.[1];
+    return id ? json({ id, status: "done", algo: 5 }) : json({ error: "沒有" }, 404);
+  }) as any;
+  const start = () => { S.song = { id: "s" } as any; S.take = null; MIC.takes = []; hold.clear(); posts = 0; MIC.lost = []; };
+  const sing = () => uploadTake({ pcm: [new Float32Array(48000 * 3).fill(0.5)], n: 48000 * 3, sr: 48000, start: 1, key: 0, speed: 1, song: "s", gen: LIBRARY.libGen } as any);
+  // 清單還沒回來時點了 b
+  start(); await selectTake("a");
+  hold.add("/api/songs/s");
+  const again = rescoreTake("a", true); await settle();
+  await selectTake("b"); await free("/api/songs/s"); await again; await settle();
+  assert.equal(S.take?.id, "b");
+  // b 還在載入（S.take 還是空的）時，輪詢看到 a 評分完
+  start(); hold.add("/api/songs/s/takes/b");
+  const late = selectTake("b"); await settle();
+  await refreshTakes("a"); await free("/api/songs/s/takes/b"); await late; await settle();
+  assert.equal(S.take?.id, "b");
+  // 連錄 a、b：a 的評分比 b 晚回來
+  start(); hold.add("/api/jobs/a");
+  const first = sing(); await settle();
+  await sing(); await settle();
+  assert.equal(S.take?.id, "b");
+  await free("/api/jobs/a"); await first; await settle();
+  assert.equal(S.take?.id, "b");
+  // 剛錄的 a 還在評分，回頭對正在看的 b 按「重新評分」：a 評分完不能換過去（review-hub 審查）
+  start(); await selectTake("b"); hold.add("/api/jobs/a");
+  const rec = sing(); await settle();
+  await rescoreTake("b", true); await settle();
+  await free("/api/jobs/a"); await rec; await settle();
+  assert.equal(S.take?.id, "b");
+  // 沒存到的錄音，看別筆之後才按「再傳一次」：這次是自己按的，評分完就換過去
+  start(); refuse = true; await sing(); refuse = false;
+  await selectTake("b"); await resendLost(); await settle();
+  assert.equal(S.take?.id, "a");
+  // 沒在看哪筆：評分完照樣選取
+  start(); await refreshTakes("a"); await settle();
+  assert.equal(S.take?.id, "a");
+}
+S.take = null;
+
 // ---- 按停止後還在收尾（約 0.6 秒）就算「還沒存到的錄音」：這段時間點「說明」、換歌曲庫也要擋（sub agent 審查）
 {
   toggleMic(); await tick();
@@ -337,6 +414,20 @@ S.take = null;
   assert.deepEqual(await during(() => dropTakesOf("s")), [0, 0, []]);   // 錄到一半那首歌刪掉了：不傳，也不說沒存到
   assert.deepEqual(await during(() => {}, () => dropTakesOf("s"), 0), [0, 0, []]);   // 收尾時刪掉：也不提醒「幾乎沒有聲音」
   assert.deepEqual(await during(() => {}), [1, 0, ["錄音沒有存到：壞了"]]);   // 對照：沒有換、沒有刪就會傳
+  // 收尾時（約 0.6 秒）就點了別筆：評分完不能換過去；沒點就選剛錄的（Codex 全面審查）
+  const deny = globalThis.fetch;
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    const body = o.method === "POST" ? { id: "a", job: "j" } : url.startsWith("/api/jobs/") ? { status: "done" }
+      : url === "/api/songs/s" ? { takes: [{ id: "a" }, { id: "b" }] } : { id: url.at(-1), status: "done", algo: 5 };
+    return new Response(JSON.stringify(body), { status: 200, headers: { "content-type": "application/json" } });
+  }) as any;
+  for (const pick of [true, false]) {
+    S.take = null;
+    await during(() => {}, () => { if (pick) selectTake("b"); });
+    for (let i = 0; i < 30; i++) await tick();
+    assert.equal((S.take as any)?.id, pick ? "b" : "a");
+  }
+  S.take = null; MIC.takes = []; globalThis.fetch = deny;
 
   // 沒有 AudioWorklet、改用 MediaRecorder 時，錄音機自己先停了：再按停止要照常收尾，這段只算一次、只傳一次
   let mr: any;

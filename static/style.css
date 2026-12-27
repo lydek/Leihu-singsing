@@ -636,7 +636,7 @@ body.live .transport > .ab, body.live .transport > .ab-slot { display: none; }
 .keys-tbl td:first-child { white-space: nowrap; }
 .keys-tbl kbd { font: inherit; border: 1px solid var(--line); border-radius: 4px; padding: 0 5px; }
 
-.ft-why { color: var(--warn, #e0a040); margin-left: 8px; font-size: 12px; }
+.ft-why { color: var(--melody); margin-left: 8px; font-size: 12px; }
 #ft-sel-why { flex: 1 1 8em; min-width: 0; margin-left: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--melody); }
 #ft-check[hidden] { display: none; }
 
