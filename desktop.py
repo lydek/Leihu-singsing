@@ -184,8 +184,9 @@ def find_instance(preferred: int, count: int = PORT_SCAN) -> int | None:
 class Api:
     """給網頁呼叫的功能（window.pywebview.api.*）。"""
 
-    def __init__(self, base: str):
+    def __init__(self, base: str, own: bool = True):
         self._base = base
+        self._own = own   # False：伺服器是別的練唱台開的，關這個視窗不會停
         self._timing = None
         # 練唱台主視窗（main() 建好後設定）；逐句調整視窗開在它旁邊。
         # 一定要底線開頭：pywebview 每次載入頁面都會在背景走訪這個物件的公開屬性，
@@ -198,12 +199,23 @@ class Api:
         關視窗時才去問網頁會互相卡死（closing 事件在視窗執行緒上），所以由網頁先講。"""
         self._busy = str(why or "")[:40]
 
+    def _half_done(self) -> str:
+        """匯出、搬移做到一半：關視窗會結束程式。直接問伺服器（另一個行程，不會和視窗互相卡死），剛按下匯出、正在看說明頁時也問得到。"""
+        if not self._own:
+            return ""
+        try:
+            with urllib.request.urlopen(f"{self._base}/api/status", timeout=2) as r:
+                kinds = {j["kind"] for j in json.load(r)["jobs"] if j["status"] in ("queued", "running")}
+        except Exception:   # 伺服器還沒好、已經不在：沒有工作會中斷。沒有回應時也不能讓視窗關不掉
+            return ""
+        return "匯出還沒做完" if "export" in kinds else "歌曲庫、模型還沒搬完" if "storage" in kinds else ""
+
     def _confirm_close(self) -> bool:
-        """關主視窗前：有錄音、歌詞還沒存好就先問。回傳 False 是不關。"""
-        if not self._busy or sys.platform != "win32":
+        """關主視窗前：有錄音、歌詞還沒存好，或匯出、搬移還沒做完就先問。回傳 False 是不關。"""
+        if sys.platform != "win32" or not (why := self._busy or self._half_done()):
             return True
         import ctypes
-        msg = f"{self._busy}，現在關閉的話會不見。\n\n仍要關閉嗎？"
+        msg = f"{why}，現在關閉的話會中斷，沒存好的會不見。\n\n仍要關閉嗎？"
         return ctypes.windll.user32.MessageBoxW(None, msg, "雷虎練唱台 Fork", 0x4 | 0x30 | 0x100 | 0x2000 | 0x40000) == 6   # 是／否、預設「否」、問的時候主視窗不能按、最上層；6＝是
 
     def open_timing(self, owner: str) -> bool:
@@ -489,7 +501,7 @@ def main():
             return
         title = app_title()
         set_window_icon(title)
-        api = Api(base)
+        api = Api(base, own=not isinstance(proc, _Existing))
         # 視窗先出現（顯示「啟動中」），伺服器好了再換成練唱台的畫面
         window = webview.create_window(
             title, html=SPLASH, width=1380, height=920, min_size=(960, 640),
@@ -498,7 +510,7 @@ def main():
         api._main = window
         done: list = []
         window.events.loaded += lambda: allow_microphone(window, base, done)
-        window.events.loaded += lambda: api.set_busy()   # 重新整理、換頁：上一頁的錄音已經不在了，不要再問
+        window.events.before_load += lambda: api.set_busy()   # 重新整理、換頁：上一頁的錄音已經不在了，不要再問。不能等到 loaded：新的頁面已經先講過一次
         window.events.closing += api._confirm_close
 
         def boot():

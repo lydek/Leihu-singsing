@@ -519,6 +519,52 @@ def test_closing_the_window_asks_when_a_recording_would_be_lost(monkeypatch, bus
         assert busy in shown[0][0] and "錄音會" not in shown[0][0] and shown[0][1] & 0x100   # 預設按鈕是「否」
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="訊息視窗只有 Windows")
+def test_closing_the_window_asks_the_server_about_exports_and_moves(monkeypatch, app_module):
+    """匯出、搬移還沒做完：關視窗會結束程式，先問。直接問伺服器：網頁要等下一次輪詢才知道，在說明頁時也不會講。"""
+    import ctypes
+    import threading
+    import types
+
+    from werkzeug.serving import make_server
+
+    import desktop
+    from leihu.web.common import jobs
+
+    monkeypatch.setattr(jobs, "state", {})   # 佇列是共用的：別的測試排的匯出還留著，也會被問到
+    monkeypatch.setattr(jobs, "pending", [])
+    shown = []
+    user32 = types.SimpleNamespace(MessageBoxW=lambda _h, msg, *_: (shown.append(msg.split("，")[0]), 7)[1])
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(user32=user32))
+    srv = make_server("127.0.0.1", 0, app_module.app, threaded=True)
+    threading.Thread(target=srv.serve_forever, daemon=True).start()
+    api = desktop.Api(f"http://127.0.0.1:{srv.server_port}")
+    ids = []
+    try:
+        def add(kind):
+            ids.append(jobs.submit(kind, "e2eclose", lambda report: None, label="x"))   # 測試的佇列只排隊、不執行
+            return ids[-1]
+
+        add("process")   # 處理歌曲：下次開會接著做，不問
+        assert api._confirm_close() is True and shown == []
+        add("storage")
+        assert api._confirm_close() is False
+        export = add("export")
+        assert api._confirm_close() is False
+        api.set_busy("正在錄音")
+        assert api._confirm_close() is False
+        assert shown == ["歌曲庫、模型還沒搬完", "匯出還沒做完", "正在錄音"]
+        api.set_busy()
+        jobs.cancel(export)
+        jobs.cancel(ids[1])
+        assert api._confirm_close() is True and len(shown) == 3
+    finally:
+        for i in ids:
+            jobs.cancel(i)
+        srv.shutdown()
+        srv.server_close()
+
+
 def _main_window(monkeypatch):
     """用假的 pywebview 跑 desktop.main()，回傳 (js_api, 視窗)。"""
     import sys
@@ -532,7 +578,7 @@ def _main_window(monkeypatch):
             return self
 
     made = []
-    window = types.SimpleNamespace(events=types.SimpleNamespace(loaded=Hook(), closing=Hook()))
+    window = types.SimpleNamespace(events=types.SimpleNamespace(before_load=Hook(), loaded=Hook(), closing=Hook()))
     fake = types.SimpleNamespace(create_window=lambda *a, js_api, **k: (made.append(js_api), window)[1],
                                  start=lambda *a, **k: None)
     monkeypatch.setitem(sys.modules, "webview", fake)
@@ -581,12 +627,16 @@ def test_without_webview2_the_browser_is_used(monkeypatch, opened, existing):
 
 
 def test_reloading_the_page_forgets_the_lost_recording(monkeypatch):
-    """錄音中重新整理：錄音已經不在了，之後關視窗不能一直問。"""
+    """錄音中重新整理：錄音已經不在了，之後關視窗不能一直問。loaded 比較晚到，那時新的頁面可能已經講了別的，不能清掉。"""
     import desktop
 
     monkeypatch.setattr(desktop, "allow_microphone", lambda *a: None)
     api, window = _main_window(monkeypatch)
     api.set_busy("正在錄音")
-    for f in window.events.loaded:
+    for f in window.events.before_load:
         f()
     assert api._busy == "" and api._confirm_close in window.events.closing
+    api.set_busy("歌詞還沒存好")   # 新的頁面
+    for f in window.events.loaded:
+        f()
+    assert api._busy == "歌詞還沒存好"

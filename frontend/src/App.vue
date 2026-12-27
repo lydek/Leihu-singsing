@@ -70,6 +70,7 @@ let told = Promise.resolve();   // 一次講一件：pywebview 每次呼叫各�
 const tellDesktop = () => { told = told.then(() => (window as any).pywebview?.api?.set_busy?.(risk.value)).catch(() => {}); };
 watch(risk, tellDesktop);
 addEventListener("pywebviewready", tellDesktop);
+tellDesktop();   // 這個畫面等設定載完才掛上，上面的通知可能已經過了：重新整理前的狀態會留在桌面版，關視窗時多問
 addEventListener("beforeunload", e => { if (risk.value) e.preventDefault(); });
 // 沒存到的錄音：放在導覽列，哪個畫面都按得到（那首歌不一定開著，也可能已經沒有歌開著）
 const { armed, confirm2, reset } = useArm();

@@ -1599,6 +1599,20 @@ def test_result_button_goes_to_that_take(page):
     expect(page.locator("#takes .take").nth(1)).to_be_focused()
 
 
+def test_desktop_is_told_even_if_the_page_is_ready_late(page):
+    """設定載得慢，桌面版的「準備好了」先到：畫面掛上時還是要告訴它現在沒有東西沒存。"""
+    page.add_init_script("window.busy = []; window.pywebview = { api: { set_busy: async w => { window.busy.push(w); } } };")
+    held: list = []
+    page.route("**/api/ui-prefs", lambda r: held.append(r))
+    page.goto("/")
+    page.evaluate("dispatchEvent(new Event('pywebviewready'))")
+    page.wait_for_timeout(200)
+    assert held and page.evaluate("window.busy") == []
+    held[0].continue_()
+    page.wait_for_function("window.busy.length")
+    assert page.evaluate("window.busy") == [""]
+
+
 def test_unsaved_recording_is_guarded_until_sent_or_dropped(page):
     """錄音還沒存到之前：告訴桌面版（關視窗會問）、擋離開頁面、更新和說明；重傳或說不要了才放行。直播模式也看得到那一列（M6）。"""
     expect = _expect()
@@ -2986,6 +3000,94 @@ def test_batch_add_button_visible_with_many_results(page):
     assert _box(page, "#batch-add")["bottom"] <= _box(page, "#batch-dlg")["bottom"]
 
 
+def test_batch_file_says_why_it_failed_and_all_follows_the_rows(page):
+    """匯入清單檔後搜尋失敗：原因寫在對話框裡，不停在「正在 YouTube 搜尋…」；自己取消一首後「全選」不再打勾。"""
+    expect, sent = _expect(), []
+    found = [{"url": f"u{i}", "title": f"歌{i}", "duration": 200} for i in range(2)]
+
+    def resolve(r) -> None:
+        sent.append(1)
+        r.fulfill(json={"items": found}) if len(sent) == 1 else r.fulfill(status=400, json={"error": "搜尋不到，等一下再試"})
+
+    sheets = []
+    page.route("**/api/youtube/sheet", lambda r: sheets.append(r) or r.fulfill(json={"lines": ["晴天", "七里香"], "rows": [{"song": "晴天"}, {"song": "七里香"}]}))
+    page.route("**/api/youtube/resolve", resolve)
+    page.goto("/")
+    expect(page.locator(".song").first).to_be_visible()
+    page.evaluate("document.body.classList.add('yt-on')")   # 測試伺服器沒開 YouTube 下載
+    page.click("#batch-open")
+    csv = {"name": "a.csv", "mimeType": "text/csv", "buffer": "晴天".encode()}
+    page.set_input_files("#batch-file", csv)
+    expect(page.locator(".batch-item")).to_have_count(2)
+    every, rows = page.locator("#batch-all"), page.locator(".batch-item input[type=checkbox]")
+    expect(every).to_be_checked()
+    rows.first.uncheck()
+    expect(every).not_to_be_checked()
+    every.check()
+    expect(rows.first).to_be_checked()
+    page.set_input_files("#batch-file", csv)
+    expect(page.locator("#batch-msg")).to_have_text("搜尋不到，等一下再試")
+    expect(page.locator("#batch-resolve")).to_be_enabled()
+    held = []
+    page.unroute("**/api/youtube/resolve")
+    page.route("**/api/youtube/resolve", lambda r: held.append(r))
+    page.fill("#batch-text", "晴天")
+    page.click("#batch-resolve")
+    page.set_input_files("#batch-file", csv)   # 查詢途中匯入：兩邊共用一份清單，不同時跑
+    expect(page.locator("#toast")).to_contain_text("上一次的還沒好")
+    expect(page.locator("#batch-add")).to_be_disabled()   # 畫面上還是上一份清單
+    assert (len(sheets), len(held)) == (2, 1)
+    held[0].fulfill(json={"items": [{"input": "晴天", "error": "找不到"}]})
+    expect(page.locator(".batch-item")).to_have_count(1)
+    expect(every).not_to_be_checked()   # 沒有可以選的
+    expect(every).to_be_disabled()
+    page.errors[:] = [e for e in page.errors if "status of 400" not in e]   # 上面故意回的
+
+
+def test_exporting_does_not_block_leaving_the_page(page):
+    """匯出、搬歌曲庫還沒做完：用瀏覽器開的時候程式還在跑，不擋離開頁面。桌面版關視窗時由 desktop.py 自己問伺服器，網頁不用講。"""
+    jobs = [{"id": f"e2e{k}", "kind": k, "status": "running", "song": SID1, "label": "x", "step": "", "progress": 0.5, "created": 1, "order": 1} for k in ("export", "storage")]
+    page.route("**/api/status*", lambda r: r.fulfill(json={**r.fetch().json(), "jobs": jobs}))
+    page.add_init_script("window.busy = []; window.pywebview = { api: { set_busy: async w => { window.busy.push(w); } } };")
+    page.goto("/")
+    _expect()(page.locator("#jobs")).to_contain_text("50%")   # 狀態已經拿到
+    assert page.evaluate("dispatchEvent(new Event('beforeunload', { cancelable: true }))")
+    assert page.evaluate("window.busy.every(w => w === '')")
+
+
+def test_batch_keeps_what_was_pasted_while_adding(page):
+    """Codex 審查：加入下載佇列還沒回來時，又從歌曲庫貼了另一份歌單：回來時不能把新貼的清掉、關掉對話框。
+    剛關掉就又打開：上一次的 close 事件晚到，也不能把新開的關掉。"""
+    expect, held = _expect(), []
+    page.route("**/api/youtube/resolve", lambda r: r.fulfill(json={"items": [{"url": "u", "title": "歌", "duration": 200}]}))
+    page.route("**/api/youtube/batch", lambda r: held.append(r))
+    page.goto("/")
+    expect(page.locator(".song").first).to_be_visible()
+    page.evaluate("document.body.classList.add('yt-on')")   # 測試伺服器沒開 YouTube 下載
+    dlg, text = page.locator("#batch-dlg"), page.locator("#batch-text")
+    page.click("#batch-open")
+    for new in ("七里香", None):
+        text.fill("晴天")
+        page.click("#batch-resolve")
+        expect(page.locator(".batch-item")).to_have_count(1)
+        page.click("#batch-add")
+        if new:
+            page.click("#batch-close")
+            page.fill("#yt-url", new)
+            page.locator("#yt-url").press("Enter")
+            expect(text).to_have_value(new)
+        page.wait_for_timeout(50)
+        held.pop().fulfill(json={"added": 1, "updated": 0, "skipped": 0})
+        expect(page.locator(".batch-item")).to_have_count(0)
+        if new:
+            expect(dlg).to_be_visible()
+            expect(text).to_have_value(new)
+            expect(page.locator("#batch-resolve")).to_be_enabled()
+    expect(dlg).to_be_hidden()   # 沒有再貼別的：照舊清空、關掉
+    page.click("#batch-open")
+    expect(text).to_have_value("")
+
+
 def test_long_queue_scrolls_by_itself(page):
     """排隊幾十首時歌曲庫被推到好幾個畫面下面；百分比位數變多時卡片重新折行、跳高。"""
     def status(r) -> None:
@@ -3235,9 +3337,9 @@ def test_play_loads_the_audio_again_after_a_failure(page):
     page.goto("/")
     _open_song(page, SID1)
     expect = _expect()
-    expect(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    expect(page.locator("#loading")).to_have_text("讀不到分軌檔。按「播放」再試一次")
     page.click("#play")
-    expect(page.locator("#toast")).to_have_text("讀不到分軌檔")   # 還是讀不到：說原因，按鈕回到「播放」
+    expect(page.locator("#toast")).to_have_text("讀不到分軌檔。按「播放」再試一次")   # 還是讀不到：說原因，按鈕回到「播放」
     expect(page.locator("#play")).to_have_text("播放")
     page.unroute("**/audio/inst*")
     _watch_play(page)
@@ -3262,7 +3364,7 @@ def test_audio_loading_is_visible_without_the_melody(page, where):
     expect(page.locator("#roll")).to_be_hidden()
     note, stage = page.locator("#loading"), page.locator(".stage").bounding_box()
     expect(note).to_be_visible()
-    expect(note).to_have_text("讀不到分軌檔")
+    expect(note).to_have_text("讀不到分軌檔。按「播放」再試一次")
     box = note.bounding_box()
     assert box["y"] - stage["y"] < 4 and box["height"] < 50   # 上方一小條，不是蓋住整塊
     assert abs(box["x"] + box["width"] / 2 - stage["x"] - stage["width"] / 2) < 4
@@ -3334,7 +3436,7 @@ def test_space_resumes_a_paused_tapping(page, lyrics):
     page.route("**/variant", lambda r: r.fulfill(json={"ready": True}))
     page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
     page.select_option("#speed", "0.9")   # 換速度時載入失敗：還是播完了，不能從頭播
-    expect(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    expect(page.locator("#loading")).to_have_text("讀不到分軌檔。按「播放」再試一次")
     page.unroute("**/audio/inst*")
     page.locator("#p-title").click()
     page.keyboard.press(" ")
@@ -3373,7 +3475,7 @@ def test_loop_and_record_load_the_audio_again(page, how):
     page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
     page.goto("/")
     _open_song(page, SID1)
-    _expect()(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    _expect()(page.locator("#loading")).to_have_text("讀不到分軌檔。按「播放」再試一次")
     page.unroute("**/audio/inst*")
     if how == "loop":
         page.keyboard.press("l")
@@ -3391,7 +3493,7 @@ def test_deleted_song_leaves_no_loading_message(page):
     page.route(f"**/api/songs/{SID1}", lambda r: r.fulfill(json={}) if r.request.method == "DELETE" else r.fallback())
     page.goto("/")
     _open_song(page, SID1)
-    _expect()(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    _expect()(page.locator("#loading")).to_have_text("讀不到分軌檔。按「播放」再試一次")
     page.click("#nav-lib")
     row = page.locator(".song", has_text=SONGS[SID1])
     row.get_by_role("button", name="更多").click()

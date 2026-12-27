@@ -679,6 +679,34 @@ globalThis.fetch = realFetch;
   globalThis.fetch = before.fetch; c.decodeAudioData = before.decode; S.song = null; S.bufs = {}; S.key = 0;
 }
 
+// ---- 分軌載入失敗：說中文的原因和怎麼再試，不是瀏覽器的 Failed to fetch、EncodingError
+{
+  const c = ac() as any, before = c.decodeAudioData, down = () => Promise.reject(new TypeError("Failed to fetch"));
+  const ready = () => Promise.resolve(new Response('{"ready":true}', { headers: { "content-type": "application/json" } }));
+  S.song = { id: "s", title: "t", duration: 5 } as any; S.key = 0;
+  c.decodeAudioData = () => Promise.reject(new Error("Unable to decode audio data"));
+  for (const [audio, why] of [
+    [down, "連不上練唱台，請確認程式還開著"],
+    [async () => ({ ok: true, arrayBuffer: down }), "連不上練唱台，請確認程式還開著"],
+    [async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }), "分軌檔解不開"],
+  ] as const) {
+    globalThis.fetch = ((url: string) => url.includes("/audio/") ? audio() : ready()) as any;
+    await changeVariant(1, 1);
+    assert.equal(S.loadingText, `${why}。按「播放」再試一次`);
+  }
+  // 別的視窗換了 KEY，這個視窗在等的那一個被取消：不能一直停在進度、按「播放」變成暫停（Codex 審查）
+  const json = (x: unknown) => Promise.resolve(new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } }));
+  globalThis.fetch = ((url: string) => json(url.includes("/variant") ? { ready: false, job: "j" } : { id: "j", status: "cancelled", progress: 0, step: "轉換" })) as any;
+  S.wantPlay = true;
+  await changeVariant(2, 1);
+  assert.deepEqual([S.loadingText, S.loadingAudio, S.wantPlay], ["這個 KEY、速度的準備被取消了。按「播放」再試一次", false, false]);
+  // 連得上、讀內容時才斷線
+  globalThis.fetch = (async () => ({ ok: true, headers: new Headers({ "content-type": "application/json" }), json: down })) as any;
+  await changeVariant(3, 1);
+  assert.equal(S.loadingText, "連不上練唱台，請確認程式還開著。按「播放」再試一次");
+  globalThis.fetch = realFetch; c.decodeAudioData = before; S.song = null; S.bufs = {}; S.key = 0; S.loadingText = "";
+}
+
 // ---- 開歌讀資料途中目前的歌被刪掉：刪的是正在重開的這首就不開；途中按的是別首，照常開（review-hub）
 {
   const { nextTick } = await import("vue");

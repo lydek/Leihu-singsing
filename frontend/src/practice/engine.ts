@@ -1,7 +1,7 @@
 // 移植自 static/app.js 的「開啟歌曲」「播放」「混音」「原唱只給我聽」「歌詞」「繪圖」段。
 // 播放、繪圖每秒跑 60 次，照原版直接操作 DOM／canvas；按鈕、選單等畫面狀態放在 S（shallowReactive）讓 Vue 綁定。
 import { reactive, shallowReactive, watch } from "vue";
-import { api, toast } from "../lib/api";
+import { api, offline, toast } from "../lib/api";
 import { DLG, inField, spaceForButton } from "../lib/dialogs";
 import { closePops } from "../lib/pops";
 import { waitJob } from "../lib/jobs";
@@ -232,11 +232,11 @@ async function loadAudio() {
     S.loadingText = "解碼音訊…";
     const c = ac();
     const stems = await Promise.all(["lead", "back", "inst"].map(async s => {
-      const r = await fetch(`/api/songs/${id}/audio/${s}?${q}`, { signal });
+      const r = await fetch(`/api/songs/${id}/audio/${s}?${q}`, { signal }).catch(offline);
       if (!r.ok) throw new Error("讀不到分軌檔");
-      const b = await r.arrayBuffer();
+      const b = await r.arrayBuffer().catch(offline);
       if (req !== S.audioReq) throw new Error("已切換");   // 解碼停不下來：不要的不開始
-      return c.decodeAudioData(b);
+      return c.decodeAudioData(b).catch(() => { throw new Error("分軌檔解不開"); });
     }));
     if (!S.song || S.song.id !== id || req !== S.audioReq) return;
     S.bufs = { lead: stems[0], back: stems[1], inst: stems[2] };
@@ -244,10 +244,10 @@ async function loadAudio() {
     S.guide = renderGuide();
     S.loadingText = "";
   } catch (e: any) {
-    if (e.cancelled || req !== S.audioReq) return;   // 被新的切換取代：交給最新的那次處理（舊的失敗不能改掉新的狀態）
+    if (req !== S.audioReq) return;   // 被新的切換取代：交給最新的那次處理（舊的失敗不能改掉新的狀態）
     S.bufs = {};   // 載入失敗：不要繼續播放上一個 KEY／速度的分軌（畫面已經顯示新的）
-    S.loadingText = e.message;
-    if (S.wantPlay) { S.wantPlay = false; toast(e.message); }
+    S.loadingText = (e.cancelled ? "這個 KEY、速度的準備被取消了" : e.message.replace(/。$/, "")) + "。按「播放」再試一次";
+    if (S.wantPlay) { S.wantPlay = false; toast(S.loadingText); }
   } finally {
     if (req === S.audioReq) {
       S.loadingAudio = false; S.dirty = true;

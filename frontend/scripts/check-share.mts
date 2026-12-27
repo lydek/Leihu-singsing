@@ -54,5 +54,25 @@ assert.equal(pending.size, 1);
   shClose();
 }
 
+// ---- 試聽的音訊讀到一半斷線、解不開：說中文的原因，不是瀏覽器的 Failed to fetch
+{
+  const { ac } = await import("../src/practice/engine.ts");
+  const c = ac() as any, before = c.decodeAudioData, down = () => Promise.reject(new TypeError("Failed to fetch"));
+  c.decodeAudioData = () => Promise.reject(new Error("Unable to decode audio data"));
+  for (const [audio, why] of [
+    [down, "連不上練唱台，請確認程式還開著"],
+    [async () => ({ ok: true, arrayBuffer: down }), "連不上練唱台，請確認程式還開著"],
+    [async () => ({ ok: true, arrayBuffer: async () => new ArrayBuffer(0) }), "音訊解不開"],
+  ] as const) {
+    globalThis.fetch = ((url: string) => url.includes("/mixprep")
+      ? Promise.resolve(new Response('{"back":"/b","inst":"/i","vocal":"/v","start":0}', { headers: { "content-type": "application/json" } })) : audio()) as any;
+    openShare({ id: "t1", key: 2, speed: 1, acc: null });
+    for (let i = 0; i < 10; i++) await new Promise(r => setImmediate(r));
+    assert.equal(SHR.pvMsg, why);
+    shClose();
+  }
+  c.decodeAudioData = before;
+}
+
 console.log("分享試聽檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停
