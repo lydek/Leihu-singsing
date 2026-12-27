@@ -326,7 +326,7 @@ def test_align_job_does_not_block_key_and_speed_changes(app_module, monkeypatch)
 
 @pytest.mark.parametrize("path", ["unreliable", "keep_user", "keep_manual"])
 def test_step_lyrics_saves_words_on_every_path(app_module, lyr_song, monkeypatch, path):
-    """上游 14b2db1 的 save_words 放在 fork 的 step_lyrics 裡：辨識不可信、保留使用者歌詞、重開後保留手動版都照樣存逐字時間。"""
+    """上游 14b2db1 的 save_words 放在 fork 的 step_lyrics 裡：辨識不可信、保留線上歌詞、保留手動歌詞都照樣存逐字時間。"""
     import numpy as np
 
     import gpu_worker as G
@@ -341,7 +341,7 @@ def test_step_lyrics_saves_words_on_every_path(app_module, lyr_song, monkeypatch
     monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
     monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
     monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": path != "unreliable", "reasons": ["測試"]})
-    P.step_lyrics(lyr_song, {"_keep_manual": path == "keep_manual"}, lambda *a: None)
+    P.step_lyrics(lyr_song, {}, lambda *a: None)
     assert json.loads((lyr_song / P.WORDS_FILE).read_text("utf-8")) == [[1.0, 2.0, "辨識"]]
     if path != "unreliable":
         assert (lyr_song / "lyrics.lrc").read_text("utf-8") == "[00:01.00]使用者的歌詞\n"

@@ -1829,6 +1829,8 @@ def test_clear_key_needs_two_clicks(page):
         page.click("#cfg-clear-key")
     _expect()(page.locator("#cfg-clear-key")).to_have_count(0)   # 存好就關掉設定
     assert [b.get("clear_key") for b in sent] == [True]
+    # 品質一律自動：舊設定的 high／standard 存檔時改回 auto。標準品質的模型名稱畫面上沒有，不送，伺服器保留原本的
+    assert sent[0]["vocal_quality"] == sent[0]["karaoke_quality"] == "auto" and not {"separation_model", "karaoke_model"} & set(sent[0])
 
 
 def test_arrow_keys_with_a_modifier_do_not_seek(page):

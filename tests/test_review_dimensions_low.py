@@ -384,6 +384,18 @@ def test_hand_written_whisper_model_does_not_block_the_settings_page(cfg_client,
     assert client.post("/api/config", json={"whisper_model": "distil-large-v2"}).status_code == 400
 
 
+def test_settings_the_page_does_not_send_are_kept(cfg_client, monkeypatch):
+    """設定頁沒有標準品質的模型名稱，存檔時不送：設定檔裡的要留著。"""
+    import pipeline as P
+
+    client, saved = cfg_client
+    mine = {"separation_model": "my_sep.ckpt", "karaoke_model": "my_kara.ckpt"}
+    old = P.load_config()
+    monkeypatch.setattr(P, "load_config", lambda: {**old, **mine, "vocal_quality": "standard"})
+    assert client.post("/api/config", json={"vocal_quality": "auto", "low_memory": True}).status_code == 200
+    assert {k: saved[-1][k] for k in (*mine, "vocal_quality")} == {**mine, "vocal_quality": "auto"}
+
+
 @pytest.mark.parametrize("value", ["openai/whisper-large-v3", "C:/models/evil", "../x", 3, None, ["small"]])
 def test_whisper_model_outside_the_list_is_rejected(cfg_client, value):
     client, saved = cfg_client
