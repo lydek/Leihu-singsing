@@ -17,11 +17,11 @@ opencc-python-reimplemented==0.1.7
 anthropic==1.13.0
 audio-separator==0.47.0
 onnx2torch-py313==1.6.0
-imageio-ffmpeg==0.6.0
+imageio-ffmpeg==0.8.2
 yt-dlp
 pywebview==6.2.1
 pythonnet==3.2.1
-pillow==11.3.0
+pillow==13.0.0
 sudachipy==0.7.0
 sudachidict_small==20261015
 pypinyin==0.55.0
