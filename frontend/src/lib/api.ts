@@ -1,5 +1,7 @@
 import { reactive } from "vue";
 
+/** fetch、讀內容時斷線：瀏覽器給的是英文 Failed to fetch、network error；型別不變，mic.ts 靠它分辨斷線 */
+export const offline = (e: any): never => { throw e instanceof TypeError ? new TypeError("連不上練唱台，請確認程式還開著") : e; };
 // 同 static/app.js 的 api()：帶 json 就用 POST 送 JSON，回應不是 2xx 時丟出伺服器的錯誤訊息
 export async function api<T = any>(path: string, opts: RequestInit & { json?: unknown } = {}): Promise<T> {
   const { json, ...o } = opts;
@@ -8,9 +10,9 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
     o.headers = { "Content-Type": "application/json" };
     o.method = o.method || "POST";
   }
-  const r = await fetch(path, o).catch(e => { throw e instanceof TypeError ? new TypeError("連不上練唱台，請確認程式還開著") : e; });   // 瀏覽器給的是英文 Failed to fetch；型別不變，mic.ts 靠它分辨斷線
+  const r = await fetch(path, o).catch(offline);
   const ct = r.headers.get("content-type") || "";
-  const data = ct.includes("json") ? await r.json() : await r.text();
+  const data = await (ct.includes("json") ? r.json() : r.text()).catch(offline);
   if (!r.ok) throw Object.assign(new Error((data && data.error) || `請求失敗（${r.status}）`), { status: r.status });   // fork（F5）：附上狀態碼，呼叫端才分得出伺服器拒絕還是暫時連不上
   return data;
 }

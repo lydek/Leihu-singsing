@@ -1,7 +1,7 @@
 // 移植自 static/app.js 的「匯出／分享錄音（1.4）」段：
 // 歌聲＋合音＋伴奏的試聽混音（拉桿即時變化）、人聲美化／殘響、匯出 MP3／WAV／直式影片／成績卡、貼文文字與發佈
 import { reactive, watch } from "vue";
-import { api, toast } from "../lib/api";
+import { api, offline, toast } from "../lib/api";
 import { DLG } from "../lib/dialogs";
 import { waitJob } from "../lib/jobs";
 import { store } from "../lib/store";
@@ -59,9 +59,9 @@ function setBalance(b: any) {
   shApplyGains();
 }
 async function fetchBuf(url: string) {
-  const r = await fetch(url);
+  const r = await fetch(url).catch(offline);
   if (!r.ok) throw new Error("讀不到音訊");
-  return ac().decodeAudioData(await r.arrayBuffer());
+  return ac().decodeAudioData(await r.arrayBuffer().catch(offline)).catch(() => { throw new Error("音訊解不開"); });
 }
 export async function shPrepare(withBalance: boolean) {
   if (SH.sug == null) withBalance = true;   // 這筆錄音還沒拿到建議音量：切換效果也要一起算，偏移才套得上
