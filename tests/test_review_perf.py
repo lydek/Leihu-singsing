@@ -162,7 +162,7 @@ def test_claude_coach_does_not_hold_library_writer(take, monkeypatch, app_module
     assert r.status_code == 200, r.get_data(as_text=True)
     assert seen == [base]
     assert wrote == [base + 1]
-    assert json.loads((take / "t1.json").read_text("utf-8"))["coach"] == "建議"
+    assert json.loads((take / "t1.json").read_text("utf-8"))["coach"] == "建議" and "saved" not in r.get_json()
 
 
 def test_youtube_resolve_does_not_hold_library_writer(app_module, monkeypatch):
@@ -231,8 +231,149 @@ def test_claude_reply_not_written_after_adopting_another_library(take, monkeypat
         monkeypatch.setattr(C, "ask_text", lambda *a, **k: (adopted(), ("建議", {}))[1])
         r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
         assert r.status_code == 200, r.get_data(as_text=True)
-        assert r.get_json()["text"] == "建議"
+        assert (r.get_json()["text"], r.get_json().get("saved")) == ("建議", False)   # 沒有存：要說，畫面才會留著
         assert "coach" not in json.loads((take / "t1.json").read_text("utf-8"))
+
+
+@pytest.mark.parametrize("call", ["align", "coach"])
+def test_update_and_paid_claude_requests_exclude_each_other(take, monkeypatch, app_module, call):
+    """別的視窗在等付費的 Claude 結果時不能開始更新（安裝會關掉程式）；更新中也不送新的請求。失敗了要還回來。"""
+    import claude_api as C
+    import pipeline as P
+    from leihu.web import update as U
+
+    client, started, asked = app_module.app.test_client(), [], []
+    monkeypatch.setitem(U.UPDATE, "can_install", True)
+    monkeypatch.setitem(U.UPDATE, "state", "")
+    monkeypatch.setattr(U, "_download_and_install", lambda: started.append(1))
+
+    def ask(*a, **k):
+        asked.append(client.post("/api/update/install"))
+        raise P.UserError("連不上")
+
+    monkeypatch.setattr(C, "ask_tool", ask)
+    monkeypatch.setattr(C, "ask_text", ask)
+    url, body = f"/api/songs/{SID}/claude/{call}", {"text": "一\n二"} if call == "align" else {"take": "t1"}
+    assert "連不上" in client.post(url, json=body).get_json()["error"]
+    assert asked[0].status_code == 400 and "Claude 還沒處理完" in asked[0].get_json()["error"]
+    assert (started, U.UPDATE["state"]) == ([], "")
+    assert client.post("/api/update/install").status_code == 200 and U.UPDATE["state"] == "downloading"
+    r = client.post(url, json=body)
+    assert r.status_code == 400 and "正在更新" in r.get_json()["error"] and len(asked) == 1
+
+
+def test_the_same_take_is_not_analysed_twice_at_once(take, monkeypatch, app_module):
+    """別的視窗正在分析這筆錄音：第二次在付費之前就擋下，不會後回來的蓋掉先回來的。別筆照常；完成、失敗都要放開。"""
+    import claude_api as C
+    import pipeline as P
+
+    for f in ("t1.json", "t1.wav"):
+        shutil.copy(take / f, take / f.replace("t1", "t2"))
+    client, url, paid, during = app_module.app.test_client(), f"/api/songs/{SID}/claude/coach", [], []
+
+    def ask(*a, **k):
+        paid.append(1)
+        if len(paid) == 1:   # 第一次還在等回覆：同一筆再問一次，再問別筆，最後這次失敗
+            during.extend(client.post(url, json={"take": t}) for t in ("t1", "t2", "T1"))
+            raise P.UserError("連不上")
+        return "建議", {}
+
+    monkeypatch.setattr(C, "ask_text", ask)
+    assert "連不上" in client.post(url, json={"take": "t1"}).get_json()["error"]
+    assert during[0].status_code == 400 and "已經送給 Claude 了" in during[0].get_json()["error"]
+    assert (during[1].get_json()["text"], len(paid)) == ("建議", 2)
+    assert during[2].status_code == 400   # Windows 檔名不分大小寫：T1 就是 t1
+    for _ in range(2):   # 失敗過、完成過之後都可以再分析
+        assert client.post(url, json={"take": "t1"}).get_json()["text"] == "建議"
+
+
+def test_the_same_song_is_not_aligned_twice_at_once(song, monkeypatch, app_module):
+    """重新整理後又按、兩個視窗都按「用 Claude 對齊」：第二次在付費之前就擋下；失敗、完成後都可以再按。"""
+    import claude_api as C
+    import pipeline as P
+
+    client, url, paid, during = app_module.app.test_client(), f"/api/songs/{SID}/claude/align", [], []
+    body = {"text": "第一句\n第二句"}
+
+    def ask(*a, **k):
+        paid.append(1)
+        if len(paid) == 1:
+            during.extend(client.post(url, json=j) for j in (body, {**body, "take": "t1"}))   # 對齊不看 take
+            raise P.UserError("連不上")
+        return claude_reply(), {}
+
+    monkeypatch.setattr(C, "ask_tool", ask)
+    assert "連不上" in client.post(url, json=body).get_json()["error"]
+    assert all(r.status_code == 400 and "已經送給 Claude 了" in r.get_json()["error"] for r in during) and len(paid) == 1
+    for _ in range(2):
+        assert client.post(url, json=body).status_code == 200
+
+
+def test_wrong_line_count_from_claude_is_logged(song, monkeypatch, app_module, tmp_path):
+    """Claude 回的句數不對：已經付費，內容留在 logs/claude.log 才查得出原因。"""
+    import claude_api as C
+    import pipeline as P
+
+    monkeypatch.setattr(P, "DATA", tmp_path)
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句\n第三句"})
+    assert r.status_code == 400 and "歌詞有 3 句" in r.get_json()["error"]
+    log = (tmp_path / "logs" / "claude.log").read_text("utf-8")
+    assert "align stop=2/3 句" in log and repr(claude_reply())[:40] in log
+
+
+@pytest.mark.parametrize("first", ["先練第二句", ""], ids=["has text", "empty"])
+def test_paid_text_is_kept_when_asking_again_fails(monkeypatch, app_module, tmp_path, first):
+    """建議寫到一半就到長度上限，重問時斷線：第一次已經付費，寫出來的照樣給；什麼都沒寫出來才算失敗。"""
+    from types import SimpleNamespace as N
+
+    import claude_api as C
+    import pipeline as P
+
+    entry = {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
+    replies, limits = [(N(stop_reason="max_tokens", content=[N(type="text", text=first)]), entry)], []
+
+    def call(kwargs, *a):
+        limits.append(kwargs["max_tokens"])
+        if not replies:
+            raise P.UserError("連不上")
+        return replies.pop()
+
+    monkeypatch.setattr(P, "DATA", tmp_path)
+    monkeypatch.setattr(C, "_call", call)
+    if first:
+        text, got = C.ask_text("p", 100, "coach")
+        assert text.startswith(first) and "被截斷" in text and got == entry
+    else:
+        with pytest.raises(P.UserError, match="連不上"):
+            C.ask_text("p", 100, "coach")
+    assert limits == [100, 400]   # 真的有加長再問一次
+
+
+@pytest.mark.parametrize(("first", "second", "want"), [
+    ("寫到一半", "", "寫到一半……"),   # 重問的額度都花在思考：留著第一次寫出來的
+    ("寫到一半", "完整的建議", "完整的建議"),
+    ("", "完整的建議", "完整的建議"),
+    ("", "", None),
+])
+def test_empty_second_answer_does_not_replace_the_first(monkeypatch, app_module, tmp_path, first, second, want):
+    from types import SimpleNamespace as N
+
+    import claude_api as C
+    import pipeline as P
+
+    entry = {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
+    replies = [N(stop_reason=why, content=[N(type="thinking")] + ([N(type="text", text=t)] if t else []))
+               for t, why in ((first, "max_tokens"), (second, "end_turn" if second else "max_tokens"))]
+    monkeypatch.setattr(P, "DATA", tmp_path)
+    monkeypatch.setattr(C, "_call", lambda *a: (replies.pop(0), entry))
+    if want is None:   # 沒有內容不能當成建議存起來
+        with pytest.raises(P.UserError, match="沒有寫出內容"):
+            C.ask_text("p", 100, "coach")
+        return
+    text, got = C.ask_text("p", 100, "coach")
+    assert text.startswith(want) and ("被截斷" in text) == (not second)
+    assert (got["input_tokens"], got["cost_usd"]) == (2, 1.0)   # 兩次都有計費
 
 
 def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, app_module):
@@ -246,7 +387,7 @@ def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, a
     monkeypatch.setattr(C, "ask_text", ask_text)
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
     assert r.status_code == 200, r.get_data(as_text=True)
-    assert r.get_json()["text"] == "建議"
+    assert (r.get_json()["text"], r.get_json().get("saved")) == ("建議", False)
 
 
 def test_claude_coach_reply_survives_a_failed_write(take, monkeypatch, app_module):

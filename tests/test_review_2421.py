@@ -767,6 +767,39 @@ def test_cancelled_rescore_keeps_old_score(P, song, monkeypatch):
     assert json.loads((td / "t1.json").read_text("utf-8"))["status"] == "done"
 
 
+def test_failed_rescore_keeps_coach_written_meanwhile(P, song, monkeypatch):
+    """重新評分失敗、要寫回原因的時候，Claude 建議剛好存進來：兩個都要在。讀不出來的錄音資料不改寫。"""
+    import json
+    import threading
+
+    from leihu.web import takes
+
+    td, real, saving = _take(song), P.write_take_info, []
+
+    def write(*a):
+        if not saving:   # 失敗的那邊已經讀完、還沒寫：這時候存建議
+            t = threading.Thread(target=P.update_take_info, args=(td, "t1", lambda x: x.update(coach="付費的建議"), {}))
+            saving.append(t)
+            t.start()
+            t.join(0.5)   # 有鎖住的話要等這邊寫完才輪到它
+        return real(*a)
+
+    def broken(*a):
+        raise RuntimeError("讀不到錄音")
+
+    monkeypatch.setattr(P, "write_take_info", write)
+    monkeypatch.setattr(P, "score_take", broken)
+    with pytest.raises(RuntimeError):
+        takes._score(song, "t1", lambda *a: None)
+    saving[0].join(5)
+    info = json.loads((td / "t1.json").read_text("utf-8"))
+    assert (info["status"], info["error"], info["coach"]) == ("error", "評分失敗：讀不到錄音", "付費的建議")
+    (td / "t1.json").write_text("壞掉", "utf-8")
+    with pytest.raises(RuntimeError):
+        takes._score(song, "t1", lambda *a: None)
+    assert (td / "t1.json").read_text("utf-8") == "壞掉"
+
+
 def test_save_score_keeps_coach_written_meanwhile(P, song):
     import json
 

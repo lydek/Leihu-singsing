@@ -7,8 +7,8 @@ import { JOBS, pollJobs } from "./lib/jobs";
 import { loadSongs } from "./lib/library";
 import { app, applyYt, libShown, practiceShown } from "./lib/state";
 import { initLive, LIVE, setLive } from "./practice/live";
-import { endTap, flushLyrics, LP, lyricsAtRisk, usd } from "./practice/lyricsPanel";
-import { MIC, resendLost, takeAtRisk } from "./practice/mic";
+import { endTap, flushLyrics, lostAlign, lyricsAtRisk, usd } from "./practice/lyricsPanel";
+import { copyCoach, MIC, resendLost, takeAtRisk } from "./practice/mic";
 import { useArm } from "./lib/arm";
 import AboutView from "./views/AboutView.vue";
 import LibView from "./views/LibView.vue";
@@ -63,14 +63,14 @@ function navLib() {
   app.view = "lib";
 }
 // 錄音、歌詞還沒存好就離開會不見：先問。桌面版關視窗不會觸發 beforeunload，由 desktop.py 問，這裡先告訴它
-const risk = computed(() => takeAtRisk() || lyricsAtRisk());
+const risk = computed(() => takeAtRisk() || lyricsAtRisk() || (JOBS.paying ? "Claude 還沒處理完" : MIC.lostCoach ? "練習建議還沒存下來" : ""));
+// 付過費、只留在畫面上的結果：複製走之前，不能更新（會關閉程式）、不能換頁
+const lostPaid = () => MIC.lostCoach ? "練習建議還沒存下來：先按上方的「複製練習建議」" : lostAlign();
 let told = Promise.resolve();   // 一次講一件：pywebview 每次呼叫各開一個執行緒，同時送的話舊的可能後到
 const tellDesktop = () => { told = told.then(() => (window as any).pywebview?.api?.set_busy?.(risk.value)).catch(() => {}); };
 watch(risk, tellDesktop);
 addEventListener("pywebviewready", tellDesktop);
 addEventListener("beforeunload", e => { if (risk.value) e.preventDefault(); });
-// 付過費的對齊結果哪裡都沒存到，只留在畫面上：複製走之前，不能更新（會關閉程式）、不能換頁
-const lostAlign = () => LP.lost ? "對齊結果還沒存下來：先開一首歌，在「換歌詞」按「複製對齊結果」" : "";
 // 沒存到的錄音：放在導覽列，哪個畫面都按得到（那首歌不一定開著，也可能已經沒有歌開著）
 const { armed, confirm2, reset } = useArm();
 watch(() => MIC.lost.length, reset);   // 又多了沒存到的錄音：剛才按的那次「不要了」不算
@@ -79,7 +79,8 @@ async function openHelp(e: MouseEvent) {
   if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;   // 開在新視窗：這頁留著，照瀏覽器預設
   e.preventDefault();
   const busy = () => (MIC.recording ? "正在錄音：先按「■ 停止」再看說明" : MIC.uploading.length ? "錄音還在上傳，傳完再看說明"
-    : MIC.lost.length ? "有錄音還沒存到：先按上方的「再傳一次」或「不要了」，再看說明" : lostAlign() && `${lostAlign()}，再看說明`);
+    : MIC.lost.length ? "有錄音還沒存到：先按上方的「再傳一次」或「不要了」，再看說明"
+    : JOBS.paying ? "Claude 還沒處理完，好了再看說明" : lostPaid() && `${lostPaid()}，再看說明`);
   if (busy()) return toast(busy());
   endTap();
   if (!(await flushLyrics())) return;   // 歌詞沒存到（已經提示原因）：留在這頁，不要丟掉
@@ -115,7 +116,8 @@ async function updClick(e: MouseEvent) {
   e.preventDefault();
   if (/下載更新|正在安裝/.test(updText.value)) return;
   if (takeAtRisk()) return toast(`${takeAtRisk()}：存好再更新，更新會關閉程式`);
-  if (lostAlign()) return toast(`${lostAlign()}，再更新`, 5000);
+  if (JOBS.paying) return toast("Claude 還沒處理完：好了再更新，更新會關閉程式");
+  if (lostPaid()) return toast(`${lostPaid()}，再更新`, 5000);
   if (!updArmed.value) {
     updArmed.value = true;
     setTimeout(() => { updArmed.value = false; pollJobs(); }, 5000);
@@ -151,6 +153,7 @@ async function updClick(e: MouseEvent) {
     <button v-if="JOBS.st?.claude_ready" id="claude-chip" class="chip ok" title="查看 Claude 用量" @click="openSettings(true)">{{ claudeChip() }}</button>
     <button id="btn-settings" class="ghost" @click="openSettings(false)">設定</button>
     <div v-if="MIC.lost.length" id="take-lost" class="row" style="flex-basis:100%"><span>有 {{ MIC.lost.length }} 段錄音還沒存到</span><button id="take-resend" class="primary" @click="resendLost">再傳一次</button><button id="take-drop" class="ghost danger" @click="confirm2() && (MIC.lost.length = 0)">{{ armed ? "確定不要這些錄音？" : "不要了" }}</button></div>
+    <div v-if="MIC.lostCoach" id="coach-lost" class="row" style="flex-basis:100%"><span>練習建議還沒存下來</span><button id="copy-coach" class="primary" @click="copyCoach">複製練習建議</button></div>
   </header>
 
   <main>

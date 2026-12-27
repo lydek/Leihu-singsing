@@ -16,6 +16,7 @@ import pipeline as P
 import share as SH
 
 from .common import _no_store, _safe_name, body_field, jobs, json_body, use_variant, vjobs
+from .update import claude_request
 
 bp = Blueprint("takes", __name__)
 
@@ -66,13 +67,15 @@ def _score(d, tid, report):
     try:
         P.score_take(d, tid, report)
     except Exception as e:
-        j = d / "takes" / f"{tid}.json"
-        try:
-            info = json.loads(j.read_text("utf-8"))
+        why = f"評分失敗：{e}"
+        cancelled = isinstance(e, P.JobCancelled)
+
+        def failed(info):
             # 已經評分完成的錄音按「重新評分」又取消：原本的成績照舊，不改成失敗（不然不能試聽、分享）
-            if not (isinstance(e, P.JobCancelled) and info.get("status") in ("done", "empty")):
-                info.update(status="error", error=f"評分失敗：{e}")
-                P.write_take_info(j.parent, tid, info)   # fork（M7）：錄音已刪就不寫
+            if not (cancelled and info.get("status") in ("done", "empty")):
+                info.update(status="error", error=why)
+        try:   # 重讀和寫回在同一把鎖裡：不蓋掉剛存進去的 Claude 建議。讀不到（None）會丟例外，不寫；錄音已刪也不寫（M7）
+            P.update_take_info(d / "takes", tid, failed, default=None)
         except Exception:
             pass
         raise
@@ -302,6 +305,7 @@ def delete_take(sid, tid):
 
 
 @bp.post("/api/songs/<sid>/claude/coach")
+@claude_request("take")
 def claude_coach(sid):
     gen = P.library_gen()   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
     d = P.song_dir(sid)
@@ -330,13 +334,12 @@ def claude_coach(sid):
     text, usage = C.ask_text(prompt, 3000, "coach", title)
     # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，用新的 LIB。
     # 不用 song_dir：歌被刪了要照樣回傳建議（write_take_info 看到錄音不在就不寫）
-    more = {}
+    saved = False   # 換了歌曲庫、錄音刪掉了、寫不進去：都要說沒存到，畫面才會留著付過費的建議
     with P.library_writer_since(gen) as same:
         if same:   # 等回覆期間可能重新評分過：重讀、只補建議，不用舊資料蓋掉（A2：鎖由 update_take_info 拿）
             # fork（M7）：等 Claude 回覆期間錄音可能被刪掉，照樣回傳建議
             try:
-                P.update_take_info(P.LIB / sid / "takes", tid, lambda x: x.__setitem__("coach", text), default=t)
+                saved = P.update_take_info(P.LIB / sid / "takes", tid, lambda x: x.__setitem__("coach", text), default=t)
             except OSError as e:   # fork：檔案被別的程式開著、磁碟滿了、硬碟斷線：已經付費，不能回 500
                 P.log_error("claude coach save", e)
-                more = {"saved": False}
-    return jsonify(text=text, usage=usage, **more)
+    return jsonify(text=text, usage=usage, **({} if saved else {"saved": False}))

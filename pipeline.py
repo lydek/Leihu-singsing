@@ -2757,7 +2757,7 @@ def write_take_info(td: Path, take_id: str, info: dict) -> bool:
         return True
 
 
-def update_take_info(td: Path, take_id: str, fn, default: dict) -> bool:
+def update_take_info(td: Path, take_id: str, fn, default: dict | None) -> bool:
     """fork（A2）：在 _TAKE_LOCK 裡重讀錄音資料、交給 fn 就地修改再寫回（期間可能重新評分過，不用舊資料蓋掉）；
     讀不到就改用 default。錄音已經被刪掉就不寫，回傳 False。"""
     with _TAKE_LOCK:

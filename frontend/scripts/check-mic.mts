@@ -403,5 +403,50 @@ S.take = null;
   S.mic = null;
 }
 
+// 練習建議要付費：等 Claude 的時候算在 JOBS.paying（這時候不能更新），成功、失敗都要還回來；正在更新時不送
+{
+  const { coach } = await import("../src/practice/mic.ts"), { JOBS } = await import("../src/lib/jobs.ts");
+  const during: number[] = [];
+  let ok = true;
+  globalThis.fetch = (async (url: string) => { if (url.endsWith("/claude/coach")) during.push(JOBS.paying); return new Response(JSON.stringify(ok ? { text: "建議" } : { error: "連不上" }), { status: ok ? 200 : 500, headers: { "content-type": "application/json" } }); }) as any;
+  S.song = { id: "a" } as any; S.take = { id: "t" } as any;
+  await coach();
+  ok = false; await coach();
+  assert.deepEqual([during, JOBS.paying, MIC.coachBusy], [[1, 1], 0, false]);
+  JOBS.updating = true; toasts.length = 0;
+  await coach();
+  JOBS.updating = false;
+  assert.equal(during.length, 2);
+  assert.match(toasts.join(), /更新完再分析/);
+  // 沒能存進錄音的建議：等的時候換到別的錄音也留著，複製走才清掉；複製到一半又多一份，只清掉複製的
+  const { copyCoach } = await import("../src/practice/mic.ts");
+  let n = 0, copied = "", wrote = () => {};
+  globalThis.fetch = (async (url: string) => {
+    if (!url.endsWith("/claude/coach")) return new Response("{}", { headers: { "content-type": "application/json" } });
+    S.take = { id: "u" } as any; MIC.coach = "別筆的";
+    return new Response(JSON.stringify({ text: `建議${++n}`, saved: false }), { headers: { "content-type": "application/json" } });
+  }) as any;
+  const real = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: (t: string) => new Promise<void>(ok => { copied = t; wrote = ok; }) } } });
+  S.song = { id: "a", title: "歌一" } as any; S.take = { id: "t" } as any;
+  await coach();
+  assert.deepEqual([MIC.coach, MIC.lostCoach], ["別筆的", "〈歌一〉\n建議1"]);
+  const copying = copyCoach();
+  S.take = { id: "t" } as any; await coach();
+  assert.equal(MIC.lostCoach, "〈歌一〉\n建議1\n\n〈歌一〉\n建議2");
+  wrote(); await copying;
+  assert.deepEqual([copied, MIC.lostCoach], ["〈歌一〉\n建議1", "〈歌一〉\n建議2"]);
+  const again = copyCoach(); wrote(); await again;
+  assert.deepEqual([copied, MIC.lostCoach], ["〈歌一〉\n建議2", ""]);
+  // 連按兩下，等的時候又多一份：只清掉複製的那一份，沒複製過的留著
+  S.take = { id: "t" } as any; await coach();
+  const first = copyCoach(), wrote1 = wrote, second = copyCoach();
+  S.take = { id: "t" } as any; await coach();
+  wrote1(); await first; wrote(); await second;
+  assert.deepEqual([copied, MIC.lostCoach], ["〈歌一〉\n建議3", "〈歌一〉\n建議4"]);
+  MIC.lostCoach = "";
+  Object.defineProperty(globalThis, "navigator", real);
+}
+
 console.log("麥克風檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

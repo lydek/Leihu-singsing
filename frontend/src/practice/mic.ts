@@ -1,7 +1,7 @@
 // 移植自 static/app.js 的「麥克風與即時音高」段：麥克風、音量表與增益、每句評分、建議 KEY、錄音、錄音列表與評分
 import { markRaw, reactive } from "vue";
 import { api, libMoving, toast } from "../lib/api";
-import { isUpdating, pollJobs, waitJob } from "../lib/jobs";
+import { isUpdating, JOBS, pollJobs, waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
 import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
@@ -30,7 +30,7 @@ export const MIC = reactive({
   takes: [] as any[],
   last: "",   // 剛錄好的那筆：播放列多一個「看結果」
   tkOn: false, picked: new Set<string>(),
-  coach: "", coachBusy: false,
+  coach: "", coachBusy: false, lostCoach: "",
 });
 
 export const nsdf = new Float32Array(4096);   // export：給 scripts/check-mic.mts 比對直接算的結果
@@ -607,13 +607,22 @@ export async function selectTake(id: string) {
 export async function coach() {
   const t = S.take;
   if (!t) return;
-  const sid = S.song!.id;
+  if (isUpdating()) return toast("正在更新，裝好會自動關閉再開啟：更新完再分析");
+  const sid = S.song!.id, title = S.song!.title || sid;
   const same = () => S.song?.id === sid && S.take?.id === t.id;   // 等回應時換了錄音或歌：不蓋掉現在這筆的畫面
-  MIC.coachBusy = true; MIC.coach = "Claude 分析中…";
+  MIC.coachBusy = true; MIC.coach = "Claude 分析中…"; JOBS.paying++;
   try { const r = await api(`/api/songs/${sid}/claude/coach`, { json: { take: t.id } }); t.coach = r.text; if (same()) MIC.coach = r.text + (r.usage ? "\n\n" + usageLine(r.usage) : ""); pollJobs();
-    if (r.saved === false) toast("建議沒能存進這次錄音，要留著請先複製", 6000); }
+    if (r.saved === false) {   // 付過費：可能已經換到別的錄音，留著等複製
+      MIC.lostCoach += `${MIC.lostCoach && "\n\n"}〈${title}〉\n${r.text}`;
+      toast(`〈${title}〉的練習建議沒能存進錄音：要留著請按上方的「複製練習建議」`, 8000);
+    } }
   catch (e: any) { if (same()) MIC.coach = e.message; }
-  finally { if (same()) MIC.coachBusy = false; }
+  finally { JOBS.paying--; if (same()) MIC.coachBusy = false; }
+}
+export async function copyCoach() {
+  const text = MIC.lostCoach;
+  try { await navigator.clipboard.writeText(text); if (MIC.lostCoach.startsWith(text)) MIC.lostCoach = MIC.lostCoach.slice(text.length).trimStart(); toast("已複製練習建議"); }   // 等的時候又多了一份：留著；連按兩下：只清一次
+  catch { toast("沒有複製成功，請再按一次"); }
 }
 export async function deleteTake(id: string) {
   const sid = S.song!.id;

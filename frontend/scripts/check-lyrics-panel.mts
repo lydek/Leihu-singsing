@@ -451,6 +451,43 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   await flushLyrics();
 }
 
+// 付過費的對齊結果只留在畫面上：複製走之前不能再對齊（會蓋掉）；正在更新時不送；等 Claude 的時候算在 JOBS.paying
+{
+  let sent = 0, copied = "", during = 0, wrote = () => {};
+  globalThis.fetch = (async (url: string) => {
+    if (!url.endsWith("/claude/align")) return json({ jobs: [] });
+    sent++; during = JOBS.paying;
+    return sent === 3 ? new Response(JSON.stringify({ error: "連不上" }), { status: 500 }) : json({ lrc: `[00:01.00]結果${sent}`, saved: false, path: "", why: "歌詞檔正被別的程式使用", usage: null });
+  }) as any;
+  const real = Object.getOwnPropertyDescriptor(globalThis, "navigator")!;
+  Object.defineProperty(globalThis, "navigator", { configurable: true, value: { clipboard: { writeText: (t: string) => new Promise<void>(ok => { copied = t; wrote = ok; }) } } });
+  LP.ref = "正確";
+  await align();
+  assert.deepEqual([sent, LP.lost, during, JOBS.paying], [1, "[00:01.00]結果1", 1, 0]);
+  toasts.length = 0;
+  await align();
+  assert.deepEqual([sent, LP.lost, LP.alignBusy], [1, "[00:01.00]結果1", false]);
+  assert.match(toasts.join(), /「複製對齊結果」，再對齊/);
+  let copying = copyLost();
+  LP.lost = "[00:01.00]比較新的";   // 剪貼簿還沒寫完，又有新的結果：不清掉新的
+  wrote(); await copying;
+  assert.deepEqual([copied, LP.lost], ["[00:01.00]結果1", "[00:01.00]比較新的"]);
+  copying = copyLost(); wrote(); await copying;
+  assert.deepEqual([copied, LP.lost], ["[00:01.00]比較新的", ""]);
+  await align();
+  assert.deepEqual([sent, LP.lost], [2, "[00:01.00]結果2"]);   // 複製走了就能再對齊
+  LP.lost = "";
+  await align();
+  assert.deepEqual([sent, JOBS.paying, LP.alignBusy], [3, 0, false]);   // 失敗了也要還回來
+  JOBS.updating = true; toasts.length = 0;
+  await align();
+  JOBS.updating = false;
+  assert.equal(sent, 3);
+  assert.match(toasts.join(), /更新完再對齊/);
+  Object.defineProperty(globalThis, "navigator", real);
+  LP.alignState = "";
+}
+
 // ---- fork：自動校正等待期間歌詞換過了（自動對齊剛好做完）：舊的位移不能套上去
 {
   const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", aligned = old.replaceAll("[00:0", "[00:1"), puts: string[] = [];
