@@ -2108,6 +2108,55 @@ def test_paid_alignment_saved_nowhere_can_be_copied(page, lyrics):
     expect(page.locator("#update-chip")).to_contain_text("確定更新")
 
 
+def test_unsaved_coach_text_can_be_copied(page):
+    """付過費的練習建議沒能存進錄音：換到別首歌也還留著；複製之前不能更新、不能換到說明頁。"""
+    expect = _expect()
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.copied = t; } } })")   # 不動到真的剪貼簿
+    page.route("**/claude/coach", lambda r: r.fulfill(json={"text": "多練高音", "saved": False, "usage": None}))
+    _status(page, update={"latest": "9.9.9", "can_install": True, "state": "idle", "progress": 0, "url": "https://example.com"})
+    page.goto("/")
+    _open_song(page, SID1)
+    page.locator("#takes .take").first.click()
+    page.click("#coach")
+    expect(page.locator("#toast")).to_contain_text("「複製練習建議」")
+    page.click("#nav-lib")
+    _open_song(page, SID2)
+    for sel, what in (("#update-chip", "再更新"), ("#nav-help", "再看說明")):
+        page.click(sel)
+        expect(page.locator("#toast")).to_contain_text(f"「複製練習建議」，{what}")
+    expect(page.locator("#update-chip")).not_to_contain_text("確定更新")
+    assert "/static/help" not in page.url
+    page.click("#copy-coach")
+    expect(page.locator("#coach-lost")).to_have_count(0)
+    assert page.evaluate("window.copied") == f"〈{SONGS[SID1]}〉\n多練高音"
+    page.click("#update-chip")
+    expect(page.locator("#update-chip")).to_contain_text("確定更新")
+
+
+def test_no_update_or_help_while_claude_is_answering(page, lyrics):
+    """Claude 還在對齊（付過費）：不能更新、不能換到說明頁；回來之後就可以。"""
+    expect, held = _expect(), []
+    lyrics("[00:00.20]原本的")
+    page.route("**/claude/align", lambda r: held.append(r))
+    _status(page, update={"latest": "9.9.9", "can_install": True, "state": "idle", "progress": 0, "url": "https://example.com"})
+    installs: list[str] = []
+    page.route("**/api/update/install", lambda r: installs.append(r.request.method) or r.fulfill(json={}))
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-get")
+    page.click("#align")
+    expect(page.locator("#align-state")).to_contain_text("逐字比對中")
+    for sel, what in (("#update-chip", "好了再更新"), ("#nav-help", "好了再看說明")):
+        page.click(sel)
+        expect(page.locator("#toast")).to_contain_text(what)
+    expect(page.locator("#update-chip")).not_to_contain_text("確定更新")
+    assert not installs and "/static/help" not in page.url and len(held) == 1
+    held[0].fulfill(json={"lrc": "[00:00.50]對齊的", "saved": True, "usage": None})
+    expect(page.locator("#align-state")).to_contain_text("對齊完成")
+    page.click("#update-chip")
+    expect(page.locator("#update-chip")).to_contain_text("確定更新")
+
+
 @pytest.mark.parametrize("swap", [True, False], ids=["swap", "keep"])
 def test_replacing_lyrics_asks_when_another_window_saved(page, server, lyrics, swap):
     """這個視窗沒有改、別的視窗存過：匯入歌詞檔前要先問，不能直接蓋掉（外部審查第三輪）。"""

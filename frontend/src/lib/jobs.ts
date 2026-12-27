@@ -19,6 +19,7 @@ export const JOBS = reactive({
   stopping: new Set<string>(),              // 按了停止、等下一次輪詢的
   pausedNow: false,
   updating: false,                          // 按了更新、還在等伺服器回應
+  paying: 0,                                // 正在等 Claude（對齊、練習建議）：付過費，這時候關掉程式就拿不到結果
 });
 /** 正在更新：裝的時候會直接結束程式 */
 export const isUpdating = () => JOBS.updating || /downloading|installing/.test(JOBS.st?.update?.state);

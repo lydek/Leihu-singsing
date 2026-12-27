@@ -1,6 +1,7 @@
 """程式內更新：查 GitHub 最新版本、下載並執行安裝檔。"""
 from __future__ import annotations
 
+import contextlib
 import re
 import subprocess
 import sys
@@ -9,7 +10,7 @@ import threading
 import time
 from pathlib import Path
 
-from flask import Blueprint, jsonify
+from flask import Blueprint, jsonify, request
 
 import pipeline as P
 
@@ -27,6 +28,29 @@ _UPDATE_ASSET: dict = {}   # 新版安裝檔：name、url、size、digest
 
 
 _update_lock = threading.Lock()
+
+
+_claude_now: set[str] = set()   # 還在等 Claude 的付費請求（_update_lock 保護）
+
+
+@contextlib.contextmanager
+def claude_request(*fields: str):
+    """fork：等付費的 Claude 結果時不能更新（安裝會關掉程式），更新中也不送新的請求。
+    同一首歌的對齊、同一筆錄音的建議一次只送一個：兩個視窗都按、或重新整理後又按，會付兩次錢，後回來的建議還會蓋掉先回來的。
+    fields：除了網址，JSON 的哪幾欄不同才算不同的請求。畫面有各自的檢查，但管不到別的視窗。"""
+    body = request.get_json(force=True, silent=True)
+    key = repr((P.library_gen(), request.path, *(body.get(f) for f in fields if isinstance(body, dict)))).casefold()   # Windows 檔名不分大小寫
+    with _update_lock:
+        if UPDATE["state"] in ("downloading", "installing"):
+            raise P.UserError("正在更新，裝好會自動關閉再開啟：更新完再試")
+        if key in _claude_now:
+            raise P.UserError("這個已經送給 Claude 了，請等它回應")
+        _claude_now.add(key)
+    try:
+        yield
+    finally:
+        with _update_lock:
+            _claude_now.discard(key)
 
 
 ASSET_PREFIX = "https://github.com/lydek/Leihu-singsing/releases/download/"
@@ -124,6 +148,8 @@ def update_install():
         with _update_lock:
             if UPDATE["state"] in ("downloading", "installing"):
                 return jsonify(ok=True)
+            if _claude_now:
+                raise P.UserError("Claude 還沒處理完：好了再更新，更新會關閉程式")
             UPDATE.update(state="downloading", progress=0.0, error="")
     finally:
         _STORAGE_OP.release()

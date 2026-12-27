@@ -2,7 +2,7 @@
 // 跟拍打點、線上歌詞候選與搜尋、Claude 對齊、自動分配逐字時間、逐句調整視窗（/timing）
 import { reactive, shallowReactive } from "vue";
 import { api, libMoving, toast } from "../lib/api";
-import { isUpdating, pollJobs, waitJob } from "../lib/jobs";
+import { isUpdating, JOBS, pollJobs, waitJob } from "../lib/jobs";
 import { LIB, libGen, reprocessMax, setVocalMode } from "../lib/library";
 import { app, practiceShown } from "../lib/state";
 import { store } from "../lib/store";
@@ -65,6 +65,8 @@ const foreign = new Set<string>();
 const seen = (id: string, lrc: string) => { onServer.set(id, lrc); foreign.delete(id); };
 /** 關視窗、離開頁面會弄丟的歌詞；沒有就是空字串 */
 export const lyricsAtRisk = () => unsaved.size || LP.lost || (LP.tapOn && tap?.i) ? "歌詞還沒存好" : "";   // 打點打到一半的，打完或結束時才存
+/** 付過費的對齊結果哪裡都沒存到，只留在畫面上：複製走之前不能更新（會關閉程式）、換頁、再對齊一次（會蓋掉）；沒有就是空字串 */
+export const lostAlign = () => LP.lost ? "對齊結果還沒存下來：先開一首歌，在「換歌詞」按「複製對齊結果」" : "";
 /** 這首還沒存到的歌詞（沒有就是 undefined）：重新開這首時用這份，不用伺服器上的舊內容 */
 export const unsavedLyrics = (id: string) => { const p = unsaved.get(id); return p?.gen === libGen ? p.lrc : undefined; };
 export const LYR_SAVING = new Map<string, number>();   // fork（F7 審查）：每首歌還沒存完的歌詞次數；openSong 要開的這首還在存就等它
@@ -703,9 +705,11 @@ const pct = (r: number | null | undefined) => r == null ? "" : `，對到 ${Math
 export async function align() {
   const text = LP.ref.trim();
   if (!text) return toast("先貼上正確的歌詞");
+  if (lostAlign()) return toast(`${lostAlign()}，再對齊`, 5000);
+  if (isUpdating()) return toast("正在更新，裝好會自動關閉再開啟：更新完再對齊");
   const sid = S.song!.id, title = S.song!.title || sid, gen = libGen;
   const thinking = "Claude 逐字比對中（會仔細想，約 1～3 分鐘）…", t0 = Date.now();
-  LP.alignBusy = true; LP.alignDone = false; LP.alignState = thinking;
+  LP.alignBusy = true; LP.alignDone = false; LP.alignState = thinking; JOBS.paying++;
   const tick = window.setInterval(() => {   // 換歌後不把秒數寫進別首的面板
     if (S.song?.id === sid && libGen === gen) LP.alignState = `${thinking} ${Math.round((Date.now() - t0) / 1000)} 秒`;
   }, 1000);
@@ -731,10 +735,11 @@ export async function align() {
     if (S.song?.id === sid && libGen === gen) LP.alignState = e.message;
     else toast(`「${title}」對齊失敗：${e.message}`);   // 等待期間換了歌：不寫進別首的面板
   }
-  finally { clearInterval(tick); LP.alignBusy = false; }
+  finally { clearInterval(tick); LP.alignBusy = false; JOBS.paying--; }
 }
 export async function copyLost() {
-  try { await navigator.clipboard.writeText(LP.lost); LP.lost = ""; toast("已複製。貼到記事本存成 .lrc 檔，就可以用「匯入歌詞檔」換上", 10000); }
+  const text = LP.lost;
+  try { await navigator.clipboard.writeText(text); if (LP.lost === text) LP.lost = ""; toast("已複製。貼到記事本存成 .lrc 檔，就可以用「匯入歌詞檔」換上", 10000); }
   catch { toast("沒有複製成功，請再按一次"); }
 }
 const alignMsg = (m: any) => m.align_method === "mms"

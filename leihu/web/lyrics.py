@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+from types import SimpleNamespace
 
 from flask import Blueprint, jsonify, request
 
@@ -11,6 +12,7 @@ import claude_api as C
 import pipeline as P
 
 from .common import VERSION, _safe_name, body_field, jobs, json_body, num_arg, submit_back
+from .update import claude_request
 
 bp = Blueprint("lyrics", __name__)
 
@@ -177,6 +179,7 @@ def _ref_lines(body) -> list[str]:
 
 
 @bp.post("/api/songs/<sid>/claude/align")
+@claude_request()
 def claude_align(sid):
     """把使用者貼的正確歌詞對到歌聲上。
     2.4.3 精準版：Claude 直接逐字配對——正確歌詞的每個字對到辨識結果的第幾個字
@@ -260,6 +263,7 @@ def claude_align(sid):
     data, usage = C.ask_tool(prompt, tool, 48000, "align", meta.get("title", ""), think=True, model=model)
     res = data.get("lines") or []
     if len(res) != n:
+        C.log_raw("align", SimpleNamespace(stop_reason=f"{len(res)}/{n} 句", content=data))   # fork：已經付費，留下內容才查得出原因
         raise P.UserError(f"Claude 回傳了 {len(res)} 句，但歌詞有 {n} 句。再試一次。")
     anchors, hints, unsung = [], [], []
     for i, r in enumerate(res):

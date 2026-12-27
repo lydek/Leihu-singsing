@@ -207,18 +207,29 @@ def _call(kwargs: dict, purpose: str, song: str, no_think: bool = False, model_o
 
 def ask_text(prompt: str, max_tokens: int, purpose: str, song: str = "") -> tuple[str, dict]:
     """回傳文字。回覆被長度上限截斷時，自動用更大的上限重問一次（模型可能先花掉一部分在思考）。"""
+    def words(m) -> str:
+        return "".join(b.text for b in m.content if getattr(b, "type", "") == "text").strip()
+
     msg, entry = _call({"max_tokens": max_tokens, "messages": [{"role": "user", "content": prompt}]},
                        purpose, song)
     if getattr(msg, "stop_reason", "") == "max_tokens":
         log_raw(purpose, msg)
-        msg, e2 = _call({"max_tokens": max_tokens * 4, "messages": [{"role": "user", "content": prompt}]},
-                        purpose, song)
-        entry = {**e2,
-                 "input_tokens": entry["input_tokens"] + e2["input_tokens"],
-                 "output_tokens": entry["output_tokens"] + e2["output_tokens"],
-                 "cost_usd": None if entry["cost_usd"] is None or e2["cost_usd"] is None
-                 else round(entry["cost_usd"] + e2["cost_usd"], 6)}
-    text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text").strip()
+        try:
+            again, e2 = _call({"max_tokens": max_tokens * 4, "messages": [{"role": "user", "content": prompt}]},
+                              purpose, song)
+            entry = {**e2,
+                     "input_tokens": entry["input_tokens"] + e2["input_tokens"],
+                     "output_tokens": entry["output_tokens"] + e2["output_tokens"],
+                     "cost_usd": None if entry["cost_usd"] is None or e2["cost_usd"] is None
+                     else round(entry["cost_usd"] + e2["cost_usd"], 6)}
+            if words(again) or not words(msg):   # fork：第二次一個字都沒寫（都花在思考）：留著第一次寫出來的
+                msg = again
+        except P.UserError:   # fork：重問時斷線、額度用完：第一次已經付費，有寫出來的就照樣給
+            if not words(msg):
+                raise
+    text = words(msg)
+    if not text:   # fork：兩次都沒有內容：說明白，不要把空白當成建議存起來、蓋掉上次的
+        raise P.UserError("Claude 這次沒有寫出內容（費用已計入），請再按一次")
     if getattr(msg, "stop_reason", "") == "max_tokens":
         text += "……\n（回覆太長被截斷，可以再按一次重新分析）"
     return text, entry
