@@ -2110,19 +2110,6 @@ def lyric_quality(stats: list, words: list, d: Path, lines: list) -> dict:
     return q
 
 
-# on＝正在把上次關掉時沒做完的工作排回來（這段期間 process_song 建立的工作）
-RESTORING = threading.local()
-
-
-@contextlib.contextmanager
-def restoring():
-    RESTORING.on = True
-    try:
-        yield
-    finally:
-        RESTORING.on = False
-
-
 # 這次執行裡每首歌手動儲存歌詞的次數：內容和原本一樣的儲存也要分得出來
 MANUAL_SAVES: dict[str, int] = {}
 

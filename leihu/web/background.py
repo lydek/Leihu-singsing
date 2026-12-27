@@ -47,11 +47,10 @@ def prefetcher() -> None:
 def resume_downloads() -> None:
     """程式關掉時還在排隊的 YouTube 下載，重新開啟後自動接著排隊（失敗、取消的不會自動重試）。"""
     try:
-        with P.restoring():
-            for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
-                # fork：排回佇列時畫面已經能用，使用者可能先按了重新下載或加入新歌
-                if m["dl_state"] == "queued" and not jobs.song_queued_or_running(m["id"], kind="process"):
-                    yt_submit(m["id"], m["source_url"])
+        for m in sorted(P.pending_downloads(), key=lambda m: m.get("created") or 0):
+            # fork：排回佇列時畫面已經能用，使用者可能先按了重新下載或加入新歌
+            if m["dl_state"] == "queued" and not jobs.song_queued_or_running(m["id"], kind="process"):
+                yt_submit(m["id"], m["source_url"])
     except Exception as e:
         P.log_error("resume_downloads", e)
 
@@ -673,18 +672,17 @@ def restore_queue() -> None:
         # fork：排回來時畫面已經能用。使用者先排的工作已經包含同樣的步驟，就不再排舊的（會重做一次分離，
         # 或用一般設定蓋掉高品質的結果）；沒包含的照排，不能漏。ours：這裡自己排回去的，不算使用者排的
         ours: set[str] = set()
-        with P.restoring():
-            for it in saved:
-                try:
-                    sid, label = str(it["song"]), str(it["label"])
-                    before, need = _active_labels(sid), P.job_kind(label)["needs"]
-                    if need and need <= set().union(*(P.job_kind(x)["covers"] for i, x in before.items() if i not in ours)):
-                        continue
-                    _resubmit(sid, label)
-                    ours |= _active_labels(sid).keys() - before.keys()
-                    n += 1
-                except Exception as e:
-                    P.log_error("restore_queue", e)
+        for it in saved:
+            try:
+                sid, label = str(it["song"]), str(it["label"])
+                before, need = _active_labels(sid), P.job_kind(label)["needs"]
+                if need and need <= set().union(*(P.job_kind(x)["covers"] for i, x in before.items() if i not in ours)):
+                    continue
+                _resubmit(sid, label)
+                ours |= _active_labels(sid).keys() - before.keys()
+                n += 1
+            except Exception as e:
+                P.log_error("restore_queue", e)
         # 舊版留下的「精細分離排隊中」標記（佇列早就不見了）：清掉標記，不自動補排，
         # 免得一次冒出幾十首已經處理好的歌重跑；歌曲清單會改回「建議精細分離」按鈕，要做再按
         for m in P.list_songs():

@@ -327,19 +327,6 @@ def test_n1_job_restored_after_restart_keeps_manual_lyrics(song, queues, monkeyp
     fn(lambda *a: None)
     assert (song / "lyrics.lrc").read_text("utf-8") == mine
     assert "辨識" in (song / "lyrics_auto.lrc").read_text("utf-8")
-    assert not getattr(P.RESTORING, "on", False)
-
-
-def test_n1_resumed_downloads_are_marked_as_restored(monkeypatch, app_module):
-    import pipeline as P
-    from leihu.web import background as B
-
-    seen = []
-    monkeypatch.setattr(P, "pending_downloads", lambda: [{"id": "x", "dl_state": "queued", "source_url": "u"}])
-    monkeypatch.setattr(B, "yt_submit", lambda *a: seen.append(getattr(P.RESTORING, "on", False)))
-    B.resume_downloads()
-    assert seen == [True]
-    assert not getattr(P.RESTORING, "on", False)
 
 
 def test_n2_cancelled_jobs_leave_the_saved_queue_at_once(song, queues, monkeypatch, app_module, tmp_path):

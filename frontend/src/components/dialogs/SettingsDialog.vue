@@ -35,7 +35,7 @@ function tabKey(e: KeyboardEvent) {
 
 const cfg = reactive({
   key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, hotkeys: true, font: "huninn",
-  out: "", mon: "", sep: "", kara: "", kq: "auto", vq: "auto", hqv: "ep317", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: false, pitch: "", balance: "",
+  out: "", mon: "", hqv: "ep317", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: false, pitch: "", balance: "",
 });
 const st = ref<Record<string, any>>({});
 const shown = ref(false);
@@ -78,9 +78,6 @@ async function openSettings(focusUsage: boolean) {
   // 選到的裝置直接填；選項清單另外慢慢載入（可能要等麥克風權限），不擋住整個視窗，也不會回頭蓋掉剛改的選擇
   cfg.out = c.audio_out || ""; cfg.mon = c.monitor_out || "";
   fillOutDevices(cfg.out, cfg.mon);
-  cfg.sep = c.separation_model; cfg.kara = c.karaoke_model;
-  // 2.4.0（上游 96eea6f）：品質選單拿掉，一律自動（有顯示卡用高品質；舊設定的 high／standard 存檔時改回 auto）
-  cfg.kq = "auto"; cfg.vq = "auto";
   cfg.pauseLive = c.pause_while_streaming !== false;
   cfg.parallel = !!c.parallel_separation && st.value.parallel_ok !== false;   // 顯示卡記憶體不到 10 GB：不啟用（反而比較慢）
   cfg.kov = String(c.karaoke_overlap === 4 ? 4 : 2);
@@ -217,8 +214,9 @@ async function saveSettings(extra: Record<string, any> = {}) {
     await api("/api/config", { json: {
       anthropic_api_key: cfg.key, claude_model: cfg.model.trim(),
       whisper_model: cfg.whisper, lyrics_language: cfg.lang,
-      convert_to_taiwan: cfg.tw, auto_recognize_lyrics: cfg.autorec, global_hotkeys: cfg.hotkeys, font: cfg.font, audio_out: cfg.out, monitor_out: cfg.mon, separation_model: cfg.sep.trim(),
-      karaoke_model: cfg.kara.trim(), karaoke_quality: cfg.kq, vocal_quality: cfg.vq, pause_while_streaming: cfg.pauseLive, parallel_separation: cfg.parallel, karaoke_overlap: +cfg.kov, auto_fine: cfg.autofine, pitch_model: cfg.pitch,
+      convert_to_taiwan: cfg.tw, auto_recognize_lyrics: cfg.autorec, global_hotkeys: cfg.hotkeys, font: cfg.font, audio_out: cfg.out, monitor_out: cfg.mon,
+      karaoke_quality: "auto", vocal_quality: "auto",   // 2.4.0（上游 96eea6f）：品質選單拿掉，一律自動（舊設定的 high／standard 存檔時改回 auto）
+      pause_while_streaming: cfg.pauseLive, parallel_separation: cfg.parallel, karaoke_overlap: +cfg.kov, auto_fine: cfg.autofine, pitch_model: cfg.pitch,
       hq_vocal_model: cfg.hqv,
       low_memory: cfg.lowmem,   // fork：省記憶體模式
       compress_stems: cfg.compress,   // fork：新歌的分軌降位元
@@ -308,9 +306,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <div class="field"><span>分離品質</span>
           <div class="qual-box"><b>高品質</b><span id="qual-note" class="hint">{{ st.modules && !st.modules.cuda
             ? "這台電腦沒有偵測到可用的顯示卡（NVIDIA 或支援的 AMD 顯示卡），分離會自動改用標準模式（處理時會顯示原因）；裝好顯示卡和驅動後會自動改用高品質。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱模式」。"
-            : "有 NVIDIA 或支援的 AMD 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱模式」。" }}</span></div>
-          <select id="cfg-vq" v-model="cfg.vq" hidden aria-hidden="true"><option value="auto">自動</option></select>
-          <select id="cfg-kq" v-model="cfg.kq" hidden aria-hidden="true"><option value="auto">自動</option></select></div>
+            : "有 NVIDIA 或支援的 AMD 顯示卡時用高品質模型分離人聲、主唱與合音。沒有偵測到顯示卡時自動改用標準模式，處理時會顯示原因。多人輪流唱的歌，在歌曲庫那首歌或練唱畫面「⋯」按「重新分離…」，選「合唱模式」。" }}</span></div></div>
         <label class="field"><span>高品質人聲分離模型</span>
           <select id="cfg-hqv" v-model="cfg.hqv" :disabled="!st.hqv">
             <option value="ep317">ep317（預設，約 640 MB）</option>
@@ -331,9 +327,6 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <div class="field"><span>已經處理過的歌</span>
           <div><button id="cfg-upgrade" type="button" :disabled="upgrading" @click="upgrade">全部歌曲升級高品質分離</button></div>
           <span class="hint">把還沒用新模型處理的歌排進佇列，重新分離人聲與伴奏、重新分析旋律；歌詞、錄音、KEY 設定都保留。排在最後、直播中會暫停，可以放著慢慢跑（有顯示卡一首約 1～2 分鐘）。</span></div>
-        <!-- 2.4.0：標準品質的模型名稱不再顯示，值照舊保存 -->
-        <input id="cfg-sep" v-model="cfg.sep" type="text" hidden aria-hidden="true">
-        <input id="cfg-kara" v-model="cfg.kara" type="text" hidden aria-hidden="true">
       </div>
       <div :hidden="tab !== 'storage'" class="set-pane" data-pane="storage" id="set-pane-storage" role="tabpanel" aria-label="儲存空間">
         <div class="field"><span>儲存空間</span>
