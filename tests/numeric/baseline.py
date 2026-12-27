@@ -8,7 +8,7 @@ r"""錄一個版本在這台電腦上的數值基準（docs/refactor-port-plan.m
 - 異常：結束代碼不是 0、run.py 回報的問題（素材 sha256 不符、模型檔被改、想對外連線、沒開過子程式）、
   被測程式 logs/ 裡的錯誤紀錄）、log 裡的 Traceback／改用 CPU／改用標準模型／改在主程式裡執行／退回／卡住／逾時／
   記憶體不足、子程式載入了別份程式、同一版各次輸出不完全相同（compare.exact，第 2 次起都和第 1 次比）。沒有就寫「無」；
-- 第 1、2 次的差距表（compare.pair，參考用）與每次和標準答案的差距（compare.quality）；
+- 第 1、2 次的差距表（compare.pair；有步驟在顯示卡上跑時用它判定，見下面「穩定性」）與每次和標準答案的差距（compare.quality）；
 - --against=<版本>：這次的第 1 次和那個版本用同一個計畫、同一個標籤錄的第 1 次逐檔核對（重構前後是否等價）。
 報告和輸出在 tests/private/upstream/<版本>/numeric/<標籤>[-<計畫名稱>]/（不進 git）；
 摘要（不含音檔）寫到 tests/numeric/baselines/<版本>-<標籤>[-<計畫名稱>].json（進 git，給另一台電腦、之後的重構版對照）。
@@ -16,7 +16,7 @@ r"""錄一個版本在這台電腦上的數值基準（docs/refactor-port-plan.m
 
 用法（repo 根目錄，用已安裝版本的內嵌 Python）：
   <python> tests/numeric/baseline.py [git 參照，預設 v2.3.2] [--label=<這台電腦的名稱，例如 desktop-cpu>]
-  [--plan=<測試計畫 JSON，見 plan.py>] [--against=<版本>] [--timeout=<每次執行的秒數上限，預設 7200>] [--device=auto|cpu] [--floor-version=<上游版本，預設 v2.3.2>]
+  [--plan=<測試計畫 JSON，見 plan.py>] [--against=<版本>] [--timeout=<每次執行的秒數上限，預設 7200>] [--device=auto|cpu]
 --device=cpu：強制只用 CPU（CUDA_VISIBLE_DEVICES=-1），例如在有 NVIDIA 顯示卡的筆電上錄 CPU 基準；不能只靠 --label 區分。
 穩定性：所有步驟實際都在 CPU 上（看 [device]）時，各次輸出要逐檔完全相同；有任何一步在顯示卡上時，
   浮點運算順序本來就可能不同，改用差距表的門檻判斷，逐檔核對只列出來參考。
@@ -44,7 +44,6 @@ sys.path[:0] = [str(HERE), str(ROOT / "tests" / "contract")]
 import compare as C  # noqa: E402
 import plan as PLAN  # noqa: E402
 from compare_upstream import (  # noqa: E402
-    BASE,
     EXPORT_CLEANED,
     EXPORT_NOTES,
     LOG_ALERTS,
@@ -52,7 +51,6 @@ from compare_upstream import (  # noqa: E402
     _git,
     commit_of,
     export,
-    private_copy,
     ref_name,
     tools_dirty,
     write_summary,
@@ -195,68 +193,6 @@ def valid_runs(base: Path, logs: dict) -> list[int]:
     return out
 
 
-FLOOR_PACKAGES = ("torch", "onnxruntime", "onnxruntime-gpu", "onnxruntime-directml", "audio-separator",
-                  "faster-whisper", "ctranslate2", "torchcrepe")
-
-
-def floor_source(floor_path: Path, expect: dict, mode: str = "fixed",
-                 quality: str | None = "standard") -> tuple[dict | None, list[str]]:
-    """讀相似度下限，核對它能不能拿來判斷這一次：上游版本、固定條件（similarity.py --fixed）、標準模型、
-    錄的時候沒有異常，以及電腦、套件版本、模型、素材都和這一次一樣。回傳 (下限, 不能用的原因)。"""
-    if not floor_path.exists():
-        return None, [f"顯示卡路徑沒有同一台電腦的相似度下限（{floor_path.name}），穩定性沒有判定："
-                      "先在這台電腦用同一個 --label 跑 tests/numeric/similarity.py v2.3.2 --fixed"]
-    f = json.loads(floor_path.read_text("utf-8"))
-    why = []
-    if f.get("mode") != mode:
-        why.append(f"下限是 {f.get('mode') or 'normal'} 條件錄的，這次要的是 {mode}" +
-                   ("（固定條件的下限要用 similarity.py --fixed 錄）" if mode == "fixed" else ""))
-    if quality is not None and f.get("quality") != quality:
-        why.append(f"下限的分離品質是 {f.get('quality')}，這次是 {quality}")
-    if f.get("problems"):
-        why.append(f"下限錄的時候有 {len(f['problems'])} 項異常")
-    for key in ("cpu", "gpus"):
-        if (f.get("machine") or {}).get(key) != (expect.get("machine") or {}).get(key):
-            why.append(f"下限是在別台電腦錄的（{key} 不同）")
-    fe, ee = f.get("environment") or {}, expect.get("environment") or {}
-    why += [f"套件 {k} 版本不同：{fe.get(k)} vs {ee.get(k)}" for k in FLOOR_PACKAGES if fe.get(k) != ee.get(k)]
-    if f.get("models") != expect.get("models"):
-        why.append("模型檔的 sha256 和這一次不同")
-    if (f.get("inputs") or {}).get("sha256") != (expect.get("inputs") or {}).get("sha256"):
-        why.append("素材的 sha256 和這一次不同")
-    if (f.get("songs") or {}) != (expect.get("songs") or {}):  # 計畫裡的歌曲編號要對應到同一首歌
-        why.append("真實歌曲和錄下限時不同：編號對應的 sha256 不一樣")
-    return f, [f"相似度下限 {floor_path.name} 不能用：{w}" for w in why]
-
-
-def floor_check(rows: list[dict], floor_path: Path, expect: dict, mode: str = "fixed",
-                quality: str | None = "standard") -> list[str]:
-    """顯示卡路徑的穩定性：每一項不能比同一台電腦、同樣條件錄的相似度下限（上游自己跑多次的最差值）還差。
-    下限不存在、不能用、沒有這一項都算沒判定（列進異常），固定門檻不拿來判斷；沒有數字的項目（相同／不同）
-    是硬性條件，一定要通過。"""
-    f, why = floor_source(floor_path, expect, mode, quality)
-    if f is None or why:
-        return why
-    floor = f.get("floor", {})
-    out = []
-    for r in rows:
-        if r.get("num") is None:
-            if not r["ok"]:
-                out.append(f"{r['item']} {r['value']}")
-            continue
-        f = floor.get(r["item"])
-        vals = [float(v) for v in (f or {}).get("values", []) if v is not None and str(v) != "nan"]
-        if not vals:
-            out.append(f"相似度下限沒有「{r['item']}」，沒有判定")
-            continue
-        v = float(r["num"])
-        higher = any(k in r["item"] for k in ("SDR", "一致率"))
-        worst = min(vals) if higher else max(vals)
-        if v != v or (v < worst if higher else v > worst):
-            out.append(f"{r['item']} {r['value']}，比上游自己跑多次的最差值 {worst:g} 還差")
-    return out
-
-
 def device_report(logs: dict[str, str]) -> list[str]:
     """每一次各自的實際裝置；每次都一樣就只列一次並註明。"""
     per = {k: device_lines(v) for k, v in logs.items()}
@@ -338,11 +274,17 @@ def against_check(ref: str, sub: str, mine: Path, rj: dict, have_run1: bool) -> 
 def main() -> int:  # noqa: C901
     sys.stdout.reconfigure(encoding="utf-8")
     args = [a for a in sys.argv[1:] if not a.startswith("--")]
-    opt = dict(a[2:].split("=", 1) if "=" in a else (a[2:], "1") for a in sys.argv[1:] if a.startswith("--"))
+    opt = PLAN.options(sys.argv[1:], ("label=", "plan=", "against=", "timeout=", "device="))   # 次數和歌曲寫在計畫裡（plan.py）
     ref = args[0] if args else "v2.3.2"
-    label = opt.get("label") or platform.node().lower()
-    if "songs" in opt or "runs" in opt:
-        print("--songs、--runs 已改成測試計畫：--plan=<JSON>（次數和歌曲都寫在計畫裡，見 tests/numeric/plan.py）")
+    label, device = opt.get("label") or platform.node().lower(), opt.get("device", "auto")
+    try:
+        timeout = float(opt.get("timeout", TIMEOUT))
+    except ValueError:
+        timeout = 0
+    # 刪掉舊的 run1、run2 之前就要檢查完：標籤是路徑的話會刪到別的地方，其他填錯會白白刪掉上次錄好的。
+    # 秒數上限：Windows 等待用 32 位元的毫秒，超過 4294967 秒會繞回去，馬上就算逾時
+    if not re.fullmatch(r"\w[\w.-]*", label) or not 0.001 <= timeout <= 4e6 or device not in ("auto", "cpu"):
+        print(f"選項的值不對：--label={label}（只能是一個名稱）、--timeout={opt.get('timeout', TIMEOUT)}（秒數）、--device={device}（auto 或 cpu）")
         return 2
     plan = PLAN.load(opt["plan"], "numeric") if opt.get("plan") else None
     runs = plan["runs"] if plan else 2
@@ -375,8 +317,8 @@ def main() -> int:  # noqa: C901
         t0 = time.time()
         rc, late, stopped = run_logged(
             [sys.executable, "-I", str(HERE / "run.py"), str(code), str(INPUTS), str(MODELS), str(out)]
-            + ([f"--plan={plan['path']}", "--kind=numeric"] if plan else []) + [f"--device={opt.get('device', 'auto')}"],
-            base / f"run{i}.log", float(opt.get("timeout", TIMEOUT)),
+            + ([f"--plan={plan['path']}"] if plan else []) + [f"--device={device}"],
+            base / f"run{i}.log", timeout,
         )
         wall[i] = round(time.time() - t0, 1)
         logs[i] = (base / f"run{i}.log").read_text("utf-8", errors="replace")
@@ -404,17 +346,9 @@ def main() -> int:  # noqa: C901
             exact[i], pairs[i] = C.exact(base / "run1", base / f"run{i}"), C.pair(base / "run1", base / f"run{i}")
         except Exception as e:  # 比對本身出錯也要寫出報告
             problems.append(f"第 1 次和第 {i} 次比對時出錯：{type(e).__name__}: {e}"[:300])
-    # 下限一律用上游（--floor-version，預設 v2.3.2）在這台電腦錄的，不用被測版本自己的
-    floor_path = SUMMARY / f"{opt.get('floor-version', BASE)}-{label}-similarity-fixed.json"
-    if private_copy(floor_path).exists():  # 有真實歌曲時，逐首的下限只在本機的完整版
-        floor_path = private_copy(floor_path)
-    expect = {"machine": machine(), "environment": rj0.get("environment"), "models": rj0.get("models"),
-              "inputs": rj0.get("inputs"), "songs": rj0.get("songs")}
     for i in exact:
-        if not on_gpu:
-            problems += [f"第 1 次和第 {i} 次不完全相同：{r['item']} {r['value']}" for r in exact[i] if not r["ok"]]
-        else:
-            problems += [f"第 1 次和第 {i} 次：{m}" for m in floor_check(pairs[i], floor_path, expect)]
+        what, rows = ("超過差距表的門檻", pairs[i]) if on_gpu else ("不完全相同", exact[i])
+        problems += [f"第 1 次和第 {i} 次{what}：{r['item']} {r['value']}" for r in rows if not r["ok"]]
     pair = pairs.get(2, [])
     if not exact and runs >= 2:
         problems.append("少於兩次有效的執行，沒有做穩定性比對")
@@ -459,7 +393,7 @@ def main() -> int:  # noqa: C901
         *(used(base / f"run{ok_runs[0]}", {f"第 {i} 次": logs[i] for i in ok_runs}) if ok_runs
           else ["（沒有成功的執行）"]),
         "",
-        "穩定性判斷：" + ("有步驟實際在顯示卡上跑：和同一台電腦錄的相似度下限比（逐檔核對、固定門檻只供參考）"
+        "穩定性判斷：" + ("有步驟實際在顯示卡上跑：看差距表的門檻（逐檔核對只供參考）"
                           if on_gpu else "全部在 CPU 上，各次輸出要逐檔完全相同"),
         "",
         "## 同一版各次輸出逐檔核對（和第 1 次比）",
@@ -470,7 +404,7 @@ def main() -> int:  # noqa: C901
         *([f"## 和 {against['version']} 逐檔核對（兩邊的第 1 次）", "",
            f"{sum(r['ok'] for r in against['rows'])}／{len(against['rows'])} 個檔案完全相同", "",
            *C.table(against["rows"]), ""] if against else []),
-        "## 第 1、2 次的差距表（參考：逐檔核對通過時這裡一定全部通過）",
+        "## 第 1、2 次的差距表" + ("" if on_gpu else "（參考：逐檔核對通過時這裡一定全部通過）"),
         "",
         *(C.table(pair) if pair else ["（沒有做）"]),
         "",

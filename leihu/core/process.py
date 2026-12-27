@@ -1,4 +1,4 @@
-# 從 pipeline.py 搬出（tests/tools/split_moves.py）。
+# 從 pipeline.py 搬出。
 # pipeline._load_part 把這個檔案載入 pipeline 的命名空間，等於這段程式寫在 pipeline.py 裡；不能單獨 import。
 
 

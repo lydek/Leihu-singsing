@@ -3,8 +3,8 @@
 from pathlib import Path
 
 
-def test_app_imports_with_98_routes(app_module):
-    # 含 /api/debug/stacks；契約快照的路由涵蓋（101 條）不含它
+def test_app_imports_with_all_routes(app_module):
+    # CI 不跑契約快照，只靠這裡發現路由不見了；含 /api/debug/stacks
     rules = [r for r in app_module.app.url_map.iter_rules() if r.endpoint != "static"]
     assert len(rules) == 102
 

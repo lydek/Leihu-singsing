@@ -650,9 +650,8 @@ def test_contract_snapshot(tmp_path, app_module):
     blocked = {k: v for rec in result.values() for k, v in rec["files"].items() if "net_blocked" in k}
     assert not blocked, f"有案例對外連線（步驟 0 的快照不能連網）：{blocked}"
 
-    missing, n = uncovered_routes(app_module)
+    missing, _ = uncovered_routes(app_module)
     assert not missing, f"沒有案例的路由：{sorted(missing)}"
-    assert n == 101
 
     compare_snapshot(result, SNAPSHOT)
 

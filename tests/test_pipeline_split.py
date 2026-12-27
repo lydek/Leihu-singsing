@@ -3,9 +3,6 @@
 from __future__ import annotations
 
 import ast
-import os
-import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -15,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tests" / "tools"))
 import defmerge as D  # noqa: E402
 import split_check as C  # noqa: E402
-import split_moves as M  # noqa: E402
 
 
 def _text(p: Path) -> str:
@@ -71,11 +67,12 @@ def test_load_part_accepts_bom(app_module, tmp_path, monkeypatch):
 
 
 def test_part_header_is_a_comment():
-    """分出去的檔案開頭如果是字串，exec 時會蓋掉 pipeline 的 __doc__，所以 split_moves 寫的是註解。"""
+    """分出去的檔案開頭如果是字串，exec 時會蓋掉 pipeline 的 __doc__，所以寫成註解。"""
     g = {"__doc__": "pipeline"}
     exec(compile('"""part"""\nX = 1\n', "part.py", "exec"), g)  # noqa: S102
     assert g["__doc__"] == "part"
-    assert all(line.startswith("#") for line in M.HEADER.splitlines())
+    for n in C.part_names(_text(ROOT / "pipeline.py")):
+        assert ast.get_docstring(ast.parse(_text(ROOT / "leihu" / "core" / f"{n}.py"))) is None, n
 
 
 def test_loaded_parts_match_pipeline_calls(app_module):
@@ -154,83 +151,6 @@ def test_pipeline_names_complete(app_module):
             assert hasattr(P, nm), f"P.{nm}（{f}）"
             if f != "pipeline.py" and isinstance(getattr(P, nm), type(test_pipeline_names_complete) | type):
                 assert getattr(P, nm).__module__ == "pipeline", nm
-
-
-# ---------------------------------------------------------------- 搬移腳本與 AST 比對
-
-SAMPLE = ('"""模組說明。"""\nimport os\n\n# ---- 區塊\n\n'
-          "def a():\n    return 1\n\n\n"
-          "@staticmethod\ndef b():\n    return 2\n\n\n"
-          "try:\n    a()\nexcept Exception:\n    pass\n\n\n"
-          "def c():\n    return b()\n\n\n"
-          "def d():\n    return 4\n")
-
-
-def test_move_cuts_contiguous_block():
-    new, part = M.move(SAMPLE, "x", "b", "c")
-    assert '_load_part("x")' in new and "def b" not in new and "def a" in new and "def d" in new
-    assert new.index('_load_part("x")') < new.index("def d")
-    block = SAMPLE[SAMPLE.index("@staticmethod"):SAMPLE.index("    return b()") + len("    return b()")]
-    assert part == M.HEADER + "\n\n" + block + "\n"
-    assert C.compare(SAMPLE, {"pipeline.py": new, "leihu/core/x.py": part}, {"leihu/core/x.py"}) == []
-
-
-@pytest.mark.parametrize(("args", "msg"), [
-    (("x", "nope", "c"), "找不到"), (("x", "c", "b"), "前面"), (("x-y", "b", "c"), "識別字")])
-def test_move_rejects_bad_ranges(args, msg):
-    with pytest.raises(M.MoveError, match=msg):
-        M.move(SAMPLE, *args)
-
-
-def test_compare_catches_dropped_module_statement():
-    """Agy 審查 1：分出去的檔案掉了一段定義以外的敘述（載入時執行的 try），每個定義都還在，原本照樣回報相同。"""
-    new, part = M.move(SAMPLE, "x", "b", "c")
-    bad = part.replace("try:\n    a()\nexcept Exception:\n    pass\n\n\n", "")
-    assert bad != part
-    got = C.compare(SAMPLE, {"pipeline.py": new, "leihu/core/x.py": bad}, {"leihu/core/x.py"})
-    assert got == ["把 _load_part 換回原本的內容後，整份和搬移前不同（定義以外的敘述或順序變了）"]
-    assert C.reassemble(new, {"leihu/core/x.py": part}) == SAMPLE
-
-
-def test_compare_reports_changed_and_missing():
-    new, part = M.move(SAMPLE, "x", "b", "c")
-    assert C.compare(SAMPLE, {"pipeline.py": new, "leihu/core/x.py": part.replace("return 2", "return 3")},
-                     {"leihu/core/x.py"}) == ["b：內容和搬移前不同（leihu/core/x.py）"]
-    assert C.compare(SAMPLE, {"pipeline.py": new}, set()) == ["b：搬移後找不到", "c：搬移後找不到"]
-    # 方式二的模組只比 AST：註解、排版不同不算
-    mod = "def b():   # 方式二\n    return (2)\n"
-    assert C.compare("def b():\n    return 2\n", {"pipeline.py": "", "leihu/m.py": mod}, set()) == []
-
-
-def test_move_and_load_real_pipeline(tmp_path):
-    """在 pipeline.py 的副本上真的搬一段（分類：會讀執行中重新指派的 LIB），import 起來、名稱檢查、AST 比對都要對。"""
-    shutil.copy2(ROOT / "pipeline.py", tmp_path / "pipeline.py")
-    shutil.copytree(ROOT / "leihu", tmp_path / "leihu", ignore=shutil.ignore_patterns("__pycache__"))
-    base = _text(ROOT / "pipeline.py")
-    base_files = {f"leihu/core/{n}.py": _text(ROOT / "leihu" / "core" / f"{n}.py") for n in C.part_names(base)}
-    dest = M.run(tmp_path, "categories", "_cats_path", "save_categories")
-    assert dest == tmp_path / "leihu" / "core" / "categories.py"
-    files = C.tree_files(tmp_path)
-    names = C.part_names(files["pipeline.py"])
-    assert "categories" in names
-    parts = {f"leihu/core/{n}.py" for n in names}
-    assert C.compare(base, files, parts, base_files) == []
-    if base_files:   # 之前的步驟分出去的檔案被改到，也要抓得到
-        f = next(iter(base_files))
-        assert C.compare(base, {**files, f: files[f] + "\nX_EXTRA = 1\n"}, parts, base_files) != []
-    code = ("import pipeline as P, split_check as C\n"
-            "from pathlib import Path\n"
-            f"assert P._PARTS == {names!r}, P._PARTS\n"
-            "assert P._cats_path.__module__ == 'pipeline'\n"
-            "P.LIB = Path('elsewhere')\n"
-            "assert P._cats_path() == Path('elsewhere') / 'categories.json'\n"
-            "p = P.PARTS_DIR / 'categories.py'\n"
-            "assert C.unresolved(p.read_text('utf-8'), str(p), set(vars(P))) == []\n"
-            "print('ok')\n")
-    env = dict(os.environ, LIANTAI_DATA=str(tmp_path / "data"), PYTHONPATH=str(ROOT / "tests" / "tools"))
-    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, env=env, capture_output=True)
-    assert r.returncode == 0 and r.stdout.decode().strip() == "ok", r.stderr.decode("utf-8", "replace")[-800:]
-    ast.parse(dest.read_text("utf-8"))
 
 
 def test_installer_packs_parts():

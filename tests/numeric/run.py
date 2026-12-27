@@ -10,14 +10,13 @@
 - 分離固定用標準模型（vocal_quality、karaoke_quality＝standard），兩台電腦、有沒有顯示卡都用同一組模型；
 - 直播軟體偵測固定回傳沒有、不跑 nvidia-smi、不搜尋線上歌詞、不下載模型。
 
-相似度基準（similarity.py）另外用：
-- --normal：執行緒數、torchcrepe 隨機抖動都照平常（deterministic=False），量「上游自己跑多次」的自然差異；
+其他選項：
 - --quality=auto：分離品質照平常的 auto（顯示卡上會用高品質模型）；預設 standard；
-- --plan=<測試計畫 JSON> --kind=numeric|similarity：另外處理計畫裡那一段指定的真實歌曲（走匯入→分離→音高→歌詞），
+- --plan=<測試計畫 JSON>：另外處理計畫的 numeric 段落指定的真實歌曲（走匯入→分離→音高→歌詞），
   輸出資料夾和歌曲編號用計畫裡的編號（plan.py；路徑和 sha256 由計畫指定，不掃描資料夾）。
 
-用法：<python> tests/numeric/run.py <程式碼資料夾> <素材資料夾> <模型資料夾> <輸出資料夾> [--normal] [--quality=auto]
-  [--plan=<測試計畫 JSON> --kind=numeric|similarity]
+用法：<python> tests/numeric/run.py <程式碼資料夾> <素材資料夾> <模型資料夾> <輸出資料夾> [--quality=auto]
+  [--plan=<測試計畫 JSON>]
 """
 
 from __future__ import annotations
@@ -36,12 +35,10 @@ import plan as PLAN  # noqa: E402
 from sandbox import Sandbox  # noqa: E402
 
 args = [a for a in sys.argv[1:] if not a.startswith("--")]
-opt = dict(a[2:].split("=", 1) if "=" in a else (a[2:], "1") for a in sys.argv[1:] if a.startswith("--"))
+opt = PLAN.options(sys.argv[1:], ("plan=", "quality=", "device="))
 code, inputs, models, out = (Path(a).resolve() for a in args[:4])
-if "songs" in opt:  # 舊參數：掃描資料夾，已改成測試計畫
-    sys.exit("--songs 已改成 --plan=<測試計畫 JSON> --kind=numeric|similarity（tests/numeric/plan.py）")
-SONGS = PLAN.load(opt["plan"], opt.get("kind", "numeric"))["songs"] if opt.get("plan") else []
-BOX = Sandbox(code, models, "[numeric]", deterministic="normal" not in opt, device=opt.get("device", "auto"))
+SONGS = PLAN.load(opt["plan"], "numeric")["songs"] if opt.get("plan") else []
+BOX = Sandbox(code, models, "[numeric]", deterministic=True, device=opt.get("device", "auto"))
 P, SH = BOX.P, BOX.SH
 cond = BOX.cond
 

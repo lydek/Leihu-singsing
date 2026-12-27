@@ -12,12 +12,13 @@
   - **2026-12-13 起舊前端（`static/index.html`、`static/app.js`）凍結，不再同步上游**；2026-12-14 從這個分支刪除。
     - 上游前端改了什麼，一律用 2.2 的指令看上游 tag 之間的差異。這是上游自己的檔案，這個分支刪掉了也照樣看得到。
     - 判斷後直接移植到 `frontend/src`。
-    - 同步時 `defmerge.py --next`（或單次合併加 `--all`）會把這兩個檔案列為「手動」並附上同一個 `git diff`，`upstream_map.py` 的報告也會列出，提醒回來這裡處理。`defmerge.py` 單次合併不加 `--all` 時只處理後端，不會提醒。
+    - 同步時 `defmerge.py --next`（或單次合併加 `--all`）會把這兩個檔案列為「手動」並附上同一個 `git diff`，提醒回來這裡處理。`defmerge.py` 單次合併不加 `--all` 時只處理後端，不會提醒。
     - `compare_upstream.py <新版本> --leak` 在 `frontend/UPSTREAM` 還沒看到新版本、上游又改了這些檔案時算一項漏移。看完改 `frontend/UPSTREAM`（2.1）才會過。
   - 2.4.2 以前的移植照的是這個分支的 `static/app.js`，fork 的修正已經一起帶過來；之後 fork 的修正只改 `frontend/src`。要看刪除前的舊前端：`git show cd3f500:static/app.js`。
   - 後端的同步流程在 `docs/refactor-port-plan.md` 3.21，工具是 `tests/tools/defmerge.py`、`tests/contract/compare_upstream.py`。
 - 新前端需要的後端改動：`leihu/web/__init__.py` 的 `create_app()` 裡的 `mimetypes.add_type("text/javascript", ".js")`（ES module 在 Windows 登錄檔把 `.js` 設成 `text/plain` 時會被拒絕執行）。同步上游時不要蓋掉這行。
 - 樣式：`main.ts` 直接 `import "../../static/style.css"`。上游改了 `style.css`，`defmerge.py` 照常三方合併進 `static/style.css`（沒凍結），重新建置就生效。
+  - `compare_upstream.py --leak` 不逐行比它；上游改了它，也要看過、改 `frontend/UPSTREAM`（2.1）才會過。
   - 給新元素用的規則，要等那個元素移植過來才會套用。
 - 新前端保留原版的元素 id，每個模組開頭都寫「移植自 static/app.js 的「○○」段」。這兩點就是找對應位置的線索。
 
@@ -34,7 +35,7 @@
 
 ```bash
 git log --reverse --format="%h %s" "$(cat frontend/UPSTREAM)..<新版本>" -- static/
-git diff "$(cat frontend/UPSTREAM)..<新版本>" -- static/index.html static/app.js static/help.html
+git diff "$(cat frontend/UPSTREAM)..<新版本>" -- static/index.html static/app.js static/help.html static/style.css
 ```
 
 範圍要加引號：PowerShell 不加引號時會把它拆成兩個參數，`git diff` 以 exit 129 失敗。
@@ -43,7 +44,7 @@ git diff "$(cat frontend/UPSTREAM)..<新版本>" -- static/index.html static/app
 
 ### 2.3 找到新前端的對應位置
 
-建議寫一支小工具 `frontend/scripts/upstream_map.py`（想法同 `tests/tools/upstream_map.py`），對每個 hunk 輸出「該看哪個檔」。
+建議寫一支小工具 `frontend/scripts/upstream_map.py`，對每個 hunk 輸出「該看哪個檔」。
 
 | 上游檔案 | hunk 的定位方式 | 對到新前端 |
 |---|---|---|
@@ -137,6 +138,6 @@ renderQueue      → views/LibView.vue（#live-queue）
 
 ## 5. 沒有涵蓋的部分
 
-- `static/help.html` 由 `frontend/src/help/*.vue` 建置產生（`npm run build`，產物要 commit）。上游改了說明頁，照同樣的「已有／移植／不要」判斷，移植到 `.vue` 再重新建置；`compare_upstream.py --leak` 不逐行比這個檔，改成檢查 `frontend/UPSTREAM` 有沒有看到新版本（第 1 節）。`defmerge.py`、`upstream_map.py` 也不合併它（列為手動），不然衝突標記會寫進建置產物。
+- `static/help.html` 由 `frontend/src/help/*.vue` 建置產生（`npm run build`，產物要 commit）。上游改了說明頁，照同樣的「已有／移植／不要」判斷，移植到 `.vue` 再重新建置；`compare_upstream.py --leak` 不逐行比這個檔，改成檢查 `frontend/UPSTREAM` 有沒有看到新版本（第 1 節）。`defmerge.py` 也不合併它（列為手動），不然衝突標記會寫進建置產物。
 - `/overlay`、`/timing` 這類伺服器頁面不屬於新前端。
 - 第 2 節建議的兩支工具（`frontend/scripts/upstream_map.py`、`check_parity.py`）還沒有建立；id 對照這次是用一次性的指令跑的。
