@@ -276,7 +276,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
         <div class="field hk-field">
           <label class="row"><input id="cfg-hotkeys" v-model="cfg.hotkeys" type="checkbox"> 全域快捷鍵：練唱台不在最前面時也能用（Stream Deck、巨集鍵盤可以直接綁）</label>
           <div id="hk-list" class="hk-list">
-            <div v-for="a in HK.data?.actions || []" :key="a.id" class="hk-row">
+            <div v-for="a in HK.data?.actions || []" :key="a.id" class="hk-row" role="group" :aria-label="a.label">
               <span class="lb">{{ a.label }}</span>
               <button class="hk-key" :class="{ rec: HK.cap === a.id }" @click="hkStart(a.id)">{{ HK.cap === a.id ? "請按下組合鍵…（Esc 取消）" : hkLabel(HK.data!.current[a.id]) }}</button>
               <button class="ghost hk-def" title="改回預設" @click="hkSave(a.id, a.default)">預設</button>
@@ -348,7 +348,7 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
           </div>
           <div><button id="st-open" type="button" @click="DLG.storage = true">搬移到其他位置…</button></div>
           <div id="storage-old">
-            <div v-for="p in STORE.loc?.old || []" :key="p" class="row"><span class="hint">搬移前的舊位置還留著：{{ p }}</span><button type="button" class="ghost danger" @click="confirm2(`old:${p}`) && deleteOld(p)">{{ armed === `old:${p}` ? "確定永久刪除？" : "刪除舊位置" }}</button></div>
+            <div v-for="p in STORE.loc?.old || []" :key="p" class="row" role="group" :aria-label="p"><span class="hint">搬移前的舊位置還留著：{{ p }}</span><button type="button" class="ghost danger" @click="confirm2(`old:${p}`) && deleteOld(p)">{{ armed === `old:${p}` ? "確定永久刪除？" : "刪除舊位置" }}</button></div>
           </div></div>
       </div>
       <div :hidden="tab !== 'claude'" class="set-pane" data-pane="claude" id="set-pane-claude" role="tabpanel" aria-label="Claude">

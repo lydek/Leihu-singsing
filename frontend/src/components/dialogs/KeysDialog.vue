@@ -12,7 +12,7 @@ watch(() => DLG.keys, on => { if (on) numLyr.value = store.get("numLyr", true); 
 
 <template>
   <!-- 鍵盤事件不往外傳：在這裡按的鍵不會觸發練唱畫面的快捷鍵（Esc 也不經過 lib/dialogs.ts，由原生 cancel 關閉） -->
-  <ModalDialog id="keys-dlg" :open="DLG.keys" fallback-focus="#more-btn" aria-labelledby="keys-title" @keydown.stop @close="DLG.keys = false">
+  <ModalDialog id="keys-dlg" :open="DLG.keys" closedby="any" fallback-focus="#more-btn" aria-labelledby="keys-title" @keydown.stop @close="DLG.keys = false">
       <h1 id="keys-title">快捷鍵</h1>
       <table class="keys-tbl">
         <tr><td><kbd>空白鍵</kbd></td><td>播放／暫停（跟拍打點時是打點）</td></tr>

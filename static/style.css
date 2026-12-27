@@ -274,7 +274,7 @@ textarea { width: 100%; min-height: 160px; resize: vertical; font-family: var(--
 .detail .line > button:first-child { display: block; min-width: 0; overflow: hidden; text-overflow: ellipsis; text-align: left; }
 .coach { white-space: pre-wrap; font-size: 13.5px; line-height: 1.7; padding: 10px; background: var(--bg); border-radius: 8px; }
 .rec { color: var(--bad); }
-.rec.live { background: var(--bad); color: #fff; border-color: var(--bad); }
+.rec.live { background: var(--bad); color: var(--panel); border-color: var(--bad); }
 .tapbox { padding: 10px; border-radius: 8px; background: var(--bg); display: grid; gap: 6px; }
 .tapbox .next { font-family: var(--lyric); font-size: 20px; }
 
@@ -429,7 +429,7 @@ dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不�
 
 /* 1.4.3：關閉旋律時只看歌詞（五行） */
 .lyr-more { display: none; }
-.stage.nomel .roll-wrap, .stage.nomel .split { display: none; }
+.stage.nomel .split { display: none; }
 .stage.nomel .lyr { border-top: 0; min-height: clamp(320px, 56vh, 640px); display: flex; flex-direction: column; justify-content: center; gap: .35em; padding-top: 28px; padding-bottom: 28px; }
 .stage.nomel .lyr-more { display: block; }
 .stage.nomel .lyr-prev { font-size: calc(20px * var(--ls)); }
@@ -470,6 +470,8 @@ dialog:modal { overscroll-behavior: contain; }   /* 在對話框裡捲到底不�
 .judge .great .g { color: #47d18c; }
 .judge .good .g { color: #5cb2ef; }
 .judge .miss .g { color: #9aa3ad; }
+/* fork：上面的亮色是配深色底的，淺色主題看不清楚 */
+@media (prefers-color-scheme: light) { .judge .perfect .g { color: #8a6100; } .judge .great .g { color: #17744a; } .judge .good .g { color: #1d78bb; } .judge .miss .g { color: #5b6672; } }
 @keyframes jpop { 0% { transform: scale(.5); opacity: 0; } 12% { transform: scale(1.18); opacity: 1; } 24% { transform: scale(1); }
   75% { opacity: 1; transform: translateY(0); } 100% { opacity: 0; transform: translateY(-8px); } }
 
@@ -497,7 +499,7 @@ body.live #view-practice > .panels, body.live #back, body.live #p-chips { displa
 body.live .p-head { margin: 0; }
 body.live .p-head h1 { font-size: 20px; }
 body.live .stage { flex: 1; display: flex; flex-direction: column; min-height: 0; }
-body.live .stage .roll-wrap, body.live .stage .split { display: none; }
+body.live .stage .split { display: none; }
 body.live .stage .lyr { flex: 1; min-height: 0; overflow: hidden; border-top: 0; display: flex; flex-direction: column; justify-content: center; gap: .35em; padding: 24px 72px; }
 @media (max-height: 700px) { body.live .stage .lyr { padding: 8px 72px; } }   /* 矮視窗：只縮上下留白；左右照舊，避開右上角的 A−／A＋ */
 body.live .stage .lyr-more { display: block; }
@@ -644,6 +646,11 @@ body.live .transport > .ab, body.live .transport > .ab-slot { display: none; }
   background: var(--panel); color: var(--ink); border: 1px solid var(--accent);
   box-shadow: 0 6px 24px rgba(0, 0, 0, .35); pointer-events: none; transition: opacity .4s; }
 .roll-notice[hidden] { display: none; }
+/* fork：旋律區收起來時（隱藏旋律、直播模式），載入進度和提示改放在歌詞上方的中間；不擋 A−／A＋ */
+:is(.stage.nomel, body.live .stage) .roll-wrap { display: contents; }
+:is(.stage.nomel, body.live .stage) .roll-wrap > :not(.loading, .roll-notice) { display: none !important; }
+:is(.stage.nomel, body.live .stage) .loading { inset: 0 0 auto; margin: 0 auto; width: fit-content; max-width: calc(100% - 180px); padding: 6px 12px; background: var(--panel); z-index: 4; pointer-events: none; display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+:is(.stage.nomel, body.live .stage) .roll-notice { top: 6px; transform: translateX(-50%); }
 .roll-notice.fade { opacity: 0; }
 
 /* 2.4.4：幾百首歌時，畫面外的歌先不排版，歌曲庫開啟和切換比較快 */

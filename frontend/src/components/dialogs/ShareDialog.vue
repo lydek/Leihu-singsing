@@ -18,7 +18,7 @@ const val = (e: Event) => +(e.target as HTMLInputElement).value;
 </script>
 
 <template>
-  <ModalDialog id="share" class="share-sheet" :open="DLG.share" closedby="any" aria-labelledby="share-title" @close="SHR.busy || shClose()">
+  <ModalDialog id="share" class="share-sheet" :open="DLG.share" closedby="any" :data-busy="SHR.busy || null" aria-labelledby="share-title" @close="SHR.busy || shClose()">
       <h1 id="share-title">匯出／分享這次演唱</h1>
       <p class="hint">把你的歌聲和合音、伴奏混在一起（不含原唱與導引音），用的是錄音當時的 KEY 和速度。音量已自動平衡成建議值，可以邊聽邊調。</p>
       <div class="share-mix">
@@ -59,7 +59,7 @@ const val = (e: Event) => +(e.target as HTMLInputElement).value;
       <div class="row"><button id="sh-go" class="primary" :disabled="SHR.busy" @click="shExport">匯出</button><span id="sh-msg" class="hint">{{ SHR.msg }}</span></div>
       <div v-show="SHR.done" id="sh-done" class="share-done">
         <div id="sh-files">
-          <div v-for="f in SHR.files" :key="f" class="file"><button class="ghost" @click="reveal(f)">顯示檔案</button><span>{{ f.split(/[\\/]/).pop() }}</span></div>
+          <div v-for="f in SHR.files" :key="f" class="file" role="group" :aria-label="f.split(/[\\/]/).pop()"><button class="ghost" @click="reveal(f)">顯示檔案</button><span>{{ f.split(/[\\/]/).pop() }}</span></div>
         </div>
         <div class="field"><span>貼文文字（可以修改後複製）</span><textarea ref="capEl" id="sh-caption" aria-label="貼文文字" v-model="SHR.caption" rows="3"></textarea>
           <div class="row"><button id="sh-copy" class="ghost" @click="shCopy(capEl)">複製文字</button></div></div>

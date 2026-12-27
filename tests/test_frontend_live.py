@@ -37,7 +37,7 @@ def _keys(listener: str, env: str, presses: str) -> dict:
 let handler = null;
 const document = { addEventListener: (t, f) => { if (t === "keydown") handler = f; }, activeElement: null };
 const el = (tag, keyboard) => ({ tagName: tag,
-  matches: sel => /button/.test(sel) && tag === "BUTTON" && (!sel.includes(":focus-visible") || keyboard) });
+  matches: sel => (/button/.test(sel) && tag === "BUTTON" || /checkbox/.test(sel) && tag === "INPUT") && (!sel.includes(":focus-visible") || keyboard) });
 function press(code, target, repeat = false) {
   document.activeElement = target;
   let prevented = false;
@@ -50,12 +50,13 @@ function press(code, target, repeat = false) {
 
 def test_timing_window_space_on_a_keyboard_focused_button():
     """滑鼠最後按的按鈕（pointerFocus）照舊播放／暫停，其他按鈕是按那個按鈕；實際瀏覽器裡的行為見 e2e
-    test_timing_window_space_on_buttons（Chromium 在按鍵當下讓滑鼠點過的按鈕也變成 :focus-visible，這裡模擬不到）。"""
-    env = 'const sent = [];\nconst send = c => sent.push(c.a);\nconst BTN = ":is(button, summary, [role=button])";\nlet pointerFocus = null;\n'
+    test_timing_window_space_on_buttons（Chromium 在按鍵當下讓滑鼠點過的按鈕也變成 :focus-visible，這裡模擬不到）。
+    勾選框也一樣：鍵盤移過去的是勾選，滑鼠點過的是播放（見 test_timing_window_space_after_clicking_a_checkbox）。"""
+    env = 'const sent = [];\nconst send = c => sent.push(c.a);\nconst BTN = ":is(button, summary, [role=button], input[type=checkbox])";\nlet pointerFocus = null;\n'
     presses = """
 const mouse = el("BUTTON", true);
 pointerFocus = mouse;
-const r = [press("Space", el("BUTTON", true)), press("Space", mouse), press("Space", el("INPUT", false))];
+const r = [press("Space", el("BUTTON", true)), press("Space", mouse), press("Space", el("INPUT", true))];
 console.log(JSON.stringify({ r, sent }));
 """
     out = _keys(js_listener(TIMING, 'document.addEventListener("keydown", e => {', "static/timing.html"), env, presses)

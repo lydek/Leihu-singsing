@@ -3170,6 +3170,30 @@ def test_play_loads_the_audio_again_after_a_failure(page):
     page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
 
 
+@pytest.mark.parametrize("where", ["live", "nomel"])
+def test_audio_loading_is_visible_without_the_melody(page, where):
+    """直播模式、隱藏旋律時，載入進度和失敗原因照樣看得到，也不擋歌詞的按鈕。"""
+    page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
+    if where == "nomel":
+        page.route("**/api/ui-prefs", lambda r: r.fulfill(json={**r.fetch().json(), "showMel": False}) if r.request.method == "GET" else r.fallback())
+        page.add_init_script("localStorage.setItem('showMel', 'false')")
+    page.goto("/")
+    _open_song(page, SID1)
+    if where == "live":
+        page.click("#live-toggle")
+    expect = _expect()
+    expect(page.locator(".stage.nomel" if where == "nomel" else "body.live")).to_be_visible()
+    expect(page.locator("#roll")).to_be_hidden()
+    note, stage = page.locator("#loading"), page.locator(".stage").bounding_box()
+    expect(note).to_be_visible()
+    expect(note).to_have_text("讀不到分軌檔")
+    box = note.bounding_box()
+    assert box["y"] - stage["y"] < 4 and box["height"] < 50   # 上方一小條，不是蓋住整塊
+    assert abs(box["x"] + box["width"] / 2 - stage["x"] - stage["width"] / 2) < 4
+    page.wait_for_timeout(100)   # 瀏覽器晚一點才記載入失敗
+    page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
+
+
 def test_shortcuts_after_clicking_a_checkbox_or_picking_from_a_list(page):
     """滑鼠點過勾選框、選過 KEY：空白鍵照樣是播放，← → 照樣跳秒；用鍵盤移過去的才是操作它自己。"""
     _long_song(page)
@@ -3337,6 +3361,34 @@ def test_deleted_song_leaves_no_loop(page, lyrics):
     assert "循環" not in page.locator("#toast").inner_text()   # 不用 expect：它會等到通知消失才算過
 
 
+def test_import_lists_every_failure_at_the_end(page):
+    """一次匯入多首：失敗的歌和原因最後一起說，不會被下一首的「上傳…」蓋掉。"""
+    page.route("**/api/songs", lambda r: r.fallback() if r.request.method != "POST" else
+               r.fulfill(json={"id": "x"}) if "好.mp3" in r.request.post_data_buffer.decode("utf-8", "replace") else
+               r.fulfill(status=400, json={"error": "檔案是空的"}))
+    page.goto("/")
+    files = [{"name": n, "mimeType": "audio/mpeg", "buffer": b"x"} for n in ("壞.xyz", "空.mp3", "好.mp3", "壞2.xyz", "壞3.xyz", "壞4.xyz")]
+    page.set_input_files("#import", files)
+    toast = page.locator("#toast")
+    _expect()(toast).to_contain_text("已加入 1 首，5 首沒有加入。不支援的格式")
+    _expect()(toast).to_contain_text("：壞.xyz、壞2.xyz、壞3.xyz、壞4.xyz；檔案是空的：空.mp3")   # 同樣的原因只說一次
+    page.set_input_files("#import", files[:1])   # 只有一首：不用說幾首
+    _expect()(toast).to_have_text(re.compile("^不支援的格式.*：壞.xyz$"))
+    page.set_input_files("#import", [{**files[0], "name": f"{'很長的檔名' * 5}{i}.xyz"} for i in range(60)])   # 很多首：原因在前，通知不超出視窗
+    _expect()(toast).to_contain_text("…等 60 首")
+    _fits(page, toast)
+    long = [{**files[0], "name": f"{i}{'很長的檔名' * 30}.{ext}"} for ext in ("xyz", "mp3") for i in range(20)]   # 檔名很長、不只一種原因：每種原因都看得到
+    page.set_input_files("#import", long)
+    _expect()(toast).to_contain_text(re.compile("不支援的格式.*…等 20 首；檔案是空的：.*…等 20 首"))
+    _fits(page, toast)
+    page.errors[:] = [e for e in page.errors if "status of 400" not in e]   # 上面故意回的
+
+
+def _fits(page, el) -> None:
+    box = el.bounding_box()
+    assert box["y"] >= 0 and box["y"] + box["height"] <= page.viewport_size["height"]
+
+
 def test_fine_tune_held_nudge_is_one_undo_step(page, lyrics):
     """逐字微調按住 Shift＋→：整段算一步，不會幾秒就把復原紀錄擠光。"""
     lyrics("[00:00.10]<00:00.10>一<00:00.20>二\n[00:20.00]<00:20.00>三<00:20.20>四\n")
@@ -3360,3 +3412,88 @@ def test_fine_tune_held_nudge_is_one_undo_step(page, lyrics):
     page.wait_for_timeout(1000)   # 排著的存檔送完，fixture 才放回原本的歌詞
 
 
+def test_timing_window_says_why_the_list_is_empty(page, server):
+    """逐句調整視窗：沒開歌、開了沒有時間的歌，說明不一樣；沒有歌詞的歌也會換歌名。"""
+    page.goto("/timing?owner=e2eempty")
+    empty = page.locator("#list .empty")
+    for title, text in (("乙", "還沒有含時間的歌詞"), ("", "請在練唱畫面打開一首歌"), ("甲", "還沒有含時間的歌詞"), ("", "請在練唱畫面打開一首歌")):
+        req = urllib.request.Request(f"{server}/api/timing/state", headers={"Content-Type": "application/json"},  # noqa: S310  本機伺服器
+                                     data=json.dumps({"owner": "e2eempty", "t": 0, "playing": False, "title": title, "lines": []}).encode())
+        urllib.request.urlopen(req, timeout=5).close()  # noqa: S310  本機伺服器
+        _expect()(empty).to_contain_text(text)
+        _expect()(page.locator("#title")).to_have_text(f"逐句調整：{title}" if title else "逐句調整")
+
+
+def test_timing_window_space_after_clicking_a_checkbox(page):
+    """逐句調整視窗也一樣：滑鼠點過勾選框，空白鍵是播放；鍵盤移過去才是勾選。"""
+    sent: list[str] = []
+    page.route("**/api/timing/cmd", lambda r: sent.append(json.loads(r.request.post_data)["cmd"]["a"])
+               or r.fulfill(content_type="application/json", body="{}"))
+    page.goto("/timing?owner=e2ebox")
+    box = page.locator("#follow")
+    was = box.is_checked()
+    box.click()
+    page.keyboard.press("Space")
+    _expect()(box).to_be_checked(checked=not was)
+    for _ in range(40):
+        if sent:
+            break
+        page.wait_for_timeout(50)
+    assert sent == ["toggle"]
+    _kb_focus(page, "#b-play")
+    _kb_focus(page, "#follow")
+    page.keyboard.press("Space")
+    _expect()(box).to_be_checked(checked=was)
+    assert sent == ["toggle"]
+
+
+def test_dialogs_without_edits_close_from_outside(page):
+    """沒有未儲存內容的對話框，點外面都能關（快捷鍵、匯出、重新分離）。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    page.keyboard.press("?")
+    dlg = page.locator("#keys-dlg")
+    _expect()(dlg).to_be_visible()
+    page.mouse.click(5, 5)
+    _expect()(dlg).to_be_hidden()
+    page.click("#more-btn")
+    page.click("#more-reprocess")
+    _expect()(page.locator("#rp-dlg")).to_be_visible()
+    page.mouse.click(5, 5)
+    _expect()(page.locator("#rp-dlg")).to_be_hidden()
+    page.evaluate("document.getElementById('export-open').click()")   # 在歌曲庫的選單裡，直接按
+    _expect()(page.locator("#export-dlg")).to_be_visible()
+    page.fill("#ex-title", "我的歌單")
+    page.mouse.click(5, 5)
+    _expect()(page.locator("#export-dlg")).to_be_hidden()
+    page.evaluate("document.getElementById('export-open').click()")
+    _expect()(page.locator("#ex-title")).to_have_value("我的歌單")   # 誤點外面，打好的標題還在
+
+
+def test_repeated_row_buttons_say_which_row(page):
+    """每一列都有的按鈕：螢幕閱讀器聽得出是哪一首、哪一個快捷鍵。"""
+    page.route("**/api/songs", lambda r: r.fulfill(json=[{**r.fetch().json()[0], "title": "甲歌", "notes": ["說明"]}]))
+    page.goto("/")
+    expect = _expect()
+    expect(page.get_by_role("button", name="「甲歌」的更多操作")).to_be_visible()
+    expect(page.get_by_role("button", name="關閉「甲歌」的說明")).to_be_visible()
+
+
+def test_share_dialog_stays_open_while_exporting(page):
+    """分享視窗正在匯出：Esc 和點外面一樣不關，看得到進度；要關就按「關閉」。"""
+    page.route("**/takes/*/export", lambda r: r.fulfill(json={"job": "slow"}))
+    page.route("**/api/jobs/slow", lambda r: r.fulfill(json={"id": "slow", "status": "running", "step": "混音", "progress": 0.4}))
+    page.goto("/")
+    _open_song(page, SID1)
+    page.locator("#takes .take").first.click()
+    page.click("#share-take")
+    dlg = page.locator("#share")
+    _expect()(dlg).to_be_visible()
+    page.click("#sh-go")
+    _expect()(page.locator("#sh-go")).to_be_disabled()
+    page.keyboard.press("Escape")
+    page.mouse.click(5, 5)
+    page.wait_for_timeout(100)
+    _expect()(dlg).to_be_visible()
+    page.click("#sh-close")
+    _expect()(dlg).to_be_hidden()

@@ -43,7 +43,8 @@ onUpdated(() => {
   }
   focused = null;
 });
-const label = (j: Job) => `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song)}：${j.status === "queued" ? "排隊中" : j.step}`;
+const name = (j: Job) => (j.label === "compact" ? "整理歌曲檔案" : j.kind === "storage" ? "搬移歌曲庫" : songTitle(j.song));
+const label = (j: Job) => `${j.status === "queued" && j.order != null ? `#${j.order + 1} ` : ""}${name(j)}：${j.status === "queued" ? "排隊中" : j.step}`;
 
 // 高品質模型在背景下載時，顯示下載進度（主唱／合音模型、人聲／伴奏模型）
 const mb = (v: number) => Math.round(v / 1e6);
@@ -71,15 +72,15 @@ const downloads = computed(() => ([[st.value?.hq, "高品質主唱分離模型"]
     <div v-for="j in jobs" :key="j.id" class="job" :class="{ error: j.status === 'error' }">
       <span class="lbl">{{ label(j) }}</span><span class="num">{{ j.status === "error" ? "" : pct(j.progress) }}</span>
       <span class="acts">
-        <button v-if="j.status === 'error'" class="ghost job-x" title="關閉這則訊息" aria-label="關閉這則訊息" @click="JOBS.hidden.add(j.id)">✕</button>
+        <button v-if="j.status === 'error'" class="ghost job-x" title="關閉這則訊息" :aria-label="`關閉「${name(j)}」的訊息`" @click="JOBS.hidden.add(j.id)">✕</button>
         <template v-else>
           <template v-if="j.status === 'queued'">
-            <button class="ghost job-top" title="移到最前面，下一首就處理" aria-label="移到最前面" @click="topJob(j.id)">⤒</button>
-            <button class="ghost job-mv" title="往前移" aria-label="往前移" @click="moveJob(j.id, -1)">▲</button>
-            <button class="ghost job-mv" title="往後移" aria-label="往後移" @click="moveJob(j.id, 1)">▼</button>
+            <button class="ghost job-top" title="移到最前面，下一首就處理" :aria-label="`把「${name(j)}」移到最前面`" @click="topJob(j.id)">⤒</button>
+            <button class="ghost job-mv" title="往前移" :aria-label="`把「${name(j)}」往前移`" @click="moveJob(j.id, -1)">▲</button>
+            <button class="ghost job-mv" title="往後移" :aria-label="`把「${name(j)}」往後移`" @click="moveJob(j.id, 1)">▼</button>
           </template>
           <button class="ghost job-stop" title="停止處理這首歌；已經完成的步驟會保留"
-            :disabled="JOBS.stopping.has(j.id) || /停止中/.test(j.step || '')" @click="stopJob(j)">{{ j.status === "queued" ? "取消" : "停止" }}</button>
+            :disabled="JOBS.stopping.has(j.id) || /停止中/.test(j.step || '')" :aria-label="`${j.status === 'queued' ? '取消' : '停止'}「${name(j)}」`" @click="stopJob(j)">{{ j.status === "queued" ? "取消" : "停止" }}</button>
         </template>
       </span>
       <div class="meter"><i :style="{ width: pct(j.progress) }"></i></div>

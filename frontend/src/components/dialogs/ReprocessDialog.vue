@@ -31,7 +31,7 @@ async function go() {
 
 <template>
   <!-- 鍵盤事件不往外傳：空白鍵、方向鍵不會觸發練唱畫面的播放／跳轉快捷鍵 -->
-  <ModalDialog id="rp-dlg" :open="!!DLG.rp" fallback-focus="#more-btn" aria-labelledby="rp-title" @keydown.stop @close="DLG.rp = null">
+  <ModalDialog id="rp-dlg" :open="!!DLG.rp" closedby="any" fallback-focus="#more-btn" aria-labelledby="rp-title" @keydown.stop @close="DLG.rp = null">
       <h1 id="rp-title">重新分離</h1>
       <p id="rp-song" class="hint">{{ DLG.rp?.artist ? `${DLG.rp.title} · ${DLG.rp.artist}` : DLG.rp?.title }}</p>
       <fieldset class="rp-opts">

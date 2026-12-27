@@ -28,7 +28,7 @@
   .row .btns button { padding: 2px 8px; }
   .empty { padding: 24px; color: var(--muted); text-align: center; }
   .note { font-size: 12px; color: var(--muted); flex: 1 1 100%; }
-  #off { display: none; padding: 6px 10px; background: var(--bad); color: #fff; font-size: 13px; }
+  #off { display: none; padding: 6px 10px; background: var(--bad); color: var(--panel); font-size: 13px; }
 </style>
 </head>
 <body>
@@ -66,12 +66,12 @@ function lineCmd(a, i, extra = {}) {
 function render() {
   const box = $("#list");
   box.replaceChildren();
-  if (!ST.lines.length) { box.innerHTML = `<div class="empty">這首歌還沒有含時間的歌詞。</div>`; return; }
+  if (!ST.lines.length) { box.innerHTML = `<div class="empty">${ST.title ? "這首歌還沒有含時間的歌詞。" : "請在練唱畫面打開一首歌。"}</div>`; return; }
   ST.lines.forEach(([t, text], i) => {
     const row = document.createElement("div");
-    row.className = "row"; row.dataset.i = i;
+    row.className = "row"; row.dataset.i = i; row.role = "group"; row.ariaLabel = text;
     row.innerHTML = `<span class="t"></span><span class="btns">
-      <button data-a="play" title="從這句前 1 秒播放">▶</button>
+      <button data-a="play" title="從這句前 1 秒播放" aria-label="從這句前 1 秒播放">▶</button>
       <button data-a="now" class="primary" title="把這句的開始對準目前播放位置">對準</button>
       <button data-a="m" title="提早 0.1 秒">−0.1</button><button data-a="p" title="延後 0.1 秒">＋0.1</button></span>
       <div class="tx"></div>`;
@@ -97,15 +97,15 @@ $("#b-back").onclick = () => send({ a: "seekrel", d: -5 });
 $("#b-fwd").onclick = () => send({ a: "seekrel", d: 5 });
 // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕；滑鼠點過的照舊播放／暫停。不能看 :focus-visible：Chromium 在按鍵的當下
 // 就讓滑鼠點過的按鈕也變成 :focus-visible。改成記下滑鼠最後按的按鈕（和 frontend/src/lib/dialogs.ts 的 spaceForButton 一樣，說明見那裡）
-const BTN = ":is(button, summary, [role=button])";
+const BTN = ":is(button, summary, [role=button], input[type=checkbox])";
 let pointing = false, pointerFocus = null;
-document.addEventListener("pointerdown", e => { pointing = true; pointerFocus = e.target.closest?.(BTN) ?? null; }, true);
+document.addEventListener("pointerdown", e => { pointing = true; pointerFocus = e.target.closest?.(BTN) ?? e.target.closest?.("label")?.control ?? null; }, true);
 for (const t of ["pointerup", "pointercancel"]) document.addEventListener(t, () => { setTimeout(() => { pointing = false; }); }, true);
 document.addEventListener("keydown", () => { pointing = false; }, true);
 document.addEventListener("focusin", e => { pointerFocus = pointing ? e.target : null; }, true);
 document.addEventListener("keydown", e => {
   if (e.code === "Space" && e.target.matches?.(BTN) && e.target !== pointerFocus) return;
-  if (e.code === "Space" && e.target.tagName !== "INPUT") { e.preventDefault(); if (!e.repeat) send({ a: "toggle" }); }
+  if (e.code === "Space") { e.preventDefault(); if (!e.repeat) send({ a: "toggle" }); }
   if (e.key === "Enter" && e.repeat && e.target.dataset?.a === "now") e.preventDefault();   // fork：按住 Enter 只對準一次
 });
 
@@ -132,8 +132,10 @@ async function poll() {
       if (r.t != null) Object.assign(ST, { t: r.t, playing: !!r.playing, rate: r.rate || 1, at: r.at || Date.now() });
       $("#b-play").textContent = ST.playing ? "暫停" : "播放";   // fork：看得出現在按下去會怎樣
       if (r.title != null) { $("#title").textContent = r.title ? `逐句調整：${r.title}` : "逐句調整"; document.title = r.title ? `逐句調整 · ${r.title}` : "逐句調整 · 雷虎練唱台"; }
-      if (r.lines && JSON.stringify(r.lines) !== JSON.stringify(ST.lines)) {
-        const same = r.lines.length === ST.lines.length && r.lines.every((l, i) => l[1] === ST.lines[i][1]);
+      const renamed = r.title != null && r.title !== ST.title;   // fork：換到另一首也沒有歌詞的歌，說明也要跟著換
+      if (renamed) ST.title = r.title;
+      if (r.lines && (JSON.stringify(r.lines) !== JSON.stringify(ST.lines) || renamed && !r.lines.length)) {
+        const same = r.lines.length && r.lines.length === ST.lines.length && r.lines.every((l, i) => l[1] === ST.lines[i][1]);
         ST.lines = r.lines;
         if (same) {   // 只有時間變了：更新數字，不重畫（保留捲動位置）
           document.querySelectorAll(".row").forEach(row => { row.querySelector(".t").textContent = lrcT(ST.lines[+row.dataset.i][0]); });
