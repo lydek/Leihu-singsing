@@ -11,5 +11,5 @@ export async function loadStorage() {
 }
 export async function deleteOld(p: string) {
   try { await api("/api/storage/delete-old", { json: { path: p } }); toast("已刪除舊位置", 2500); loadStorage(); }
-  catch (e: any) { toast(e.message); }
+  catch (e: any) { toast(e.message, 8000); }   // fork：原因（含路徑）很長
 }

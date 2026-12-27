@@ -54,7 +54,7 @@ async function adopt() {
     if (app.view === "practice") app.view = "lib";   // 練唱畫面沒有歌了：回歌曲庫
     toast(`已改用：${r.library}（${r.songs} 首）`, 5000);
     DLG.storage = false; loadSongs(); loadStorage();
-  } catch (e: any) { toast(e.message); }
+  } catch (e: any) { toast(e.message, 12000); }   // fork：拒絕接用原版歌曲庫的說明很長
 }
 async function go() {
   const t = target.value.trim();
