@@ -50,7 +50,7 @@ export async function pollJobs() {
   if (!!st.yt !== app.ytOn) applyYt(st.yt);
   syncYtPause(st.yt_pause);
   remoteOpen(st.remote);
-  if (st.version) { JOBS.version = st.version; document.title = `雷虎練唱台 ${st.version}`; }
+  if (st.version) { JOBS.version = st.version; document.title = `雷虎練唱台 Fork ${st.version}`; }
   if (st.update?.state === "error" && st.update.error !== updErr) { updErr = st.update.error; toast(st.update.error, 8000); }
   let busy = false, finished = false;
   for (const j of st.jobs as Job[]) {

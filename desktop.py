@@ -197,7 +197,7 @@ class Api:
             return True
         import ctypes
         msg = f"{self._busy}，現在關閉的話，這段錄音會不見。\n\n仍要關閉嗎？"
-        return ctypes.windll.user32.MessageBoxW(None, msg, "雷虎練唱台", 0x4 | 0x30 | 0x100 | 0x2000 | 0x40000) == 6   # 是／否、預設「否」、問的時候主視窗不能按、最上層；6＝是
+        return ctypes.windll.user32.MessageBoxW(None, msg, "雷虎練唱台 Fork", 0x4 | 0x30 | 0x100 | 0x2000 | 0x40000) == 6   # 是／否、預設「否」、問的時候主視窗不能按、最上層；6＝是
 
     def open_timing(self, owner: str) -> bool:
         """1.6.5：逐句調整的獨立視窗，用練唱台自己的視窗開（不經過 Edge，不會帶出瀏覽器的擴充功能或還原舊視窗）。"""
@@ -215,9 +215,9 @@ class Api:
                 return True
             except Exception:
                 self._timing = None
-        w = webview.create_window("逐句調整 · 雷虎練唱台", url, width=560, height=860, min_size=(320, 360),
+        w = webview.create_window("逐句調整 · 雷虎練唱台 Fork", url, width=560, height=860, min_size=(320, 360),
                                   background_color="#0E1318", text_select=True, **self._beside_main(560))
-        set_window_icon("逐句調整 · 雷虎練唱台")
+        set_window_icon("逐句調整 · 雷虎練唱台 Fork")
 
         def closed():
             if self._timing is w:
@@ -387,7 +387,7 @@ def app_title() -> str:
         version = (ROOT / "VERSION").read_text("utf-8").strip() or version
     except OSError:
         pass
-    return f"雷虎練唱台 {version}"
+    return f"雷虎練唱台 Fork {version}"
 
 
 def already_running() -> bool:
@@ -412,7 +412,7 @@ def already_running() -> bool:
         user32.FindWindowW.restype = wintypes.HWND
         hwnd = user32.FindWindowW(None, app_title())
         msg = "雷虎練唱台已經開啟。" if hwnd else "雷虎練唱台已經開啟，正在啟動中，請稍候視窗出現。"
-        user32.MessageBoxW(None, msg, "雷虎練唱台", 0x40 | 0x40000)   # MB_ICONINFORMATION | MB_TOPMOST
+        user32.MessageBoxW(None, msg, "雷虎練唱台 Fork", 0x40 | 0x40000)   # MB_ICONINFORMATION | MB_TOPMOST
         hwnd = hwnd or user32.FindWindowW(None, app_title())
         if hwnd:
             if user32.IsIconic(hwnd):
@@ -503,7 +503,7 @@ if __name__ == "__main__":
         try:
             import ctypes
             ctypes.windll.user32.MessageBoxW(
-                0, "雷虎練唱台無法啟動，詳細原因記錄在安裝資料夾 logs 裡的 desktop.log 與 app.log。", "雷虎練唱台", 0x10)
+                0, "雷虎練唱台無法啟動，詳細原因記錄在安裝資料夾 logs 裡的 desktop.log 與 app.log。", "雷虎練唱台 Fork", 0x10)
         except Exception:
             pass
         os._exit(1)

@@ -4,7 +4,7 @@ $ErrorActionPreference = "Continue"   # 外部程式寫到 stderr 不算錯誤�
 $ProgressPreference = "SilentlyContinue"   # 關掉進度列，Invoke-WebRequest 會快很多
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
-$Host.UI.RawUI.WindowTitle = "雷虎練唱台 安裝中…（請勿關閉）"
+$Host.UI.RawUI.WindowTitle = "雷虎練唱台 Fork 安裝中…（請勿關閉）"
 New-Item -ItemType Directory -Force -Path "$AppDir\logs" | Out-Null
 $log = "$AppDir\logs\install.log"
 function Say($m) { Write-Host $m; Add-Content -LiteralPath $log -Value $m -Encoding UTF8 }

@@ -70,7 +70,7 @@ def main():
         threading.Thread(target=P.clear_false_recheck, daemon=True, name="recheck").start()
         threading.Thread(target=check_update, daemon=True, name="update").start()
     url = f"http://{HOST}:{PORT}"
-    print(f"\n  {P.APP_NAME} {VERSION} 已啟動：{url}\n  關閉這個視窗就會結束程式。\n")
+    print(f"\n  {P.APP_NAME} Fork {VERSION} 已啟動：{url}\n  關閉這個視窗就會結束程式。\n")
     if "--no-browser" not in sys.argv and not P.spawned("browser", url):
         threading.Timer(1.2, lambda: webbrowser.open(url)).start()
     app.run(host=HOST, port=PORT, debug=False, threaded=True)

@@ -131,7 +131,7 @@ async function updClick(e: MouseEvent) {
 
 <template>
   <header ref="bar" class="bar">
-    <span class="logo" id="logo" @click="logoClick"><img class="logo-mark" src="/static/icon.png" alt="" width="26" height="26">雷虎練唱台<small id="ver">{{ JOBS.version }}</small></span>
+    <span class="logo" id="logo" @click="logoClick"><img class="logo-mark" src="/static/icon.png" alt="" width="26" height="26">雷虎練唱台 Fork<small id="ver">{{ JOBS.version }}</small></span>
     <nav class="row">
       <button id="nav-lib" class="tab" :class="{ cur: app.view === 'lib' }" @click="navLib">歌曲庫</button>
       <button id="nav-practice" class="tab" :class="{ cur: app.view === 'practice' }" :disabled="!app.song" @click="app.view = 'practice'">練唱</button>

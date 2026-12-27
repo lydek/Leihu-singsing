@@ -26,7 +26,7 @@ export async function renderPage(): Promise<string> {
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>雷虎練唱台 ${VERSION_RAW.trim()} 使用說明</title>
+<title>雷虎練唱台 Fork ${VERSION_RAW.trim()} 使用說明</title>
 <link rel="icon" href="/static/icon.ico">
 <style>
 ${CSS}</style>
