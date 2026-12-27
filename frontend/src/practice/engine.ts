@@ -64,9 +64,10 @@ export const S = shallowReactive({
 /* ------------------------------------------------------------ 音訊輸出裝置 */
 let ctx: AudioContext | null = null;
 let OUT_LABEL = "", MON_LABEL = "";
+let monId = "", monGen = 0;   // fork：接上過的耳機認 ID，不只認名稱（觀眾那邊可能是同名的裝置）；monGen：耳機不見、改設定時加一，接到一半的要重來
 export const ac = () => { if (!ctx) { ctx = new AudioContext(); applySink(); } return ctx; };
 // 設定裡的音樂輸出裝置、自己聽的裝置（main.ts 讀 /api/config 後呼叫）
-export function setOutputs(out: string, mon: string) { OUT_LABEL = out || ""; MON_LABEL = mon || ""; applySink(); }
+export function setOutputs(out: string, mon: string) { OUT_LABEL = out || ""; MON_LABEL = mon || ""; monId = ""; monGen++; applySink(); }
 /* 音樂輸出裝置。記住裝置名稱（裝置 ID 換瀏覽器就會變），找不到時用系統預設 */
 export async function outDevices() {
   if (!navigator.mediaDevices?.enumerateDevices) return [];
@@ -164,7 +165,12 @@ export async function audioSettled() {
 }
 /** fork：上次載入失敗（外接硬碟斷線、檔案剛好被占用）就再載一次，不然一直顯示載入中，要重開這首歌才會好 */
 export function reloadAudio() { if (S.song && !S.loadingAudio && !S.bufs.inst) audioLoad = loadAudio(); }
+let audioAbort = new AbortController();
 async function loadAudio() {
+  // fork：連按 KEY 時，還在下載的停掉、舊的分軌先放掉：5 分鐘的歌連按 3 次，記憶體最高少兩到四成
+  audioAbort.abort();
+  const { signal } = audioAbort = new AbortController();
+  S.bufs = {}; S.guide = null;
   const id = S.song!.id;
   const q = `key=${S.key}&speed=${S.speed}`;
   S.loadingAudio = true;
@@ -185,9 +191,11 @@ async function loadAudio() {
     S.loadingText = "解碼音訊…";
     const c = ac();
     const stems = await Promise.all(["lead", "back", "inst"].map(async s => {
-      const r = await fetch(`/api/songs/${id}/audio/${s}?${q}`);
+      const r = await fetch(`/api/songs/${id}/audio/${s}?${q}`, { signal });
       if (!r.ok) throw new Error("讀不到分軌檔");
-      return c.decodeAudioData(await r.arrayBuffer());
+      const b = await r.arrayBuffer();
+      if (req !== S.audioReq) throw new Error("已切換");   // 解碼停不下來：不要的不開始
+      return c.decodeAudioData(b);
     }));
     if (!S.song || S.song.id !== id || req !== S.audioReq) return;
     S.bufs = { lead: stems[0], back: stems[1], inst: stems[2] };
@@ -416,12 +424,14 @@ function syncMonGain(at = 0) {   // at：什麼時候換，不給就是現在
   S.mon.lead.gain.cancelScheduledValues(at);
   S.mon.lead.gain.setValueAtTime(monGain(), at);
 }
-async function setupMonitor() {
+async function setupMonitor(): Promise<boolean> {
   if (!S.leadPrivate) { if (S.mon) { S.mon.ok = false; S.mon.el.pause(); } return false; }
   if (!MON_LABEL) throw new Error("還沒選「自己聽的裝置」：請到設定選你的耳機");
   if (MON_LABEL === OUT_LABEL) throw new Error("「自己聽的裝置」和「音樂輸出裝置」是同一個，觀眾也會聽到原唱；請到設定選不同的裝置");
-  const d = (await outDevices()).find(x => x.label === MON_LABEL);
-  if (!d) throw new Error(`找不到自己聽的裝置「${MON_LABEL}」，請確認耳機有接上`);
+  const gen = monGen, same = (await outDevices()).filter(x => x.label === MON_LABEL);
+  const d = monId ? same.find(x => x.deviceId === monId) : same[0];
+  if (!d) throw new Error(same.length ? `「${MON_LABEL}」不是原本接的那一個。確定是你的耳機，請到設定按「儲存」`
+    : `找不到自己聽的裝置「${MON_LABEL}」，請確認耳機有接上`);
   const c = ac();
   songBus();
   if (!S.mon) {
@@ -432,9 +442,10 @@ async function setupMonitor() {
   }
   if (typeof S.mon.el.setSinkId !== "function") throw new Error("這個視窗不支援指定第二個輸出裝置");
   await S.mon.el.setSinkId(d.deviceId);
-  if (S.leadPrivate) await S.mon.el.play();
+  if (S.leadPrivate && gen === monGen) await S.mon.el.play();
   if (!S.leadPrivate) { S.mon.el.pause(); return false; }   // 等的時候關掉了
-  S.mon.ok = true;
+  if (gen !== monGen) { S.mon.ok = false; S.mon.el.pause(); return setupMonitor(); }   // 等的時候耳機拔掉、設定改了
+  S.mon.ok = true; monId = d.deviceId;
   return true;
 }
 let monPending = false, monErr = { msg: "", at: 0 };
@@ -451,6 +462,18 @@ function ensureMonitor() {
     .catch(e => { if (S.leadPrivate) monToast(e.message); })
     .finally(() => { monPending = false; });
 }
+// fork：唱到一半拔掉耳機，瀏覽器可能改從系統預設的裝置播，觀眾就聽到原唱：馬上停掉；接回來再接上
+navigator.mediaDevices?.addEventListener?.("devicechange", async () => {
+  if (!S.leadPrivate || !MON_LABEL || !ctx) return;   // ctx：還沒放過聲音，按播放時會接
+  const list = await outDevices().catch(() => [] as MediaDeviceInfo[]);   // 查不到也當成不在：寧可先靜音
+  if (!S.leadPrivate) return;   // 等的時候關掉了
+  if (list.some(x => x.label === MON_LABEL && (!monId || x.deviceId === monId))) { if (!S.mon?.ok) ensureMonitor(); return; }
+  monGen++;
+  if (!S.mon) return;
+  const was = S.mon.ok;
+  S.mon.ok = false; S.mon.el.pause();
+  if (was) monToast(`自己聽的裝置「${MON_LABEL}」中斷了，請確認耳機有接上`);
+});
 let privReq = 0;
 export async function setLeadPrivate(on: boolean, quiet: boolean) {
   S.leadPrivate = on; store.set("leadPrivate", on);

@@ -37,7 +37,7 @@ const clock = globalThis.AudioContext.prototype as any;
 clock.currentTime = 0;
 globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
 
-const { deleteTake, detect, dropTakesOf, nsdf, MIC, resendLost, selectTake, setMicDev, takeAtRisk, tkDelete, toggleMic, toggleRec, unsentTakes, uploadTake } = await import("../src/practice/mic.ts");
+const { deleteTake, detect, dropTakesOf, nsdf, MIC, resendLost, micFrame, selectTake, setMicDev, takeAtRisk, tkDelete, toggleMic, toggleRec, unsentTakes, uploadTake } = await import("../src/practice/mic.ts");
 const { S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const LIBRARY = await import("../src/lib/library.ts"), { bumpLibGen } = LIBRARY;
 const { markRaw } = await import("vue");
@@ -385,6 +385,22 @@ S.take = null;
   await setLeadPrivate(false, true);
   S.playing = false; S.t = 0;
   toggleMic();
+}
+
+// ---- 音高固定每秒分析約 30 次：200 Hz 的螢幕以前每秒 100 次，建議 KEY 只看最近 9 秒就下結論
+{
+  const real = Object.getOwnPropertyDescriptor(globalThis, "performance")!;
+  let now = 1000, n = 0;
+  S.playing = false; S.mic = { at: 0, buf: new Float32Array(2048), rbuf: new Float32Array(2048), gain: node(),
+    an: { getFloatTimeDomainData: () => n++ }, raw: { getFloatTimeDomainData() {} } };
+  Object.defineProperty(globalThis, "performance", { configurable: true, value: { now: () => now } });
+  for (const hz of [60, 144, 200]) {
+    n = 0;
+    for (let i = 0; i < hz * 10; i++) { now += 1000 / hz; micFrame(); }
+    assert.ok(n >= 280 && n <= 340, `${hz} Hz：10 秒 ${n} 次`);
+  }
+  Object.defineProperty(globalThis, "performance", real);
+  S.mic = null;
 }
 
 console.log("麥克風檢查通過");
