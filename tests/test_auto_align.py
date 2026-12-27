@@ -251,6 +251,37 @@ def test_auto_align_keeps_lyrics_edited_meanwhile(P, song, ready):
     assert "align_method" not in P.read_meta(song)
 
 
+@pytest.mark.parametrize("edited", [False, True])
+def test_auto_align_finishing_first_does_not_hold_back_a_manual_one(P, song, ready, edited):
+    """自己按對齊時自動對齊還沒做完、先寫入時間：不是使用者改過歌詞，結果照常換上；之後真的改過才留著。"""
+    f = song / "lyrics.lrc"
+    f.write_text(LRC, "utf-8")
+    auto, mine = P.auto_align(song, LRC), P.local_align_job(SID, ["第一句", "第二句", "第三句"], before=P.expect_lyrics(song, [LRC]))
+    auto(lambda *a: None)
+    assert f.read_text("utf-8") != LRC
+    if edited:
+        f.write_text("[00:02.00]使用者改過的\n", "utf-8")
+        with pytest.raises(P.JobSkipped, match="改用對齊結果"):
+            mine(lambda *a: None)
+    else:
+        mine(lambda *a: None)
+    assert ("第三句" in f.read_text("utf-8"), (song / P.ALIGNED_FILE).exists()) == (not edited, edited)
+
+
+def test_an_old_auto_align_does_not_excuse_a_later_edit(P, song, ready):
+    """自動對齊換過、又還原之後才按對齊，等待期間別的視窗存了一份和那次自動對齊一樣的：那是別人存的，不能直接換掉。"""
+    f = song / "lyrics.lrc"
+    f.write_text(LRC, "utf-8")
+    P.auto_align(song, LRC)(lambda *a: None)
+    auto = f.read_text("utf-8")
+    f.write_text(LRC, "utf-8")
+    mine = P.local_align_job(SID, ["第一句", "第二句", "第三句"], before=P.expect_lyrics(song, [LRC]))
+    f.write_text(auto, "utf-8")
+    with pytest.raises(P.JobSkipped, match="改用對齊結果"):
+        mine(lambda *a: None)
+    assert f.read_text("utf-8") == auto and (song / P.ALIGNED_FILE).exists()
+
+
 def test_auto_align_failure_keeps_the_rough_times(P, song, ready, monkeypatch):
     (song / "lyrics.lrc").write_text(LRC, "utf-8")
 

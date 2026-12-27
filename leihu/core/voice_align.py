@@ -767,11 +767,197 @@ def lyrics_crc(lrc: str) -> int:
     return zlib.crc32(lrc.encode())
 
 
-def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
+class LyricsChanged(UserError):
+    """fork：歌詞已經不是畫面上那份（別的視窗或背景處理又存過），先不換；leihu.web 回 409，畫面問過再送。"""
+
+
+def fixed_lyrics(name: str, text: str, meta: dict) -> str:
+    """讀歌詞時順便修正的內容（GET /lyrics 會存回去）。"""
+    if name == "lyrics_auto.lrc" or (name == "lyrics.lrc" and meta.get("lyrics_source") in (None, "whisper")):
+        text = strip_hallucinations(text)   # 辨識結果裡「優優獨播劇場」之類的幻覺句子
+    if is_japanese(text):   # 1.5 以前把日文歌詞轉成了台灣繁體（来→來）：改回日文字形並存回去
+        text = tw_to_ja(text)
+    return text
+
+
+def lyrics_differ(d: Path, known: list[str]) -> bool:
+    """現在的歌詞不是 known 裡的任何一份；讀的時候順便修正的不算改過。要在 _META_LOCK 裡叫。"""
+    meta = read_meta(d)
+    same = lambda x: {x, fixed_lyrics("lyrics.lrc", x, meta)}   # noqa: E731
+    return same(_read_lyrics(d)).isdisjoint(set().union(*map(same, known)))
+
+
+def expect_lyrics(d: Path, known: list[str] | None) -> str:
+    """換歌詞之前叫：現在的歌詞不是 known 裡的任何一份就丟 LyricsChanged（known 是 None 就不比對）。回傳現在的歌詞。"""
+    with _META_LOCK:
+        if known is not None and lyrics_differ(d, known):
+            raise LyricsChanged("別的視窗剛改過這首歌詞")
+        AUTO_ALIGNED.pop(d.name, None)   # 要換歌詞，或從現在這份開始對齊：之前的自動對齊不算「等待期間」的了
+        return _read_lyrics(d)
+
+
+# fork：對齊期間歌詞改過，結果不換上去、另外留著給使用者決定（Claude 對齊要花錢，不能丟掉）
+ALIGNED_FILE = "lyrics_aligned.json"
+ALIGN_FIELDS = {"align_method": (str,), "align_ratio": (int, float), "align_check": (int,)}
+
+
+def write_aligned(d: Path, m: dict, r: dict) -> bool:
+    """把對齊的結果 r（lrc、source、fields、check、lines）換成目前的歌詞，在 mutate_meta 裡叫：歌詞和來源一起換，m 也在這裡寫好，
+    之後不用再寫（fn 回傳 False）。source 是 None 就不改來源（自動對齊）。回傳「需檢查」清單有沒有存到。
+    先寫來源、再寫歌詞，歌詞寫不進去就把來源改回來：只換到歌詞的話，來源還是線上歌詞，之後存檔會蓋掉線上歌詞那一份。"""
+    was = read_meta(d)   # 退回磁碟上那份：m 可能已經先改了別的（說明、lyrics_pending）
+    m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
+    for k in ("align_ratio", "align_check"):   # fork：不留上一次對齊的數字
+        m.pop(k, None)
+    m.update(r["fields"])
+    if r["source"]:
+        m["lyrics_source"] = r["source"]
+    write_meta(d, m)
+    try:
+        atomic_write_text(d / "lyrics.lrc", r["lrc"])
+    except BaseException:
+        with contextlib.suppress(OSError):
+            write_meta(d, was)
+        raise
+    if r["check"] is None:   # 這次沒做成強制對齊，上一次的需檢查清單不算數
+        clear_check(d)
+    listed = r["check"] is None or save_check(d, r["check"], r["lines"]) or not r["check"]
+    if not listed:   # 不回報清單裡找不到的句數
+        m.pop("align_check", None)
+        with contextlib.suppress(OSError):   # 歌詞和來源都換好了，不能因此算失敗
+            write_meta(d, m)
+    return listed
+
+
+def hold_aligned(d: Path, r: dict) -> Path | None:
+    """對齊的結果先不換上，留給「改用對齊結果」。之前留著的那份（可能是 Claude 的）複製到 lyrics_history/，回傳複製到哪裡。
+    先複製再一次取代：寫不進去（丟 OSError）、做到一半程式被關掉，之前那份都還在。"""
+    cur, old = d / ALIGNED_FILE, None
+    with _META_LOCK:   # Claude 對齊寫不進歌詞檔時，是在 mutate_meta 外面叫的
+        try:
+            if cur.exists():
+                old = _aligned_backup(d)
+                _retry_locked(lambda: shutil.copyfile(cur, old))
+            atomic_write_text(cur, json.dumps(r, ensure_ascii=False))
+        except BaseException:   # 不只 OSError：半個 emoji 寫不成 UTF-8 是 UnicodeEncodeError
+            if old:
+                with contextlib.suppress(OSError):
+                    old.unlink(missing_ok=True)
+            raise
+        return old
+
+
+def _aligned_backup(d: Path) -> Path:
+    h = d / "lyrics_history"
+    h.mkdir(exist_ok=True)
+    return h / f"{time.strftime('aligned_%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:8]}.json"
+
+
+# 每首歌：自動對齊把哪一份歌詞換成了哪一份。只換時間，不算使用者改過歌詞
+AUTO_ALIGNED: dict[str, dict[str, str]] = {}
+
+
+def save_aligned(d: Path, m: dict, r: dict, before: str | None) -> bool | None:
+    """手動對齊做完時在 mutate_meta 裡叫。before 是開始對齊時的歌詞（None 就不比對）：期間改過就不換，結果另外留著、回傳 None；
+    其他同 write_aligned。"""
+    if before is None or not lyrics_differ(d, [before, AUTO_ALIGNED.get(d.name, {}).get(before, before)]):
+        listed = write_aligned(d, m, r)
+        drop_aligned(d)
+        return listed
+    hold_aligned(d, r)
+    return None
+
+
+def _aligned_fields(got: dict) -> dict:
+    return {k: got[k] for k, types in ALIGN_FIELDS.items() if type(got.get(k)) in types}
+
+
+def _aligned_check(check, lines) -> bool:
+    return (isinstance(check, list) and all(isinstance(x, dict) for x in check)
+            and isinstance(lines, list) and all(isinstance(x, str) for x in lines))
+
+
+@contextlib.contextmanager
+def keep_aligned(d: Path, m: dict, mark: bool = True, hold: bool = True):
+    """別份歌詞（自己改的、切換來源）可能蓋掉剛換上、還沒動過的對齊結果：寫歌詞檔包在裡面（在 _META_LOCK 裡），結果先留著。
+    as 的值是有沒有留。寫不進去時留著的回到原樣，不然之前留著的那份換不回來，重試幾次就多幾份。
+    mark：歌詞檔換掉之前先把來源記成手動。歌詞換了、來源沒換到的話，下次重試會把換上的那份當成對齊結果留下來，真正的就找不回來；
+    來源還是線上歌詞的，之後存檔會蓋掉線上歌詞那一份。
+    hold 是 False：在現在這份上接著改的，不用留，只先記來源。"""
+    was, old, marked = dict(m), None, False
+    hold = hold and m.get("lyrics_source") in ("claude", "aligned")   # 換上後動過的就不是了（來源是 manual）
+    if hold:
+        try:
+            got = loads_untrusted((d / CHECK_FILE).read_text("utf-8"))
+            check, lines = got["lines"], got["texts"]
+        except (OSError, ValueError, KeyError, TypeError):   # 沒有清單
+            check, lines = None, []
+        if not _aligned_check(check, lines):   # 接用的歌曲庫裡的內容不一定對：照存的話，之後整份都換不回來
+            check, lines = None, []
+        old = hold_aligned(d, {"lrc": _read_lyrics(d), "source": m["lyrics_source"], "fields": _aligned_fields(m), "check": check, "lines": lines})
+    try:
+        if mark and m.get("lyrics_source") != "manual":
+            write_meta(d, {**was, "lyrics_source": "manual"})
+            marked = True
+        yield hold
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if marked:
+                write_meta(d, was)   # 改不回來就不放回之前那份：現在這份已經留好，來源是手動，重試不會再留一次
+            if old:
+                _replace_retry(old, d / ALIGNED_FILE)
+            elif hold:
+                (d / ALIGNED_FILE).unlink(missing_ok=True)
+        raise
+
+
+def drop_aligned(d: Path) -> None:
+    """留著的對齊結果不算數了（換成另一份歌詞、又對齊了一次）：收掉。檔案移到 lyrics_history/（Claude 的付過費）；移不動就照舊留著。"""
+    with contextlib.suppress(OSError):
+        if (d / ALIGNED_FILE).exists():
+            _replace_retry(d / ALIGNED_FILE, _aligned_backup(d))
+
+
+def lf(text: str) -> str:
+    """fork：換行一律 \\n。\\r 寫進檔案再讀回來會變成別的內容（多空行），下一次存檔就被當成別的視窗改過。"""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+def use_aligned(d: Path, known: list[str] | None) -> dict:
+    """「改用對齊結果」：換上之前留著的那一份，回傳它。"""
+    r: dict = {}
+
+    def swap(m: dict) -> bool:
+        try:   # 接用的歌曲庫裡的檔案，內容不一定對
+            got = loads_untrusted((d / ALIGNED_FILE).read_text("utf-8"))
+            r.update({k: got[k] for k in ("lrc", "source", "fields", "check", "lines")})
+            r["lrc"] = lf(r["lrc"])
+            r["fields"] = {k: v for k, v in r["fields"].items() if k in ALIGN_FIELDS}
+            ok = (r["source"] in ("aligned", "claude") and r["fields"] == _aligned_fields(r["fields"])
+                  and _aligned_check([] if r["check"] is None else r["check"], r["lines"]))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
+            ok = False
+        if not ok or not m:
+            raise UserError("沒有這份歌詞")
+        expect_lyrics(d, known)
+        with keep_aligned(d, m, mark=False) as kept:   # 現在的也是剛對齊好的（兩次對齊一起跑）：換它留著
+            m["lyrics_pending"] = False
+            write_aligned(d, m, r)
+        if not kept:
+            with contextlib.suppress(OSError):   # 已經換上了：刪不掉也不能算失敗
+                (d / ALIGNED_FILE).unlink(missing_ok=True)
+        return False   # write_aligned 寫好了
+
+    mutate_meta(d, swap)
+    return r
+
+
+def local_align_job(song_id: str, lines: list[str], only_if: str | None = None, before: str | None = None):
     """本機對齊（不用 Claude、不花錢）。2.5.0：先用強制對齊（MMS，最準）；不能用時（西里爾字母、模型下載失敗…）改用舊方法：
     語音辨識的逐字時間比對，每句開頭對準主唱開口。
     only_if（fork，auto_align 用）：歌詞還是這個內容才寫入（期間使用者改過就不換），只用強制對齊，對不好就維持原樣；
-    沒有寫入時丟 JobSkipped，說明原因。"""
+    沒有寫入時丟 JobSkipped，說明原因。
+    before（fork，自己按的對齊用）：排進佇列時的歌詞；做完時已經改過就不換，結果留著等使用者決定。"""
     gen = library_gen()
 
     def run(report):
@@ -824,31 +1010,33 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
             nonlocal listed, saved
             if not m or (only_if is not None and _read_lyrics(d) != only_if):
                 return False
-            if only_if is not None and m.get("lyrics_source") == "online":
-                # 同 put_lyrics：線上歌詞那一份也換，切換來源再切回來才不會變回粗略的時間。先寫這份：寫不進去時目前的歌詞還沒動
-                atomic_write_text(d / "lyrics_online.lrc", lrc)
-            atomic_write_text(d / "lyrics.lrc", lrc)
-            saved = True
-            if check is None:
-                clear_check(d)
-            else:
-                listed = save_check(d, check, lines) or not check
-            m["steps"] = {**(m.get("steps") or {}), "lyrics": True}
-            for k in ("align_ratio", "align_check"):   # fork：不留上一次對齊的數字
-                m.pop(k, None)
+            r = {"lrc": lrc, "source": "aligned" if only_if is None else None, "fields": fields, "check": check, "lines": lines}
             if only_if is None:
-                m["lyrics_source"] = "aligned"
-            else:   # fork：自動對齊：歌詞來源不變，只換時間；歌曲庫裡的說明跟著改
-                m["notes"] = [x.replace(ROUGH_HOW, "已自動逐字對齊") for x in m.get("notes", [])]
-            m.update(fields)
-            if not listed:   # 不回報清單裡找不到的句數
-                m.pop("align_check", None)
-            return True
+                listed = save_aligned(d, m, r, before)
+                saved = listed is not None
+                return False   # 換上的話 write_aligned 寫好了
+            online, copy, old = m.get("lyrics_source") == "online", d / "lyrics_online.lrc", None
+            if online:
+                # 同 put_lyrics：線上歌詞那一份也換，切換來源再切回來才不會變回粗略的時間。先寫這份：寫不進去時目前的歌詞還沒動
+                old = copy.read_text("utf-8") if copy.exists() else None
+                atomic_write_text(copy, lrc)
+            # fork：自動對齊：歌詞來源不變，只換時間；歌曲庫裡的說明跟著改
+            m["notes"] = [x.replace(ROUGH_HOW, "已自動逐字對齊") for x in m.get("notes", [])]
+            try:
+                listed = write_aligned(d, m, r)
+            except BaseException:
+                if online:
+                    with contextlib.suppress(OSError):
+                        copy.unlink() if old is None else atomic_write_text(copy, old)
+                raise
+            AUTO_ALIGNED[song_id] = {only_if: lrc}
+            saved = True
+            return False
 
-        mutate_meta(d, save)
-        if only_if is not None and not saved:
+        meta = mutate_meta(d, save)
+        if not saved and (only_if is not None or meta):
             print(f"[lyrics] {d.name}：對齊期間歌詞改過了，不換", flush=True)
-            raise changed
+            raise changed if only_if is not None else JobSkipped("對齊完成，但等待期間歌詞改過，沒有換上；要換的話按「換歌詞」裡的「改用對齊結果」")
         if not listed:
             done = f"有 {len(check)} 句沒把握，但需檢查清單沒有存到"
         print(f"[lyrics] {d.name}：本機逐字對齊完成，{done}", flush=True)
@@ -860,8 +1048,9 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None):
 UNTIMED = "歌詞檔沒有時間"   # fork：import_lyrics 的說明以這句開頭時，/lyrics/import 接著自動逐字對齊
 
 
-def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[str, str]:
-    """匯入歌詞檔（LRC、SRT 或純文字）。純文字依辨識結果的時間自動對上每一句。回傳 (lrc, 說明)。"""
+def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "", known: list[str] | None = None) -> tuple[str, str]:
+    """匯入歌詞檔（LRC、SRT 或純文字）。純文字依辨識結果的時間自動對上每一句。回傳 (lrc, 說明)。
+    known（fork）：同 expect_lyrics，寫入前在鎖裡比對。"""
     text = lrc_times((text or "").replace("\ufeff", "").strip())
     if not text:
         raise UserError("歌詞檔是空的")
@@ -894,8 +1083,10 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
     if is_japanese(lrc):   # fork：同 GET /lyrics：讀歌詞時會換成日文字形寫回，先換好，自動對齊才不會當成歌詞改過了
         lrc = tw_to_ja(lrc)
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換
+        expect_lyrics(d, known)
         atomic_write_text(d / "lyrics.lrc", lrc)
         clear_check(d)
+        drop_aligned(d)
         meta = read_meta(d)
         meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True
@@ -909,9 +1100,10 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "") -> tuple[st
 ROUGH_HOW = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"
 
 
-def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[str, str] | None:
+def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False, known: list[str] | None = None) -> tuple[str, str] | None:
     """套用一筆線上歌詞。長度相符的同步歌詞直接用；否則用辨識結果的時間對齊。回傳 (lrc, 說明)。
-    only_if_empty（背景自動套用）：寫入前在鎖裡再確認還沒有歌詞，對齊期間使用者存了歌詞就不寫、回傳 None。"""
+    only_if_empty（背景自動套用）：寫入前在鎖裡再確認還沒有歌詞，對齊期間使用者存了歌詞就不寫、回傳 None。
+    known（fork）：同 expect_lyrics，寫入前在鎖裡比對。"""
     meta = read_meta(d)
     dur = meta.get("duration")
     synced = cand.get("synced") or ""
@@ -946,9 +1138,11 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False) -> tuple[s
         cur = d / "lyrics.lrc"
         if only_if_empty and (read_meta(d).get("lyrics_source") or (cur.exists() and cur.read_text("utf-8").strip())):
             return None
+        expect_lyrics(d, known)
         atomic_write_text(d / "lyrics.lrc", lrc)
         atomic_write_text(d / "lyrics_online.lrc", lrc)   # 線上歌詞另外保存，和辨識結果互不影響
         clear_check(d)
+        drop_aligned(d)
         meta = read_meta(d)
         meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True

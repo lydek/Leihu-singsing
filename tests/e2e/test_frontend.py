@@ -668,10 +668,16 @@ def test_fine_tune_moves_focus_in_and_back(page):
     assert not page.evaluate("document.querySelector('#app > main').inert")
 
 
-def test_align_result_opens_fine_tune(page):
-    """對齊完成後，結果旁邊的按鈕直接打開逐字微調視窗；關掉後焦點回到按鈕，復原對齊後按鈕收掉。"""
+def _fake_local_align(page) -> None:
+    """按「本機對齊」馬上做完，伺服器上的歌詞算是對齊好的。"""
     page.route("**/align/local", lambda r: r.fulfill(json={"job": "e2ealign"}))
     page.route("**/api/jobs/e2ealign", lambda r: r.fulfill(json={"id": "e2ealign", "status": "done", "step": "", "progress": 1}))
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "source": "aligned"}) if r.request.method == "GET" else r.fallback())
+
+
+def test_align_result_opens_fine_tune(page):
+    """對齊完成後，結果旁邊的按鈕直接打開逐字微調視窗；關掉後焦點回到按鈕，復原對齊後按鈕收掉。"""
+    _fake_local_align(page)
     page.goto("/")
     expect = _expect()
     _open_song(page, SID1)
@@ -1427,8 +1433,7 @@ def test_lyrics_panel_tabs(page):
 def test_change_lyrics_dialog(page, live):
     """微調列的「換歌詞」：整個「換歌詞」分頁搬進對話框，關掉再搬回去；對齊完從對話框打開逐字微調時，對話框要先關掉，不能蓋在上面。"""
     page.route("**/lyrics/search*", lambda r: r.fulfill(json={"query": "", "queries": ["測試"], "results": []}))
-    page.route("**/align/local", lambda r: r.fulfill(json={"job": "e2ealign"}))
-    page.route("**/api/jobs/e2ealign", lambda r: r.fulfill(json={"id": "e2ealign", "status": "done", "step": "", "progress": 1}))
+    _fake_local_align(page)
     page.goto("/")
     expect = _expect()
     _open_song(page, SID1)
@@ -1710,6 +1715,26 @@ def test_leaving_while_tapping_asks_first(page, server, lyrics, leave, answers):
     assert (_get_lyrics(server, SID1) == TAP_LRC) != keep
 
 
+@pytest.mark.parametrize("button, path", [("#st-go", "move"), ("#st-adopt", "adopt")])
+def test_storage_change_while_tapping_saves_first(page, server, lyrics, button, path):
+    """打到一半按搬移、改用別的歌曲庫：先問，選保留的先存好才送出（搬移中不能存歌詞）。"""
+    lyrics(TAP_LRC)
+    asked, saved = [], []
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept()))
+    page.route(f"**/api/storage/{path}", lambda r: (saved.append(_get_lyrics(server, SID1)), r.fulfill(json={"library": "D:\\x", "songs": 3})))
+    _start_tap(page)
+    page.keyboard.press(" ")
+    page.click("#btn-settings")
+    page.click("#set-tab-storage")
+    page.click("#st-open")
+    page.fill("#st-target", "D:\\x")
+    page.click(button)
+    page.click(button)
+    _expect()(page.locator("#storage-dlg")).to_be_hidden()
+    assert len(asked) == 1 and "已經打了 1／6 句" in asked[0]
+    assert len(saved) == 1 and saved[0] != TAP_LRC
+
+
 def _status(page, **extra) -> None:
     """在 /api/status 的回應裡加上這些欄位。"""
     page.route("**/api/status*", lambda r: r.fulfill(json={**r.fetch().json(), **extra}))
@@ -1925,6 +1950,177 @@ def test_failed_lyrics_save_is_sent_again_when_changing_song(page, server, lyric
     _open_song(page, SID2)
     assert _get_lyrics(server, SID1) == mine
     page.errors[:] = [e for e in page.errors if not (e.startswith("console: ") and "status of 500" in e)]   # 只拿掉上面故意回的 500
+
+
+def test_unsaved_lyrics_are_guarded_until_saved(page, lyrics):
+    """改了歌詞還沒存好（等著存、存檔失敗）：告訴桌面版（關視窗會問）、擋離開頁面；存到了才放行。"""
+    expect, fail = _expect(), lambda r: r.fulfill(status=500, json={"error": "磁碟滿了"}) if r.request.method == "PUT" else r.fallback()
+    lyrics("[00:00.20]原本的")
+    page.add_init_script("window.busy = []; window.pywebview = { api: { set_busy: async w => { window.busy.push(w); } } };")
+    may_leave = lambda: page.evaluate("dispatchEvent(new Event('beforeunload', { cancelable: true }))")   # noqa: E731
+    page.route("**/api/songs/*/lyrics", fail)
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-text")
+    assert may_leave()
+    page.locator("#lrc-view").fill("[00:00.30]自己改的")
+    assert not may_leave()
+    expect(page.locator("#toast")).to_contain_text("磁碟滿了")
+    assert not may_leave() and page.evaluate("window.busy").pop() == "歌詞還沒存好"
+    page.unroute("**/api/songs/*/lyrics", fail)
+    page.locator("#lrc-view").fill("[00:00.40]再改一次")
+    expect(page.locator("#toast")).to_contain_text("歌詞已儲存")
+    assert may_leave() and page.evaluate("window.busy").pop() == ""
+    page.errors[:] = [e for e in page.errors if "status of 500" not in e]   # 只拿掉上面故意回的
+
+
+@pytest.mark.parametrize("keep", [True, False], ids=["mine", "theirs"])
+def test_saving_asks_when_another_window_saved_first(page, server, lyrics, keep):
+    """兩個視窗開著同一首，另一個先存了：這個視窗用舊內容改一句再存，要先問，不能直接蓋掉。"""
+    lyrics("[00:00.20]原本的")
+    asked = []
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if keep else d.dismiss()))
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-text")
+    lyrics("[00:00.30]別的視窗改的")
+    with page.expect_event("dialog"):
+        page.locator("#lrc-view").fill("[00:00.40]這個視窗改的")
+    want = "[00:00.40]這個視窗改的" if keep else "[00:00.30]別的視窗改的"
+    _expect()(page.locator("#lrc-view")).to_have_value(want)
+    page.wait_for_function("dispatchEvent(new Event('beforeunload', { cancelable: true }))")   # 存好了
+    assert _get_lyrics(server, SID1) == want and len(asked) == 1 and "別的視窗" in asked[0]
+    page.errors[:] = [e for e in page.errors if "status of 409" not in e]   # 衝突時伺服器回的
+
+
+@pytest.mark.parametrize("live", [False, True], ids=["practice", "live"])
+def test_alignment_held_back_by_an_edit_can_be_used_later(page, lyrics, live):
+    """對齊期間歌詞改過：留著改過的，說明原因，旁邊有「改用對齊結果」（直播模式的對話框裡也有）；換上後按鈕收掉，還能復原。"""
+    expect, kept, aligned = _expect(), [True], "[00:00.50]對齊的"
+    lyrics("[00:00.20]原本的")
+    page.route("**/align/local", lambda r: r.fulfill(json={"job": "e2ealign"}))
+    page.route("**/api/jobs/e2ealign", lambda r: r.fulfill(json={"id": "e2ealign", "status": "done", "step": "沒有換上", "progress": 1, "skipped": True}))
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "aligned": True}) if kept and r.request.method == "GET" else r.fallback())
+
+    def use(r):
+        assert r.request.post_data_json == {"which": "aligned", "expect": "[00:00.20]原本的"}
+        kept.clear()
+        r.fulfill(json={"lrc": aligned, "source": "aligned"})
+    page.route("**/lyrics/use", use)
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#live-toggle" if live else "#adj-btn")
+    page.click("#lv-search")
+    box = page.locator("#ls-dlg")
+    box.locator("#align-local").click()
+    expect(box.locator("#align-state")).to_contain_text("沒有換上")
+    expect(page.locator("#lrc")).to_have_value("[00:00.20]原本的")
+    box.locator("#use-aligned").click()
+    expect(page.locator("#lrc")).to_have_value(aligned)
+    expect(page.locator("#use-aligned")).to_have_count(0)
+    page.click("#lsd-close")
+    if live:
+        page.click("#live-toggle")
+    page.locator("#lrc-undo").click()
+    expect(page.locator("#lrc")).to_have_value("[00:00.20]原本的")
+    page.errors[:] = [e for e in page.errors if "status of 409" not in e]   # 上面的「換上」是假的，伺服器還是原本的
+
+
+def test_paid_alignment_saved_nowhere_can_be_copied(page, lyrics):
+    """付過費的對齊結果，歌曲庫和下載資料夾都寫不進去：留在畫面上，換了歌也還能複製；複製之前不能更新、不能開說明頁。"""
+    expect, aligned = _expect(), "[00:00.50]對齊的"
+    lyrics("[00:00.20]原本的")
+    page.add_init_script("Object.defineProperty(navigator, 'clipboard', { value: { writeText: async t => { window.copied = t; } } })")   # 不動到真的剪貼簿
+    page.route("**/claude/align", lambda r: r.fulfill(json={"lrc": aligned, "saved": False, "why": "歌詞檔正被別的程式使用", "path": "", "usage": None}))
+    _status(page, update={"latest": "9.9.9", "can_install": True, "state": "idle", "progress": 0, "url": "https://example.com"})
+    installs: list[str] = []
+    page.route("**/api/update/install", lambda r: installs.append(r.request.method) or r.fulfill(json={}))
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-get")
+    page.click("#align")
+    expect(page.locator("#align-state")).to_contain_text("「複製對齊結果」")
+    page.click("#nav-lib")
+    _open_song(page, SID2)
+    for sel, what in (("#update-chip", "再更新"), ("#nav-help", "再看說明")):
+        page.click(sel)
+        expect(page.locator("#toast")).to_contain_text(f"按「複製對齊結果」，{what}")
+    expect(page.locator("#update-chip")).not_to_contain_text("確定更新")
+    assert not installs and "/static/help" not in page.url
+    page.click("#copy-lost")
+    expect(page.locator("#toast")).to_contain_text("已複製")
+    expect(page.locator("#copy-lost")).to_have_count(0)
+    assert page.evaluate("window.copied") == aligned
+    page.click("#update-chip")   # 複製走了：照常問要不要更新
+    expect(page.locator("#update-chip")).to_contain_text("確定更新")
+
+
+@pytest.mark.parametrize("swap", [True, False], ids=["swap", "keep"])
+def test_replacing_lyrics_asks_when_another_window_saved(page, server, lyrics, swap):
+    """這個視窗沒有改、別的視窗存過：匯入歌詞檔前要先問，不能直接蓋掉（外部審查第三輪）。"""
+    expect, box, asked = _expect(), page.locator("#lrc-view"), []
+    lyrics("[00:00.20]原本的")
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if swap else d.dismiss()))
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-text")
+    lyrics("[00:00.30]別的視窗改的")
+    with page.expect_event("dialog"):
+        page.set_input_files("#lrc-file", IMPORTED)
+    want = "匯入的" if swap else "別的視窗改的"
+    expect(box).to_have_value(re.compile(want))
+    assert want in _get_lyrics(server, SID1) and len(asked) == 1 and "別的視窗" in asked[0]
+    page.errors[:] = [e for e in page.errors if "status of 409" not in e]   # 衝突時伺服器回的
+
+
+IMPORTED = {"name": "a.lrc", "mimeType": "text/plain", "buffer": "[00:00.90]匯入的".encode()}
+
+
+def test_keeping_another_windows_lyrics_cancels_the_import(page, server, lyrics):
+    """改了還沒存就匯入歌詞檔，這時才發現別的視窗改過、選留著那一份：不能接著匯入蓋掉它；再匯入一次才換（外部審查）。"""
+    expect, box = _expect(), page.locator("#lrc-view")
+    lyrics("[00:00.20]原本的")
+    page.on("dialog", lambda d: d.dismiss())
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-text")
+    lyrics("[00:00.30]別的視窗改的")
+    box.fill("[00:00.40]這個視窗改的")
+    page.set_input_files("#lrc-file", IMPORTED)
+    expect(page.locator("#toast")).to_contain_text("再按一次")
+    expect(box).to_have_value("[00:00.30]別的視窗改的")
+    assert _get_lyrics(server, SID1) == "[00:00.30]別的視窗改的"
+    page.set_input_files("#lrc-file", [])
+    page.set_input_files("#lrc-file", IMPORTED)
+    expect(box).to_have_value(re.compile("匯入的"))
+    page.errors[:] = [e for e in page.errors if "status of 409" not in e]   # 衝突時伺服器回的
+
+
+@pytest.mark.parametrize("swap", [True, False], ids=["swap", "keep"])
+def test_edits_made_while_lyrics_are_being_replaced_are_asked_about(page, server, lyrics, swap):
+    """匯入送出後、伺服器回應前又改了歌詞：先問，不會無聲消失；畫面和伺服器最後一致（外部審查）。"""
+    expect, box, held, puts, asked = _expect(), page.locator("#lrc-view"), [], [], []
+    lyrics("[00:00.20]原本的")
+    page.on("dialog", lambda d: (asked.append(d.message), d.accept() if swap else d.dismiss()))
+    page.on("request", lambda r: r.method == "PUT" and puts.append(r.url))
+    page.route("**/lyrics/import", lambda r: held.append(r.fetch()) or held.append(r))   # 伺服器已經換了，回應還沒到
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-text")
+    with page.expect_request("**/lyrics/import"):
+        page.set_input_files("#lrc-file", IMPORTED)
+    box.fill("[00:00.50]等的時候改的")
+    page.wait_for_timeout(2300)   # 自動儲存的時間到了
+    assert len(held) == 2 and puts == [] and asked == []
+    held[1].fulfill(response=held[0])
+    want = "匯入的" if swap else "等的時候改的"
+    expect(box).to_have_value(re.compile(want))
+    page.wait_for_function("dispatchEvent(new Event('beforeunload', { cancelable: true }))")   # 都存好了
+    assert want in _get_lyrics(server, SID1) and len(asked) == 1 and "別的視窗" not in asked[0]
+    if swap:
+        page.click("#adj-btn")
+        page.click("#lv-undo")   # 換掉的還拿得回來
+        expect(box).to_have_value("[00:00.50]等的時候改的")
 
 
 @pytest.mark.parametrize("keys", [("End", "x", "Backspace"), ("Home", *["ArrowRight"] * 6, "Backspace", "Backspace", "0", "1")])

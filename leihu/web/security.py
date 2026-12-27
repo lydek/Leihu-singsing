@@ -15,7 +15,7 @@ bp = Blueprint("security", __name__)
 
 @bp.app_errorhandler(P.UserError)
 def user_error(e):
-    return jsonify(error=str(e)), 400
+    return jsonify(error=str(e)), 409 if isinstance(e, P.LyricsChanged) else 503 if isinstance(e, P.LibraryMissing) else 400
 
 
 @bp.app_errorhandler(HTTPException)

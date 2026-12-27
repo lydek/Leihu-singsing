@@ -1,22 +1,29 @@
 // 歌詞面板（存檔、Claude 對齊、逐句調整視窗同步）和直播歌詞同步的自我檢查（不需要瀏覽器）：npm test
 // 移植自 tests/test_frontend_live.py 的 F7、Codex 全面審查測試，tests/test_frontend_raf.py 的 F14 測試
 import assert from "node:assert/strict";
+import { computed } from "vue";
 const { toasts } = await import("./stub-dom.mts");
 // lyricsPanel 載入時開的 setInterval(tpSync, 500) 不開：它會在下面的同步檢查中間多送一次，這裡都是手動呼叫 tpSync
 const realSetInterval = globalThis.setInterval;
 let skippedTpSync = 0;
 globalThis.setInterval = ((f: () => void, ms: number) => (f.name === "tpSync" ? (skippedTpSync++, 0) : realSetInterval(f, ms))) as any;
-const { align, alignLocal, applyCandidate, applyLyrState, autoShift, clearUndo, commitLines, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, onLrcInput, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics, unsavedLyrics } = await import("../src/practice/lyricsPanel.ts");
+const { align, alignLocal, applyCandidate, applyLyrState, autoShift, clearUndo, commitLines, copyLost, endTap, flushLyrics, importLrcFile, LP, LYR_SAVING, lyricsAtRisk, onLrcInput, openTimingPopup, saveLyrics, saveLyricsSoon, showAligned, tapHit, tapping, tapStart, tpSync, UNDO, undoLyrics, useLyrics, unsavedLyrics } = await import("../src/practice/lyricsPanel.ts");
 globalThis.setInterval = realSetInterval;
 assert.equal(skippedTpSync, 1, "lyricsPanel 改了開 tpSync 計時器的寫法：這裡認不出來，要一起改");
 const { overlayLeave, overlaySync } = await import("../src/practice/overlay.ts");
 const { openSong, S, seek, setLines } = await import("../src/practice/engine.ts");
 const { bumpLibGen, LIB } = await import("../src/lib/library.ts");
+const { JOBS } = await import("../src/lib/jobs.ts");
 const { app } = await import("../src/lib/state.ts");
 
 const tick = () => new Promise(r => setImmediate(r));
 const sleep = (ms: number) => new Promise(r => setTimeout(r, ms));
 const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
+/* 同 put_lyrics：帶著的 expect 裡沒有伺服器現在的內容，就是別的視窗又改過，回 409 */
+const conflict = (o: RequestInit, server: string) => {
+  const { expect } = JSON.parse(o.body as string);
+  return expect && !expect.includes(server) ? new Response(JSON.stringify({ error: "別的視窗剛改過這首歌詞" }), { status: 409, headers: { "content-type": "application/json" } }) : null;
+};
 
 // ---- 同一首排著的存檔各算一次：第一次存完不能把「還在存」整個清掉（test_lyrics_save_counts_queued_saves_of_the_same_song）
 {
@@ -63,7 +70,7 @@ const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { "conte
   fail = null; assert.equal(await flushLyrics(), true);   // 沒存到的還留著：再送一次就存好
 }
 
-// ---- Claude 對齊回來時已換歌或改用別的歌曲庫：不套用到現在的畫面，也不自動存檔
+// ---- Claude 對齊回來時已換歌或改用別的歌曲庫：不套用到現在的畫面。套用了也不再存一次：伺服器已經存好，再存來源會變成「手動編輯」
 // （test_claude_align_result_is_applied_only_to_the_song_it_was_for）
 for (const during of ["none", "song", "adopt", "reopened"]) {
   let puts = 0;
@@ -84,15 +91,14 @@ for (const during of ["none", "song", "adopt", "reopened"]) {
   assert.equal(LP.alignBusy, false, during);
   if (during === "none" || during === "reopened") {
     assert.equal(S.lrc.trim(), "[00:01.00]第一句", during);
-    assert.equal(puts, 1, during);
   } else {
     assert.equal(S.lrc, "舊", during);
-    assert.equal(puts, 0, during);
     assert.equal(toasts.length, 1, during);
   }
+  assert.equal(puts, 0, during);
 }
 
-// ---- 本機對齊：等待中換歌或改用別的歌曲庫，結果不套用到現在的畫面、不自動存檔，進度和錯誤也不寫到別首的畫面；
+// ---- 本機對齊：等待中換歌或改用別的歌曲庫，結果不套用到現在的畫面，進度和錯誤也不寫到別首的畫面；套用了也不再存一次；
 // 讀歌詞狀態回來時已換庫，不套用舊庫那首的辨識結果
 // （test_local_align_applies_only_to_the_same_song_and_library、test_reload_lyr_state_skips_after_library_swap）
 for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"]) {
@@ -107,7 +113,7 @@ for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"])
     if (url === "/api/songs/a/lyrics") {
       if (during === "reload") S.song = { id: "b" } as any;
       if (during === "reload-adopt") bumpLibGen();
-      return json({ lrc: "[00:01.00]第一句", auto: "新的辨識結果" });
+      return json({ lrc: "[00:01.00]第一句", auto: "新的辨識結果", source: "aligned" });
     }
     if (url === "/api/songs/a") {
       if (during === "get") S.song = { id: "b" } as any;
@@ -122,7 +128,7 @@ for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"])
   assert.equal(LP.alignBusy, false, during);
   assert.equal(LP.alignDone, during === "none", during);   // 沒套用結果就不放「逐字微調」按鈕
   if (during === "none") {
-    assert.deepEqual([S.lrc.trim(), puts, S.autoLrc], ["[00:01.00]第一句", 1, "新的辨識結果"]);
+    assert.deepEqual([S.lrc.trim(), puts, S.autoLrc], ["[00:01.00]第一句", 0, "新的辨識結果"]);
     assert.match(LP.alignState, /^對齊完成，已儲存，對到 90% 的字/);
   } else {
     assert.deepEqual([S.lrc, puts], ["舊", 0], during);
@@ -362,7 +368,7 @@ await openTimingPopup();   // 有調整視窗，tpSync 才會送
   globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
     if (url.endsWith("/align/local")) { sent.push(JSON.parse(o.body as string).text); return json({ job: "k" }); }
     if (url.endsWith("/jobs/k")) return json({ status: "done" });
-    return json(url.endsWith("/lyrics") && !o.method ? { lrc: "[00:01.00]<00:01.00>我<00:01.20>說 <00:02.00>你<00:02.20>想\n[00:03.00]<00:03.00>錯<00:03.50>字" } : { jobs: [] });
+    return json(url.endsWith("/lyrics") && !o.method ? { lrc: "[00:01.00]<00:01.00>我<00:01.20>說 <00:02.00>你<00:02.20>想\n[00:03.00]<00:03.00>錯<00:03.50>字", source: "aligned" } : { jobs: [] });
   }) as any;
   await alignLocal();
   onLrcInput(S.lrc.replace("錯", "改"));
@@ -557,14 +563,23 @@ for (const [meta, want] of [
   assert.equal(LP.alignDone, false);   // 上一次對齊成功留下的按鈕也要收掉
 }
 
-// ---- 打點打到一半套用別版歌詞：打點結束，再按不會用舊歌詞蓋回來；復原回到打點前，不是打一半的
+// ---- 打點打到一半套用別版歌詞：先問，不要就什麼都不送、接著打；要就打點結束，再按不會用舊歌詞蓋回來；復原回到打點前，不是打一半的
 {
-  const old = "[00:01.00]舊一\n[00:02.00]舊二", next = "[00:03.00]新一\n[00:04.00]新二";
-  globalThis.fetch = (async (url: string) => json(url.endsWith("/lyrics/apply") ? { lrc: next, how: "" } : {})) as any;
-  S.song = { id: "tap" } as any; S.lrc = old; setLines(old);
-  tapStart(); tapHit();
-  assert.ok(tapping());
+  const old = "[00:01.00]舊一\n[00:02.00]舊二", next = "[00:03.00]新一\n[00:04.00]新二", asked: string[] = [], sent: string[] = [];
+  let yes = false;
+  globalThis.confirm = (m?: string) => (asked.push(m!), yes);
+  globalThis.fetch = (async (url: string) => (sent.push(url), json(url.endsWith("/lyrics/apply") ? { lrc: next, how: "" } : {}))) as any;
+  S.song = { id: "tap" } as any; S.lrc = old; LP.ref = "舊一\n舊二"; setLines(old);
+  tapStart(); await flushLyrics(); tapHit();
+  const half = S.lrc;
+  assert.ok(tapping()); assert.notEqual(half, old);
+  sent.length = 0;
+  for (const go of [() => applyCandidate({ track: "新" }), () => useLyrics("online"), () => useLyrics("aligned"), alignLocal, align]) await go();
+  assert.deepEqual([sent, S.lrc, tapping(), asked.length, LP.alignBusy, LP.alignState], [[], half, true, 5, false, ""]);
+  assert.match(asked[0], /1／2 句/);
+  yes = true;
   await applyCandidate({ track: "新" });
+  assert.equal(asked.length, 6);
   assert.equal(tapping(), false);
   tapHit();
   assert.equal(S.lrc, next);
@@ -642,6 +657,7 @@ for (const [other, answer, want] of [[null, null, "mine"], ["tried", null, "mine
     if (_u.includes("/align")) { sent = JSON.parse(o.body as string).text; return new Response(JSON.stringify({ error: "x" }), { status: 400, headers: { "content-type": "application/json" } }); }
     if (o.method !== "PUT") return json({ lrc: server });
     if (down) { if (other === "tried") server = JSON.parse(o.body as string).lrc; throw new TypeError("Failed to fetch"); }   // tried：其實寫進去了，回應沒收到
+    const no = conflict(o, server); if (no) return no;
     server = JSON.parse(o.body as string).lrc; return json({});
   }) as any;
   S.song = { id: "two" + other + answer } as any; S.lrc = text.old; LP.ref = "原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: text.old });
@@ -658,15 +674,35 @@ for (const [other, answer, want] of [[null, null, "mine"], ["tried", null, "mine
     for (const run of [alignLocal, align]) {
       down = true; onLrcInput("[00:03.00]又改了"); assert.equal(await flushLyrics(), false);
       down = false; server = `[00:05.00]別的視窗 ${run.name}`; sent = undefined; await run();
+      assert.deepEqual([sent, server, S.lrc], [undefined, `[00:05.00]別的視窗 ${run.name}`, server]);   // 剛說要留著，這次先不對齊
+      await run();
       assert.equal(sent, `別的視窗 ${run.name}`);
     }
   }
+}
+// ---- 上次的其實寫進去了、只是回應沒收到，之後又改：伺服器上的是這個視窗自己存的，不用問
+{
+  let server = "[00:01.00]原本", down = true;
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method !== "PUT") return json({ lrc: server });
+    const no = conflict(o, server); if (no) return no;
+    server = JSON.parse(o.body as string).lrc;
+    if (down) throw new TypeError("Failed to fetch");
+    return json({});
+  }) as any;
+  S.song = { id: "lost" } as any; S.lrc = server; setLines(server); clearUndo(); applyLyrState({ lrc: server });
+  onLrcInput("[00:02.00]第一次改"); assert.equal(await flushLyrics(), false); assert.equal(server, "[00:02.00]第一次改");
+  down = false;
+  onLrcInput("[00:03.00]又改了"); assert.equal(await flushLyrics(), true);
+  assert.deepEqual([server, S.lrc], ["[00:03.00]又改了", "[00:03.00]又改了"]);
 }
 // ---- 答過「用這個視窗的」，但存檔還是一直失敗：同一份內容不要每次自動儲存都再問
 {
   let asked = 0, full = true;
   globalThis.confirm = () => (asked++, true);
   globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    const no = o.method === "PUT" && conflict(o, "[00:03.00]別的視窗"); if (no) return no;
     if (o.method === "PUT" && full) return new Response(JSON.stringify({ error: "磁碟滿了" }), { status: 500, headers: { "content-type": "application/json" } });
     return json({ lrc: "[00:03.00]別的視窗" });
   }) as any;
@@ -677,6 +713,23 @@ for (const [other, answer, want] of [[null, null, "mine"], ["tried", null, "mine
   assert.equal(asked, 1);
 }
 
+// ---- 問的時候又改了、選了用這個視窗的：舊的那份不再送，只送剛改的那一筆。它（失敗後重送也是）要存成手動編輯，不能存進別的視窗套用的線上歌詞那一份
+for (const [theirs, questions] of [["[00:03.00]別的視窗套用的", 1], ["[00:02.00]第一次改", 0]] as const) {   // 後者：別的視窗存的剛好一樣，不用問
+  let asked = 0; const puts: any[] = [];
+  globalThis.confirm = () => (asked++, true);
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method !== "PUT") { if (S.lrc.includes("第一次改")) onLrcInput("[00:02.00]等的時候又改"); return json({ lrc: theirs }); }
+    puts.push(JSON.parse(o.body as string));
+    const status = [409, 500][puts.length - 1];
+    return status ? new Response(JSON.stringify({ error: "x" }), { status, headers: { "content-type": "application/json" } }) : json({});
+  }) as any;
+  S.song = { id: "again" + questions } as any; S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  onLrcInput("[00:02.00]第一次改");
+  assert.deepEqual([await flushLyrics(), await flushLyrics()], [false, true]);
+  const [first, newer] = ["[00:02.00]第一次改", "[00:02.00]等的時候又改"];
+  assert.deepEqual([asked, puts.map(p => [p.lrc, p.manual])], [questions, [[first, undefined], [newer, true], [newer, true]]]);
+}
+
 // ---- 重送前問完（或看過沒人改）到真的存進去之間，別的視窗又存了：伺服器回 409，用新的內容再問一次
 {
   let server = "[00:01.00]原本", down = true, asked = 0, raced = false;
@@ -685,8 +738,8 @@ for (const [other, answer, want] of [[null, null, "mine"], ["tried", null, "mine
     if (o.method !== "PUT") return json({ lrc: server });
     if (down) throw new TypeError("Failed to fetch");
     const b = JSON.parse(o.body as string);
-    if (!raced) { raced = true; server = "[00:03.00]別的視窗"; }   // 讀過之後、寫入之前
-    if (b.expect !== undefined && b.expect !== server) return new Response(JSON.stringify({ error: "別的視窗剛改過這首歌詞" }), { status: 409, headers: { "content-type": "application/json" } });
+    if (!raced) { raced = true; server = "[00:03.00]別的視窗"; }   // 送出之後、寫入之前
+    const no = conflict(o, server); if (no) return no;
     server = b.lrc; return json({});
   }) as any;
   S.song = { id: "race" } as any; S.lrc = server; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: server });
@@ -702,7 +755,7 @@ for (const [other, answer, want] of [[null, null, "mine"], ["tried", null, "mine
   let down = true, puts = 0;
   globalThis.confirm = () => false;
   globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
-    if (o.method === "PUT") { puts++; if (down) throw new TypeError("Failed to fetch"); return json({}); }
+    if (o.method === "PUT") { if (down) throw new TypeError("Failed to fetch"); const no = conflict(o, "[00:03.00]別的視窗"); if (no) return no; puts++; return json({}); }
     if (S.lrc.includes("第一次改")) onLrcInput("[00:02.00]等的時候又改");
     return json({ lrc: "[00:03.00]別的視窗" });
   }) as any;
@@ -719,7 +772,11 @@ for (const [other, answer, want] of [[null, null, "mine"], ["tried", null, "mine
   let down = true, puts = 0, answer: (() => void) | undefined;
   globalThis.confirm = () => false;
   globalThis.fetch = ((_u: string, o: RequestInit = {}) => {
-    if (o.method === "PUT") { puts++; return down ? Promise.reject(new TypeError("Failed to fetch")) : Promise.resolve(json({})); }
+    if (o.method === "PUT") {
+      const no = conflict(o, "[00:03.00]別的視窗");
+      if (!down && !no) puts++;
+      return down ? Promise.reject(new TypeError("Failed to fetch")) : Promise.resolve(no || json({}));
+    }
     const theirs = json({ lrc: "[00:03.00]別的視窗" });
     return answer ? Promise.resolve(theirs) : new Promise<Response>(r => (answer = () => r(theirs)));   // 只有第一次要等
   }) as any;
@@ -743,6 +800,7 @@ for (const [other, answer, want] of [[null, null, "mine"], ["tried", null, "mine
   globalThis.fetch = ((u: string, o: RequestInit = {}) => {
     if (o.method !== "PUT") return answer ? Promise.resolve(json({ lrc: theirs })) : new Promise<Response>(r => (answer = () => r(json({ lrc: theirs }))));
     if (down) return Promise.reject(new TypeError("Failed to fetch"));
+    const no = u.includes("/again/") && conflict(o, theirs); if (no) return Promise.resolve(no);
     puts.push(JSON.parse(o.body as string).lrc);
     return u.includes("/between/") ? new Promise<Response>(r => (release = () => r(json({})))) : Promise.resolve(json({}));
   }) as any;
@@ -770,7 +828,7 @@ for (const [id, want] of [["asked", "這首歌詞"], ["now", "「上一首」的
   globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
     if (o.method !== "PUT") return json({ lrc: "[00:03.00]別的視窗" });
     if (down) throw new TypeError("Failed to fetch");
-    return json({});
+    return conflict(o, "[00:03.00]別的視窗") || json({});
   }) as any;
   LIB.songs = [{ id: "asked", title: "上一首" }] as any;
   S.song = { id: "asked" } as any; S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
@@ -779,6 +837,587 @@ for (const [id, want] of [["asked", "這首歌詞"], ["now", "「上一首」的
   down = false; S.song = { id } as any;
   assert.equal(await flushLyrics(), true);
   assert.ok(msg.startsWith(want), msg);
+}
+
+// ---- 沒有存失敗過，照常存的時候別的視窗已經存過較新的：也要先問，不能用舊內容蓋掉
+for (const answer of [true, false]) {
+  const old = "[00:01.00]原本", theirs = "[00:03.00]別的視窗";
+  let server = old, asked = 0;
+  globalThis.confirm = () => (asked++, answer);
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method !== "PUT") return json({ lrc: server });
+    const no = conflict(o, server); if (no) return no;
+    server = JSON.parse(o.body as string).lrc; return json({});
+  }) as any;
+  S.song = { id: "both" + answer } as any; S.lrc = old; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: old });
+  for (const t of [2, 4]) { S.lines[0].t = t; commitLines(true); assert.equal(await flushLyrics(), true); }
+  assert.deepEqual([server, asked], [S.lrc, 0]);   // 只有這個視窗在改：連續存不會問
+  server = theirs;
+  S.lines[0].t = 5; commitLines(true); const mine = S.lrc;
+  assert.equal(await flushLyrics(), true);
+  assert.deepEqual([server, S.lrc, asked], [...(answer ? [mine, mine] : [theirs, theirs]), 1]);
+}
+
+// ---- 存好後重讀歌詞狀態時，讀到的是別的視窗剛存的：畫面還是自己那份，下次存要問，不能當成已經看過
+{
+  const theirs = "[00:03.00]別的視窗";
+  let server = "[00:01.00]原本", asked = 0;
+  globalThis.confirm = () => (asked++, false);
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method !== "PUT") return json({ lrc: server });
+    const no = conflict(o, server); if (no) return no;
+    server = JSON.parse(o.body as string).lrc;
+    if (!asked) queueMicrotask(() => { server = theirs; });   // 這個視窗存好、還沒重讀之前
+    return json({});
+  }) as any;
+  S.song = { id: "reread" } as any; S.lrc = server; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: server });
+  S.lines[0].t = 2; commitLines(true); assert.equal(await flushLyrics(), true);
+  await sleep(10);
+  assert.deepEqual([server, asked], [theirs, 0]);
+  S.lines[0].t = 4; commitLines(true); assert.equal(await flushLyrics(), true);
+  assert.deepEqual([server, S.lrc, asked], [theirs, theirs, 1]);
+}
+
+// ---- 換成伺服器的另一份歌詞後，重讀狀態失敗、接著就改：是自己剛換的，不能說別的視窗改過
+for (const how of ["use", "apply", "import"]) {
+  const old = "[00:01.00]原本", fresh = "[00:02.00]換上的";
+  let server = old, asked = 0;
+  globalThis.confirm = () => (asked++, true);
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (/lyrics\/(use|apply|import)$/.test(u)) { server = fresh; return json({ lrc: fresh, how: "" }); }
+    if (o.method !== "PUT") throw new TypeError("Failed to fetch");
+    const no = conflict(o, server); if (no) return no;
+    server = JSON.parse(o.body as string).lrc; return json({});
+  }) as any;
+  S.song = { id: "swap" + how } as any; S.lrc = old; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  await (how === "use" ? useLyrics("online") : how === "apply" ? applyCandidate({ track: "x" }) : importLrcFile(new File([fresh], "a.lrc")));
+  assert.equal(S.lrc, fresh, how);
+  S.lines[0].t = 5; commitLines(true); assert.equal(await flushLyrics(), true);
+  assert.deepEqual([server, asked], [S.lrc, 0], how);
+}
+
+// ---- 打點打到一半：還沒存，關視窗也會弄丟；還沒打、打完存好就不算
+{
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => json(o.method === "PUT" ? {} : { lrc: S.lrc })) as any;
+  S.song = { id: "taprisk" } as any; S.lrc = "[00:01.00]一\n[00:02.00]二"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  const risk = computed(lyricsAtRisk), seen = [risk.value];   // 同 App.vue：要會跟著變，不能只看呼叫當下
+  tapStart(); await flushLyrics(); seen.push(risk.value);
+  tapHit(); seen.push(risk.value);
+  tapHit(); await flushLyrics(); seen.push(risk.value);
+  assert.deepEqual(seen, ["", "", "歌詞還沒存好", ""]);
+}
+
+// ---- 正在下載、安裝更新：程式隨時會被關掉，改了馬上存、不能開始打點
+{
+  let puts = 0;
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => { if (o.method === "PUT") puts++; return json(o.method === "PUT" ? {} : { lrc: S.lrc }); }) as any;
+  S.song = { id: "upd" } as any; S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  onLrcInput("[00:02.00]平常"); await sleep(30);
+  assert.equal(puts, 0);
+  await flushLyrics(); JOBS.updating = true;
+  onLrcInput("[00:03.00]更新中"); await sleep(30);
+  assert.equal(puts, 2);
+  tapStart(); assert.equal(tapping(), false);
+  JOBS.updating = false;
+}
+
+// ---- 還沒存好的歌詞（等著存、送出中、存檔失敗）都算會弄丟，存到了才放行
+{
+  let fail = true, reply!: () => void;
+  globalThis.fetch = ((_u: string, o: RequestInit = {}) => o.method !== "PUT" ? Promise.resolve(json({ lrc: S.lrc }))
+    : new Promise<Response>((ok, no) => (reply = () => (fail ? no(new TypeError("Failed to fetch")) : ok(json({})))))) as any;
+  const why = "歌詞還沒存好", seen = [lyricsAtRisk()];
+  S.song = { id: "risk" } as any; S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  onLrcInput("[00:02.00]改了"); seen.push(lyricsAtRisk());
+  let done = flushLyrics(); await tick(); seen.push(lyricsAtRisk());
+  reply(); assert.equal(await done, false); seen.push(lyricsAtRisk());
+  fail = false; done = flushLyrics(); await tick(); await tick(); reply();
+  assert.equal(await done, true); seen.push(lyricsAtRisk());
+  assert.deepEqual(seen, ["", why, why, why, ""]);
+}
+
+const swaps = { use: () => useLyrics("online"), apply: () => applyCandidate({ track: "x" }), import: () => importLrcFile(new File(["[00:09.00]換上的"], "a.lrc")) };
+
+// ---- 換歌詞前先存、存的時候問到別的視窗改過：選了留著那一份，就不能接著換掉它；選這個視窗的照常換（外部審查）
+for (const how of ["use", "apply", "import"] as const) for (const answer of [false, true]) {
+  const old = "[00:01.00]原本", theirs = "[00:03.00]別的視窗", fresh = "[00:09.00]換上的";
+  let server = old, sent = 0;
+  globalThis.confirm = () => answer;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (/lyrics\/(use|apply|import)$/.test(u)) { sent++; server = fresh; return json({ lrc: fresh, how: "" }); }
+    if (o.method !== "PUT") return json({ lrc: server });
+    const no = conflict(o, server); if (no) return no;
+    server = JSON.parse(o.body as string).lrc; return json({});
+  }) as any;
+  S.song = { id: `yield${how}${answer}` } as any; S.lrc = old; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  server = theirs; onLrcInput("[00:02.00]這個視窗"); toasts.length = 0;
+  await swaps[how]();
+  assert.deepEqual([sent, server, S.lrc], answer ? [1, fresh, fresh] : [0, theirs, theirs], `${how} ${answer}`);
+  assert.equal(toasts.some(t => t.includes("再按一次")), !answer);   // 沒有做要說
+  if (!answer) { await swaps[how](); assert.deepEqual([sent, server, S.lrc], [1, fresh, fresh], how); }   // 再按就換
+}
+
+// ---- 同上，問之前就換到別首了：一樣不能換掉說要留著的那一份
+{
+  const theirs = "[00:03.00]別的視窗";
+  let server = "[00:01.00]原本", sent = 0;
+  globalThis.confirm = () => false;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/lyrics/use")) { sent++; return json({ lrc: "x" }); }
+    return (o.method === "PUT" && conflict(o, server)) || json({ lrc: server });
+  }) as any;
+  S.song = { id: "left" } as any; S.lrc = server; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: server });
+  server = theirs; onLrcInput("[00:02.00]這個視窗");
+  const done = useLyrics("online");
+  S.song = { id: "now" } as any; S.lrc = "[00:01.00]另一首"; setLines(S.lrc); applyLyrState({ lrc: S.lrc });
+  await done;
+  assert.deepEqual([sent, S.lrc], [0, "[00:01.00]另一首"]);
+}
+
+// ---- 換歌詞前先存、還沒存完又改了：改的留著並存好，不換
+{
+  let server = "[00:01.00]原本", sent = 0, reply!: () => void;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/lyrics/use")) { sent++; return json({ lrc: "x" }); }
+    if (o.method === "PUT") { if (!reply) await new Promise<void>(r => (reply = r)); server = JSON.parse(o.body as string).lrc; }
+    return json({ lrc: server });
+  }) as any;
+  S.song = { id: "midsave" } as any; S.lrc = server; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: server });
+  onLrcInput("[00:02.00]先改的");
+  const done = useLyrics("online"); await tick();
+  onLrcInput("[00:03.00]等的時候改的"); reply(); await done;
+  assert.deepEqual([sent, server, S.lrc], [0, "[00:03.00]等的時候改的", "[00:03.00]等的時候改的"]);
+}
+
+// ---- 等伺服器換歌詞時又改了：先問。留著的要存成手動編輯（不是改剛換上的那份），換掉的不能又存回去（外部審查）
+for (const how of ["use", "apply", "import"] as const) for (const answer of [false, true]) {
+  const old = "[00:01.00]原本", mine = "[00:02.00]等的時候改的", fresh = "[00:09.00]換上的";
+  let server = old, release: (() => void) | undefined;
+  const asked: string[] = [], puts: any[] = [];
+  globalThis.confirm = m => (asked.push(m!), answer);
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (/lyrics\/(use|apply|import)$/.test(u)) { server = fresh; await new Promise<void>(r => (release = r)); return json({ lrc: fresh, how: "" }); }
+    if (o.method !== "PUT") return json({ lrc: server });
+    puts.push(JSON.parse(o.body as string));
+    const no = conflict(o, server); if (no) return no;
+    server = puts.at(-1).lrc; return json({});
+  }) as any;
+  S.song = { id: `midswap${how}${answer}` } as any; S.lrc = old; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  const done = swaps[how](); while (!release) await tick();
+  onLrcInput(mine); const saved = flushLyrics(); await tick(); await tick();   // 等的時候自動儲存也到時間了
+  assert.equal(puts.length, 0, how);   // 排在換歌詞後面：先存的話會被換上的蓋掉
+  release(); await done; await saved; await sleep(10); await flushLyrics();
+  assert.deepEqual([server, S.lrc, asked.length], [...(answer ? [fresh, fresh] : [mine, mine]), 1], `${how} ${answer}`);
+  assert.doesNotMatch(asked[0], /別的視窗/);   // 是自己改的
+  assert.deepEqual(puts.map(p => [p.lrc, p.manual]), answer ? [] : [[mine, true]]);
+  if (answer && how !== "use") { undoLyrics(); assert.equal(S.lrc, mine); await flushLyrics(); }   // 換掉的還能復原（切換來源不能：會存進另一份）
+  onLrcInput("[00:04.00]之後改的"); await flushLyrics();
+  assert.equal(puts.at(-1).manual, undefined);   // 只有那一次
+}
+
+// ---- 同上，改完就換到別首：不能不見，要問，而且寫出是哪一首
+{
+  let server = "[00:01.00]原本", release: (() => void) | undefined, asked = "", put: any;
+  globalThis.confirm = m => (asked = m!, true);
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/lyrics/use")) { server = "[00:09.00]換上的"; await new Promise<void>(r => (release = r)); return json({ lrc: server }); }
+    if (o.method !== "PUT") return json({ lrc: server });
+    put = JSON.parse(o.body as string);
+    const no = conflict(o, server); if (no) return no;
+    server = put.lrc; return json({});
+  }) as any;
+  LIB.songs = [{ id: "gone", title: "上一首" }] as any;
+  S.song = { id: "gone" } as any; S.lrc = server; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: server });
+  const done = useLyrics("online"); while (!release) await tick();
+  onLrcInput("[00:02.00]等的時候改的"); const saved = flushLyrics();
+  S.song = { id: "next" } as any; S.lrc = "[00:01.00]另一首"; setLines(S.lrc); applyLyrState({ lrc: S.lrc });
+  release(); await done; assert.equal(await saved, true);
+  assert.deepEqual([server, put.manual, S.lrc], ["[00:02.00]等的時候改的", true, "[00:01.00]另一首"]);
+  assert.match(asked, /「上一首」/);
+}
+
+// ---- 等伺服器換歌詞時開始打點、打了幾下：選留著就接著打，結束時選還原也存回打點前的，不是剛換上的
+{
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", answers = [false, false, true];
+  let server = old, release: (() => void) | undefined, manual: unknown;
+  globalThis.confirm = () => answers.shift()!;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/lyrics/use")) { server = "[00:09.00]換上的"; await new Promise<void>(r => (release = r)); return json({ lrc: server }); }
+    if (o.method !== "PUT") return json({ lrc: server });
+    const no = conflict(o, server); if (no) return no;
+    const put = JSON.parse(o.body as string); manual ??= put.manual;
+    server = put.lrc; return json({});
+  }) as any;
+  S.song = { id: "tapswap" } as any; S.lrc = old; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  const done = useLyrics("online"); while (!release) await tick();
+  tapStart(); tapHit(); release(); await done;
+  assert.equal(tapping(), true);
+  endTap(); await sleep(10); await flushLyrics();
+  assert.deepEqual([server, S.lrc, manual, answers.length], [old, old, true, 0]);
+}
+
+// ---- 換歌詞一直沒有回應：說清楚、放掉，之後照樣存得進去、可以再換
+{
+  const realTimeout = AbortSignal.timeout;
+  let hang = true, server = "[00:01.00]原本";
+  (AbortSignal as any).timeout = () => realTimeout.call(AbortSignal, 20);
+  globalThis.fetch = ((u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/lyrics/use")) return hang ? new Promise((_, no) => o.signal?.addEventListener("abort", () => no(o.signal!.reason))) : Promise.resolve(json({ lrc: "[00:09.00]換上的" }));
+    if (o.method === "PUT") server = JSON.parse(o.body as string).lrc;
+    return Promise.resolve(json({ lrc: server }));
+  }) as any;
+  S.song = { id: "hang" } as any; S.lrc = server; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: server });
+  toasts.length = 0;
+  assert.notEqual(await Promise.race([useLyrics("online"), sleep(2000).then(() => "等不到")]), "等不到");
+  assert.ok(toasts.some(t => t.includes("沒有回應")), toasts.join());
+  onLrcInput("[00:02.00]照樣改"); assert.equal(await flushLyrics(), true);
+  assert.equal(server, "[00:02.00]照樣改");
+  hang = false; await useLyrics("online");
+  assert.equal(S.lrc, "[00:09.00]換上的");
+  (AbortSignal as any).timeout = realTimeout;
+}
+
+// ---- 這個視窗沒有要存的，別的視窗卻已經存過：換歌詞、對齊前也要問，不能直接蓋掉（外部審查第三輪）
+const runs = { ...swaps, align, alignLocal };
+for (const how of ["use", "apply", "import", "align", "alignLocal"] as const) for (const answer of [false, true]) {
+  const old = "[00:01.00]原本", theirs = "[00:03.00]別的視窗", fresh = "[00:09.00]換上的";
+  let server = old, sent = 0;
+  const asked: string[] = [];
+  globalThis.confirm = m => (asked.push(m!), answer);
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (/lyrics\/(use|apply|import)$|\/align\/local$|claude\/align$/.test(u)) {
+      const no = conflict(o, server); if (no) return no;   // 伺服器在寫入（付費）之前就比對
+      sent++; server = fresh; return json({ lrc: fresh, how: "", job: u.endsWith("/local") ? "j" : undefined });
+    }
+    if (u === "/api/jobs/j") return json({ status: "done" });
+    if (o.method === "PUT") { const no = conflict(o, server); if (no) return no; server = JSON.parse(o.body as string).lrc; }
+    return json({ lrc: server, jobs: [], source: server === fresh ? "aligned" : "manual" });
+  }) as any;
+  S.song = { id: `idle${how}${answer}` } as any; S.lrc = old; LP.ref = "原本"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  server = theirs;
+  await runs[how](); await flushLyrics();
+  assert.deepEqual([sent, asked.length], [answer ? 1 : 0, 1], `${how} ${answer}`);
+  assert.match(asked[0], /別的視窗/);
+  if (answer) assert.match(S.lrc, /換上的/, how);
+  else assert.deepEqual([server, S.lrc, LP.alignBusy], [theirs, theirs, false], how);   // 畫面也換成留下的那份
+}
+
+// ---- 套用線上歌詞後復原：換回原本的，但不能存進剛套用的線上歌詞那一份；套用之後調的時間再復原則照常存回那一份
+{
+  const puts: any[] = [];
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") puts.push(JSON.parse(o.body as string));
+    return json(u.endsWith("/lyrics/apply") ? { lrc: "[00:03.00]線上", how: "" } : { lrc: S.lrc });
+  }) as any;
+  S.song = { id: "undoswap" } as any; S.lrc = "[00:01.00]自己的"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  await applyCandidate({ track: "x" });
+  S.lines[0].t = 5; commitLines(true); await flushLyrics();
+  undoLyrics(); assert.equal(S.lrc, "[00:03.00]線上"); await flushLyrics();
+  undoLyrics(); assert.equal(S.lrc, "[00:01.00]自己的"); await flushLyrics();
+  assert.deepEqual(puts.map(p => [p.lrc.trim(), p.manual]), [["[00:05.00]線上", undefined], ["[00:03.00]線上", undefined], ["[00:01.00]自己的", true]]);
+}
+
+// ---- 存的時候別的視窗已經換過，選了用這個視窗的蓋過去（或選了對方的再復原）：也不能存進對方的線上歌詞那一份
+for (const answer of [true, false]) {
+  const theirs = "[00:03.00]別的視窗套用的"; let server = "[00:01.00]原本", last: any;
+  globalThis.confirm = () => answer;
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method !== "PUT") return json({ lrc: server });
+    const no = conflict(o, server); if (no) return no;
+    last = JSON.parse(o.body as string); server = last.lrc; return json({});
+  }) as any;
+  S.song = { id: "over" + answer } as any; S.lrc = server; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: server });
+  server = theirs; onLrcInput("[00:02.00]這個視窗"); await flushLyrics();
+  if (!answer) { assert.equal(S.lrc, theirs); undoLyrics(); await flushLyrics(); }
+  assert.deepEqual([server, last.manual], ["[00:02.00]這個視窗", true], String(answer));
+}
+
+// ---- 對齊期間歌詞改過：伺服器沒有換上，留著結果。畫面留著改過的、說清楚，按「改用對齊結果」才換，換了還能復原
+for (const run of [align, alignLocal]) {
+  const mine = "[00:04.00]等的時候改的", aligned = "[00:05.00]對齊的";
+  let server = "[00:01.00]原本", kept = false, release: (() => void) | undefined;
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    const wait = () => new Promise<void>(r => (release = r));
+    if (u.endsWith("/claude/align")) { await wait(); kept = true; return json({ lrc: aligned, saved: false, usage: {} }); }
+    if (u.endsWith("/align/local")) return json({ job: "j" });
+    if (u === "/api/jobs/j") { await wait(); kept = true; return json({ status: "done", skipped: true, step: "沒有換上" }); }
+    if (u.endsWith("/lyrics/use")) { assert.equal(JSON.parse(o.body as string).which, "aligned"); kept = false; server = aligned; return json({ lrc: aligned }); }
+    if (o.method === "PUT") { const no = conflict(o, server); if (no) return no; server = JSON.parse(o.body as string).lrc; }
+    return json({ lrc: server, jobs: [], ...(kept ? { aligned: true } : {}) });
+  }) as any;
+  S.song = { id: "later" + run.name } as any; S.lrc = server; LP.ref = "原本"; setLines(server); clearUndo(); applyLyrState({ lrc: server });
+  const done = run(); while (!release) await tick();
+  onLrcInput(mine); await flushLyrics();
+  release(); await done; await sleep(10);
+  assert.deepEqual([S.lrc, server, LP.useAligned, LP.alignDone, LP.alignBusy], [mine, mine, true, false, false], run.name);
+  assert.match(LP.alignState, /沒有換上.*「改用對齊結果」/);
+  await useLyrics("aligned"); await sleep(10);
+  assert.deepEqual([S.lrc, server, LP.useAligned, LP.alignState], [aligned, aligned, false, ""], run.name);
+  undoLyrics(); assert.equal(S.lrc, mine); await flushLyrics(); assert.equal(server, mine);
+}
+
+// ---- 對齊做完那一刻才改、還沒存：伺服器已經換上，先問再換；留著的存回去
+for (const run of [align, alignLocal]) for (const answer of [false, true]) {
+  const mine = "[00:04.00]剛打的字", aligned = "[00:05.00]對齊的";
+  let server = "[00:01.00]原本", kept = false, release: (() => void) | undefined, asked = 0, puts = 0;
+  globalThis.confirm = () => (asked++, answer);
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    const wait = async () => { await new Promise<void>(r => (release = r)); server = aligned; };
+    if (u.endsWith("/claude/align")) { await wait(); return json({ lrc: aligned, usage: {} }); }
+    if (u.endsWith("/align/local")) return json({ job: "j" });
+    if (u === "/api/jobs/j") { await wait(); return json({ status: "done" }); }
+    if (o.method === "PUT") {
+      const no = conflict(o, server); if (no) return no;
+      const put = JSON.parse(o.body as string);
+      kept ||= server === aligned && !!put.manual;   // 同 put_lyrics：蓋掉的是剛對齊好的，先留著
+      server = put.lrc; puts++;
+    }
+    return json({ lrc: server, jobs: [], source: server === aligned ? "aligned" : "manual", ...(kept ? { aligned: true } : {}) });
+  }) as any;
+  S.song = { id: `edge${run.name}${answer}` } as any; S.lrc = server; LP.ref = "原本"; setLines(server); clearUndo(); applyLyrState({ lrc: server });
+  const done = run(); while (!release) await tick();
+  onLrcInput(mine);
+  release(); await done; await flushLyrics(); await sleep(10); await flushLyrics();
+  assert.equal(asked, 1, run.name);
+  if (answer) { assert.match(S.lrc, /對齊的/); assert.deepEqual([puts, LP.srcName], [0, "本機對齊的歌詞"]); undoLyrics(); assert.equal(S.lrc, mine); await flushLyrics(); await sleep(10); }
+  assert.deepEqual([S.lrc, server], [mine, mine], `${run.name} ${answer}`);
+  assert.equal(LP.useAligned, true, run.name);   // 對齊結果留著（Claude 的付過費），按鈕也出現；換上後馬上復原也一樣
+  if (!answer) assert.match(LP.alignState, /沒有換上.*「改用對齊結果」/);
+}
+
+// ---- 對齊好了，但伺服器寫不進歌詞檔（被別的程式鎖住）：結果留著，說的是真正的原因
+{
+  globalThis.fetch = (async (u: string) => json(u.endsWith("/claude/align")
+    ? { lrc: "[00:05.00]對齊的", saved: false, why: "歌詞檔正被別的程式使用", usage: {} } : { lrc: "[00:01.00]原本", jobs: [], aligned: true })) as any;
+  S.song = { id: "locked" } as any; S.lrc = "[00:01.00]原本"; LP.ref = "原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  await align(); await sleep(10);
+  assert.deepEqual([S.lrc, LP.useAligned], ["[00:01.00]原本", true]);
+  assert.match(LP.alignState, /歌詞檔正被別的程式使用，沒有換上.*「改用對齊結果」/);
+}
+
+// ---- 歌曲庫裡沒有地方存（歌刪掉了、換了歌曲庫、檔案寫不進去）：付費的對齊結果在下載資料夾，說清楚在哪裡；畫面、打點到一半的都不動，也不多存
+for (const during of ["edited", "tap", "song", "lib", "nopath"]) {
+  const old = "[00:01.00]一\n[00:02.00]二", mine = "[00:04.00]等的時候改的"; let release: (() => void) | undefined;
+  const puts: string[] = [], at = String.raw`D:\下載\甲歌（Claude 對齊）.lrc`;
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/claude/align")) { await new Promise<void>(r => (release = r)); return json({ lrc: "[00:05.00]對齊的", saved: false, why: "這首歌已經刪除", path: during === "nopath" ? "" : at, usage: {} }); }
+    if (o.method === "PUT") puts.push(JSON.parse(o.body as string).lrc);
+    return json({ lrc: puts.at(-1) ?? old, jobs: [] });
+  }) as any;
+  S.song = { id: "lost" + during, title: "甲歌" } as any; S.lrc = old; LP.ref = "一\n二"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  const done = align(); while (!release) await tick();
+  if (during === "edited") { onLrcInput(mine); await flushLyrics(); }
+  if (during === "tap") { tapStart(); await sleep(10); tapHit(); }
+  if (during === "song") { S.song = { id: "other" } as any; S.lrc = "別首"; }
+  if (during === "lib") bumpLibGen();
+  const lrc = S.lrc, n = UNDO.n;
+  toasts.length = 0; release(); await done; await sleep(10); await flushLyrics();
+  assert.deepEqual([S.lrc, UNDO.n, tapping(), puts], [lrc, n, during === "tap", during === "edited" ? [mine] : []], during);
+  const said = during === "song" || during === "lib" ? toasts.find(t => t.startsWith("「甲歌」")) ?? "" : LP.alignState;
+  assert.ok(said.includes("這首歌已經刪除，沒有換上；" + (during === "nopath" ? "結果沒有存到，請按「換歌詞」裡的「複製對齊結果」" : `結果存在 ${at}，可以用「匯入歌詞檔」換上`)), `${during} ${said}`);
+  if (during === "tap") { globalThis.confirm = () => true; endTap(); await flushLyrics(); }
+  assert.equal(LP.lost, during === "nopath" ? "[00:05.00]對齊的" : "", during);
+  if (during === "nopath") {   // 哪裡都沒存到：留到複製走為止，關視窗前會問；沒有複製成功還在
+    const copied: string[] = []; let ok = false;
+    Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => { if (!ok) throw new Error("沒有焦點"); copied.push(t); } } });
+    assert.equal(lyricsAtRisk(), "歌詞還沒存好");
+    await copyLost(); assert.equal(LP.lost, "[00:05.00]對齊的");
+    ok = true; await copyLost();
+    assert.deepEqual([copied, LP.lost, lyricsAtRisk()], [["[00:05.00]對齊的"], "", ""]);
+  }
+}
+
+// ---- 對齊剛做完就按「改用對齊結果」：做完時讀的歌詞狀態比換上之後讀的還晚回來，不能把按鈕又放回去
+{
+  const old = "[00:01.00]原本", aligned = "[00:05.00]對齊的"; let slow: (() => void) | undefined, hold = false, used = false;
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (u: string) => {
+    if (u.endsWith("/claude/align")) { hold = true; return json({ lrc: aligned, saved: false, why: "", usage: {} }); }
+    if (u.endsWith("/lyrics/use")) { used = true; return json({ lrc: aligned }); }
+    const now = json({ lrc: used ? aligned : old, source: used ? "claude" : "manual", jobs: [], ...(used ? {} : { aligned: true }) });
+    if (hold && u.endsWith("/lyrics")) { hold = false; await new Promise<void>(r => (slow = r)); }
+    return now;
+  }) as any;
+  S.song = { id: "stale" } as any; S.lrc = old; LP.ref = "原本"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  await align(); while (!slow) await tick();
+  await useLyrics("aligned");
+  slow(); await sleep(10);
+  assert.deepEqual([S.lrc, LP.useAligned, LP.srcName], [aligned, false, "Claude 對齊的歌詞"]);
+}
+
+// ---- 別的視窗套用了線上歌詞，這個視窗選了照樣對齊：畫面上還是舊的那份，等的時候改的字不能存進線上歌詞那一份（Codex 審查）
+for (const run of [align, alignLocal]) {
+  const old = "[00:01.00]原本"; let server = old, release: (() => void) | undefined;
+  const puts: any[] = [];
+  globalThis.confirm = () => true;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    const wait = () => new Promise<void>(r => (release = r));
+    if (/align$|align\/local$/.test(u)) { const no = conflict(o, server); if (no) return no; }
+    if (u.endsWith("/claude/align")) { await wait(); return json({ lrc: "[00:05.00]對齊的", saved: false, why: "", usage: {} }); }
+    if (u.endsWith("/align/local")) return json({ job: "foreign" });
+    if (u === "/api/jobs/foreign") { await wait(); return json({ status: "done", skipped: true }); }
+    if (o.method === "PUT") { const no = conflict(o, server); if (no) return no; puts.push(JSON.parse(o.body as string)); server = puts.at(-1).lrc; }
+    return json({ lrc: server, jobs: [], aligned: true });
+  }) as any;
+  S.song = { id: "foreign" + run.name } as any; S.lrc = old; LP.ref = "原本"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  server = "[00:03.00]線上版";
+  const done = run(); while (!release) await tick();
+  onLrcInput("[00:01.00]改一個字"); await flushLyrics();
+  onLrcInput("[00:01.00]又改一個字"); await flushLyrics();   // 存過之後伺服器上就是這個視窗的了
+  assert.deepEqual(puts.map(p => p.manual), [true, undefined], run.name);
+  release(); await done;
+  assert.match(LP.alignState, /等待期間歌詞改過，沒有換上/);
+}
+
+// ---- 本機對齊剛換上，別的視窗又換成別份：讀到的不是對齊的結果，不能說「對齊完成」也不能換上畫面
+for (const kept of [true, false]) {
+  const old = "[00:01.00]原本"; let aligned = false;
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (u: string) => {
+    if (u.endsWith("/align/local")) return json({ job: "swapped" + kept });
+    if (u.startsWith("/api/jobs/")) { aligned = true; return json({ status: "done" }); }
+    return json({ lrc: aligned ? "[00:03.00]別的視窗套用的" : old, source: "online", jobs: [], ...(aligned && kept ? { aligned: true } : {}) });
+  }) as any;
+  S.song = { id: "swapped" + kept } as any; S.lrc = old; LP.ref = "原本"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  await alignLocal();
+  assert.deepEqual([S.lrc, LP.alignDone, UNDO.n], [old, false, 0]);
+  assert.match(LP.alignState, kept ? /沒有換上.*「改用對齊結果」/ : /歌詞又改過了，畫面沒有換/);
+}
+
+// ---- 換歌詞、對齊前等存檔或問伺服器時改用別的歌曲庫：同 ID 的是另一首，不送、也不拿那邊的歌詞來問
+for (const [how, run] of Object.entries(runs)) for (const at of ["save", "ask"]) {
+  let release: (() => void) | undefined; const after: string[] = [];
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (release) after.push(u);
+    const swap = /lyrics\/(use|apply|import)$|\/align\/local$|claude\/align$/.test(u);
+    if (at === "ask" && swap) return conflict(o, "[00:03.00]別的視窗")!;
+    if (o.method === "PUT" || at === "ask" && u.endsWith("/lyrics")) await new Promise<void>(r => (release = r));
+    return json({ lrc: "[00:07.00]另一個歌曲庫的", jobs: [] });
+  }) as any;
+  S.song = { id: `lib${how}${at}` } as any; S.lrc = "[00:01.00]原本"; LP.ref = "原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  if (at === "save") onLrcInput("[00:02.00]改過");
+  const lrc = S.lrc, done = run(); while (!release) await tick();
+  bumpLibGen(); release(); await done;
+  assert.equal(S.lrc, lrc, `${how} ${at}`);
+  assert.deepEqual(after.filter(u => /\/(use|apply|import|local|claude\/align)$/.test(u)), [], `${how} ${at}`);
+  await flushLyrics();
+}
+
+// ---- 沒存到的留著時開始打點：重送的是打點前那份，不是打到一半的；一直失敗也不會越送越大
+{
+  let server = "[00:01.00]一\n[00:02.00]二", down = true; const expects: string[][] = [];
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method !== "PUT") return json({ lrc: server });
+    const put = JSON.parse(o.body as string); expects.push(put.expect);
+    if (down) throw new TypeError("Failed to fetch");
+    server = put.lrc; return json({});
+  }) as any;
+  S.song = { id: "taplate" } as any; S.lrc = server; setLines(server); clearUndo(); applyLyrState({ lrc: server });
+  const mine = "[00:03.00]一\n[00:04.00]二"; onLrcInput(mine);
+  for (let i = 0; i < 4; i++) assert.equal(await flushLyrics(), false);
+  assert.deepEqual(expects.at(-1), expects[1]);
+  tapStart(); await sleep(10); tapHit(); assert.notEqual(S.lrc, mine);
+  down = false; assert.equal(await flushLyrics(), true);
+  assert.equal(server, mine);
+  globalThis.confirm = () => true; endTap(); await flushLyrics();
+}
+
+// ---- 存檔在問伺服器時，對齊那邊先問完、選了留這個視窗的：這份要再送，不能留在佇列裡沒人送（flushLyrics 會一直空轉，整頁卡死）
+{
+  const mine = "[00:01.00]原本", theirs = "[00:03.00]別的視窗", gets: (() => void)[] = [], puts: any[] = [];
+  let server = mine, hold = true, done!: () => void, asked = 0;
+  globalThis.confirm = () => (asked++, true);
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/claude/align")) {
+      const no = conflict(o, server); if (no) return no;
+      await new Promise<void>(r => (done = r)); return json({ lrc: "[00:05.00]對齊的", saved: false, usage: {} });
+    }
+    if (o.method === "PUT") { const no = conflict(o, server); if (no) return no; puts.push(JSON.parse(o.body as string)); server = puts.at(-1).lrc; return json({}); }
+    if (hold && u.endsWith("/lyrics")) await new Promise<void>(r => gets.push(r));
+    return json({ lrc: server, jobs: [] });
+  }) as any;
+  S.song = { id: "spin" } as any; S.lrc = mine; LP.ref = "原本"; setLines(mine); clearUndo(); applyLyrState({ lrc: mine });
+  server = theirs;
+  const run = align(); while (gets.length < 1) await tick();
+  const saved = saveLyrics(); while (gets.length < 2) await tick();   // 內容沒變也會送
+  gets[0](); while (!done) await tick();   // 對齊那邊問過了
+  hold = false; gets[1]();
+  assert.equal(await saved, true);
+  assert.deepEqual([server, asked, puts.map(p => [p.lrc, p.manual])], [mine, 1, [[mine, true]]]);
+  done(); await run;
+}
+
+// ---- 存檔在問伺服器時改用別的歌曲庫：讀到的是另一個歌曲庫的歌詞，不能拿來問，也不能留在佇列裡空轉
+{
+  let answer: (() => void) | undefined;
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") return conflict(o, "[00:03.00]別的視窗") || json({});
+    await new Promise<void>(r => (answer = r)); return json({ lrc: "[00:07.00]另一個歌曲庫的" });
+  }) as any;
+  S.song = { id: "othlib" } as any; S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  onLrcInput("[00:02.00]改過"); toasts.length = 0;
+  const saved = flushLyrics(); while (!answer) await tick();
+  bumpLibGen(); answer();
+  assert.deepEqual([await saved, unsavedLyrics("othlib"), lyricsAtRisk()], [false, undefined, ""]);
+  assert.ok(toasts.some(t => t.includes("別的歌曲庫")), toasts.join());
+}
+
+// ---- 同上，而且剛改的已經送出、還沒回（"PUT"）或正在問伺服器（"GET"）時對齊的結果先回來：只問一次，照答的做
+for (const [at, yes] of [["GET", true], ["GET", false], ["PUT", true], ["PUT", false]] as const) {
+  const mine = "[00:04.00]剛打的字", aligned = "[00:05.00]對齊的";
+  let server = "[00:01.00]原本", release: (() => void) | undefined, answer: (() => void) | undefined, hold = false, asked = 0;
+  globalThis.confirm = () => (asked++, yes);
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/claude/align")) { await new Promise<void>(r => (release = r)); return json({ lrc: aligned, usage: {} }); }
+    const no = o.method === "PUT" && conflict(o, server);
+    if (hold && u.endsWith("/lyrics") && (o.method || "GET") === at) { hold = false; await new Promise<void>(r => (answer = r)); }
+    if (no) return no;
+    if (o.method === "PUT") { server = JSON.parse(o.body as string).lrc; return json({}); }
+    return json({ lrc: server, jobs: [] });
+  }) as any;
+  S.song = { id: "once" + at + yes } as any; S.lrc = server; LP.ref = "原本"; setLines(server); clearUndo(); applyLyrState({ lrc: server });
+  const done = align(); while (!release) await tick();
+  onLrcInput(mine); server = aligned; hold = true;
+  const saved = flushLyrics(); while (!answer) await tick();
+  release(); await done; answer(); await saved; await flushLyrics();
+  assert.deepEqual([asked, S.lrc.includes("對齊的"), server], [1, yes, S.lrc], `${at} ${yes}`);
+}
+
+// ---- 上一個歌曲庫的還留著沒送：不算這個歌曲庫裡同 ID 那首的。知道的是這邊的歌詞，存檔不會多問；自動對齊做完照樣換上
+{
+  const puts: any[] = []; let server = "[00:07.00]這邊的";
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (_u: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") { const no = conflict(o, server); if (no) return no; puts.push(JSON.parse(o.body as string)); server = puts.at(-1).lrc; }
+    return json({ lrc: server, jobs: [] });
+  }) as any;
+  S.song = { id: "samelib" } as any; S.lrc = "[00:01.00]原本"; setLines(S.lrc); clearUndo(); applyLyrState({ lrc: S.lrc });
+  onLrcInput("[00:02.00]改過"); bumpLibGen();
+  S.lrc = server; setLines(server); applyLyrState({ lrc: server });
+  server = "[00:08.00]這邊的"; await showAligned("samelib");
+  assert.equal(S.lrc, server);
+  onLrcInput("[00:09.00]這邊的"); assert.equal(await flushLyrics(), true);
+  assert.deepEqual(puts.map(p => p.lrc), ["[00:09.00]這邊的"]);
+}
+
+// ---- 換歌詞還沒回來時自動對齊做完了：先不換上，不然回來時會以為使用者又改過
+{
+  const old = "[00:01.00]原本"; let release: (() => void) | undefined, server = old;
+  globalThis.confirm = () => { throw new Error("不用問"); };
+  globalThis.fetch = (async (u: string) => {
+    if (u.endsWith("/lyrics/use")) { await new Promise<void>(r => (release = r)); return json({ lrc: "[00:09.00]換上的" }); }
+    return json({ lrc: server, jobs: [] });
+  }) as any;
+  S.song = { id: "midswap" } as any; S.lrc = old; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  const done = useLyrics("online"); while (!release) await tick();
+  server = "[00:02.00]原本"; await showAligned("midswap");
+  assert.equal(S.lrc, old);
+  release(); await done;
+  assert.equal(S.lrc, "[00:09.00]換上的");
 }
 
 console.log("歌詞面板檢查通過");

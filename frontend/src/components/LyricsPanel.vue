@@ -3,7 +3,7 @@
 import { nextTick, ref, watch } from "vue";
 import { S } from "../practice/engine";
 import {
-  align, alignLocal, autoShift, candKeep, distributeAll, exportLyrics, fromCur, fromNext,
+  align, alignLocal, autoShift, candKeep, copyLost, distributeAll, exportLyrics, fromCur, fromNext,
   importLrcFile, LP, nudgeFirst, onLrcInput, openTimingPopup, redoLyrics, redoMax, revealExport, saveLyrics,
   searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, tapHit, tapStart, endTap, timingAction, timingInput, UNDO, undoLyrics,
   toggleGroup, useLyrics,
@@ -130,7 +130,9 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
               <button id="align-local" class="primary" :disabled="LP.alignBusy" title="建議先用這個：強制對齊直接找出每個字的發音在歌聲的哪裡，一首約 10～30 秒，不花 API 費用。第一次會下載對齊模型（約 1.2 GB）" @click="alignLocal">本機對齊（免費）</button>
               <button id="align" :disabled="LP.alignBusy" title="歌詞和這個版本不完全一樣時用：Claude 判斷哪些句子這版沒唱，其他句子用強制對齊找出每個字的時間。需連網，一首約 1～3 分鐘、台幣十元上下的 API 費用" @click="align">用 Claude 對齊</button>
               <span id="align-state" class="hint">{{ LP.alignState }}</span>
-              <button v-if="LP.alignDone && S.lines.length" id="align-ft" @click="alignFt">逐字微調</button></div>
+              <button v-if="LP.alignDone && S.lines.length" id="align-ft" @click="alignFt">逐字微調</button>
+              <button v-if="LP.useAligned" id="use-aligned" @click="useLyrics('aligned')">改用對齊結果</button>
+              <button v-if="LP.lost" id="copy-lost" @click="copyLost">複製對齊結果</button></div>
             <span id="align-cost" class="hint">{{ LP.alignCost }}</span>
           </div>
         </section>

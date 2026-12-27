@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import shutil
+from pathlib import Path
 
 import pytest
 from test_upstream_242 import claude_reply, heard
@@ -222,7 +223,8 @@ def test_claude_reply_not_written_after_adopting_another_library(take, monkeypat
         monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (adopted(), (claude_reply(), {}))[1])
         r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
         assert r.status_code == 200, r.get_data(as_text=True)
-        assert r.get_json()["lrc"]
+        got = r.get_json()   # 沒有存進歌曲庫：要說，不能當成存好了；付費的結果在下載資料夾
+        assert got["saved"] is False and "別的歌曲庫" in got["why"] and Path(got["path"]).read_text("utf-8") == got["lrc"] != ""
         assert not (take.parent / "lyrics.lrc").exists()
         assert "lyrics_source" not in json.loads((take.parent / "meta.json").read_text("utf-8"))
     else:
@@ -245,6 +247,25 @@ def test_claude_coach_reply_survives_song_deleted_meanwhile(take, monkeypatch, a
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
     assert r.status_code == 200, r.get_data(as_text=True)
     assert r.get_json()["text"] == "建議"
+
+
+def test_claude_coach_reply_survives_a_failed_write(take, monkeypatch, app_module):
+    """錄音資料寫不進去（被防毒開著、磁碟滿了）：建議照樣回傳（已經付費），並說沒有存起來。"""
+    import claude_api as C
+    import pipeline as P
+
+    def locked(*a, **k):
+        raise PermissionError(13, "被別的程式使用")
+
+    monkeypatch.setattr(C, "ask_text", lambda *a, **k: ("建議", {}))
+    client, url = app_module.app.test_client(), f"/api/songs/{SID}/claude/coach"
+    with monkeypatch.context() as m:
+        m.setattr(P, "atomic_write_text", locked)
+        r = client.post(url, json={"take": "t1"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert r.get_json() == {"text": "建議", "usage": {}, "saved": False}
+    assert client.post(url, json={"take": "t1"}).get_json() == {"text": "建議", "usage": {}}
+    assert json.loads((take / "t1.json").read_text("utf-8"))["coach"] == "建議"
 
 
 def test_claude_align_holds_off_a_move_while_aligning(song, monkeypatch, app_module):
@@ -274,8 +295,44 @@ def test_claude_align_reply_survives_song_deleted_meanwhile(song, monkeypatch, a
     monkeypatch.setattr(C, "ask_tool", ask_tool)
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
-    assert r.get_json()["lrc"]
+    got = r.get_json()
+    assert got["saved"] is False and "已經刪除" in got["why"] and Path(got["path"]).read_text("utf-8") == got["lrc"] != ""
     assert not song.exists()
+
+
+@pytest.mark.parametrize("how", ["gone", "error", "denied", "late"])
+def test_claude_align_reply_names_the_missing_library_drive(song, monkeypatch, app_module, tmp_path, how):
+    """等回覆期間外接硬碟斷線：結果照樣存到下載資料夾，原因寫硬碟，不說歌已經刪除。
+    error：寫到一半才斷線，Windows 丟的不一定是 FileNotFoundError。denied：連查資料夾在不在都丟例外。
+    late：確認歌還在之後、讀 meta.json 之前才斷線。"""
+    import claude_api as C
+    import pipeline as P
+
+    lib = tmp_path / "usb"
+    shutil.copytree(P.LIB, lib)
+    monkeypatch.setattr(P, "LIB", lib)
+
+    def fail(*a, **k):
+        raise OSError(22, "裝置未就緒")
+
+    def ask_tool(*a, **k):
+        if how == "late":
+            real = P.mutate_meta
+            monkeypatch.setattr(P, "mutate_meta", lambda d, fn: (shutil.rmtree(lib), real(d, fn))[1])
+            return claude_reply(), {}
+        shutil.rmtree(lib)
+        if how != "gone":
+            monkeypatch.setattr(P, "song_dir", fail)
+        if how == "denied":
+            is_dir = Path.is_dir
+            monkeypatch.setattr(Path, "is_dir", lambda self: fail() if self == lib else is_dir(self))
+        return claude_reply(), {}
+
+    monkeypatch.setattr(C, "ask_tool", ask_tool)
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    got = r.get_json()
+    assert got["saved"] is False and "外接硬碟" in got["why"] and Path(got["path"]).read_text("utf-8") == got["lrc"] != ""
 
 
 @pytest.mark.parametrize("gone", ["folder", "meta", "writing"])
@@ -307,7 +364,8 @@ def test_claude_align_reply_survives_song_deleted_after_the_check(song, monkeypa
     monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
     r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/align", json={"text": "第一句\n第二句"})
     assert r.status_code == 200, r.get_data(as_text=True)
-    assert r.get_json()["lrc"]
+    got = r.get_json()
+    assert got["saved"] is False and "已經刪除" in got["why"] and Path(got["path"]).read_text("utf-8") == got["lrc"] != ""
     assert not (song / "meta.json").exists()
     assert not (song / "lyrics.lrc").exists()
 

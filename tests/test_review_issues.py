@@ -168,6 +168,18 @@ def test_n1_rerecognizing_an_untouched_manual_song_keeps_it(song, monkeypatch, a
     assert "辨識" in (song / "lyrics_auto.lrc").read_text("utf-8")
 
 
+@pytest.mark.parametrize("source", ["whisper", "manual"])
+def test_rerecognizing_drops_a_kept_alignment_only_when_it_replaces_the_lyrics(song, monkeypatch, app_module, source):
+    import pipeline as P
+
+    (song / "lyrics.lrc").write_text("[00:01.00]原本", "utf-8")
+    (song / P.ALIGNED_FILE).write_text("{}", "utf-8")
+    P.update_meta(song, lyrics_source=source)
+    _recognize(monkeypatch, P, True, lambda: None)
+    P.step_lyrics(song, {}, lambda *a: None)
+    assert (song / P.ALIGNED_FILE).exists() is (source == "manual")
+
+
 # ---------------------------------------------------------------- R1、R2、N3：顯示卡／CPU 子程序
 
 

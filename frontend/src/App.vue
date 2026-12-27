@@ -7,7 +7,7 @@ import { JOBS, pollJobs } from "./lib/jobs";
 import { loadSongs } from "./lib/library";
 import { app, applyYt, libShown, practiceShown } from "./lib/state";
 import { initLive, LIVE, setLive } from "./practice/live";
-import { endTap, flushLyrics, usd } from "./practice/lyricsPanel";
+import { endTap, flushLyrics, LP, lyricsAtRisk, usd } from "./practice/lyricsPanel";
 import { MIC, resendLost, takeAtRisk } from "./practice/mic";
 import { useArm } from "./lib/arm";
 import AboutView from "./views/AboutView.vue";
@@ -62,13 +62,15 @@ function navLib() {
   if (app.view === "lib" && !app.live) loadSongs().catch(e => toast(e.message));
   app.view = "lib";
 }
-// 錄音還沒存好就離開會不見：先問。桌面版關視窗不會觸發 beforeunload，由 desktop.py 問，這裡先告訴它
-const risk = computed(takeAtRisk);
+// 錄音、歌詞還沒存好就離開會不見：先問。桌面版關視窗不會觸發 beforeunload，由 desktop.py 問，這裡先告訴它
+const risk = computed(() => takeAtRisk() || lyricsAtRisk());
 let told = Promise.resolve();   // 一次講一件：pywebview 每次呼叫各開一個執行緒，同時送的話舊的可能後到
 const tellDesktop = () => { told = told.then(() => (window as any).pywebview?.api?.set_busy?.(risk.value)).catch(() => {}); };
 watch(risk, tellDesktop);
 addEventListener("pywebviewready", tellDesktop);
 addEventListener("beforeunload", e => { if (risk.value) e.preventDefault(); });
+// 付過費的對齊結果哪裡都沒存到，只留在畫面上：複製走之前，不能更新（會關閉程式）、不能換頁
+const lostAlign = () => LP.lost ? "對齊結果還沒存下來：先開一首歌，在「換歌詞」按「複製對齊結果」" : "";
 // 沒存到的錄音：放在導覽列，哪個畫面都按得到（那首歌不一定開著，也可能已經沒有歌開著）
 const { armed, confirm2, reset } = useArm();
 watch(() => MIC.lost.length, reset);   // 又多了沒存到的錄音：剛才按的那次「不要了」不算
@@ -77,7 +79,7 @@ async function openHelp(e: MouseEvent) {
   if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;   // 開在新視窗：這頁留著，照瀏覽器預設
   e.preventDefault();
   const busy = () => (MIC.recording ? "正在錄音：先按「■ 停止」再看說明" : MIC.uploading.length ? "錄音還在上傳，傳完再看說明"
-    : MIC.lost.length ? "有錄音還沒存到：先按上方的「再傳一次」或「不要了」，再看說明" : "");
+    : MIC.lost.length ? "有錄音還沒存到：先按上方的「再傳一次」或「不要了」，再看說明" : lostAlign() && `${lostAlign()}，再看說明`);
   if (busy()) return toast(busy());
   endTap();
   if (!(await flushLyrics())) return;   // 歌詞沒存到（已經提示原因）：留在這頁，不要丟掉
@@ -112,7 +114,8 @@ async function updClick(e: MouseEvent) {
   if (!updAuto.value) return;   // 不能一鍵更新：交給 data-ext 用瀏覽器開下載頁
   e.preventDefault();
   if (/下載更新|正在安裝/.test(updText.value)) return;
-  if (risk.value) return toast(`${risk.value}：存好再更新，更新會關閉程式`);
+  if (takeAtRisk()) return toast(`${takeAtRisk()}：存好再更新，更新會關閉程式`);
+  if (lostAlign()) return toast(`${lostAlign()}，再更新`, 5000);
   if (!updArmed.value) {
     updArmed.value = true;
     setTimeout(() => { updArmed.value = false; pollJobs(); }, 5000);
@@ -121,6 +124,8 @@ async function updClick(e: MouseEvent) {
   updArmed.value = false;
   JOBS.updating = true;   // 送出前就算：等回應的時候不能開始錄音
   try {
+    endTap();   // 打點打到一半：問要保留還是還原
+    if (!(await flushLyrics())) return;   // 歌詞沒存到（已經提示原因）：先不更新
     await api("/api/update/install", { method: "POST", json: {} });
     if (upd.value) Object.assign(upd.value, { state: "downloading", progress: 0 });   // 下一次輪詢之前也算正在更新
     pollJobs();

@@ -49,6 +49,7 @@ def add_take(sid):
     }
     try:   # 上傳中斷、磁碟滿時不留下畫面上看不到的錄音檔（清單只看 .json）
         f.save(part)
+        P._flush_to_disk(part)   # fork：錄音沒辦法重來，剛錄完就斷電也要在
         part.replace(td / f"{tid}.wav")
         P.atomic_write_text(td / f"{tid}.json", json.dumps(info, ensure_ascii=False))
     except BaseException:
@@ -329,8 +330,13 @@ def claude_coach(sid):
     text, usage = C.ask_text(prompt, 3000, "coach", title)
     # fork：請求本身不算寫入者（security.LONG_READS），寫回時才登記；等回覆期間可能搬移過，用新的 LIB。
     # 不用 song_dir：歌被刪了要照樣回傳建議（write_take_info 看到錄音不在就不寫）
+    more = {}
     with P.library_writer_since(gen) as same:
         if same:   # 等回覆期間可能重新評分過：重讀、只補建議，不用舊資料蓋掉（A2：鎖由 update_take_info 拿）
             # fork（M7）：等 Claude 回覆期間錄音可能被刪掉，照樣回傳建議
-            P.update_take_info(P.LIB / sid / "takes", tid, lambda x: x.__setitem__("coach", text), default=t)
-    return jsonify(text=text, usage=usage)
+            try:
+                P.update_take_info(P.LIB / sid / "takes", tid, lambda x: x.__setitem__("coach", text), default=t)
+            except OSError as e:   # fork：檔案被別的程式開著、磁碟滿了、硬碟斷線：已經付費，不能回 500
+                P.log_error("claude coach save", e)
+                more = {"saved": False}
+    return jsonify(text=text, usage=usage, **more)

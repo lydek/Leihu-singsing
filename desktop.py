@@ -187,16 +187,16 @@ class Api:
         self._busy = ""
 
     def set_busy(self, why: str = "") -> None:
-        """網頁回報現在關視窗會弄丟的事（正在錄音、錄音還在上傳）；空字串是沒有。
+        """網頁回報現在關視窗會弄丟的事（正在錄音、錄音還在上傳、歌詞還沒存好）；空字串是沒有。
         關視窗時才去問網頁會互相卡死（closing 事件在視窗執行緒上），所以由網頁先講。"""
         self._busy = str(why or "")[:40]
 
     def _confirm_close(self) -> bool:
-        """關主視窗前：有錄音還沒存好就先問。回傳 False 是不關。"""
+        """關主視窗前：有錄音、歌詞還沒存好就先問。回傳 False 是不關。"""
         if not self._busy or sys.platform != "win32":
             return True
         import ctypes
-        msg = f"{self._busy}，現在關閉的話，這段錄音會不見。\n\n仍要關閉嗎？"
+        msg = f"{self._busy}，現在關閉的話會不見。\n\n仍要關閉嗎？"
         return ctypes.windll.user32.MessageBoxW(None, msg, "雷虎練唱台 Fork", 0x4 | 0x30 | 0x100 | 0x2000 | 0x40000) == 6   # 是／否、預設「否」、問的時候主視窗不能按、最上層；6＝是
 
     def open_timing(self, owner: str) -> bool:

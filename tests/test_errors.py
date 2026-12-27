@@ -261,6 +261,17 @@ def test_interrupted_take_upload_leaves_no_file(client, song, monkeypatch):
     assert list((song / "takes").iterdir()) == []
 
 
+def test_recording_is_on_disk_before_it_is_listed(client, song, monkeypatch):
+    """錄音沒辦法重來：改成正式檔名之前先寫到磁碟，剛錄完就斷電也要在。"""
+    import pipeline as P
+
+    real, seen = P._flush_to_disk, []
+    monkeypatch.setattr(P, "_flush_to_disk", lambda p: (seen.append((p.read_bytes(), [f.suffix for f in p.parent.iterdir()])), real(p))[1])
+    r = client.post(f"/api/songs/{SID}/takes", data={"file": (io.BytesIO(b"RIFF"), "a.wav")}, content_type="multipart/form-data")
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert seen[0] == (b"RIFF", [".part"])
+
+
 def test_take_without_its_info_is_not_left_behind(client, song, monkeypatch):
     """錄音檔存好了、資料（.json）寫不進去：清單只看 .json，留著的 .wav 畫面上看不到。"""
     import pipeline as P
@@ -288,9 +299,54 @@ def test_resent_lyrics_do_not_overwrite_a_newer_save(client, song):
     r = client.put(url, json={"lrc": "[00:01.00]乙", "expect": "[00:01.00]舊的"})
     assert r.status_code == 409 and f.read_text("utf-8") == "[00:01.00]甲"
     assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": ""}).status_code == 409   # 剛才讀到的是空的，和沒帶不一樣
-    assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": 1}).status_code == 400
+    for bad in (1, [1], {}):
+        assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": bad}).status_code == 400
+    assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": ["[00:01.00]舊的", "[00:01.00]乙"]}).status_code == 409
+    assert client.put(url, json={"lrc": "[00:01.00]甲", "expect": ["[00:01.00]舊的", "[00:01.00]甲"]}).status_code == 200   # 上次送的其實存到了
     assert client.put(url, json={"lrc": "[00:01.00]乙", "expect": "[00:01.00]甲"}).status_code == 200
     assert client.put(url, json={"lrc": "[00:01.00]丙"}).status_code == 200 and f.read_text("utf-8") == "[00:01.00]丙"
+
+
+def test_fixes_made_while_reading_are_not_another_window(client, song):
+    """讀歌詞時會順便修正再存回去（日文的「來」改回「来」、拿掉辨識的幻覺句子）：同一個視窗接著存，不能說是別的視窗改的。"""
+    url, f = f"/api/songs/{SID}/lyrics", song / "lyrics.lrc"
+    (song / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {}}), "utf-8")
+    first = "[00:01.00]未來はここにある"
+    assert client.put(url, json={"lrc": first}).status_code == 200
+    assert client.get(url).json["lrc"] == f.read_text("utf-8") != first
+    assert client.put(url, json={"lrc": first + "よ", "expect": first}).status_code == 200
+    assert client.put(url, json={"lrc": "別的", "expect": first}).status_code == 409   # 內容真的不同還是要擋
+    raw = "[00:01.00]第一句\n[00:09.00]優優獨播劇場——YoYo Television Series Exclusive"
+    (song / "lyrics_auto.lrc").write_text(raw, "utf-8")
+    assert client.post(url + "/use", json={"which": "auto"}).json["lrc"] == raw
+    assert client.get(url).json["lrc"] == f.read_text("utf-8") != raw
+    assert client.put(url, json={"lrc": "[00:01.00]改過", "expect": [raw]}).status_code == 200
+
+
+@pytest.mark.parametrize("sent", ["[00:01.00]一\r\n[00:02.00]二", "[00:01.00]一\r[00:02.00]二"])
+def test_carriage_returns_are_not_another_window(client, song, sent):
+    """\\r 寫進檔案再讀回來會多空行，下一次存檔就被當成別的視窗改過。"""
+    url = f"/api/songs/{SID}/lyrics"
+    (song / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {}}), "utf-8")
+    assert client.put(url, json={"lrc": sent}).status_code == 200
+    assert client.get(url).json["lrc"] == "[00:01.00]一\n[00:02.00]二"
+    assert client.put(url, json={"lrc": "[00:01.00]改過", "expect": sent}).status_code == 200
+
+
+def test_lyrics_not_based_on_the_online_copy_leave_it_alone(client, song):
+    """換上線上歌詞的同時改的是換掉前那份、選了留著：存成手動編輯，不能蓋掉剛換上的線上歌詞；平常調整線上歌詞還是存回那一份。"""
+    url, online = f"/api/songs/{SID}/lyrics", song / "lyrics_online.lrc"
+    (song / "meta.json").write_text(json.dumps({"id": SID, "title": "t", "steps": {}}), "utf-8")
+    online.write_text("[00:01.00]線上", "utf-8")
+    use = lambda: client.post(url + "/use", json={"which": "online"})   # noqa: E731
+    assert use().status_code == 200
+    assert client.put(url, json={"lrc": "[00:02.00]線上", "expect": "[00:01.00]線上"}).status_code == 200
+    assert online.read_text("utf-8") == "[00:02.00]線上" and client.get(url).json["source"] == "online"
+    assert client.put(url, json={"lrc": "[00:03.00]自己的", "expect": "[00:02.00]線上", "manual": True}).status_code == 200
+    got = client.get(url).json
+    assert (got["lrc"], got["online"], got["source"]) == ("[00:03.00]自己的", "[00:02.00]線上", "manual")
+    assert client.put(url, json={"lrc": "x", "manual": "yes"}).status_code == 400
+    assert use().json["lrc"] == "[00:02.00]線上"   # 線上那一份還切得回去
 
 
 def test_log_error_says_where_a_bug_happened(app_module, monkeypatch, tmp_path):
