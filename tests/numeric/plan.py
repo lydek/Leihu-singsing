@@ -7,7 +7,6 @@
 
 {
   "numeric":    {"runs": 1, "songs": ["song01", "song02"]},
-  "similarity": {"runs": 3, "songs": ["song01", "song02"]},
   "songs": {
     "song01": {"label": "自己看的說明", "path": "../songs/xxx.flac", "sha256": "..."}
   }
@@ -26,7 +25,6 @@ from pathlib import Path
 
 SYNTH = ("songsing01", "songspeech01", "synth")
 SONG_ID = re.compile(r"[a-z0-9]{6,16}")
-MIN_RUNS = {"numeric": 1, "similarity": 2}  # 相似度要兩兩比較
 
 
 def sha256(p: Path) -> str:
@@ -35,6 +33,17 @@ def sha256(p: Path) -> str:
         for chunk in iter(lambda: f.read(1 << 22), b""):
             h.update(chunk)
     return h.hexdigest()
+
+
+def options(argv: list[str], known: tuple[str, ...]) -> dict[str, str]:
+    """known 裡「名稱=」要給值（--plan=檔案），「名稱」是旗標（--similar，值是空字串）。
+    不認得的（打錯、已經刪掉的、該給值沒給、旗標多給值）直接結束，不能當作沒寫照跑。"""
+    rows = [a[2:].partition("=") for a in argv if a.startswith("--")]
+    opt = {k: v for k, _, v in rows}
+    if bad := [k + eq for k, eq, v in rows if k + eq not in known or (eq and not v)]:
+        print(f"不認得或沒給值的選項：{'、'.join('--' + k for k in bad)}（可以用的：{'、'.join('--' + k for k in known)}）")
+        raise SystemExit(2)
+    return opt
 
 
 def load(path: str | Path, kind: str) -> dict:  # noqa: C901
@@ -49,8 +58,8 @@ def load(path: str | Path, kind: str) -> dict:  # noqa: C901
     if not isinstance(sec, dict):
         raise SystemExit(f"測試計畫 {p.name} 沒有「{kind}」段落")
     runs = sec.get("runs")
-    if not isinstance(runs, int) or isinstance(runs, bool) or runs < MIN_RUNS[kind]:
-        raise SystemExit(f"測試計畫 {p.name} 的 {kind}.runs 要是 {MIN_RUNS[kind]} 以上的整數（現在是 {runs!r}）")
+    if not isinstance(runs, int) or isinstance(runs, bool) or runs < 1:
+        raise SystemExit(f"測試計畫 {p.name} 的 {kind}.runs 要是 1 以上的整數（現在是 {runs!r}）")
     ids = sec.get("songs", [])
     if not isinstance(ids, list):
         raise SystemExit(f"測試計畫 {p.name} 的 {kind}.songs 要是歌曲編號的清單")
@@ -98,11 +107,11 @@ def _selftest() -> None:
                 continue
             raise AssertionError(f"應該失敗：{broken}")
         try:
-            load(f, "similarity")
+            load(f, "other")
         except SystemExit:
             pass
         else:
-            raise AssertionError("沒有 similarity 段落應該失敗")
+            raise AssertionError("計畫沒有這個段落應該失敗")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,6 @@
 r"""以「最上層定義」為單位，把上游 app.py、pipeline.py 的改動三方合併進 fork。
 
-upstream_map.py 是「hunk 落在哪個定義 → 那個名稱現在在哪個檔案 → 改寫 patch 路徑」，fork 改過的定義 patch 就套不上（.rej）。
-這支改成對每個上游改過的定義做三方合併：
+對每個上游改過的定義做三方合併：
   base = 舊上游的定義、theirs = 新上游的定義、ours = fork 目前的定義（在哪個檔案都可以）
 用 `git merge-file` 合併；兩邊改到同一段（或相鄰的行）才衝突。
 - 上游新增的定義：PLACE 有登記就放那個檔案，沒有就放在它前一個鄰居（上游的順序）現在所在的檔案、接在後面；
@@ -64,7 +63,7 @@ PLACE: dict[str, str] = {
 VERSIONED = {"VERSION", "USER_AGENT"}   # 3.15：內容照新上游、版號改成「上游版本＋.1」
 VERSION_FILES = {"VERSION"}
 # 上游改了也不合併、列為手動的檔案 → 原因；上游的改動照 frontend/UPSTREAM-SYNC.md 判斷，要的移植到 frontend/src。
-# upstream_map.FROZEN、compare_upstream.FRONT_SKIP 要包含同樣的檔案（測試會檢查）
+# compare_upstream.FRONT_SKIP 要包含同樣的檔案（測試會檢查）
 LEGACY = "舊前端已從 fork 移除"
 FROZEN = {"static/index.html": LEGACY, "static/app.js": LEGACY,
           "static/help.html": "說明頁由 frontend/src/help 建置產生（改原始檔或 VERSION 後在 frontend/ 執行 npm run build，重建的檔案也要 add）"}
@@ -269,7 +268,7 @@ def used_before(text: str, name: str, line: int) -> bool:
 
 # ---------------------------------------------------------------- 規則
 def to_fork_style(src: str, origin: str) -> str:
-    """上游 app.py 的寫法換成 fork 的 Blueprint 寫法（和 upstream_map 相同）。裝飾器只改那一行（字串、註解不動）；
+    """上游 app.py 的寫法換成 fork 的 Blueprint 寫法。裝飾器只改那一行（字串、註解不動）；
     app.static_folder、app.response_class 換成 current_app.*（第 2 輪審查 4：原本漏了，Blueprint 裡沒有 app）。"""
     if origin != "app.py":
         return src

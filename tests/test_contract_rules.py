@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 import copy
+import os
+import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 sys.path.insert(0, str(Path(__file__).resolve().parent / "contract"))
 import compare_upstream as C
+import pytest
 
 
 def _job(i, kind="process", label="fine", song="songnew001"):
@@ -67,96 +68,162 @@ def test_d4_rejects_jobs_of_other_songs():
     _, expected, unexpected = C.compare(_cases(MINE, 1), _cases(up, 3))
     assert "status_end" in unexpected and "D4" not in expected
 
-def _front(lines, path="setup/install.ps1"):
-    return f"diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n" + "\n".join(lines) + "\n"
+
+@pytest.fixture
+def upstream(tmp_path, monkeypatch):
+    """真的 git repo：上游 v1、v2 兩版，回傳寫檔與 commit 的函式；工作目錄當成 fork。"""
+    def git(*a):
+        subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+                        "-c", "core.autocrlf=false", *a], cwd=tmp_path, check=True, capture_output=True)
+
+    def write(files):
+        for f, text in files.items():
+            p = tmp_path / f
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.unlink(missing_ok=True) if text is None else p.write_text(text, "utf-8", newline="\n")
+
+    def release(tag, files):
+        write(files)
+        git("add", "-A")
+        git("commit", "-q", "-m", tag)
+        git("tag", tag)
+
+    git("init", "-q")
+    monkeypatch.setattr(C, "ROOT", tmp_path)
+    return release, write
 
 
-def test_leak_front_l6_only_allows_listed_paths():
-    """2.3.5.1 審查 L6 的登記：只放行現在清單裡的路徑；整個資料夾的遞迴刪除只能是「拿掉」（Codex 審查 P2）。"""
-    nsi = "installer/leihu.nsi"
-    ok = ['+    !insertmacro RemoveDir "library"', '-    RMDir /r "$INSTDIR"', '+    RMDir "$INSTDIR"', '+  Delete "$INSTDIR\\app.py"']
-    assert C.leak_front(_front(ok, nsi)) == []
-    # 新增的遞迴刪除只能用 RemoveDir：不順著連結刪，裡面有另一份練唱台就留著
-    for bad in ['+    !insertmacro RemoveDir ""', '+    !insertmacro RemoveDir "Music"', '+    RMDir /r "$INSTDIR"', '+    RMDir /r "$INSTDIR\\library"', '+    Delete "$INSTDIR\\personal.txt"', '+    RMDir /r "$INSTDIR\\Music"']:
-        assert C.leak_front(_front([bad], nsi)), bad
+NSI, REQ = "installer/leihu.nsi", "requirements-win.txt"
+V1 = {"VERSION": "2.4.4\n", NSI: '!define VERSION "2.4.4"\nDelete "a"\nDelete "b"\nDelete "a"\n', REQ: "flask==3\n", "static/overlay.html": "x\n", "static/help.html": "h\n"}
+V2 = {"VERSION": "2.4.5\n", NSI: '!define VERSION "2.4.5"\nDelete "a"\nDelete "c"\n', REQ: "flask==3\nsoxr==2.4.5\n", "static/new.html": "n\n", "static/help.html": "h2\n"}
 
 
-def test_leak_front_caps_generic_lines():
-    """逐行原字比對的通用行有次數上限：別的地方多出同樣的 +} 也要抓到（Codex 審查 P2）。"""
-    cap = next(c[0] for f, rx, *c in C.OWN_CHANGES if f == "setup/install.ps1" and rx == r"\+\}")   # 上限隨登記的區塊結尾增加
-    assert C.leak_front(_front(["+}"] * cap)) == []
-    assert C.leak_front(_front(["+}"] * (cap + 1)))
-    assert C.leak_front(_front(["+    unregisteredChange();"]))
-
-def test_leak_front_caps_nsi_lines_too():
-    """Codex 擴大審查 P2：路徑對了但多一行也要抓到，例如全新重裝多刪一次歌曲庫。剛好等於上限照樣放行。"""
-    nsi = "installer/leihu.nsi"
-    text = (Path(C.__file__).parents[2] / "installer" / "leihu.nsi").read_text("utf-8")
-    ok = ["+" + ln for ln in text.splitlines() if "!insertmacro RemoveDir " in ln]
-    assert C.leak_front(_front(ok, nsi)) == []
-    assert C.leak_front(_front([*ok, '+    !insertmacro RemoveDir "library"'], nsi))
+FORK = {"VERSION": "2.4.4.1\n", NSI: V1[NSI].replace("2.4.4", "2.4.4.1")}   # 版號寫法不同，不用登記
 
 
-# 8d 登記的說明頁新增行（新增側）。說明頁改由 frontend/src/help 產生後，static/help.html 不再有這幾行，測試直接用登記時的整行
-_8D_MINE = [
-    '    <tr><td>硬碟空間</td><td>有 NVIDIA 顯示卡約 7 GB；AMD 顯示卡加速版約 8 GB；沒有約 4 GB。之後每首歌約 50–100 MB</td></tr>',
-    '    <tr><td>顯示卡</td><td>選配。有 NVIDIA 顯示卡（驅動程式要支援 CUDA 12.6 以上），或 AMD Radeon RX 7000、9000 系列等獨立顯示卡時，處理速度會快很多；沒有也能用，只是比較慢</td></tr>',
-    '  <p>可以，所有功能都一樣。支援的 AMD 顯示卡會用顯示卡加速（見下一題）；沒有顯示卡加速時分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>',
-    '  <h3>有 AMD 顯示卡可以用嗎</h3>',
-    '  <p>可以。安裝或「修復與更新」偵測到 Radeon RX 7000、9000 系列等支援的 AMD 獨立顯示卡時，會自動安裝 AMD 顯示卡加速版（多下載約 1.8 GB，安裝資料夾多約 4.2 GB），高品質分離、旋律和歌詞辨識都用顯示卡。目前只在 RX 9070 XT 上實測過；安裝時顯示卡測試沒有通過會自動改裝 CPU 版，之後不再自動嘗試。內顯不會自動安裝；架構是 gfx1152、gfx1153 的內顯就算以 <code>--gpu=rocm</code> 安裝，歌詞辨識也只能用 CPU。要換回 CPU 版，在 PowerShell 執行 <code>&amp; "$env:LOCALAPPDATA\\LeihuLiantai\\python\\python.exe" "$env:LOCALAPPDATA\\LeihuLiantai\\installer.py" --repair --gpu=cpu</code>；要改用（或再試一次）AMD 顯示卡加速版，把最後的 <code>--gpu=cpu</code> 換成 <code>--gpu=rocm</code>。</p>',
-]
+def test_front_missing_reports_upstream_lines_not_ported(upstream):
+    """上游新增的行這裡沒有、刪掉的行還在、新檔案沒拿，都要列出來；只有版號不同的行、說明頁（建置產生）不算。"""
+    release, write = upstream
+    release("v1", V1)
+    release("v2", V2)
+    write({**FORK, "static/new.html": None, REQ: V1[REQ]})   # fork 還停在 v1
+    got = [p.split("：", 1)[1] for p in C.front_missing("v1", "v2")]
+    assert got == ['上游刪掉的這裡還在：Delete "b"', '上游新增的這裡沒有：Delete "c"', "上游新增的這裡沒有：soxr==2.4.5", "上游有改，這裡沒有這個檔案"]
 
 
-@pytest.mark.parametrize("mine", _8D_MINE)
-def test_leak_front_8d_help_rules_are_whole_lines(mine):
-    """8d 的 Codex 審查：說明頁 AMD 段落的登記原本是固定開頭接 .*，同一行的 CUDA 需求、指令被改掉也不會報。"""
-    path = "static/help.html"
-    assert C.leak_front(_front(["+" + mine], path)) == []
-    for at in range(1, len(mine)):
-        line = "+" + mine[:at] + "X" + mine[at:]
-        assert C.leak_front(_front([line], path)), line
+def test_front_missing_ignores_the_forks_own_changes(upstream, monkeypatch):
+    """跟上了就沒有漏移：fork 自己多的行、縮排、版號都不用登記；上游少寫一次的行（Delete "a"）、說明頁也不算。
+    確認過不要的行寫進 NOT_PORTED。"""
+    release, write = upstream
+    release("v1", V1)
+    release("v2", V2)
+    write({"VERSION": "2.4.5.1\n", NSI: '!define VERSION "2.4.5.1"\n!macro Mine\n  Delete "a"\n  Delete "c"\n!macroend\n', "static/overlay.html": "自己的\n", "static/help.html": "h\n"})
+    assert C.front_missing("v1", "v2") == []
+    write({REQ: "flask==3\n"})
+    assert len(C.front_missing("v1", "v2")) == 1
+    monkeypatch.setitem(C.NOT_PORTED, "soxr==2.4.5", "不用")
+    assert C.front_missing("v1", "v2") == []
 
 
-# 上游 v2.4.0 被 8d 改掉的三行（刪除側）。測試不讀 git 標籤：CI 是淺層 clone
-_8D_THEIRS = [
-    "    <tr><td>硬碟空間</td><td>有 NVIDIA 顯示卡約 7 GB；沒有約 4 GB。之後每首歌約 50–100 MB</td></tr>",
-    "    <tr><td>顯示卡</td><td>選配。有 NVIDIA 顯示卡（驅動程式要支援 CUDA 12.6 以上）時，處理速度會快很多；沒有也能用，只是比較慢</td></tr>",
-    "  <p>可以，所有功能都一樣，只是分離和辨識比較慢：一首 4 分鐘的歌大約 5–15 分鐘（有顯示卡約 1 分鐘）。</p>",
-]
+def test_front_missing_lines_that_look_like_headers_and_deleted_files(upstream):
+    """Codex 擴大審查 P2：新增 ++x; 或刪掉 --x; 的那一行長得像檔頭（+++、---），不能跳過。上游刪掉的檔案這裡還在也要說。"""
+    release, write = upstream
+    release("v1", {**V1, "hotkeys.py": "--y;\n", "static/old.html": "o\n"})
+    release("v2", {**V1, "hotkeys.py": "++x;\n", "static/old.html": None})
+    write({"hotkeys.py": "--y;\n", "static/old.html": "o\n"})
+    got = [p.split("：", 1)[1] for p in C.front_missing("v1", "v2")]
+    assert got == ["上游刪掉的這裡還在：--y;", "上游新增的這裡沒有：++x;", "上游刪掉了，這裡還在"]
 
 
-@pytest.mark.parametrize("theirs", _8D_THEIRS)
-def test_leak_front_8d_help_removed_lines_are_whole_lines(theirs):
-    """8d 的 Codex 再審：刪除側的規則也只能放行上游原本的整行（上游改了 CUDA 需求要報）。"""
-    path = "static/help.html"
-    assert C.leak_front(_front(["-" + theirs], path)) == []
-    for at in range(1, len(theirs)):
-        line = "-" + theirs[:at] + "X" + theirs[at:]
-        assert C.leak_front(_front([line], path)), line
+@pytest.mark.parametrize("change", [
+    {"new": "a\nc\nb\nd\n", "done": "x\na\nc\nmine\nb\nd\n"},                     # 換了順序
+    {"new": "a\nd\nb\nc\n", "done": "a\nd\nmine\nb\nc\n"},                        # 一段兩行一起搬（或 d 往前搬）
+    {"new": "b\na\nb\nc\nd\n", "done": "b\nmine\na\nb\nc\nd\n"},                 # 別的地方又做一次
+    {"new": "a\nb\nb\nc\nd\n", "done": "a\nb\nb\nmine\nc\nd\n"},                 # 緊接著又做一次
+])
+def test_front_missing_reports_moved_and_repeated_lines(upstream, change):
+    """review-hub 審查：安裝檔照順序執行。上游只搬動一行、或再加一行一模一樣的，也要跟上；跟上了、中間多了自己的行不算。"""
+    release, write = upstream
+    old = "a\nb\nc\nd\n"
+    release("v1", {**V1, NSI: old})
+    release("v2", {**V1, NSI: change["new"]})
+    write({NSI: "mine\n" + old})
+    [p] = C.front_missing("v1", "v2")
+    assert "上游搬動或又加了一次" in p
+    write({NSI: change["done"]})
+    assert C.front_missing("v1", "v2") == []
 
 
-def test_leak_front_hunk_lines_that_look_like_headers():
-    """Codex 擴大審查 P2：hunk 裡新增 ++x; 或刪掉 --x; 的那一行長得像檔頭（+++、---），不能跳過。"""
-    assert C.leak_front(_front(["+++missingPortCounter;"]))
-    assert C.leak_front(_front(["---missingPortCounter;"]))
-    two_files = _front(["+}"]) + _front(["+}"], "static/help.html")
-    assert any("static/help.html" in p for p in C.leak_front(two_files))
+def test_front_missing_moved_lines_follow_not_ported(upstream, monkeypatch):
+    release, write = upstream
+    release("v1", {**V1, NSI: "a\nb\nc\n"})
+    release("v2", {**V1, NSI: "a\nc\nb\n"})
+    write({NSI: "a\nb\nc\n"})
+    monkeypatch.setitem(C.NOT_PORTED, "b", "不用")
+    monkeypatch.setitem(C.NOT_PORTED, "c", "不用")
+    assert C.front_missing("v1", "v2") == []
+
+
+def test_front_missing_reports_python_indentation(upstream):
+    """Codex 審查：Python 的縮排有意義。上游只把 return 移到 if 外面，也要跟上；行尾空白、其他檔案的縮排照樣不計。"""
+    release, write = upstream
+    inside, outside = ("if x:\n    go()\n    return y\n", "if x:\n    go()\nreturn y\n")
+    release("v1", {**V1, "hotkeys.py": inside})
+    release("v2", {**V1, "hotkeys.py": outside})
+    write({"hotkeys.py": inside})
+    got = [p.split("：", 1)[1] for p in C.front_missing("v1", "v2")]
+    assert got == ["上游刪掉的這裡還在：    return y", "上游新增的這裡沒有：return y"]
+    write({"hotkeys.py": outside.replace("go()", "go()  ")})
+    assert C.front_missing("v1", "v2") == []
+
+
+def test_front_missing_compares_the_content_of_binary_files(upstream, monkeypatch):
+    """Codex 審查：圖示、字型沒有行可以比，上游換了、這裡還是舊的也要說。fork 刻意用自己的就登記檔案路徑。"""
+    release, write = upstream
+    icon = "static/icon.ico"
+    release("v1", {**V1, icon: "\0old"})
+    release("v2", {**V1, icon: "\0new"})
+    assert C.front_missing("v1", "v2") == []
+    write({icon: "\0old"})
+    assert C.front_missing("v1", "v2") == [f"前端／安裝檔 {icon}：上游換了內容，這裡的不一樣"]
+    monkeypatch.setitem(C.NOT_PORTED, icon, "fork 自己的圖示")
+    assert C.front_missing("v1", "v2") == []
+
+
+def test_leak_check_uses_the_last_synced_version(upstream, monkeypatch):
+    """範圍是上次同步的版本到新版本；已經同步到這一版就沒有要檢查的，--since 可以重查。"""
+    release, write = upstream
+    monkeypatch.setattr(C, "front_unseen", lambda ref: [])
+    release("v1", V1)
+    release("v2", V2)
+    write(FORK)
+    assert C.leak_base("v2", None) == "" and C.leak_check("v2", None) == []   # HEAD 就是 v2
+    assert C.leak_base("v2", "v1") == "v1" and len(C.leak_check("v2", "v1")) == 2
+    C._git("checkout", "-q", "-f", "-b", "mine", "v1")   # 上次同步的是 v1，之後兩邊各有自己的 commit
+    release("f1", FORK)
+    assert C.leak_base("v2", None) == C._git("rev-parse", "v1").strip()
+    assert len(C.leak_check("v2", None)) == 4   # Delete "b"、Delete "c"、soxr、new.html
+
+
+def test_absent_lists_new_upstream_files_not_taken(upstream, monkeypatch):
+    """review-hub 審查：上游新加的後端檔案不在 FRONT，也沒有被 fork 改過，原本哪裡都不會列出來。"""
+    release, write = upstream
+    release("v1", V1)
+    release("v2", {**V1, "mms.py": "x = 1\n", "tests/t.py": "", "static/new.html": "n\n"})
+    assert C.absent("v1", "v2") == []
+    write({"mms.py": None, "tests/t.py": None, "static/new.html": None})
+    assert [p.split("：")[0] for p in C.absent("v1", "v2")] == ["mms.py"]   # static 由 front_missing 列
+    monkeypatch.setattr(C, "front_unseen", lambda ref: [])
+    assert sum("mms.py" in p for p in C.leak_check("v2", "v1")) == 1
+    monkeypatch.setitem(C.NOT_PORTED, "mms.py", "不用")
+    assert C.absent("v1", "v2") == []
+
 
 def test_unchecked_lists_changed_files_outside_front(monkeypatch):
     """Codex 擴大審查 P2：FRONT 以外、fork 改過的上游檔案列在報告裡，安裝流程的檔案已經在 FRONT。"""
     names = "app.py\ninstaller.py\nsetup/install.ps1\nstatic/app.js\nstatic/help.html\ninstaller/leihu.nsi\nrequirements-win.txt\n"
     monkeypatch.setattr(C, "_git", lambda *a: names)
     assert C.unchecked("v2.3.5") == ["app.py", "installer.py", "static/app.js", "static/help.html"]   # 說明頁是建置產生的、舊前端已移除，都不逐行比（front_unseen 檢查上游改了沒）
-
-
-def test_leak_check_skips_generated_help(monkeypatch):
-    """說明頁由 frontend/src/help 建置產生：漏移檢查的 git diff 要排除它，其他前端檔照樣逐行比。"""
-    calls = []
-    monkeypatch.setattr(C, "_git", lambda *a: calls.append(a) or "abc")   # merge-base 和 ref 同一個：只跑前端那段
-    C.leak_check("v2.4.2", None)
-    diff = next(a for a in calls if a[0] == "diff")
-    assert ":!static/help.html" in diff and "static" in diff
-    assert ":!static/app.js" in diff and ":!static/index.html" in diff   # 舊前端已凍結
 
 
 def test_front_unseen_reports_upstream_frontend_changes_not_yet_seen(monkeypatch, tmp_path):
@@ -175,7 +242,6 @@ def test_front_unseen_reports_upstream_frontend_changes_not_yet_seen(monkeypatch
     [p] = C.front_unseen("v2.4.3")
     assert "v2.4.2..v2.4.3" in p and "static/app.js、static/help.html" in p and "UPSTREAM-SYNC" in p
     assert set(C.FRONT_SKIP) <= set(calls[-1])     # git log 限定在不逐行比的前端檔
-    monkeypatch.setattr(C, "leak_front", lambda diff: [])
     assert C.leak_check("v2.4.3", "v2.4.3") == [p]  # --leak 有接上這項檢查（since 和 ref 同一個：後端那段直接結束）
     log["out"] = ""
     assert C.front_unseen("v2.4.3") == []            # 上游這幾版沒動前端
@@ -197,3 +263,40 @@ def test_s3_only_allows_take_get_headers_and_raw_hash():
         assert not ok("take_audio", d)
     for d in ('~ /body/id: "a" -> "b"', "~ /status: 200 -> 404", '- /headers/Content-Type="application/json"'):
         assert not ok("take_get", d)
+
+
+@pytest.mark.parametrize("cmd", [("numeric/run.py", "a", "b", "c", "d", "--kind=similarity"), ("numeric/baseline.py", "--floor-version=v2"),
+                                 ("numeric/compare.py", "a", "b", "--similar", "--floor=x"), ("contract/compare_upstream.py", "--leak", "--sinc=v2"),
+                                 ("numeric/compare.py", "a", "b", "--similar=false"),   # 旗標多給值：不能當成有開
+                                 ("numeric/baseline.py", "--plan")],   # 要給值的沒給
+                         ids=lambda c: c[0])
+def test_tools_refuse_options_they_do_not_know(cmd):
+    """Codex 審查：打錯或已經刪掉的選項不能當作沒寫，不然跑的不是使用者要的條件，結果卻說通過。"""
+    tests = Path(__file__).resolve().parent
+    r = subprocess.run([sys.executable, str(tests / cmd[0]), *cmd[1:]], capture_output=True, encoding="utf-8", cwd=tests.parent,
+                       env={**os.environ, "PYTHONIOENCODING": "utf-8"}, timeout=60)
+    assert r.returncode == 2 and r.stdout.startswith("不認得或沒給值的選項：--" + cmd[-1][2:].split("=")[0]), r.stdout + r.stderr
+
+
+@pytest.mark.parametrize("arg", [r"--label=D:\experiments", "--label=..", "--label=../x", "--label=a/b", "--timeout=2h", "--timeout=nan",
+                                 "--timeout=0", "--timeout=0.0001", "--timeout=4294967.296", "--device=gpu"])
+def test_baseline_checks_its_options_before_deleting_anything(arg, monkeypatch, capsys, tmp_path):
+    """Codex 全面審查：標籤是路徑時會刪掉那裡的 run1、run2；秒數、裝置填錯時先刪掉上次錄好的才報錯。"""
+    import baseline
+
+    for k in ("INPUTS", "MODELS"):   # 就算沒擋下來，也不會真的開始錄
+        monkeypatch.setattr(baseline, k, tmp_path / "none")
+    monkeypatch.setattr(sys, "argv", ["baseline.py", "v2.4.4", arg])
+    assert baseline.main() == 2 and "選項的值不對" in capsys.readouterr().out
+    for timeout in ("60", "4000000"):
+        monkeypatch.setattr(sys, "argv", ["baseline.py", "v2.4.4", "--label=desktop-9900x3d_測試.1", f"--timeout={timeout}", "--device=cpu"])
+        assert baseline.main() == 2 and "找不到" in capsys.readouterr().out
+
+
+def test_options_need_their_values(capsys):
+    """review-hub 審查：--plan= 後面是空的（指令裡的變數沒有值），等於沒給：不能照預設的計畫跑。"""
+    known = ("plan=", "similar")
+    with pytest.raises(SystemExit):
+        C.PLAN.options(["--plan="], known)
+    assert "--plan=" in capsys.readouterr().out
+    assert C.PLAN.options(["--plan=x.json", "--similar"], known) == {"plan": "x.json", "similar": ""}

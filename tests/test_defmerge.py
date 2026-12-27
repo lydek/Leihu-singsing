@@ -493,7 +493,7 @@ def test_merge_ignores_global_conflict_style(monkeypatch):
 
 
 def test_app_static_folder_uses_current_app(tmp_path):
-    """第 2 輪 4：upstream_map 會把 app.static_folder、app.response_class 換成 current_app.*，defmerge 漏了：
+    """第 2 輪 4：app.static_folder、app.response_class 要換成 current_app.*，defmerge 原本漏了：
     fork 沒改過的路由被當成改過（假衝突），上游新寫的用法照抄進 Blueprint 會 NameError。"""
     old = '@app.get("/a")\ndef a():\n    p = app.static_folder\n    return p\n'
     new = old.replace("return p", "return p + '/x'")
@@ -774,11 +774,10 @@ def test_next_fork_already_has_the_change_records_empty_sync(tmp_path, monkeypat
 
 
 def test_frozen_lists_agree_across_tools(monkeypatch):
-    """defmerge、upstream_map 不合併的檔案要一樣，漏移檢查也都不逐行比（三份清單各自寫死，改一份忘了另一份會漏）。"""
+    """defmerge 不合併的檔案，漏移檢查也都不逐行比（兩份清單各自寫死，改一份忘了另一份會漏）。"""
     monkeypatch.syspath_prepend(str(Path(__file__).resolve().parent / "contract"))
     import compare_upstream as C
-    import upstream_map as U
-    assert set(U.FROZEN) == set(D.FROZEN) and set(D.FROZEN) <= set(C.FRONT_SKIP)
+    assert set(D.FROZEN) <= set(C.FRONT_SKIP)
     assert {"static/index.html", "static/app.js", "static/help.html"} <= set(D.FROZEN)
 
 
