@@ -2774,7 +2774,12 @@ def write_take_audio(td: Path, take_id: str, path: Path, y, sr: int) -> bool:
     with _TAKE_LOCK:
         if not (td / f"{take_id}.wav").exists():
             return False
-        write_wav(path, y, sr)
+        try:
+            write_wav(path, y, sr)
+        except BaseException:   # fork：磁碟滿了寫到一半：不留半截的檔案，下次會被當成做好的拿來試聽
+            with contextlib.suppress(OSError):
+                path.unlink(missing_ok=True)
+            raise
         return True
 
 

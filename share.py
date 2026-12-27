@@ -272,16 +272,17 @@ def _run(args: list[str], timeout: float = 900) -> None:
 
 
 def export_audio(y: np.ndarray, sr: int, path: Path) -> Path:
-    if path.suffix == ".wav":
-        P.write_wav(path, y, sr)
-        return path
-    tmp = path.with_suffix(".tmp.wav")
-    P.write_wav(tmp, y, sr)
+    tmp = P.unique_path(path.with_suffix(".tmp.wav"))   # 不蓋掉使用者剛好同名的檔案
     try:
-        _run([_ffmpeg(), "-y", "-loglevel", "error", "-i", str(tmp), "-c:a", "libmp3lame", "-b:a", "256k", str(path)])
-    except BaseException:
-        path.unlink(missing_ok=True)   # 轉檔失敗、被停止：不在下載資料夾留下半個 mp3
-        raise
+        P.write_wav(tmp, y, sr)   # 磁碟滿了寫到一半：不在下載資料夾留下半個 wav
+        if path.suffix == ".wav":
+            P._replace_retry(tmp, path)
+            return path
+        try:
+            _run([_ffmpeg(), "-y", "-loglevel", "error", "-i", str(tmp), "-c:a", "libmp3lame", "-b:a", "256k", str(path)])
+        except BaseException:
+            path.unlink(missing_ok=True)   # 轉檔失敗、被停止：不在下載資料夾留下半個 mp3
+            raise
     finally:
         tmp.unlink(missing_ok=True)
     return path
@@ -750,9 +751,9 @@ def export_take(d: Path, tid: str, opts: dict, out_base: Path, report) -> list[s
             paths.append(str(export_audio(y, sr, out_path(out_base, "." + f))))
     if "mp4" in fmts:
         report("準備影片", 0.15)
-        tmp = out_path(out_base, ".mix.wav")
-        P.write_wav(tmp, y, sr)
+        tmp = P.unique_path(out_path(out_base, ".mix.wav"))
         try:
+            P.write_wav(tmp, y, sr)
             paths.append(str(export_video(d, info, timing, title, tmp, out_path(out_base, ".mp4"), report)))
         finally:
             tmp.unlink(missing_ok=True)
