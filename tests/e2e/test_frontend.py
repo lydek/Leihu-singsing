@@ -401,6 +401,34 @@ def test_live_list_add_button_and_open_errors(page):
     page.errors[:] = [e for e in page.errors if "status of 500" not in e]   # 上面故意回 500：瀏覽器會記一筆載入失敗
 
 
+def test_queued_song_that_loads_on_retry_leaves_the_queue(page):
+    """按「下一首」時分軌讀不到，按播放重試成功：這首移出待唱清單，唱完換下一首，不會又載入同一首。"""
+    queue = [SID1, SID2]
+
+    def prefs(route):
+        if route.request.method == "GET":
+            return route.fulfill(json={**route.fetch().json(), "liveQueue": queue})
+        queue[:] = (route.request.post_data_json or {}).get("liveQueue", queue)
+        route.fulfill(json={})
+
+    page.route("**/api/ui-prefs", prefs)
+    page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
+    page.goto("/")
+    page.click("#live-toggle")
+    page.click("#lq-next")
+    expect = _expect()
+    expect(page.locator("#toast")).to_contain_text("這首還留在待唱清單")
+    expect(page.locator("#p-title")).to_contain_text(SONGS[SID1])
+    assert queue == [SID1, SID2]
+    page.unroute("**/audio/inst*")
+    page.click("#play")
+    expect(page.locator("#lq-list .lq-item")).to_have_count(1)
+    assert queue == [SID2]
+    expect(page.locator("#p-title")).to_contain_text(SONGS[SID2], timeout=10000)   # 只有 1 秒，唱完自動載入下一首
+    expect(page.locator("#lq-list .lq-item")).to_have_count(0)
+    page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
+
+
 def test_live_queue_buttons_line_up(page):
     """待唱清單：第一首不能往前、最後一首不能往後，按鈕變灰但位置留著，每一列上下對齊、大小一樣。"""
     page.route("**/api/ui-prefs", lambda r: r.fulfill(json={**r.fetch().json(), "liveQueue": [SID1, SID2]}) if r.request.method == "GET" else r.fulfill(json={}))
@@ -1665,9 +1693,7 @@ TAP_LRC = "".join(f"[00:00.{i}0]第{i}句\n" for i in range(1, 7))
 
 
 def _start_tap(page) -> None:
-    page.goto("/")
-    _open_song(page, SID1)
-    _wait_audio(page)
+    _long_song(page)   # 只有 1 秒的歌一下就播完：播完後空白鍵不打點
     page.click("#lyr-tab-time")
     page.click("#tap-start")
     page.locator("#p-title").click()   # 焦點離開按鈕：空白鍵才是打點
@@ -3114,3 +3140,223 @@ def test_live_next_line_is_not_cut_mid_row(page):
         const line = parseFloat(getComputedStyle(n).lineHeight), r = n.getBoundingClientRect();
         return n.style.maxHeight && n.style.visibility !== 'hidden' && r.height >= line - 1
             && r.bottom <= b.bottom + 1 && Math.abs(r.height / line - Math.round(r.height / line)) < 0.1; }""", timeout=5000)
+
+
+# ---- 全專案審查（ab08fc4）的修正 ----
+
+def _long_song(page) -> None:
+    """第一首當成 60 秒（實際只有 1 秒）：跳轉、按鍵時不會一下就播完。"""
+    page.route(f"**/api/songs/{SID1}", lambda r: r.fulfill(json={**r.fetch().json(), "duration": 60})
+               if r.request.method == "GET" else r.fallback())
+    page.goto("/")
+    _open_song(page, SID1)
+    _expect()(page.locator("#time")).to_contain_text("/ 1:00")
+
+
+def test_play_loads_the_audio_again_after_a_failure(page):
+    """分軌一時讀不到（外接硬碟斷線、檔案剛好被占用）：按「播放」會再載一次，不會一直停在「載入中」。"""
+    page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
+    page.goto("/")
+    _open_song(page, SID1)
+    expect = _expect()
+    expect(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    page.click("#play")
+    expect(page.locator("#toast")).to_have_text("讀不到分軌檔")   # 還是讀不到：說原因，按鈕回到「播放」
+    expect(page.locator("#play")).to_have_text("播放")
+    page.unroute("**/audio/inst*")
+    _watch_play(page)
+    page.click("#play")
+    _played(page, True)
+    page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
+
+
+def test_shortcuts_after_clicking_a_checkbox_or_picking_from_a_list(page):
+    """滑鼠點過勾選框、選過 KEY：空白鍵照樣是播放，← → 照樣跳秒；用鍵盤移過去的才是操作它自己。"""
+    _long_song(page)
+    expect = _expect()
+    skip, play, key = page.locator("#auto-skip"), page.locator("#play"), page.locator("#key-sel")
+    was = skip.is_checked()
+    for target in (skip, page.locator("label", has=skip)):   # 點框、點文字
+        box = target.bounding_box()
+        page.mouse.click(box["x"] + box["width"] - 4, box["y"] + box["height"] / 2)
+        was = not was
+        expect(skip).to_be_checked(checked=was)
+        page.keyboard.press("Space")
+        expect(play).to_have_text("暫停")
+        page.keyboard.press("Space")
+        expect(play).to_have_text("播放")
+        expect(skip).to_be_checked(checked=was)
+    _kb_focus(page, "#play")   # 先移走：焦點本來就在上面的話，不算用鍵盤移過去
+    _kb_focus(page, "#auto-skip")
+    page.keyboard.press("Space")
+    expect(skip).to_be_checked(checked=not was)
+    expect(play).to_have_text("播放")
+
+    at = "() => document.getElementById('time').textContent.split(' / ')[0]"
+    page.mouse.click(*(lambda b: (b["x"] + b["width"] / 2, b["y"] + b["height"] / 2))(key.bounding_box()))
+    page.keyboard.press("Escape")   # 清單開著時按鍵是清單的；收起來後焦點還在下拉選單上
+    expect(key).to_be_focused()
+    page.evaluate("document.getElementById('seek').value = 0")
+    start = page.evaluate(at)
+    page.keyboard.press("ArrowRight")
+    page.wait_for_function(f"was => ({at})() !== was", arg=start)
+    assert key.input_value() == "0"
+    _kb_focus(page, "#speed")
+    now, speed = page.evaluate(at), page.locator("#speed").input_value()
+    page.keyboard.press("ArrowRight")
+    assert page.locator("#speed").input_value() != speed
+    assert page.evaluate(at) == now
+
+
+def test_space_resumes_a_paused_tapping(page, lyrics):
+    """跟拍打點中暫停：空白鍵先接著播，不會把一句記在停住的時間；播完了不從頭播。"""
+    lyrics(TAP_LRC)
+    _start_tap(page)
+    expect = _expect()
+    page.keyboard.press(" ")
+    expect(page.locator("#tap-next")).to_have_text("第2句")
+    page.click("#play")
+    expect(page.locator("#play")).to_have_text("播放")
+    page.click("#tap-hit")   # 「這句開始」和空白鍵一樣
+    expect(page.locator("#play")).to_have_text("暫停")
+    expect(page.locator("#tap-next")).to_have_text("第2句")
+    page.click("#play")
+    expect(page.locator("#play")).to_have_text("播放")
+    page.locator("#p-title").click()
+    page.keyboard.press(" ")
+    expect(page.locator("#play")).to_have_text("暫停")
+    expect(page.locator("#tap-next")).to_have_text("第2句")
+    page.keyboard.press(" ")
+    expect(page.locator("#tap-next")).to_have_text("第3句")
+    page.evaluate("""() => { const s = document.getElementById('seek'); s.value = s.max;
+        s.dispatchEvent(new Event('input', { bubbles: true })); s.dispatchEvent(new Event('change', { bubbles: true })); }""")
+    expect(page.locator("#play")).to_have_text("播放")   # 播完停下
+    page.route("**/variant", lambda r: r.fulfill(json={"ready": True}))
+    page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
+    page.select_option("#speed", "0.9")   # 換速度時載入失敗：還是播完了，不能從頭播
+    expect(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    page.unroute("**/audio/inst*")
+    page.locator("#p-title").click()
+    page.keyboard.press(" ")
+    expect(page.locator("#toast")).to_contain_text("歌播完了")
+    page.click("#tap-hit")
+    expect(page.locator("#play")).to_have_text("播放")
+    expect(page.locator("#tap-next")).to_have_text("第3句")
+    page.on("dialog", lambda d: d.accept() if "確定還原" in d.message else d.dismiss())
+    page.click("#tap-stop")
+    expect(page.locator("#toast")).to_contain_text("已還原")
+    page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
+
+
+def test_space_while_tapping_keeps_waiting_for_the_audio(page, lyrics):
+    """打點時分軌還在載入：再按空白鍵不會取消「載好自動播放」。"""
+    lyrics(TAP_LRC)
+    held = []
+    page.route("**/audio/inst*", lambda r: held.append(r))   # playwright 不收內建方法，要包一層
+    page.goto("/")
+    _open_song(page, SID1)
+    page.click("#lyr-tab-time")
+    page.click("#tap-start")
+    page.locator("#p-title").click()
+    page.keyboard.press(" ")
+    _expect()(page.locator("#play")).to_have_text("載入中…")
+    _expect()(page.locator("#tap-next")).to_have_text("第1句")
+    _watch_play(page)
+    for r in held:
+        r.continue_()
+    _played(page, True)
+
+
+@pytest.mark.parametrize("how", ["loop", "rec"])
+def test_loop_and_record_load_the_audio_again(page, how):
+    """載入失敗後按 L 或錄音，也會再載一次。"""
+    page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
+    page.goto("/")
+    _open_song(page, SID1)
+    _expect()(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    page.unroute("**/audio/inst*")
+    if how == "loop":
+        page.keyboard.press("l")
+    else:
+        page.evaluate("navigator.mediaDevices.getUserMedia = async () => new AudioContext().createMediaStreamDestination().stream")
+        page.click("#rec-quick")
+    _wait_audio(page)
+    _expect()(page.locator("#loading")).to_be_hidden()
+    page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
+
+
+def test_deleted_song_leaves_no_loading_message(page):
+    """歌刪掉後開直播模式：不再寫著上一首的載入訊息。"""
+    page.route("**/audio/inst*", lambda r: r.fulfill(status=404, body=""))
+    page.route(f"**/api/songs/{SID1}", lambda r: r.fulfill(json={}) if r.request.method == "DELETE" else r.fallback())
+    page.goto("/")
+    _open_song(page, SID1)
+    _expect()(page.locator("#loading")).to_have_text("讀不到分軌檔")
+    page.click("#nav-lib")
+    row = page.locator(".song", has_text=SONGS[SID1])
+    row.get_by_role("button", name="更多").click()
+    row.get_by_role("button", name="刪除", exact=True).click()
+    row.get_by_role("button", name=re.compile("^確定刪除？")).click()
+    _expect()(page.locator("#toast")).to_contain_text("已刪除")
+    page.click("#live-toggle")
+    page.locator("body.live").wait_for()
+    _expect()(page.locator("#loading")).to_be_hidden()
+    page.errors[:] = [e for e in page.errors if "status of 404" not in e]   # 上面故意回的
+
+
+def test_loop_key_without_a_song_does_nothing(page):
+    """直播模式還沒開歌：按 L 不出錯，也不說音訊載入中。"""
+    page.goto("/")
+    page.click("#live-toggle")
+    page.locator("body.live").wait_for()
+    page.keyboard.press("l")
+    page.wait_for_timeout(200)   # 有錯誤的話，fixture 結束時會擋
+    toast = page.locator("#toast").inner_text()   # 不用 expect：它會等到通知消失才算過
+    assert "音訊載入中" not in toast and "循環" not in toast
+
+
+def test_deleted_song_leaves_no_loop(page, lyrics):
+    """設了循環的歌刪掉後，在直播模式按 L：沒有東西可以取消，不說「已取消循環」。"""
+    lyrics("[00:00.10]一\n[00:20.00]二\n")
+    page.route(f"**/api/songs/{SID1}", lambda r: r.fulfill(json={}) if r.request.method == "DELETE" else r.fallback())
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    page.keyboard.press("l")
+    _expect()(page.locator("#toast")).to_contain_text("循環「一」")
+    page.click("#nav-lib")
+    row = page.locator(".song", has_text=SONGS[SID1])
+    row.get_by_role("button", name="更多").click()
+    row.get_by_role("button", name="刪除", exact=True).click()
+    row.get_by_role("button", name=re.compile("^確定刪除？")).click()
+    _expect()(page.locator("#toast")).to_contain_text("已刪除")
+    page.click("#live-toggle")
+    page.locator("body.live").wait_for()
+    page.keyboard.press("l")
+    page.wait_for_timeout(200)
+    assert "循環" not in page.locator("#toast").inner_text()   # 不用 expect：它會等到通知消失才算過
+
+
+def test_fine_tune_held_nudge_is_one_undo_step(page, lyrics):
+    """逐字微調按住 Shift＋→：整段算一步，不會幾秒就把復原紀錄擠光。"""
+    lyrics("[00:00.10]<00:00.10>一<00:00.20>二\n[00:20.00]<00:20.00>三<00:20.20>四\n")
+    _long_song(page)
+    page.click("#adj-btn")
+    page.click("#ft-open")
+    expect, t, start = _expect(), page.locator("#ft-sel-t"), "0:20.00"
+    page.keyboard.press("ArrowRight")
+    page.keyboard.press("ArrowRight")
+    expect(t).to_have_text(start)
+    page.keyboard.down("Shift")
+    for _ in range(5):
+        page.keyboard.down("ArrowRight")   # 沒放開又按：瀏覽器標成 repeat
+    page.keyboard.up("ArrowRight")
+    page.keyboard.up("Shift")
+    expect(t).not_to_have_text(start)
+    page.keyboard.press("Control+z")
+    expect(t).to_have_text(start)
+    page.keyboard.press("Control+z")   # 沒有更早的了
+    expect(t).to_have_text(start)
+    page.wait_for_timeout(1000)   # 排著的存檔送完，fixture 才放回原本的歌詞
+
+

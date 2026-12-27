@@ -880,8 +880,8 @@ export function tpSync() {
   const now = performance.now();
   const body: Record<string, any> = { owner: TP.owner };
   const active = practiceShown() && S.song;
-  const lines = active ? JSON.stringify(S.lines.map(l => [l.t, l.text])) : "[]";
-  if (lines !== TP.lines) { body.lines = JSON.parse(lines); body.title = active ? (S.song!.title || "") : ""; TP.lines = lines; }
+  const title = active ? (S.song!.title || "") : "", key = JSON.stringify([title, active ? S.lines.map(l => [l.t, l.text]) : []]);
+  if (key !== TP.lines) { [body.title, body.lines] = JSON.parse(key); TP.lines = key; }   // 沒有歌詞的歌也要送歌名
   const t = active ? cur() : 0, playing = !!(active && S.playing), rate = S.speed || 1;
   const p = TP.sent;
   const drift = p ? Math.abs(t - (p.t + (p.playing ? (Date.now() - p.at) / 1000 * p.rate : 0))) : 1;

@@ -18,6 +18,7 @@ export const LIVE = reactive({
   lsDlg: false,       // 線上歌詞搜尋對話框
 });
 let prefetched: string | null = null;
+let unloaded: string | null = null;   // 按「下一首」時音訊載入失敗、還留在待唱清單裡的那首
 
 /* 版面：body.live 套用原版 CSS；直播模式下歌曲庫和練唱畫面一起顯示（App.vue 依 app.live 決定）
    App.vue 啟動時呼叫：模組之間互相 import，模組載入當下 S、LIB 可能還沒建立 */
@@ -28,6 +29,10 @@ export function initLive() {
     setTimeout(fitLyrNow, 50);
   }, { immediate: true });
   watch(() => LIVE.from, v => store.set("liveFrom", v));
+  watch(() => S.bufs, b => {   // 之後重試（按播放、換 KEY）載入成功：從清單拿掉，不然唱完會再載入同一首
+    if (S.song?.id !== unloaded) unloaded = null;
+    else if (unloaded && b.inst) { queueRemove(unloaded); unloaded = null; }
+  });
   loadQueue(); setInterval(loadQueue, 3000);
 }
 export function setLive(on: boolean) {
@@ -153,6 +158,7 @@ export async function queueNext() {
 async function queueNextOnce() {
   // 排在這個視窗的修改後面，用伺服器上最新的清單選歌：另一個視窗剛改過順序或已經載入過的，這裡可能還沒同步到
   let id = undefined as string | undefined;   // 在 queueOp 的回呼裡設
+  unloaded = null;   // 這次載入成功由下面拿掉
   if (!(await queueOp(q => ((id = q.find(x => songById(x))), null)))) return;
   if (!id) return toast("待唱清單是空的");
   pause();
@@ -161,7 +167,7 @@ async function queueNextOnce() {
   await audioSettled();   // 載入途中換了 KEY／速度：等新的那次載完再判斷
   if (S.song?.id !== id) return;   // 載入途中改開了別首：這首留在清單裡
   // 音訊載入失敗（loadAudio 不丟例外，失敗時清掉分軌、在畫面上顯示原因）：留在清單裡
-  if (!S.bufs.inst) return toast("載入失敗，這首還留在待唱清單：" + (S.loadingText || "讀不到分軌"), 4000);
+  if (!S.bufs.inst) { unloaded = id; return toast("載入失敗，這首還留在待唱清單：" + (S.loadingText || "讀不到分軌"), 4000); }
   // 載入成功才從清單拿掉
   if (!(await queueRemove(id))) return toast("已經載入，但沒能從待唱清單拿掉，下次按「下一首」會再載入這首", 5000);
   if (S.song && S.song.id === id) toast(`已載入：${S.song.title}，按播放開始`, 3000);

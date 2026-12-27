@@ -1,7 +1,7 @@
 // 移植自 static/app.js 的「2.4.2 歌詞逐字微調視窗（一次看三句）」段（上游 8f4f4ff、bed2936，含 fork 2.4.2 同步的修正）
 import { reactive } from "vue";
 import { api, toast } from "../lib/api";
-import { spaceForButton } from "../lib/dialogs";
+import { inField, spaceForButton } from "../lib/dialogs";
 import { clamp, fmt } from "../lib/util";
 import { changeVariant, colors, cur, distributeChars, lineIndexAt, lineLimit, pause, play, readColors, S, seek, setLineEnds } from "./engine";
 import { CJK, isPunct, unitsText, type Line } from "./lyrics";
@@ -285,11 +285,11 @@ export async function ftUndo() {
   ftFitLoop();
   await ftLoadCheck();
 }
-function ftChanged(li: number) {
+function ftChanged(li: number, undo = true) {
   const l = S.lines[li]; l.autoChars = false; const done = ftResolve(l);
   const first = l.chars!.find(u => !isPunct(u.c) && u.t != null);
   if (first) l.t = first.t!;
-  setLineEnds(); commitLines(true, true, { ...ftAt(), checks: done });
+  setLineEnds(); commitLines(true, undo, { ...ftAt(), checks: done });
   ftFitLoop();
 }
 function ftFlat() {   // 三句的字照時間順序排成一列（選字、拖曳的上下限用）
@@ -317,10 +317,10 @@ function ftSyncSel() {
   FT.info.canPrev = !!f && s!.i === first && s!.li > 0 && n >= 2;
   FT.info.canNext = !!f && s!.i === last && s!.li < S.lines.length - 1 && n >= 2;
 }
-export function ftNudge(d: number) {
+export function ftNudge(d: number, undo = true) {
   if (!FT.sel) return;
   const u = S.lines[FT.sel.li].chars![FT.sel.i];
-  ftMove(FT.sel.li, FT.sel.i, (u.t ?? cur()) + d); ftChanged(FT.sel.li);
+  ftMove(FT.sel.li, FT.sel.i, (u.t ?? cur()) + d); ftChanged(FT.sel.li, undo);
 }
 function ftSelStep(dir: number) {
   const flat = ftFlat(); if (!flat.length) return;
@@ -419,17 +419,19 @@ export function ftUp() {
   else if (d.moved) ftChanged(d.li);
 }
 
+let nudged = false;   // 按住 Shift＋← → 時已經記過復原點：整段算一步，不然幾秒就把 30 步復原紀錄擠光
 /* 視窗開著時，鍵盤只給這個視窗用 */
 function onKey(e: KeyboardEvent) {
-  if (!FT.open || /INPUT|TEXTAREA|SELECT/.test(document.activeElement?.tagName || "")) return;
+  if (!FT.open || inField()) return;
   if (document.querySelector("dialog:modal")) return;   // 對話框蓋在微調視窗上面時，按鍵給對話框（Esc 關的是對話框，方向鍵不改歌詞時間）
   const k = e.code;
   if ((e.ctrlKey || e.altKey || e.metaKey) && k !== "KeyZ") return;   // 只有復原用修飾鍵；Ctrl+5、Alt+← 不是微調的快捷鍵
   if (k === "Space" && spaceForButton()) return;   // fork（F3）：鍵盤移到按鈕上，Space 是按那個按鈕
+  if (!e.repeat) nudged = false;
   let used = true;
   if (k === "Escape") closeFineTune();
   else if (k === "Space") { if (!e.repeat) ftPlay(); }
-  else if (k === "ArrowLeft" || k === "ArrowRight") { const d = k === "ArrowLeft" ? -1 : 1; if (e.shiftKey) ftNudge(0.05 * d); else ftSelStep(d); }
+  else if (k === "ArrowLeft" || k === "ArrowRight") { const d = k === "ArrowLeft" ? -1 : 1; if (e.shiftKey) { ftNudge(0.05 * d, !nudged); nudged = true; } else { ftSelStep(d); nudged = false; } }
   else if (k === "Numpad5" || k === "Digit5") { if (!e.repeat) ftNow(); }   // 按住不放只算一次：不然時間變成放開的那一刻，復原紀錄也被擠掉
   else if (k === "Numpad2" || k === "Digit2") { if (!e.repeat) ftLineNow(); }
   else if (k === "KeyN") ftNextCheck(e.shiftKey ? -1 : 1);
