@@ -85,6 +85,73 @@ def test_preview_after_take_deleted_returns_404(app_module, take, monkeypatch):
     assert _leftovers(take) == []
 
 
+def _disk_full(path, *a, **k):
+    path.write_bytes(b"RIFF half")
+    raise OSError(28, "No space left on device")
+
+
+def test_half_written_preview_is_not_kept(app_module, take, monkeypatch):
+    """試聽檔寫到一半磁碟滿了：留著半截的，下次會當成做好的拿來播。"""
+    import pipeline as P
+
+    td = take / "takes"
+    monkeypatch.setattr(P, "write_wav", _disk_full)
+    with pytest.raises(OSError, match="No space"):
+        P.write_take_audio(td, TID, td / f"{TID}.vocal_v3_1_hall.wav", np.zeros(10), 44100)
+    assert _leftovers(take) == [f"{TID}.json", f"{TID}.wav"]
+
+
+@pytest.mark.parametrize("ext", ["wav", "mp3"])
+def test_half_written_export_is_not_kept(app_module, monkeypatch, tmp_path, ext):
+    """匯出寫到一半磁碟滿了：下載資料夾不留半個檔案。"""
+    import pipeline as P
+    import share as SH
+
+    monkeypatch.setattr(P, "write_wav", _disk_full)
+    with pytest.raises(OSError, match="No space"):
+        SH.export_audio(np.zeros((2, 10), np.float32), 44100, tmp_path / f"歌.{ext}")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_half_written_video_mix_is_not_kept(app_module, take, monkeypatch, tmp_path):
+    """匯出影片前先寫一份混音：這時磁碟滿了也不能留下半個檔案。"""
+    import pipeline as P
+    import share as SH
+
+    monkeypatch.setattr(SH, "load_take", lambda d, tid: {})
+    monkeypatch.setattr(SH, "mix_take", lambda *a: (np.zeros((2, 10), np.float32), 44100, None))
+    monkeypatch.setattr(P, "write_wav", _disk_full)
+    with pytest.raises(OSError, match="No space"):
+        SH.export_take(take, TID, {"formats": ["mp4"]}, tmp_path / "歌", lambda *a: None)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("full", [False, True])
+def test_export_does_not_touch_a_file_named_like_its_temp(app_module, monkeypatch, tmp_path, full):
+    import pipeline as P
+    import share as SH
+
+    mine = tmp_path / "歌.tmp.wav"
+    mine.write_bytes(b"mine")
+    if full:
+        monkeypatch.setattr(P, "write_wav", _disk_full)
+        with pytest.raises(OSError, match="No space"):
+            SH.export_audio(np.zeros((2, 10), np.float32), 44100, tmp_path / "歌.wav")
+    else:
+        SH.export_audio(np.zeros((2, 10), np.float32), 44100, tmp_path / "歌.wav")
+    assert mine.read_bytes() == b"mine"
+    assert len(list(tmp_path.iterdir())) == (1 if full else 2)
+
+
+def test_export_wav_is_the_mix(app_module, tmp_path):
+    import soundfile as sf
+
+    import share as SH
+
+    out = SH.export_audio(np.full((2, 100), 0.5, np.float32), 44100, tmp_path / "歌.wav")
+    assert [p.name for p in tmp_path.iterdir()] == ["歌.wav"] and sf.info(str(out)).frames == 100
+
+
 def test_mixprep_after_take_deleted_returns_404(app_module, take, monkeypatch, tmp_path):
     """9：處理試聽用人聲期間錄音被刪掉，不寫暫存人聲、回 404。"""
     import soundfile as sf
