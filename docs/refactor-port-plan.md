@@ -1,7 +1,8 @@
 # 同步上游、比對與發版的規則
 
 程式碼和測試的註解用節號指到這份文件，所以節號不變、會跳號：重構搬移的計畫和進度都已完成，刪掉了。
-下面的紀錄提到的其他章節、其他計畫文件和效能基準（`tests/perf`）也已經移除。
+下面的紀錄提到的其他章節、其他計畫文件、效能基準（`tests/perf`）和相似度基準（一份都沒錄過）也已經移除。
+註解和測試裡寫的審查報告（例如 `project-audit-2.4.4.2.md`、`review-refactor-dimensions.md`）不在這個 repo，原因看註解本身就夠。
 
 ### 3.4 評估更好的做法
 舊 commit 是在 2.0.0 上、還不知道後來會發生什麼的情況下寫的。現在多了兩樣東西可以參考：上游 2.1–2.3.2 的做法，以及後來的審查修正。review 每個 commit 時，依序問下面四個問題：
@@ -58,21 +59,20 @@ shim 要補的地方：
 **原則：先證明功能和上游沒有差異，再調整效能。** 調整效能（換模型精度、平行處理、改演算法）一定會讓輸出不同，最多只能做到相似。兩者混在一起的話，看到差異時分不出是 bug 還是效能調整造成的。
 
 - **第一階段（行為等價）**：B、A、D 組，C 組不改行為的部分和安全修正（3.1），E 組。只允許 `RULES` 登記過的差異，不做任何會改變輸出數值的效能調整。
-- **第二階段（效能調整）**：延到後面的版本（3.1），第一階段完成後才開始。每項調整都要對照效能基準和相似度基準，寫明快了多少、輸出差多少。
+- **第二階段（效能調整）**：延到後面的版本（3.1），第一階段完成後才開始。每項調整都要對照效能基準和差距表（`compare.pair`），寫明快了多少、輸出差多少。
 
 工作分支：`test/upstream-baseline`（從 `refactor` 開），先放 D 組的測試和基準，暫不發 PR。
 
-**三種基準，都在原版 `v2.3.2` 上錄：**
+**兩種基準，都在原版 `v2.3.2` 上錄：**
 
 | 基準 | 內容 | 比對方式 | 用在哪個階段 |
 |---|---|---|---|
 | 功能基準 | 契約快照（3.7）；數值參考輸出：分離三軌、`pitch.json`、評分 JSON、歌詞、`export.wav` | 契約快照：只允許已登記的差異。數值：CPU 路徑、固定執行緒數、關掉 dither，逐位元組相同（`tests/numeric/baseline.py`）；另外記錄和合成素材標準答案的差距 | 第一階段 |
 | 效能基準 | 每個步驟（分離、音高、歌詞辨識、移調）的時間；伺服器和 worker 的尖峰記憶體、閒置記憶體；顯示卡記憶體尖峰；啟動時間 | 同一台電腦、同一組歌曲、同一版套件，每項跑多次取中位數，記下變異 | 第一階段當回歸檢查（不能明顯變慢）；第二階段當改善的依據 |
-| 相似度基準 | 輸出之間的距離：分軌訊號相似度、音高音分差、有聲／無聲一致率、歌詞字錯誤率、評分差 | 先量上游**自己跑多次**的差異當下限，第二階段的門檻不能比這個嚴 | 第二階段 |
 
 **CPU 和顯示卡要分開錄：**
 - CPU 路徑可以做到逐位元組相同，是第一階段的主要依據。
-- 顯示卡路徑就算是上游自己連跑兩次也不一定逐位元組相同（浮點運算順序、混合精度），所以顯示卡的功能基準要用相似度比對，門檻取上游自己跑多次的差異。
+- 顯示卡路徑就算是上游自己連跑兩次也不一定逐位元組相同（浮點運算順序、混合精度），所以同一版跑兩次以上時，看差距表（`compare.pair`）每一項的固定門檻，不要求逐檔相同。
 - **比對規則（2026-11-22 決定）：顯示卡對顯示卡、CPU 對 CPU。** 之後每個步驟的結果只和同一台電腦、同一種路徑的基準比（開發機 CPU 對開發機 CPU 基準，筆電顯示卡對筆電顯示卡基準），不拿 CPU 和顯示卡的數字互比，也不拿兩台電腦的時間互比；差異是否太大，只看同一條路徑上和基準的差距。
 - 上游 2.3.2 只支援 NVIDIA（CUDA）。這台開發機是 AMD Radeon RX 9070 XT，所有推論都會走 CPU；顯示卡基準在筆電錄（3.10）。
 
@@ -91,28 +91,28 @@ shim 要補的地方：
 | 層 | 來源 | 放哪裡 | 用在 |
 |---|---|---|---|
 | 1 合成 | `tests/numeric/make_inputs.py`（從舊分支搬來） 用程式產生：已知旋律的合成人聲加和弦伴奏、偏高 30 音分且晚 0.2 秒的錄音、Windows 語音合成唸的中文句子 | git 只放產生程式，產生的檔案放 `tests/private/` | 功能基準的數值比對（逐位元組）；音高有標準答案 |
-| 2 真實歌曲 | 自己擁有的音檔：自己錄的歌、自己買的音樂轉檔 | 只放 `tests/private/songs/`，**不進 git** | 效能基準、相似度基準（真實長度、合音、對唱） |
+| 2 真實歌曲 | 自己擁有的音檔：自己錄的歌、自己買的音樂轉檔 | 只放 `tests/private/songs/`，**不進 git** | 效能基準、數值基準（真實長度、合音、對唱） |
 | 3 開放授權（可選） | 允許再散布的有人聲歌曲（CC0、CC BY；CC BY-NC 只限非商業） | 不放音檔，git 放下載網址、授權、sha256 | 讓別人也能重現第 2 層的結果 |
 
-- 測試計畫（格式見 `tests/numeric/plan.py`，2026-11-22）：每種基準（數值、效能、相似度）跑幾次、跑哪幾首真實歌曲。歌曲用路徑（相對於計畫檔）和 sha256 指定，工具不掃描資料夾；編號同時是被測程式裡的歌曲編號和輸出資料夾名稱，要符合 `[a-z0-9]{6,16}`。計畫檔列的是自己的歌，放 `tests/private/plans/`，**不進 git**；git 裡的摘要只留合成素材的結果、計畫名稱、次數和真實歌曲的首數；逐首結果、編號、sha256 只在 `tests/private/baselines/` 的完整版（`write_summary` 分兩份寫）。
+- 測試計畫（格式見 `tests/numeric/plan.py`，2026-11-22）：每種基準（數值、效能）跑幾次、跑哪幾首真實歌曲。歌曲用路徑（相對於計畫檔）和 sha256 指定，工具不掃描資料夾；編號同時是被測程式裡的歌曲編號和輸出資料夾名稱，要符合 `[a-z0-9]{6,16}`。計畫檔列的是自己的歌，放 `tests/private/plans/`，**不進 git**；git 裡的摘要只留合成素材的結果、計畫名稱、次數和真實歌曲的首數；逐首結果、編號、sha256 只在 `tests/private/baselines/` 的完整版（`write_summary` 分兩份寫）。
   - `refactor.json`：E 組每一步用。數值挑少數幾首會走不同程式路徑的歌跑 1 次，效能挑 2 首跑 3 次。
-  - `full.json`：全部的真實歌曲，數值、效能、相似度各 3 次；E 組全部完成後、發版前跑。
+  - `full.json`：全部的真實歌曲，數值、效能各 3 次；E 組全部完成後、發版前跑。
 - 每次錄基準都核對 sha256（`plan.load` 不符就不開始），兩台電腦必須用同一批檔案。
 - 從 YouTube 下載的歌只能自己留著測試，不能放進 repo 或分享。
 
 ### 3.15 fork 的版號與更新來源（2026-11-22 決定）
 這是使用者決定的刻意差異（不是 3.1 的行為等價）：fork 自己發版，程式內更新改查 fork。
-- 版號：上游版本加第 4 段 fork 序號，目前 `2.3.2.1`（之後跟上游 2.4.0 就是 `2.4.0.1`）。改了 `VERSION`、`app.VERSION`、`leihu.nsi` 的 `VERSION`／`VIProductVersion`、`pipeline.USER_AGENT`、說明頁與標題列的初始值。
+- 版號：上游版本加第 4 段 fork 序號，例如 `2.4.4.1`（目前的版號看 `VERSION`）。改了 `VERSION`、`app.VERSION`、`leihu.nsi` 的 `VERSION`／`VIProductVersion`、`pipeline.USER_AGENT`、說明頁與標題列的初始值。
 - `app._ver` 改成看 4 段數字：只看前 3 段的話，fork 的新版（`2.3.2.2`）會被當成和 `2.3.2` 一樣、不提示更新。
 - 更新來源與連結改成 `lydek/Leihu-singsing`：查最新版本的 API、`ASSET_PREFIX`（只接受 fork 的安裝檔）、`RELEASES_URL`、開啟網址白名單裡的專案網址、前端的更新提示連結。
 - 保留原專案網址：`LICENSE.md`、`installer/license.txt`、說明頁的授權說明。授權（附加許可第 2 點）要求散布修改版時註明原作來源並保留授權檔。
 - 發版時：tag 用 `v2.3.2.1` 這種格式；安裝檔名稱要以 `-Setup.exe` 結尾（例如 `LeihuLiantai-2.3.2.1-Setup.exe`，`build.sh` 產生的 `雷虎練唱台2.3.2.1.exe` 上傳時改名）；GitHub 會自動提供 SHA-256，程式內更新靠它核對。
-- 契約快照：`open_url` 案例送的是上游專案網址，現在不在白名單裡（200 → 400），登記成 `RULES` 的 `F1` 後用 `--record` 重錄。前端與安裝檔的改動登記在 `OWN_CHANGES`（`--leak` 檢查為空）。
+- 契約快照：`open_url` 案例送的是上游專案網址，現在不在白名單裡（200 → 400），登記成 `RULES` 的 `F1` 後用 `--record` 重錄。前端與安裝檔的改動登記在 `OWN_CHANGES`（`--leak` 檢查為空；2026-12-27 起不用登記，見 3.21）。
 - 測試：`tests/test_fork_update.py`（版號、4 段比較、只查 fork 的 release、不接受上游的安裝檔、白名單、授權檔仍指向原專案）。
 
 ### 3.16 安裝檔的建置與發版（2026-11-22）
 - `.github/workflows/installer.yml`：
-  - `refactor` 有新 commit（只改文件時不建）、PR 改到會打包的檔案、或手動觸發：在 `windows-latest` 建正式版和測試版，存成 artifact（保留 30 天）。runner 沒有 NSIS 就用 `choco install nsis` 安裝，版本沒有固定，log 會印出 `makensis -VERSION`。
+  - `refactor` 有新 commit（只改文件時不建）、PR 改到會打包的檔案、或手動觸發：在 `windows-latest` 建正式版和測試版，存成 artifact（保留 30 天）。runner 沒有 NSIS 就用 `choco install nsis` 安裝（版本釘在 `installer.yml`），log 會印出 `makensis -VERSION`。
   - 在 `refactor` 上打 `v<版號>` tag：另外建 draft release，附正式版安裝檔和 `.sha256`，由人確認後才發佈。release job 先檢查 tag 等於 `v` 加上 `VERSION`、tag 指到的 commit 在 `refactor` 上，否則不發。只有這個 job 有 `contents: write`。
   - 正式版改名成 `LeihuLiantai-<版號>-Setup.exe`（程式內更新只接受 `-Setup.exe` 結尾）；測試版叫 `LeihuLiantai-Test-<版號>.exe`，萬一被放進 release，程式內更新也不會選到它。
   - release 說明寫明原作來源（授權要求）。
@@ -145,15 +145,14 @@ shim 要補的地方：
 ### 3.21 同步上游的流程（2026-11-22）
 **2026-12-13 起舊前端凍結**：上游對 `static/index.html`、`static/app.js` 的改動不再同步進來。2026-12-14 第 4 階段把這兩個檔案從 fork 刪除，下面的工具照樣不合併它們。
 - `defmerge.py` 碰到這兩個檔案只列為「手動」，附上要看的 `git diff`，不寫回。只改了這兩個檔案的上游 commit，`--next` 印的是 `--allow-empty` 的同步 commit。
-- `upstream_map.py` 的 `.other.patch` 不含這兩個檔案，報告裡列出來。
-- 建置產生的 `static/help.html` 也一樣不合併（兩支工具的 `FROZEN`），上游改了說明頁照 `frontend/UPSTREAM-SYNC.md` 第 5 節移植到 `.vue`。
-- 漏移檢查不逐行比這兩個檔案和 `help.html`，報告另外列出。改成檢查 `frontend/UPSTREAM`：上游在它和新版本之間改了這些檔案，算一項漏移，看完、移植完改 `frontend/UPSTREAM` 才會過。
+- 建置產生的 `static/help.html` 也一樣不合併（`defmerge.py` 的 `FROZEN`），上游改了說明頁照 `frontend/UPSTREAM-SYNC.md` 第 5 節移植到 `.vue`。
+- 漏移檢查不逐行比這兩個檔案、`help.html` 和 `style.css`（`style.css` 照常三方合併），報告另外列出。改成檢查 `frontend/UPSTREAM`：上游在它和新版本之間改了這些檔案，算一項漏移，看完、移植完改 `frontend/UPSTREAM` 才會過。
 - 上游前端改了什麼照樣要看：照 `frontend/UPSTREAM-SYNC.md` 逐個上游 commit 判斷，要的移植到 `frontend/src`，結論記在 `frontend/UPSTREAM-LOG.md`。
 - 主畫面左上角的初始版號改在 `frontend/src/lib/jobs.ts`（`version` 預設值），照 3.15 手動改，`test_fork_update.py` 會檢查。下面提到 `static/` 合併的地方，都不含這兩個檔案和 `help.html`。
 
-**2026-11-24 起改用 `tests/tools/defmerge.py`**。下面的步驟 2、3 是 `upstream_map.py` 的做法：下一次同步時兩種都跑一次、比較結果，之後只用 `defmerge.py`。步驟 4 的檢查照舊；拆檔之後另外跑 `symtable` 的名稱檢查。
+工具是 `tests/tools/defmerge.py`（2026-11-24 起）。之前依 hunk 改寫 patch 路徑的 `upstream_map.py` 已經刪除，下面的同步紀錄裡還看得到它。
 
-**`defmerge.py --next`（2026-11-28）**：一個上游 commit 一個同步 commit，取代步驟 2、3 的 patch。從同步分支（工作目錄不能有還沒 commit 的修改）重複：
+**`defmerge.py --next`（2026-11-28）**：一個上游 commit 一個同步 commit。從同步分支（工作目錄不能有還沒 commit 的修改）重複：
 1. `python tests/tools/defmerge.py <上次同步的版本> <新版本> --next`：從 HEAD 的 `Upstream-commit:` trailer 找出第一個還沒同步的上游 commit，合併它和它的前一個 commit 之間的改動（app.py、pipeline.py 以定義為單位，其他檔案整個檔案三方合併），直接寫回工作目錄。只動 git 追蹤的檔案：沒追蹤的檔案寫壞了沒辦法 `git checkout` 還原，碰到時列為「手動」。
 2. 照報告解決衝突和「手動」，改版號測試，跑步驟 4 的檢查。上游換版號時，`help.html` 不會被合併：
    - `frontend/src/lib/jobs.ts` 的 `version` 預設值照 3.15 手動改。
@@ -168,28 +167,19 @@ shim 要補的地方：
 - 第 5 個：連續新增的 5 個定義之間的空行和上游不同（工具每個定義前面固定空兩行）。
 - 沒有演練：拆檔後的結構（方式一的 7 個檔案）。`--next` 和一次合併用同一套合併程式，拆檔後一次合併 2.3.5 的模擬也通過。
 
-`refactor` 要求線性歷史，不能 merge 上游，只能把上游的 commit 逐一套進來。步驟 1、4 之後，上游改 `app.py` 的 commit 直接 cherry-pick 一定會衝突；程式是原封搬的、函式名稱沒變，所以用 `tests/tools/upstream_map.py` 依「hunk 落在上游哪個最上層定義裡 → 那個名稱現在在哪個檔案」改寫路徑。
+`refactor` 要求線性歷史，不能 merge 上游，只能把上游的 commit 逐一套進來：
 
 1. `git fetch upstream --tags`，從 `refactor` 開同步分支。
-2. 列出對應並產生 patch（`tests/private/` 不進 git）：
-   ```
-   python tests/tools/upstream_map.py <上次同步的版本> <新版本> --patch=tests/private/sync/<新版本>
-   ```
-   報告列出每個 hunk 的目標檔案。名稱相同時，只找來源檔拆出去的範圍（app.py → `app.py`、`leihu/web/`；pipeline.py → `pipeline.py`、`leihu/pitch.py`、`leihu/lyrics_text.py`）。pipeline.py 上游新增的定義自動放在 `pipeline.py`；標成「手動」的（模組層級的 import、常數，橫跨兩個現在分在不同檔案的定義，app.py 上游新增的定義）不在 patch 裡，照報告的名稱手動改。app.py 新增的路由，依網址決定放哪個 Blueprint；啟動時的背景工作放 `leihu/web/background.py`。
-3. 依序套用每個 commit 的兩個 patch：
-   - `<序號>-<sha>.other.patch`（其他檔案，有 blob index）：`git apply --index --3way`。fork 自己改過的地方（版號、`leihu.nsi`）會變成衝突，手動解。凍結的舊前端和 `help.html` 不在 patch 裡（報告列出來）。
-   - `<序號>-<sha>.split.patch`（app.py、pipeline.py 改好路徑的 hunk，沒有對應的 blob，不能 3-way）：`git apply --index --reject --recount`。工具會去掉頭尾的空白上下文行（函式搬到檔案開頭或結尾時，上游 hunk 邊上的空行不存在），所以要 `--recount`。套不上的 hunk 留在 `.rej` 手動處理，通常是 C 組改過的地方（例如 `main()`、`take_export`、`downloads_dir`）。
-   - 版號照 3.15 改成「上游版本＋.1」（`VERSION`、`leihu.nsi`、`frontend/src/lib/jobs.ts`、`leihu/web/common.py`、`pipeline.USER_AGENT`；`help.html` 改完 `VERSION` 後重新建置），版號測試（`test_fork_update.py`、`test_installer_identity.py`）和漏移檢查的 `OWN_CHANGES` 一起改。
+2. 照上面用 `defmerge.py --next` 逐個 commit 合併。
+3. 每個同步 commit：
+   - 版號照 3.15 改成「上游版本＋.1」（`VERSION`、`leihu.nsi`、`frontend/src/lib/jobs.ts`、`leihu/web/common.py`、`pipeline.USER_AGENT`；`help.html` 改完 `VERSION` 後重新建置），版號測試（`test_fork_update.py`、`test_installer_identity.py`）一起改。
    - commit 沿用上游的作者和日期（`--author`、`--date` 取自上游 commit），說明保留上游原文，後面補兩段：放進現在的結構、fork 的調整，最後加 `Upstream-commit: <sha>` trailer（trailer 的 key 要用英文）。連續幾個上游 commit 改同一個功能、中間狀態馬上被換掉時，可以合成一個，每個來源各寫一行 trailer。
-   - 注意：`git apply --index` 會把改動放進暫存區。要先 commit 別的東西時，先確認暫存區裡只有那些檔案。
 4. 套完後檢查：
    - `uv run pytest`。
-   - `compare_upstream.py <新版本> --leak`：前端和安裝檔（`FRONT`：`static`、`hotkeys.py`、`VERSION`、`installer/leihu.nsi`、`setup/install.ps1`、`installer/build.sh`、兩份 `requirements`）和上游比只能剩 `OWN_CHANGES`，每條規則有放行行數的上限（同步後行數變了，確認多出來的是自己的改動再改數字）；上游新增的名稱都要找得到（它會搜尋包含 `leihu/` 的所有程式）。報告另外列出 fork 改過、沒有逐行檢查的上游檔案（後端程式靠 defmerge 和測試）。
-   - 契約：上游行為改變時，用 `compare_upstream.py <同步後的 commit> --record --base=<新版本>` 重錄快照（fork 和上游的差異都要符合 `RULES` 才寫入），再跑 `check_snapshot.py`。`compare_upstream.py`、`check_snapshot.py` 要用內嵌的 Python（`%LOCALAPPDATA%\LeihuLiantai\python\python.exe`）執行：快照是用它錄的，`.venv` 沒裝分離、音高、辨識的套件，`/api/status` 的 `modules` 會全部變成差異。上游新增路由時，`test_contract.py` 的 `CASES` 要補案例，路由數（`check_snapshot.py`、`test_contract.py`、`test_smoke.py`）一起改。
+   - `compare_upstream.py <新版本> --leak`：前端和安裝檔（`FRONT`：`static`、`hotkeys.py`、`VERSION`、`installer/leihu.nsi`、`setup/install.ps1`、`installer/build.sh`、兩份 `requirements`），上游從上次同步到新版本新增的行都要有、刪掉的行不能還在，自己的改動不用登記；帶新版號的行不看。上游新增的名稱都要找得到（它會搜尋包含 `leihu/` 的所有程式）。確認過不要的名稱和行寫進 `NOT_PORTED`。範圍從 `git merge-base HEAD <新版本>` 開始，已經 merge 過新版本的話要自己給 `--since=<上次同步的版本>`。報告另外列出 fork 改過、沒有逐行檢查的上游檔案（後端程式靠 defmerge 和測試）。
+   - 契約：上游行為改變時，用 `compare_upstream.py <同步後的 commit> --record --base=<新版本>` 重錄快照（fork 和上游的差異都要符合 `RULES` 才寫入），再跑 `check_snapshot.py`。`compare_upstream.py`、`check_snapshot.py` 要用內嵌的 Python（`%LOCALAPPDATA%\LeihuLiantai\python\python.exe`）執行：快照是用它錄的，`.venv` 沒裝分離、音高、辨識的套件，`/api/status` 的 `modules` 會全部變成差異。上游新增路由時，`test_contract.py` 的 `CASES` 要補案例，`test_smoke.py` 的路由數一起改。
    - 數值：動到分離、音高、歌詞、評分時，挑合成素材或一首歌跑 `baseline.py <新版本>` 和 `baseline.py <同步後的 commit> --against=<新版本>`（3.8）。
    - 上游每個最上層定義都和現在的程式比對一次，比對時套用步驟 1 的改寫規則。確認沒有漏掉，fork 原本的修改也沒有被蓋掉。
-
-演練（`v2.2.0..v2.3.2`，逐個 hunk 反向套到現在的程式，只算拆檔前的 `refactor` 也套得上的 hunk）：工具能定位的 app.py 8 個、pipeline.py 30 個全部套得上；app.py 另有 3 個要手動（1 個 import 區、2 個橫跨兩個現在分在不同檔案的定義）。這段期間上游沒有改過步驟 4 搬出去的函式。其餘 hunk 在拆檔前就被上游或 C 組改過，沒有拆檔一樣要手動合併。
 
 **v2.3.3 同步（2026-11-22）**：上游 5 個 commit 變成 3 個同步 commit（佇列保存的 3 個合成 1 個），版號 2.3.3.1。
 - 錄音位置改用開口瞬間對齊（`score_take`、`onset_offset`，`TAKE_ALGO` 4 → 5：舊錄音會自動重新評分，錄音的 `offset` 和匯出的音訊會和 2.3.2 不同）。
@@ -254,10 +244,10 @@ shim 要補的地方：
 
 **v2.4.3 同步（2026-12-21）**：上游 12 個 commit 各一個同步 commit（`defmerge.py v2.4.2 v2.4.3 --next`，`9898076..dfa9eeb`；3 個只改舊前端的是空 commit），新前端另一個移植 commit，版號 2.4.3.1。
 
-- 和上游改法不同的地方：手動版歌詞保護併上 fork 的「清空也算」規則（`_keep_manual` 從此沒有作用，待清）；`back_ranges` 改分軌走 `invalidate_variants`、`pitch_stale`、`_replace_stems`，工作標籤 `back`、輸入驗證；本機對齊、Claude 對齊保留取消、`library_writer_since`、`mutate_meta`。
+- 和上游改法不同的地方：手動版歌詞保護併上 fork 的「清空也算」規則（`_keep_manual`、`RESTORING` 從此沒有作用，已刪除）；`back_ranges` 改分軌走 `invalidate_variants`、`pitch_stale`、`_replace_stems`，工作標籤 `back`、輸入驗證；本機對齊、Claude 對齊保留取消、`library_writer_since`、`mutate_meta`。
 - 行為改變：自己調整過的歌詞重新辨識不再覆蓋（`test_review_issues.py` 原本要求覆蓋的測試改成保留）。
 - Codex CLI 審查一輪，7 項都是上游就有的，修了 6 項（另一個 fork commit）：主唱補回不動指定合音段落、合唱模式的強制對齊用主唱＋合音、韓文不走強制對齊、沒唱的句子用內插時間、需檢查標記只拿掉處理的那一句、Claude 對齊缺逐字辨識時的提示。沒修：改小或清掉 `back_ranges` 不會把已搬到合音的聲音搬回來（要留原始分軌；重新分離即可還原）。
-- sub agent 審查兩輪（Sonnet、high）：合音段落的需檢查判斷用主唱＋合音、歌詞備份只有連續手動儲存才節流（契約 `L1`）、對齊完放掉 MMS 模型、沒時間的句子從前一句最後一個字起算、需檢查標記在全形空白與移字到別句時的處理。沒修：`_keep_manual`／`RESTORING` 閒置、`_romanize`／`force_align` 沒有測試（要 `pypinyin`、torch）。
+- sub agent 審查兩輪（Sonnet、high）：合音段落的需檢查判斷用主唱＋合音、歌詞備份只有連續手動儲存才節流（契約 `L1`）、對齊完放掉 MMS 模型、沒時間的句子從前一句最後一個字起算、需檢查標記在全形空白與移字到別句時的處理。沒修：`_romanize`／`force_align` 沒有測試（要 `pypinyin`、torch）。
 - 再審一輪（Opus、high，review-hub）：沒有必改。修了 `fix_lead_gaps` 歸零 `back_ranges` 後剩不到 1 秒仍照搬、契約 `L1` 也放行「-」（漏移）、同名備份遮罩後撞 key（加 `#2`）、帶重音符號和西里爾字母的歌詞改走舊對齊（`can_align`）、切換／匯入／套用歌詞時清掉 `lyrics_check.json`。審查說註解「2.4.2.1 實測」被改成「2.4.2」是誤判：`test_version_matches_everywhere` 不允許前端原始碼有非目前版本的 4 段版號。契約快照重錄後內容不變，`check_snapshot.py` 150 案例兩次相同，`--leak` 0 項。
 - Codex 深度審查（high）：修了同一毫秒的歌詞備份互蓋（檔名加序號）、需檢查清單裡副歌重複的句子插入歌詞後配到同一句（一對一配對）、`back_ranges` 重疊時合音被加兩次（`mms_align.mix_back` 取聯集）、`fix_lead_gaps` 剩 0.96 秒四捨五入成 1.0 仍照搬（先比較再進位）。沒修：兩個字的句子句首黏字修正（`voice_align` 前綴過濾，上游 3f293da 刻意如此，兩個字分不出哪個錯）。
 - 整個分支審查（Opus、high，分兩批，review-hub）：沒有必改，建議 5 項、可選 9 項都修了。主唱補回判斷前先把 `back_ranges` 在兩軌當成沒聲音，背景掃描（原本沒看 `back_ranges`）和實際搬移共用 `lead_gap`；副歌的需檢查照「第幾次出現」配對；`clear_check` 刪不掉清單檔時改寫成空清單、不回 500；重新辨識換掉歌詞、復原到對齊前（`PUT lyrics` 的 `clear_check`）也清清單；Claude 對齊途中換歌，失敗訊息不寫進別首；逐字調整中拉字級，關掉後回到原本的顯示方式；`back_ranges` 型別不對的段落略過；`requirements.txt` 補 `pypinyin`；契約遮罩認得同毫秒備份的序號。驗證：`pytest` 1358 passed、`-m e2e` 25 passed、`npm run build`、`npm test`、`ruff`、契約未預期 0／異常 0（快照不變）、`check_snapshot.py` 150 案例兩次相同、漏移檢查 0 項。
