@@ -3,7 +3,14 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 await import("./stub-dom.mts");
-const { changeVariant, fonts, frame, openSong, pause, play, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
+const outputs = { list: ["喇叭", "耳機"], fail: false };   // 假的輸出裝置；「耳機#2」是另一個也叫耳機的
+const devices = Object.assign(new EventTarget(), {
+  enumerateDevices: async () => {
+    if (outputs.fail) throw new Error("查不到");
+    return outputs.list.map(id => ({ kind: "audiooutput", deviceId: id, label: id.split("#")[0] }));
+  } });
+Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: devices } });
+const { ac, setOutputs, changeVariant, fonts, frame, openSong, pause, play, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
 const { LIVE, queueAtEnd, queueNext } = await import("../src/practice/live.ts");
 const { LIB } = await import("../src/lib/library.ts");
@@ -320,6 +327,92 @@ globalThis.fetch = realFetch;
   assert.deepEqual([S.mon!.ok, stopped], [false, 1]);
   S.mon = null;
   await setLeadPrivate(false, true);
+}
+
+// ---- 原唱只給我聽：中途拔掉耳機就停掉那一路，不會改從別的裝置播給觀眾；接回來自己接上
+{
+  const el = { log: [] as string[], pause() { this.log.push("pause"); }, async play() { this.log.push("play"); }, async setSinkId(id: string) { this.log.push(id); } };
+  S.playing = false; S.bus = { context: { currentTime: 0 }, gain: { cancelScheduledValues() {}, setTargetAtTime() {} } } as any;   // 不真的建線路
+  setOutputs("", "耳機");
+  S.mon = { ok: false, el, lead: { gain: { cancelScheduledValues() {}, setValueAtTime() {}, setTargetAtTime() {} } } } as any;
+  S.leadPrivate = true;
+  const change = async (list: string[]) => {
+    el.log.length = 0; toastState.msg = ""; outputs.list = list;
+    devices.dispatchEvent(new Event("devicechange"));
+    for (let i = 0; i < 5; i++) await tick();
+    return [S.mon!.ok, ...el.log];
+  };
+  assert.deepEqual(await change(["喇叭", "耳機"]), [true, "耳機", "play"]);
+  assert.deepEqual(await change(["喇叭", "耳機", "別的"]), [true]);   // 別的裝置變動：不動
+  assert.deepEqual(await change(["喇叭"]), [false, "pause"]);
+  assert.match(toastState.msg, /「耳機」中斷了.*沒有送給觀眾/);
+  assert.deepEqual(await change(["喇叭", "耳機"]), [true, "耳機", "play"]);
+  // 拔掉後剩下觀眾那邊同名的裝置：不能自己接過去；自己按的也要先到設定確認
+  assert.deepEqual(await change(["耳機#2"]), [false, "pause"]);
+  assert.deepEqual(await change(["耳機#2", "別的"]), [false, "pause"]);
+  await setLeadPrivate(true, false);
+  assert.match(toastState.msg, /不是原本接的那一個.*設定/);
+  assert.equal(S.mon!.ok, false);
+  setOutputs("", "耳機"); await setLeadPrivate(true, true);
+  assert.equal(S.mon!.ok, true);
+  setOutputs("", "耳機"); outputs.list = ["喇叭", "耳機"]; await setLeadPrivate(true, true);
+  // 查不到裝置：先靜音
+  outputs.fail = true;
+  assert.deepEqual(await change(["喇叭", "耳機"]), [false, "pause"]);
+  outputs.fail = false;
+  // 接到一半（play 還沒好）又拔掉：不能當成接好了；接回來要重新接
+  let ready!: () => void;
+  const play0 = el.play;
+  el.play = () => { el.log.push("play"); return new Promise<void>(ok => (ready = ok)); };
+  assert.deepEqual(await change(["喇叭", "耳機"]), [false, "耳機", "play"]);
+  assert.deepEqual(await change(["喇叭"]), [false, "pause"]);
+  ready(); for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual([S.mon!.ok, el.log.at(-1)], [false, "pause"]);
+  el.play = play0;
+  assert.deepEqual(await change(["喇叭", "耳機"]), [true, "耳機", "play"]);
+  // 開程式時耳機沒接、從來沒接好過：插上就自己接
+  const c = ac() as any, node = () => ({ connect: (n: unknown) => n, stream: {}, gain: {} }), hadAudio = globalThis.Audio;
+  const before = { g: c.createGain, d: c.createMediaStreamDestination, master: S.master };
+  c.createGain = c.createMediaStreamDestination = node; S.master = node() as any; globalThis.Audio = function () { return el; } as any;
+  S.mon = null; setOutputs("", "耳機"); outputs.list = ["喇叭"];
+  await setLeadPrivate(true, true);
+  assert.equal(S.mon, null);
+  el.log.length = 0; outputs.list = ["喇叭", "耳機"]; devices.dispatchEvent(new Event("devicechange"));
+  for (let i = 0; i < 5; i++) await tick();
+  assert.deepEqual([(S.mon as any)?.ok, ...el.log], [true, "耳機", "play"]);
+  c.createGain = before.g; c.createMediaStreamDestination = before.d; S.master = before.master; globalThis.Audio = hadAudio;
+  S.leadPrivate = false;
+  assert.deepEqual(await change(["喇叭"]), [true]);   // 沒開：不管
+  S.mon = null; S.bus = null; setOutputs("", "");
+}
+
+// ---- 連按 KEY：還在下載的停掉、不要的不解碼、舊的分軌一開始就放掉
+{
+  const c = ac() as any, before = { fetch: globalThis.fetch, decode: c.decodeAudioData, setTimeout: globalThis.setTimeout };
+  const audio: { url: string; signal: AbortSignal; done: () => void }[] = [], decoded: number[] = [];
+  globalThis.fetch = ((url: string, o: RequestInit = {}) => url.includes("/audio/")
+    ? new Promise((ok, no) => {
+      const n = +/key=(-?\d+)/.exec(url)![1];
+      o.signal!.addEventListener("abort", () => no(o.signal!.reason));
+      audio.push({ url, signal: o.signal!, done: () => ok({ ok: true, arrayBuffer: async () => n }) });
+    })
+    : Promise.resolve(new Response('{"ready":true}', { headers: { "content-type": "application/json" } }))) as any;
+  c.decodeAudioData = async (n: number) => (decoded.push(n), { duration: 5 });
+  S.song = { id: "s", title: "t", duration: 5 } as any; S.notes = []; S.pitch = null; S.playing = S.wantPlay = false; S.speed = 1; S.key = 0;
+  S.bufs = { lead: {}, back: {}, inst: {} } as any;
+  const settle = async () => { for (let i = 0; i < 5; i++) await tick(); };
+  const loads = [changeVariant(1, 1)];
+  assert.deepEqual(S.bufs, {});
+  await settle();
+  loads.push(changeVariant(2, 1)); await settle();
+  assert.deepEqual(audio.map(a => a.signal.aborted), [true, true, true, false, false, false]);
+  audio.slice(3).forEach(a => a.done());
+  loads.push(changeVariant(3, 1));   // KEY 2 剛好下載完就又按了
+  await settle();
+  audio.slice(6).forEach(a => a.done());
+  await Promise.all(loads);
+  assert.deepEqual([decoded, S.loadingAudio, S.loadingText, !!S.bufs.inst], [[3, 3, 3], false, "", true]);
+  globalThis.fetch = before.fetch; c.decodeAudioData = before.decode; S.song = null; S.bufs = {}; S.key = 0;
 }
 
 // ---- 開歌讀資料途中目前的歌被刪掉：刪的是正在重開的這首就不開；途中按的是別首，照常開（review-hub）

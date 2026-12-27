@@ -117,7 +117,7 @@ async function openMic(): Promise<void> {
     const dest = c.createMediaStreamDestination();
     src.connect(raw); src.connect(gain); gain.connect(an); gain.connect(lim); lim.connect(dest);
     const M: any = { stream, src, raw, gain, an, lim, dest, buf: new Float32Array(an.fftSize),
-              rbuf: new Float32Array(raw.fftSize), tick: 0, peak: 0, peakT: 0, clipRaw: 0, clipGain: 0, auto: null };
+              rbuf: new Float32Array(raw.fftSize), at: 0, peak: 0, peakT: 0, clipRaw: 0, clipGain: 0, auto: null };
     S.mic = M;
     const track = stream.getAudioTracks()[0];
     // 中途拔掉、被系統收走：不處理的話畫面還是「已開啟」，錄到的是靜音（自己關的 stop() 不會觸發 ended）
@@ -158,7 +158,10 @@ function stopMic() {
 export function micFrame() {
   const M = S.mic as any;
   if (!M) return;
-  if (++M.tick % 2) return;
+  // fork：固定每秒約 30 次（原本每兩個畫面一次，200 Hz 的螢幕會算 100 次，建議 KEY 只看最近 9 秒就下結論）
+  const now = performance.now();
+  if (now - M.at < 28) return;
+  M.at = now;
   M.an.getFloatTimeDomainData(M.buf);
   micLevel();
   const m = detect(M.buf, mc().sampleRate);
