@@ -33,6 +33,36 @@ def plain_text(lrc: str) -> str:
     return "\n".join(l["text"] for l in _in_order(_lrc_rows(lrc)))
 
 
+# fork：線上歌詞的長度上限（字數，含時間標記）；不管多短，一行也不能太長。真的歌詞最長約 1 萬字（英文饒舌）。
+# 清理、比對的時間隨長度平方成長，而且中斷不了：一行 2 萬個空白要 1 秒多，辨識 600 字比對 5 萬字最久要 1 分鐘
+LYRIC_MAX, LYRIC_LINE_MAX, LYRIC_NAME_MAX = 20_000, 1_000, 300
+
+
+def _online_lyric(text) -> str:
+    """fork：線上來源的歌詞，清理之前先過這裡：太長的當成沒有歌詞。一行可以有好幾個時間（副歌重複），展開後的長度也要算。"""
+    text = text or ""
+    if len(text) > LYRIC_MAX or any(len(l) > LYRIC_LINE_MAX for l in text.splitlines()):
+        return ""
+    if re.search(r"[\[<](?:\d{10,}:|(?:\d+:){1,2}\d{10,})", text):   # 行、逐字的時間有幾百位數：換算後是無限大，或直接出錯
+        return ""
+    # [分:秒:百分秒] 一律當成時間來算：lrc_times 看平均間隔決定要不要換，清理掉幾行之後結果可能不同
+    lines = parse_lrc(re.sub(r"\[(\d+):([0-5]?\d):(\d{2,3})\]", r"[\1:\2.\3]", half_width_times(text)))
+    return text if sum(len(l["text"]) for l in lines) <= LYRIC_MAX else ""
+
+
+def lyric_site_on(src: str) -> bool:
+    """fork：網易雲、酷狗可以在設定裡關掉。"""
+    return src == "lrclib" or bool(load_config().get(f"lyrics_{src}", True))
+
+
+def _site_json(src: str, url: str, headers: dict | None = None):
+    """fork：連網易雲、酷狗都走這裡：每次送出前才看設定，搜尋到一半關掉，後面的就不送。
+    OSError：和連不上一樣，背景修正舊用詞不記成做過，打開後再補。"""
+    if not lyric_site_on(src):
+        raise OSError(f"設定裡關掉了這個歌詞來源：{src}")
+    return _http_json(url, headers)
+
+
 def search_lrclib(query: str) -> list[dict]:
     import urllib.parse
     data = _http_json("https://lrclib.net/api/search?" + urllib.parse.urlencode({"q": query}), timeout=12)
@@ -40,11 +70,11 @@ def search_lrclib(query: str) -> list[dict]:
     for it in data if isinstance(data, list) else []:
         if it.get("instrumental") or not (it.get("plainLyrics") or it.get("syncedLyrics")):
             continue
-        synced = clean_lrc(it.get("syncedLyrics") or "")
+        synced, plain = clean_lrc(_online_lyric(it.get("syncedLyrics"))), _online_lyric(it.get("plainLyrics"))
         out.append({"source": "LRCLIB", "id": f"lrclib:{it.get('id')}",
                     "track": it.get("trackName") or it.get("name") or "", "artist": it.get("artistName") or "",
                     "album": it.get("albumName") or "", "duration": it.get("duration"),
-                    "synced": synced if timed_lines(synced) else "", "plain": it.get("plainLyrics") or plain_text(synced)})
+                    "synced": synced if timed_lines(synced) else "", "plain": plain or plain_text(synced)})
     return out
 
 
@@ -52,15 +82,15 @@ def search_netease(query: str, limit: int = 6) -> list[dict]:
     """網易雲音樂（中國最大的歌詞來源之一）：先搜尋歌曲，再取每首的同步歌詞。"""
     import urllib.parse
     h = {"Referer": "https://music.163.com/"}
-    data = _http_json("https://music.163.com/api/search/get/web?" +
+    data = _site_json("netease", "https://music.163.com/api/search/get/web?" +
                       urllib.parse.urlencode({"s": query, "type": 1, "offset": 0, "limit": limit}), h)
     out = []
     for song in ((data or {}).get("result") or {}).get("songs") or []:
         try:
-            lyr = _http_json(f"https://music.163.com/api/song/lyric?id={song['id']}&lv=1&kv=1&tv=-1", h)
+            lyr = _site_json("netease", f"https://music.163.com/api/song/lyric?id={song['id']}&lv=1&kv=1&tv=-1", h)
         except Exception:
             continue
-        synced = clean_lrc(((lyr or {}).get("lrc") or {}).get("lyric") or "")
+        synced = clean_lrc(_online_lyric(((lyr or {}).get("lrc") or {}).get("lyric")))
         if not synced or "纯音乐" in synced:
             continue
         has_time = bool(timed_lines(synced))
@@ -78,26 +108,26 @@ def search_kugou(query: str, limit: int = 5) -> list[dict]:
     import base64
     import urllib.parse
     # fork（S7）：krcs、lyrics 改走 HTTPS；mobilecdn.kugou.com 的 HTTPS 憑證不是發給這個主機名稱的（2026-12 實測），只能留 http
-    data = _http_json("http://mobilecdn.kugou.com/api/v3/search/song?" +
+    data = _site_json("kugou", "http://mobilecdn.kugou.com/api/v3/search/song?" +
                       urllib.parse.urlencode({"format": "json", "keyword": query, "page": 1, "pagesize": limit}))
     out = []
     for song in (((data or {}).get("data") or {}).get("info") or [])[:limit]:
         try:
             dur = int(song.get("duration") or 0)
-            cands = _http_json("https://krcs.kugou.com/search?" + urllib.parse.urlencode(
+            cands = _site_json("kugou", "https://krcs.kugou.com/search?" + urllib.parse.urlencode(
                 {"ver": 1, "man": "yes", "client": "mobi", "keyword": "", "duration": dur * 1000,
                  "hash": song.get("hash", "")})).get("candidates") or []
             if not cands:
                 continue
             c = cands[0]
-            lyr = _http_json("https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
+            lyr = _site_json("kugou", "https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
                 {"ver": 1, "client": "pc", "id": c["id"], "accesskey": c["accesskey"], "fmt": "lrc", "charset": "utf8"}))
             raw = base64.b64decode(lyr.get("content") or "").decode("utf-8", "replace")
         except Exception as e:
             log_error("kugou lyric", e)
             continue
-        track, artist = song.get("songname") or "", song.get("singername") or ""
-        synced = clean_lrc(raw, track, artist)
+        track, artist = (str(song.get(k) or "")[:LYRIC_NAME_MAX] for k in ("songname", "singername"))
+        synced = clean_lrc(_online_lyric(raw), track, artist)
         if not synced:
             continue
         plain = plain_text(synced)
@@ -130,23 +160,23 @@ def fetch_lyric_by_id(cand: dict) -> str:
     src, _, key = cid.partition(":")
     if src == "lrclib":
         it = _http_json(f"https://lrclib.net/api/get/{key}", timeout=12) or {}
-        return clean_lrc(it.get("syncedLyrics") or "") or (it.get("plainLyrics") or "")
+        return clean_lrc(_online_lyric(it.get("syncedLyrics"))) or _online_lyric(it.get("plainLyrics"))
     if src == "netease":
-        lyr = _http_json(f"https://music.163.com/api/song/lyric?id={key}&lv=1&kv=1&tv=-1",
+        lyr = _site_json("netease", f"https://music.163.com/api/song/lyric?id={key}&lv=1&kv=1&tv=-1",
                          {"Referer": "https://music.163.com/"}) or {}
-        return clean_lrc((lyr.get("lrc") or {}).get("lyric") or "")
+        return clean_lrc(_online_lyric((lyr.get("lrc") or {}).get("lyric")))
     if src == "kugou":
         dur = int(float(cand.get("duration") or 0))
-        cands = (_http_json("https://krcs.kugou.com/search?" + urllib.parse.urlencode(
+        cands = (_site_json("kugou", "https://krcs.kugou.com/search?" + urllib.parse.urlencode(
             {"ver": 1, "man": "yes", "client": "mobi", "keyword": "", "duration": dur * 1000, "hash": key})) or {}
         ).get("candidates") or []
         if not cands:
             return ""
         c = cands[0]
-        lyr = _http_json("https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
+        lyr = _site_json("kugou", "https://lyrics.kugou.com/download?" + urllib.parse.urlencode(
             {"ver": 1, "client": "pc", "id": c["id"], "accesskey": c["accesskey"], "fmt": "lrc", "charset": "utf8"})) or {}
         raw = base64.b64decode(lyr.get("content") or "").decode("utf-8", "replace")
-        return clean_lrc(raw, cand.get("track") or "", cand.get("artist") or "")
+        return clean_lrc(_online_lyric(raw), *(str(cand.get(k) or "")[:LYRIC_NAME_MAX] for k in ("track", "artist")))
     return ""
 
 
@@ -268,7 +298,7 @@ def fetch_candidates(meta: dict, query: str = "", check=None, budget: float = 45
     queries = [query] if query else lyric_queries(meta)
     from concurrent.futures import ThreadPoolExecutor, wait as fwait
     tried, found, errors = [], {}, []
-    sites = [search_lrclib, search_netease, search_kugou]
+    sites = [fn for src, fn in (("lrclib", search_lrclib), ("netease", search_netease), ("kugou", search_kugou)) if lyric_site_on(src)]
     dead = set()                      # 連不上的網站，後面的搜尋就跳過，不要每次都等逾時
     deadline = time.time() + budget   # 整體時間上限：網站很慢時也不會一直卡在這一步
     pool = ThreadPoolExecutor(max_workers=3)
@@ -292,6 +322,8 @@ def fetch_candidates(meta: dict, query: str = "", check=None, budget: float = 45
                     try:
                         for c in f.result():
                             if c["synced"] or c["plain"]:   # fork：清掉製作資訊後沒有歌詞的不要
+                                for k in ("track", "artist", "album"):   # 排序時也會用正規表示式清理
+                                    c[k] = str(c.get(k) or "")[:LYRIC_NAME_MAX]
                                 found.setdefault(c["id"], c)
                     except Exception as e:
                         errors.append(f"{fn.__name__}: {type(e).__name__}")

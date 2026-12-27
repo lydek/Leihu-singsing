@@ -42,6 +42,7 @@ from leihu.lyrics_text import (  # noqa: F401
     align_to_recognized,
     clean_lrc,
     fmt_lrc_time,
+    half_width_times,
     lrc_times,
     lyric_queries,
     parse_lrc,
@@ -185,6 +186,8 @@ DEFAULT_CONFIG = {
     "lyrics_language": "",   # 空字串＝自動判斷
     "convert_to_taiwan": True,
     "auto_recognize_lyrics": False,
+    "lyrics_netease": True,   # fork：線上歌詞也到網易雲音樂找；關掉就完全不連（LRCLIB 一直都找）
+    "lyrics_kugou": True,   # fork：同上，酷狗音樂
     "global_hotkeys": True,   # 1.7：Ctrl+Alt 全域快捷鍵（重開練唱台後生效）   # 匯入時自動辨識歌詞（關閉時直接套用線上搜尋到的第一個版本）
     "audio_out": "",   # 音樂輸出裝置名稱；空字串＝系統預設
     "monitor_out": "",   # 「原唱只給我聽」時，自己聽的裝置（耳機）名稱

@@ -34,7 +34,7 @@ function tabKey(e: KeyboardEvent) {
 }
 
 const cfg = reactive({
-  key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, hotkeys: true, font: "huninn",
+  key: "", keyPh: "sk-ant-…", model: "", whisper: "", lang: "", tw: false, autorec: false, netease: true, kugou: true, hotkeys: true, font: "huninn",
   out: "", mon: "", hqv: "ep317", pauseLive: true, parallel: false, lowmem: false, kov: "2", autofine: true, compress: false, pitch: "", balance: "",
 });
 const st = ref<Record<string, any>>({});
@@ -72,7 +72,7 @@ async function openSettings(focusUsage: boolean) {
   renderUsage().then(() => { if (focusUsage) document.getElementById("usage")?.scrollIntoView({ block: "center" }); });
   cfg.key = ""; cfg.keyPh = c.has_key ? `已設定 ${c.anthropic_api_key || "（環境變數）"}` : "sk-ant-…";
   cfg.model = c.claude_model; cfg.whisper = c.whisper_model; cfg.lang = c.lyrics_language || "";
-  cfg.tw = !!c.convert_to_taiwan; cfg.autorec = !!c.auto_recognize_lyrics; cfg.hotkeys = c.global_hotkeys !== false;
+  cfg.tw = !!c.convert_to_taiwan; cfg.autorec = !!c.auto_recognize_lyrics; cfg.netease = c.lyrics_netease !== false; cfg.kugou = c.lyrics_kugou !== false; cfg.hotkeys = c.global_hotkeys !== false;
   renderHotkeys();
   cfg.font = c.font || "huninn";
   // 選到的裝置直接填；選項清單另外慢慢載入（可能要等麥克風權限），不擋住整個視窗，也不會回頭蓋掉剛改的選擇
@@ -214,7 +214,7 @@ async function saveSettings(extra: Record<string, any> = {}) {
     await api("/api/config", { json: {
       anthropic_api_key: cfg.key, claude_model: cfg.model.trim(),
       whisper_model: cfg.whisper, lyrics_language: cfg.lang,
-      convert_to_taiwan: cfg.tw, auto_recognize_lyrics: cfg.autorec, global_hotkeys: cfg.hotkeys, font: cfg.font, audio_out: cfg.out, monitor_out: cfg.mon,
+      convert_to_taiwan: cfg.tw, auto_recognize_lyrics: cfg.autorec, lyrics_netease: cfg.netease, lyrics_kugou: cfg.kugou, global_hotkeys: cfg.hotkeys, font: cfg.font, audio_out: cfg.out, monitor_out: cfg.mon,
       karaoke_quality: "auto", vocal_quality: "auto",   // 2.4.0（上游 96eea6f）：品質選單拿掉，一律自動（舊設定的 high／standard 存檔時改回 auto）
       pause_while_streaming: cfg.pauseLive, parallel_separation: cfg.parallel, karaoke_overlap: +cfg.kov, auto_fine: cfg.autofine, pitch_model: cfg.pitch,
       hq_vocal_model: cfg.hqv,
@@ -288,6 +288,8 @@ const openInBrowser = () => api("/api/open-app", { method: "POST", json: {} })
       </div>
       <div :hidden="tab !== 'lyrics'" class="set-pane" data-pane="lyrics" id="set-pane-lyrics" role="tabpanel" aria-label="歌詞">
         <label class="row"><input id="cfg-autorec" v-model="cfg.autorec" type="checkbox"> 匯入時自動辨識歌詞（關閉時直接套用線上搜尋到的第一個版本，處理也比較快）</label>
+        <label class="row"><input id="cfg-netease" v-model="cfg.netease" type="checkbox"> 到網易雲音樂搜尋歌詞</label>
+        <label class="row"><input id="cfg-kugou" v-model="cfg.kugou" type="checkbox"> 到酷狗音樂搜尋歌詞</label>
         <label class="row"><input id="cfg-tw" v-model="cfg.tw" type="checkbox"> 簡體歌詞轉成繁體（只轉字形，不改用詞）</label>
         <label class="field"><span>歌詞辨識模型</span>
           <select id="cfg-whisper" v-model="cfg.whisper">

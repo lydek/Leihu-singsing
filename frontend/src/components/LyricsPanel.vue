@@ -113,7 +113,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
     <div class="lyr-pane" :hidden="LP.tab !== 'get'" role="tabpanel" aria-labelledby="lyr-tab-get">
       <Teleport defer to="#lsd-body" :disabled="!LIVE.lsDlg">
         <section ref="lsBox" id="ls-box" class="lyr-sec">
-          <h3>搜尋線上歌詞 <span class="hint">LRCLIB、網易雲、酷狗，需連網</span></h3>
+          <h3>搜尋線上歌詞 <span class="hint">需連網</span></h3>
           <div class="detail">
             <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" aria-label="用歌名、歌手搜尋歌詞" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter="!imeBusy($event) && ($event.preventDefault(), searchLyrics(LP.lsQ.trim()))"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
             <b v-if="LP.candOpen">找到線上歌詞，選一版使用</b>
