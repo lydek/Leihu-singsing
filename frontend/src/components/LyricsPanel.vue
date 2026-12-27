@@ -160,7 +160,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
       <div class="row">
         <button id="ft-open2" title="開一個專用的大畫面，一次看三句、逐字拖曳調整時間" @click="openFineTune">逐字微調</button>
         <button id="timing-pop" title="另開一個可以縮放的視窗，邊唱邊調每一句的開始時間" @click="openTimingPopup">逐句調整視窗</button>
-        <button id="tap-start" title="播放時每唱到新的一句按一次，重新排每句的時間" @click="tapStart">跟拍打點</button>
+        <button id="tap-start" title="播放時每唱到新的一句按一次，重新排每句的時間" :disabled="LP.tapOn" @click="tapStart">跟拍打點</button>
       </div>
       <section class="lyr-sec first-line">
         <h3>整首平移：第一句開始時間</h3>

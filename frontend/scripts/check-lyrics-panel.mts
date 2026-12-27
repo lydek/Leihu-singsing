@@ -679,6 +679,121 @@ for (const [meta, want] of [
   tapStart(); await mid.nudge(); endTap(); await flushLyrics();
   assert.equal(S.lrc, puts.at(-1));
   assert.notEqual(S.lrc, old);
+  // 打點中另外調的時間、改的字，下一下打點不能蓋回去；還原時回到打第一下之前（含那之前調的）
+  S.lrc = old; setLines(old); clearUndo();
+  tapStart(); await mid.nudge();
+  const before = S.lrc;
+  tapHit();
+  S.lines[0].t = 5; S.lines[0].text = "壹"; S.lines[0].chars = null; commitLines(true);
+  S.t = 9; tapHit();
+  assert.deepEqual([S.lines.map(l => [l.t > 5 ? "晚" : l.t, l.text]), LP.tapNext, S.lrc.trim().split("\n").at(-1)], [[[5, "壹"], ["晚", "二"]], "三", "三"]);
+  answers = [false, true]; endTap(); await flushLyrics();
+  assert.deepEqual([S.lrc, puts.at(-1)], [before, before]);
+  const texts = () => S.lrc.trim().split("\n").map(l => l.replace(/^\[.*?\]/, ""));
+  // 打點中改字、刪句：「下一句」跟著換，問的句數也是（打第一下之前、之後都是）
+  S.lrc = old; setLines(old); clearUndo();
+  tapStart(); onLrcInput("壹\n二\n三\n四");
+  assert.equal(LP.tapNext, "壹");
+  tapHit(); onLrcInput(S.lrc.replace("二\n", ""));
+  assert.equal(LP.tapNext, "三");
+  let asked = "";
+  globalThis.confirm = (m?: string) => { asked ||= m!; return answers.shift()!; };
+  answers = [true]; endTap(); await flushLyrics();
+  assert.match(asked, /1／3 句/);
+  globalThis.confirm = () => answers.shift()!;
+  // 打點中把時間全刪掉再打：還原要回到打第一下之前，不是刪掉時間的那一份
+  S.lrc = old; setLines(old); clearUndo();
+  tapStart(); tapHit(); onLrcInput("一\n二\n三"); tapHit();
+  answers = [false, true]; endTap(); await flushLyrics();
+  assert.equal(S.lrc, old);
+  // 打點中按 ±0.1 之後打的自己算一步：復原先退掉它們、留著 ±0.1，再復原才退 ±0.1；退到打點前才結束打點（全面審查）
+  const four = old + "\n[00:04.00]四";
+  S.lrc = four; setLines(four); clearUndo(); S.t = 0;
+  tapStart(); tapHit(); const one = S.lrc;
+  await mid.nudge(); const moved = S.lrc;
+  tapHit(); tapHit();
+  undoLyrics();
+  assert.deepEqual([S.lrc, LP.tapOn, LP.tapNext], [moved, true, "二"]);
+  tapHit(); undoLyrics();   // 復原完接著打的也自己算一步
+  assert.deepEqual([S.lrc, LP.tapOn, LP.tapNext], [moved, true, "二"]);
+  undoLyrics();
+  assert.deepEqual([S.lrc, LP.tapOn, LP.tapNext], [one, true, "二"]);
+  undoLyrics(); await flushLyrics();
+  assert.deepEqual([S.lrc, LP.tapOn, puts.at(-1), UNDO.n], [four, false, four, 0]);
+  // 中間沒有另外改：全部打完，復原一次就回到打點前
+  tapStart(); for (let i = 0; i < 4; i++) tapHit();
+  assert.deepEqual([LP.tapOn, UNDO.n], [false, 1]);
+  await flushLyrics();
+  // 一行有好幾個時間（副歌）：照演唱順序打，不會連著打兩次副歌
+  S.lrc = "[00:10.00][00:50.00]副歌\n[00:30.00]主歌"; setLines(S.lrc); clearUndo(); S.t = 0;
+  tapStart(); assert.equal(LP.tapNext, "副歌");
+  tapHit(); assert.equal(LP.tapNext, "主歌");
+  S.t = 20; tapHit(); S.t = 5; tapHit();   // 往回跳再打：打好的順序不影響還沒打的
+  await flushLyrics();
+  assert.deepEqual([LP.tapOn, texts()], [false, ["副歌", "主歌", "副歌"]]);
+  // 打到一半又按「跟拍打點」：不重新開始，結束時照樣會問、還原到打點前（Codex 全面審查）
+  S.lrc = old; setLines(old); clearUndo();
+  tapStart(); tapHit(); tapStart();
+  assert.ok(lyricsAtRisk());
+  answers = [false, true]; endTap();
+  assert.deepEqual([S.lrc, answers], [old, []]);
+  // 打點中改的字還原時，「貼上正確歌詞」框也要還原，不然下次對齊會用改過的字；往回跳再打（順序換了）也一樣。自己貼的不動
+  const fixWord = () => { S.lines[0].text = "壹"; S.lines[0].chars = null; commitLines(true); };
+  for (const [ref, back] of [["一\n二\n三", false], ["一\n二\n三", true], ["自己貼的", false]] as const) {
+    S.lrc = old; setLines(old); clearUndo(); LP.ref = ref;
+    tapStart(); S.t = 20; tapHit(); fixWord();
+    assert.equal(LP.ref, ref === "自己貼的" ? ref : "壹\n二\n三");
+    if (back) { S.t = 5; tapHit(); }
+    answers = [false, true]; endTap(); await flushLyrics();
+    assert.deepEqual([S.lrc, LP.ref], [old, ref], `${ref} ${back}`);
+  }
+  // 打點開始後、還沒打之前改的字算打點前的；打點中才貼進框裡的不動
+  for (const pasted of [false, true]) {
+    S.lrc = old; setLines(old); clearUndo(); LP.ref = "一\n二\n三"; S.t = 0;
+    tapStart(); fixWord(); const fixed = S.lrc; tapHit();
+    if (pasted) LP.ref = "打點中貼的";
+    answers = [false, true]; endTap(); await flushLyrics();
+    assert.deepEqual([S.lrc, LP.ref], [fixed, pasted ? "打點中貼的" : "壹\n二\n三"]);
+  }
+  // 打點中改過字，拿改過的去對齊：框裡是對齊的那份；復原才回到打點前的
+  S.lrc = old; setLines(old); clearUndo(); LP.ref = "一\n二\n三";
+  tapStart(); tapHit(); fixWord(); answers = [true];
+  const aligned = "[00:04.00]壹\n[00:05.00]二\n[00:06.00]三";
+  globalThis.fetch = (async (u: string) => json(u.endsWith("/claude/align") ? { lrc: aligned } : u.startsWith("/api/status") ? { jobs: [] } : {})) as any;
+  await align();
+  assert.deepEqual([S.lrc, LP.ref], [aligned, "壹\n二\n三"]);
+  undoLyrics(); await flushLyrics();
+  assert.deepEqual([S.lrc, LP.ref], [old, "一\n二\n三"]);
+  // 打點中改過字才換成別的歌詞：復原後框裡也是打點前的字
+  S.lrc = old; setLines(old); clearUndo(); LP.ref = "一\n二\n三"; S.t = 0;
+  tapStart(); tapHit(); fixWord(); answers = [true];
+  globalThis.fetch = (async (u: string) => json(u.endsWith("/import") ? { lrc: "[00:07.00]別的", how: "已匯入" } : {})) as any;
+  await importLrcFile(new File(["[00:07.00]別的"], "x.lrc"));
+  assert.deepEqual([S.lrc, LP.ref], ["[00:07.00]別的", "別的"]);
+  undoLyrics(); await flushLyrics();
+  assert.deepEqual([S.lrc, LP.ref], [old, "一\n二\n三"]);
+  // 放棄打好的時間後一直按「復原」：只退到打點前的，不會回到打一半的。打點中改了很多次、把打點前的復原點擠掉也一樣（Codex 審查）
+  for (const how of ["import", "end"]) for (const nudges of [1, 35]) {
+    S.lrc = old; setLines(old); clearUndo(); LP.ref = "一\n二\n三"; S.t = 0;
+    fixWord(); const fixed = S.lrc;
+    tapStart(); tapHit();
+    for (let i = 0; i < nudges; i++) await mid.nudge();
+    answers = how === "end" ? [false, true] : [true];
+    if (how === "end") endTap(); else await importLrcFile(new File(["[00:07.00]別的"], "x.lrc"));
+    assert.deepEqual([S.lrc, answers], [how === "end" ? fixed : "[00:07.00]別的", []]);
+    const back: string[] = [];
+    while (UNDO.n) { undoLyrics(); back.push(S.lrc); }
+    await flushLyrics();
+    assert.deepEqual(back, [...(how === "end" ? [] : [fixed]), ...(nudges > 30 ? [] : [old])], `${how} ${nudges}`);
+  }
+  // 還沒打、先按 ±0.1，再套用別的歌詞：復原回到 ±0.1 之後，不是打點開始時的
+  S.lrc = old; setLines(old); clearUndo();
+  tapStart(); await mid.nudge(); const nudged = S.lrc;
+  globalThis.fetch = (async (u: string) => json(u.endsWith("/import") ? { lrc: "[00:07.00]別的", how: "已匯入" } : {})) as any;
+  await importLrcFile(new File(["[00:07.00]別的"], "x.lrc"));
+  assert.equal(S.lrc, "[00:07.00]別的");
+  undoLyrics(); await flushLyrics();
+  assert.deepEqual([nudged !== old, S.lrc, LP.tapOn], [true, nudged, false]);
 }
 
 // ---- 自動對齊做完時歌詞還在存（送出了、伺服器還沒回）：先不換，存完再換，不然讀回來的可能是存到一半的
@@ -1082,9 +1197,9 @@ for (const how of ["use", "apply", "import"] as const) for (const answer of [fal
   assert.match(asked, /「上一首」/);
 }
 
-// ---- 等伺服器換歌詞時開始打點、打了幾下：選留著就接著打，結束時選還原也存回打點前的，不是剛換上的
+// ---- 等伺服器換歌詞時開始打點、打了幾下：不問、不換，接著打；結束時選還原也存回打點前的，不是剛換上的
 {
-  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", answers = [false, false, true];
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", answers = [false, true];
   let server = old, release: (() => void) | undefined, manual: unknown;
   globalThis.confirm = () => answers.shift()!;
   globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
@@ -1096,8 +1211,8 @@ for (const how of ["use", "apply", "import"] as const) for (const answer of [fal
   }) as any;
   S.song = { id: "tapswap" } as any; S.lrc = old; setLines(old); clearUndo(); applyLyrState({ lrc: old });
   const done = useLyrics("online"); while (!release) await tick();
-  tapStart(); tapHit(); release(); await done;
-  assert.equal(tapping(), true);
+  tapStart(); tapHit(); toasts.length = 0; release(); await done;
+  assert.equal(tapping(), true); assert.ok(toasts.some(t => /打點.*沒有換上/.test(t)));
   endTap(); await sleep(10); await flushLyrics();
   assert.deepEqual([server, S.lrc, manual, answers.length], [old, old, true, 0]);
 }
@@ -1230,6 +1345,155 @@ for (const run of [align, alignLocal]) for (const answer of [false, true]) {
   assert.deepEqual([S.lrc, server], [mine, mine], `${run.name} ${answer}`);
   assert.equal(LP.useAligned, true, run.name);   // 對齊結果留著（Claude 的付過費），按鈕也出現；換上後馬上復原也一樣
   if (!answer) assert.match(LP.alignState, /沒有換上.*「改用對齊結果」/);
+}
+
+// ---- 打點打到一半時對齊做完：不跳詢問（正在按的空白鍵會按到「確定」）、不換，接著打完；對齊結果留著（全面審查）
+// same：打的那一下和原本的時間一樣，歌詞看起來沒變（Codex 審查）
+// armed：按對齊前就開了打點、還沒打：沒有問過，不算同意放棄（Codex 審查）
+// agreed：打到一半才按對齊、同意放棄，等的時候又打了一下：同意的不包括這一下（review-hub 審查）
+// undone：又打了一下再按「復原」，歌詞和同意時一樣：也不算（Codex 審查）
+// moved：同意之後按了 ±0.1、沒有再打：歌詞不是同意時那一份了，也不算（review-hub 審查）
+for (const run of [align, alignLocal]) for (const how of ["", "same", "armed", "agreed", "undone", "moved"]) {
+  const same = how === "same" || how === "armed", one = same || how === "undone" || how === "moved";   // one：最後只打了一句
+  const old = same ? "[00:00.00]一\n二\n三\n" : "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", aligned = "[00:05.00]一\n[00:06.00]二\n[00:07.00]三";
+  let server = old, kept = false, release: (() => void) | undefined;
+  const agreed = how === "agreed" || how === "undone" || how === "moved";
+  let asks = agreed ? 1 : 0;
+  globalThis.confirm = () => { if (asks-- > 0) return true; throw new Error("打點中不能跳對話框"); };
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    const wait = async () => { await new Promise<void>(r => (release = r)); server = aligned; };
+    if (u.endsWith("/claude/align")) { await wait(); return json({ lrc: aligned, usage: {} }); }
+    if (u.endsWith("/align/local")) return json({ job: "jt" });
+    if (u === "/api/jobs/jt") { await wait(); return json({ status: "done" }); }
+    if (o.method === "PUT") {
+      const no = conflict(o, server); if (no) return no;
+      const put = JSON.parse(o.body as string);
+      kept ||= server === aligned && !!put.manual;
+      server = put.lrc;
+    }
+    return json({ lrc: server, jobs: [], source: server === aligned ? "aligned" : "manual", ...(kept ? { aligned: true } : {}) });
+  }) as any;
+  S.song = { id: `taplate${run.name}${how}` } as any; S.lrc = old; LP.ref = "一\n二\n三"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  if (how === "armed") tapStart();
+  if (agreed) { tapStart(); S.t = 11; tapHit(); }
+  if (how === "undone") { S.lines[0].t += 0.1; commitLines(true); await flushLyrics(); }   // 下一下自己算一步復原
+  const done = run(); while (!release) await tick();
+  tapStart();   // 已經在打的話不會重來
+  if (how === "moved") { S.lines[0].t += 0.1; commitLines(true); }
+  else if (agreed) { S.t = 12; tapHit(); if (how === "undone") { undoLyrics(); assert.equal(LP.tapNext, "二"); } }
+  else if (same) { S.t = 0; tapHit(); assert.equal(S.lrc, old); }
+  else { S.t = 11; tapHit(); S.t = 12; tapHit(); }
+  const part = S.lrc;
+  release(); await done;
+  assert.deepEqual([S.lrc, LP.tapOn, LP.tapNext], [part, true, one ? "二" : "三"], `${run.name} ${how}`);
+  assert.match(LP.alignState, /沒有換上.*「改用對齊結果」/);
+  S.t = 13; tapHit(); if (one) { S.t = 14; tapHit(); }
+  await flushLyrics(); await sleep(10);
+  assert.deepEqual([LP.tapOn, server, kept, LP.useAligned], [false, S.lrc, true, true], `${run.name} ${how}`);
+  assert.ok(S.lrc.startsWith(part.split("\n").slice(0, one ? 1 : 2).join("\n")));
+}
+
+// ---- 對齊時同意放棄打到一半的，等的時候又按匯入、這次選了不要：對齊的同意還算數，做完照樣換上（Codex 審查）
+for (const run of [align, alignLocal]) {
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", aligned = "[00:05.00]一\n[00:06.00]二\n[00:07.00]三";
+  let server = old, release: (() => void) | undefined;
+  const answers = [true, false];
+  globalThis.confirm = () => answers.shift()!;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    const wait = async () => { await new Promise<void>(r => (release = r)); server = aligned; };
+    if (u.endsWith("/claude/align")) { await wait(); return json({ lrc: aligned, usage: {} }); }
+    if (u.endsWith("/align/local")) return json({ job: "jd" });
+    if (u === "/api/jobs/jd") { await wait(); return json({ status: "done" }); }
+    if (o.method === "PUT") server = JSON.parse(o.body as string).lrc;
+    return json({ lrc: server, jobs: [], source: server === aligned ? "aligned" : "manual" });
+  }) as any;
+  S.song = { id: `tapdecline${run.name}` } as any; S.lrc = old; LP.ref = "一\n二\n三"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  tapStart(); S.t = 11; tapHit();
+  const done = run(); while (!release) await tick();
+  await importLrcFile(new File(["[00:07.00]別的"], "x.lrc"));
+  release(); await done; await flushLyrics();
+  assert.deepEqual([S.lrc, server, LP.tapOn, answers], [aligned, aligned, false, []], run.name);
+}
+
+// ---- 對齊時還沒打點，等的時候才打、按匯入並同意放棄：同意的是匯入，對齊先做完不能換上；匯入做完照樣換上（review-hub 審查）
+for (const run of [align, alignLocal]) {
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", aligned = "[00:05.00]一\n[00:06.00]二\n[00:07.00]三", file = "[00:09.00]匯入的";
+  let server = old, asks = 0, release: (() => void) | undefined, imported: (() => void) | undefined;
+  globalThis.confirm = () => { asks++; return true; };   // 只該問匯入那一次
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    const wait = async () => { await new Promise<void>(r => (release = r)); server = aligned; };
+    if (u.endsWith("/claude/align")) { await wait(); return json({ lrc: aligned, usage: {} }); }
+    if (u.endsWith("/align/local")) return json({ job: "ji" });
+    if (u === "/api/jobs/ji") { await wait(); return json({ status: "done" }); }
+    if (u.endsWith("/lyrics/import")) { await new Promise<void>(r => (imported = r)); server = file; return json({ lrc: file }); }
+    if (o.method === "PUT") server = JSON.parse(o.body as string).lrc;
+    return json({ lrc: server, jobs: [], source: server === aligned ? "aligned" : "manual" });
+  }) as any;
+  S.song = { id: `tapother2${run.name}` } as any; S.lrc = old; LP.ref = "一\n二\n三"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  const done = run(); while (!release) await tick();
+  tapStart(); S.t = 11; tapHit();
+  const part = S.lrc, importing = importLrcFile(new File([file], "x.lrc"));
+  while (!imported) await tick();
+  release(); await done;
+  assert.deepEqual([S.lrc, LP.tapOn, asks], [part, true, 1], run.name);
+  imported(); await importing; await flushLyrics();
+  assert.deepEqual([S.lrc, LP.tapOn, asks], [file, false, 1], run.name);
+}
+
+// ---- 同意之後按了 ±0.1，存檔時發現別的視窗改過、選了用那一份：不是同意時那一份了，打好的要用「復原」拿得回來（review-hub 審查）
+{
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", other = "[00:08.00]另一個視窗";
+  let server = old, release: (() => void) | undefined;
+  const answers = [true, false, false];
+  globalThis.confirm = () => answers.shift()!;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (u.endsWith("/claude/align")) { await new Promise<void>(r => (release = r)); return json({ lrc: "[00:05.00]對齊的", saved: false, usage: {} }); }
+    if (o.method === "PUT") { const no = conflict(o, server); if (no) return no; server = JSON.parse(o.body as string).lrc; }
+    return json({ lrc: server, jobs: [] });
+  }) as any;
+  S.song = { id: "tapmoved" } as any; S.lrc = old; LP.ref = "一\n二\n三"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  tapStart(); S.t = 10; tapHit();
+  const done = align(); while (!release) await tick();
+  S.lines[0].t += 0.1; commitLines(true);
+  const part = S.lrc;
+  server = other;
+  await saveLyrics();
+  assert.deepEqual([S.lrc, LP.tapOn], [other, false]);
+  undoLyrics();
+  assert.equal(S.lrc, part);
+  release(); await done; await flushLyrics();
+}
+
+// ---- 同意放棄打到一半的，換歌詞前存檔時才發現別的視窗改過、選了用那一份：復原只回到打點前，不會拿回打一半的（Codex 審查）
+// 有 fail：同意過但沒換成（伺服器出錯）：那次同意不算數了，打好的要用「復原」拿得回來。more：之後又接著打；沒有就直接按「儲存歌詞」（review-hub 審查）
+for (const [fail, more] of [["", false], ["import", true], ["import", false], ["align", false], ["alignLocal", false]] as const) {
+  const old = "[00:01.00]一\n[00:02.00]二\n[00:03.00]三", other = "[00:08.00]另一個視窗", file = () => new File(["[00:07.00]別的"], "x.lrc");
+  let server = old, answers: boolean[] = [];
+  globalThis.confirm = () => answers.shift()!;
+  globalThis.fetch = (async (u: string, o: RequestInit = {}) => {
+    if (o.method === "PUT") { const no = conflict(o, server); if (no) return no; server = JSON.parse(o.body as string).lrc; return json({}); }
+    if (/\/(import|claude\/align|align\/local)$/.test(u)) return new Response(JSON.stringify({ error: "壞了" }), { status: 500, headers: { "content-type": "application/json" } });
+    return json({ lrc: server, jobs: [] });
+  }) as any;
+  S.song = { id: `tapother${fail}${more}` } as any; S.lrc = old; LP.ref = "一\n二\n三"; setLines(old); clearUndo(); applyLyrState({ lrc: old });
+  tapStart(); S.t = 10; tapHit();
+  if (fail) {
+    answers = [true];
+    await { import: () => importLrcFile(file()), align, alignLocal }[fail]();
+    assert.deepEqual([LP.tapOn, answers], [true, []], fail);
+  }
+  if (more) { S.t = 11; tapHit(); }
+  if (more || !fail) { S.lines[0].t += 0.1; commitLines(true); }
+  const part = S.lrc;
+  server = other;
+  answers = fail ? [false] : [true, false];
+  if (fail) await saveLyrics(); else await importLrcFile(file());
+  assert.deepEqual([S.lrc, LP.tapOn, answers], [other, false, []], `${fail} ${more}`);
+  const back: string[] = [];
+  while (UNDO.n) { undoLyrics(); back.push(S.lrc); }
+  await flushLyrics();
+  assert.deepEqual(fail ? back[0] : back, fail ? part : [old], `${fail} ${more}`);
+  assert.equal(server, old);
 }
 
 // ---- 對齊好了，但伺服器寫不進歌詞檔（被別的程式鎖住）：結果留著，說的是真正的原因

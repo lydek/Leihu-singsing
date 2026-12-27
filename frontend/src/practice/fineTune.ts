@@ -5,7 +5,7 @@ import { inField, spaceForButton } from "../lib/dialogs";
 import { clamp, fmt } from "../lib/util";
 import { changeVariant, colors, cur, distributeChars, lineIndexAt, lineLimit, pause, play, readColors, S, seek, setLineEnds } from "./engine";
 import { CJK, isPunct, unitsText, type Line } from "./lyrics";
-import { checksReady, checksSent, commitLines, liveAdjust, pushUndo, sendCheck, undoLyrics, type Check } from "./lyricsPanel";
+import { checksReady, checksSent, commitLines, endTap, liveAdjust, pushUndo, sendCheck, undoLyrics, type Check } from "./lyricsPanel";
 
 type Sel = { li: number; i: number };
 type Hit = { x0: number; x1: number; y0: number; y1: number; li: number; i: number };
@@ -244,6 +244,7 @@ function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應
   return (l.chars || []).map(u => { const p = text.indexOf(u.c, at); if (p >= 0) at = p + u.c.length; return p; });
 }
 export function openFineTune() {
+  endTap();   // 打點打到一半：先問要保留還是還原，不然下一下打點會把這裡調的蓋掉
   if (!S.song || !S.lines.length) return toast("這首歌還沒有含時間的歌詞");
   saved = [S.loopA, S.loopB];
   FT.song = `${S.song.title}${S.song.artist ? " · " + S.song.artist : ""}`;
