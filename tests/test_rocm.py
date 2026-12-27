@@ -1327,7 +1327,7 @@ def test_old_driver_rocm_install_reaches_cpu_downgrade(inst, ri, monkeypatch, tm
     assert inst.install_torch("rocm")
     assert (rocm.CT2_DIR / "ctranslate2").is_dir()
     deps = next(a for a in calls if "filelock" in a)
-    assert "numpy==2.4.6" in deps and "pillow==11.3.0" in deps   # torchvision 要的，照 requirements-win.txt 釘住
+    assert "numpy==2.4.6" in deps and "pillow==13.0.0" in deps   # torchvision 要的，照 requirements-win.txt 釘住
 
     monkeypatch.setattr(inst, "probe", lambda *a, **k: (False, "no ROCm-capable device"))
     downgraded = []
