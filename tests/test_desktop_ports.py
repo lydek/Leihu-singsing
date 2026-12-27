@@ -65,6 +65,21 @@ def test_picks_first_listening_port_that_is_this_install(desktop, monkeypatch):
     assert asked == [start + 2, start + 5]  # 依埠的順序問，找到就停
 
 
+def test_logs_do_not_grow_forever(desktop, monkeypatch, tmp_path):
+    """兩個記錄檔超過 10 MB 都換新的，舊的留一份；沒超過的接著寫。"""
+    (tmp_path / "logs").mkdir()
+    monkeypatch.setattr(desktop, "ROOT", tmp_path)
+    monkeypatch.setattr(desktop.subprocess, "Popen", lambda *a, **k: k["stdout"].close())
+    for name, use in (("desktop.log", lambda: desktop.open_log("desktop.log").close()), ("app.log", lambda: desktop.start_server(8765))):
+        p = tmp_path / "logs" / name
+        p.write_bytes(b"x" * 100)
+        use()
+        assert p.stat().st_size == 100
+        p.write_bytes(b"x" * (10 * 1024 * 1024 + 1))
+        use()
+        assert p.stat().st_size == 0 and (tmp_path / "logs" / f"{name}.old").stat().st_size > 10 * 1024 * 1024
+
+
 def test_start_server_limits_openblas_threads(desktop, monkeypatch, tmp_path):
     """7b-1 R3：伺服器（和它開的子程式）預設 OPENBLAS_NUM_THREADS=4；殼層設過的值優先。"""
     (tmp_path / "logs").mkdir()

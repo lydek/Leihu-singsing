@@ -239,7 +239,7 @@ CASES = [
     ("setlist_get_bad_file", "GET", "/api/setlist?file=..%2Fsetlist.json", {}),
     ("export_setlist_empty", "POST", "/api/export/setlist", {"json": {"text": "x"}}),  # 清空後本場沒有歌
     ("setlist_delete_current", "POST", "/api/setlist/delete", {"json": {}}),
-    # 成功時檔名含日期，快照隔天就不同；成功的情況在 tests/test_upstream_232.py
+    # 成功時檔名含日期，快照隔天就不同；成功的情況在 tests/test_review_fixes.py
     ("export_songlist_empty", "POST", "/api/export/songlist", {"json": {"format": "csv", "category": "沒有這個分類"}}),
     ("timing_state_put", "POST", "/api/timing/state", {"json": {"owner": "own123", "line": 1}}),
     ("timing_state_get", "GET", "/api/timing/state?owner=own123&after=0", {}),

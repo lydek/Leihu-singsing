@@ -32,12 +32,14 @@ jobs:
       - run: uvx ruff@0.17.6 check --select E9,F .
       # tests/ 是 fork 自己的程式（不跟上游同步）：用 pyproject.toml 的完整規則
       - run: uvx ruff@0.17.6 check tests
+      # 安裝檔用的是 requirements-win.txt，和 uv.lock 分開：先確認裡面的版本彼此相容，不要等到使用者安裝才失敗
+      - run: uv pip compile requirements-win.txt --python-version 3.11 --python-platform x86_64-pc-windows-msvc
       # 契約快照不在這裡跑（要推論套件）：改了路由的回應格式，手動跑 tests/contract/check_snapshot.py
       - run: uv run pytest
 
   e2e:
     # 前端煙霧測試（tests/e2e/）：Playwright＋Chromium 只裝在這個 job，上面的 pytest 不用裝
-    # 測新前端：先建置 static/v2（沒建置時 / 會開到已廢棄的舊前端，conftest.py 直接失敗）
+    # 測新前端：先建置 static/v2（沒建置時 / 只回 503，conftest.py 直接失敗）
     runs-on: windows-latest
     timeout-minutes: 15
     steps:

@@ -26,7 +26,20 @@ if os.environ.get("LIANTAI_DATA"):
     os.environ["LIANTAI_DATA"] = str(Path(os.environ["LIANTAI_DATA"]).resolve())
 os.chdir(ROOT)
 (ROOT / "logs").mkdir(exist_ok=True)
-_log = open(ROOT / "logs" / "desktop.log", "a", encoding="utf-8", buffering=1)
+
+
+def open_log(name: str):
+    """logs 裡的記錄檔，接著往下寫。超過 10 MB：留一份 .old，重新開始（不會無限長大）。"""
+    lp = ROOT / "logs" / name
+    try:
+        if lp.exists() and lp.stat().st_size > 10 * 1024 * 1024:
+            os.replace(lp, lp.with_name(name + ".old"))
+    except OSError:
+        pass
+    return open(lp, "a", encoding="utf-8", buffering=1)
+
+
+_log = open_log("desktop.log")
 sys.stdout = sys.stderr = _log
 
 
@@ -48,13 +61,7 @@ def pick_port(preferred: int) -> int:
 
 
 def start_server(port: int) -> subprocess.Popen:
-    lp = ROOT / "logs" / "app.log"
-    try:   # 記錄檔超過 10 MB：留一份 app.log.old，重新開始（不會無限長大）
-        if lp.exists() and lp.stat().st_size > 10 * 1024 * 1024:
-            os.replace(lp, lp.with_name("app.log.old"))
-    except OSError:
-        pass
-    log = open(lp, "a", encoding="utf-8", buffering=1)
+    log = open_log("app.log")
     env = dict(os.environ, LIANTAI_PORT=str(port), PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     # fork（7b-1 R3）：OpenBLAS 預設替每個邏輯核心預先配緩衝區，24 核心時伺服器閒置就多約 640 MB 認可大小；
     # 子程式會繼承（分離、音高、辨識用各自的執行緒池，不受影響）。使用者自己設過的值優先
