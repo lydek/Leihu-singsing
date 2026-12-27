@@ -536,6 +536,7 @@ def _main_window(monkeypatch):
     fake = types.SimpleNamespace(create_window=lambda *a, js_api, **k: (made.append(js_api), window)[1],
                                  start=lambda *a, **k: None)
     monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setitem(sys.modules, "webview.platforms", types.SimpleNamespace(winforms=types.SimpleNamespace(renderer="edgechromium")))
     for name, value in {"set_app_id": None, "already_running": False, "find_instance": 1, "set_window_icon": None}.items():
         monkeypatch.setattr(desktop, name, lambda *a, value=value: value)
     monkeypatch.setattr(desktop.os, "_exit", lambda code: None)
@@ -548,6 +549,35 @@ def test_js_api_exposes_only_functions(monkeypatch):
     api, window = _main_window(monkeypatch)
     assert api._main is window
     assert {n for n in dir(api) if not n.startswith("_")} == {"open_timing", "pick_folder", "set_busy"}
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="只有 Windows 用 WebView2")
+@pytest.mark.parametrize("opened, existing", [(True, False), (False, False), (True, True), (False, True)])
+def test_without_webview2_the_browser_is_used(monkeypatch, opened, existing):
+    """沒有 WebView2：pywebview 會改用 IE 的核心，畫面整片空白。改用瀏覽器開，留一個訊息視窗，按「確定」才關伺服器。
+    伺服器是別人開的就不用留；瀏覽器打不開（沒有預設瀏覽器）時一定要說網址。"""
+    import ctypes
+    import types
+    import webbrowser
+
+    import desktop
+
+    log = []
+    fake = types.SimpleNamespace(create_window=lambda *a, **k: log.append("window"), start=lambda *a, **k: log.append("window"))
+    monkeypatch.setitem(sys.modules, "webview", fake)
+    monkeypatch.setitem(sys.modules, "webview.platforms", types.SimpleNamespace(winforms=types.SimpleNamespace(renderer="mshtml")))
+    proc = types.SimpleNamespace(pid=1, terminate=lambda: log.append("terminate"), wait=lambda *a: None, kill=lambda: None)
+    for name, value in {"set_app_id": None, "already_running": False, "find_instance": 9 if existing else None, "pick_port": 9, "start_server": proc,
+                        "wait_ready": None}.items():
+        monkeypatch.setattr(desktop, name, lambda *a, value=value: value)
+    monkeypatch.setattr(webbrowser, "open", lambda url: (log.append(url), opened)[1])
+    said = []
+    user32 = types.SimpleNamespace(MessageBoxW=lambda _h, msg, title, _flags: (log.append(title), said.append(msg)))
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(user32=user32))
+    desktop.main()
+    asked = not (opened and existing)
+    assert log == ["http://127.0.0.1:9/", *[desktop.app_title()] * asked, *["terminate"] * (not existing)]
+    assert [("http://127.0.0.1:9/" in m, "會關閉練唱台" in m) for m in said] == [(True, not existing)] * asked
 
 
 def test_reloading_the_page_forgets_the_lost_recording(monkeypatch):
