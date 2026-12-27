@@ -126,6 +126,47 @@ def test_worker_authkey_is_not_on_the_command_line(app_module, monkeypatch):
     assert pool.authkey.hex() not in line
 
 
+def test_pool_never_starts_more_workers_than_the_limit(monkeypatch):
+    """Codex 全面審查：啟動好、還沒登記的那一刻別的工作來要：不能以為還有名額再開一個（顯示卡記憶體會不夠）。啟動失敗的名額要還。"""
+    import gpu_worker as G
+
+    class Cv(threading.Condition):
+        def __exit__(self, *a):
+            super().__exit__(*a)
+            time.sleep(0.005)   # 放大每次放開鎖之後的空檔
+
+    class Worker:
+        busy, last = True, 0
+
+        def alive(self):
+            return True
+
+    pool = G.Pool(cpu=True, notorch=True)
+    pool.cv, spawns = Cv(), []
+
+    def spawn():
+        spawns.append(1)
+        time.sleep(0.01)
+        if len(spawns) == 1:
+            raise RuntimeError("開不起來")
+        return Worker()
+
+    monkeypatch.setattr(pool, "_start", lambda: None)
+    monkeypatch.setattr(pool, "_spawn", spawn)
+    with pytest.raises(RuntimeError):
+        pool._acquire()
+    ts = [threading.Thread(target=pool._acquire, daemon=True) for _ in range(40)]
+    for t in ts:
+        t.start()
+        time.sleep(0.002)
+    time.sleep(0.2)
+    got = (len(pool.workers), pool.starting)
+    Worker.busy = property(lambda s: False, lambda s, v: None)   # 都空出來：讓還在等的執行緒結束
+    for t in ts:
+        t.join(5)
+    assert got == (G.MAX_WORKERS, 0) and not any(t.is_alive() for t in ts)
+
+
 # ---- S5：下載失敗時自動更新 yt-dlp：只裝 wheel、不連帶裝其他套件 ----
 
 def test_ytdlp_upgrade_installs_only_the_wheel(app_module, monkeypatch):

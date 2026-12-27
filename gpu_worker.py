@@ -40,6 +40,11 @@ def _stall(name: str, args: tuple) -> float:
     s = STALL.get(name, 600.0)
     if name == "pitch" and args and hasattr(args[0], "__len__"):
         s = max(s, 3 * len(args[0]) / 16000)
+    if name == "whisper" and len(args) > 1:   # 模型還沒下載（約 1.6 GB，在子程式裡下載，中途沒有進度）：和安裝時一樣給 1 小時
+        import pipeline as P
+        end = f"--faster-whisper-{args[1].get('whisper_model') or 'large-v3-turbo'}"   # 設定檔手動填的可能有 *，不放進 glob
+        if not any(d.name.endswith(end) and any(d.glob("snapshots/*/model.bin")) for d in (P.MODELS / "whisper").glob("models--*")):
+            s = 3600.0
     return s
 
 
@@ -740,10 +745,12 @@ class Pool:
                         self.cv.wait(1)
             try:
                 w = self._spawn()
-            finally:
+            except BaseException:
                 with self.cv:
                     self.starting -= 1
+                raise
             with self.cv:
+                self.starting -= 1   # fork：和登記在同一把鎖裡：中間放開的話，別的工作會以為還有名額，多開一個
                 if generation == self.generation:
                     self.workers.append(w)
                     return w
@@ -807,10 +814,10 @@ class Pool:
     def call(self, name: str, *args, progress=None, low: bool = False, **kw):
         """在子程式裡執行 TASKS[name]。progress(step, p) 由主程式這邊呼叫；它或 CURRENT.check() 丟出例外
         （停止、暫停）時直接結束子程式，顯示卡馬上釋放。子程式太久沒回報就當作卡住（WorkerFailed）。"""
+        stall = _stall(name, args)   # 在 _acquire 前面：丟例外時不會一直占著處理程式
         w = self._acquire()
         ok = False
         check = getattr(CURRENT, "check", None)
-        stall = _stall(name, args)
         t0 = last = time.time()
         print(f"[gpu] {name} 交給{'CPU ' if self.cpu else ''}處理程式 {w.pid}" + ("（低優先順序）" if low else ""),
               flush=True)

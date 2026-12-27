@@ -330,6 +330,35 @@ def test_pitch_stall_grows_with_audio_length(app_module):
     assert G._stall("separate", (long,)) == G.STALL["separate"]
 
 
+def test_whisper_stall_allows_the_first_download(app_module, monkeypatch, tmp_path):
+    """第一次辨識會在子程式裡下載約 1.6 GB，中途沒有進度：900 秒在 1.8 MB/s 以下的網路會被當成卡住。下載過的照舊。"""
+    import gpu_worker as G
+    import pipeline as P
+
+    monkeypatch.setattr(P, "MODELS", tmp_path)
+    y, cfg = np.zeros(16000, np.float32), {}
+    assert G._stall("whisper", (y, cfg)) == 3600
+    snap = tmp_path / "whisper" / "models--mobiuslabsgmbh--faster-whisper-large-v3-turbo" / "snapshots" / "abc"
+    snap.mkdir(parents=True)
+    assert G._stall("whisper", (y, cfg)) == 3600   # 下載到一半：還沒有 model.bin
+    (snap / "model.bin").touch()
+    assert G._stall("whisper", (y, cfg)) == G.STALL["whisper"]
+    assert G._stall("whisper", (y, {"whisper_model": "medium"})) == 3600   # 換了別的模型
+    assert G._stall("whisper", (y, {"whisper_model": "large**"})) == 3600   # 手動填錯的設定：不能丟例外
+
+
+def test_failure_before_the_task_starts_does_not_keep_a_worker(app_module, monkeypatch):
+    """算逾時丟例外時還沒拿處理程式：拿了不還，三次之後其他工作都排不到。"""
+    import gpu_worker as G
+
+    pool, got = G.Pool(), []
+    monkeypatch.setattr(pool, "_acquire", lambda: got.append(1))
+    monkeypatch.setattr(G, "_stall", lambda name, args: 1 / 0)
+    with pytest.raises(ZeroDivisionError):
+        pool.call("whisper", "y")
+    assert got == []
+
+
 # ---------------------------------------------------------------- Codex 審查補的情境
 
 
