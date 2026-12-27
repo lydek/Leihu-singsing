@@ -431,6 +431,31 @@ def already_running() -> bool:
         return False
 
 
+def no_webview2() -> bool:
+    """沒有 WebView2 時 pywebview 會改用 IE 的核心，畫面整片空白。"""
+    if sys.platform != "win32":
+        return False
+    from webview.platforms import winforms
+    return winforms.renderer == "mshtml"
+
+
+def run_in_browser(base: str, proc) -> None:
+    """沒有視窗可以關，所以留一個訊息視窗：按「確定」才關掉伺服器（再開一次練唱台會把它帶到最前面）。"""
+    import webbrowser
+    own = not isinstance(proc, _Existing)
+    if webbrowser.open(base + "/") and not own:
+        return
+    if sys.platform != "win32":
+        proc.wait()
+        return
+    import ctypes
+    msg = ("練唱台的視窗打不開（這台電腦可能沒有 Microsoft Edge WebView2），改在瀏覽器裡開啟。\n\n"
+           f"瀏覽器沒有自己打開的話，請在網址列輸入 {base}/")
+    if own:
+        msg += "\n\n用完再按「確定」，按下去會關閉練唱台。"
+    ctypes.windll.user32.MessageBoxW(None, msg, app_title(), 0x40)
+
+
 def main():
     set_app_id()
     if already_running():
@@ -449,17 +474,18 @@ def main():
     base = f"http://127.0.0.1:{port}"
     try:   # 伺服器已經在背景啟動了，同時載入視窗元件
         import webview
+        if no_webview2():
+            print("找不到 WebView2，改用瀏覽器開啟", flush=True)
+            webview = None
     except Exception:
         traceback.print_exc()
         webview = None
     failed: list = []
     try:
-        if webview is None:   # 視窗元件無法載入時改用瀏覽器，關閉伺服器前一直等待
+        if webview is None:   # 視窗元件無法載入時改用瀏覽器
             if not isinstance(proc, _Existing):
                 wait_ready(base, proc)
-            import webbrowser
-            webbrowser.open(base + "/")
-            proc.wait()
+            run_in_browser(base, proc)
             return
         title = app_title()
         set_window_icon(title)
