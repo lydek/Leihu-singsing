@@ -2039,7 +2039,8 @@ def test_alt_arrow_on_the_progress_bar_is_left_to_the_browser(page):
 def test_cannot_record_right_after_clicking_update(page):
     """按了更新、伺服器還沒回應時按錄音：安裝檔會直接結束程式，不能開始錄（M6）。"""
     _status(page, update={"latest": "9.9.9", "can_install": True, "state": "idle", "progress": 0, "url": "https://example.com"})
-    page.route("**/api/update/install", lambda r: None)   # 一直不回應
+    held: list = []
+    page.route("**/api/update/install", lambda r: held.append(r))   # 先扣住，最後才回
     page.goto("/")
     _open_song(page, SID1)
     page.click("#update-chip")
@@ -2047,6 +2048,7 @@ def test_cannot_record_right_after_clicking_update(page):
     _expect()(page.locator("#update-chip")).to_contain_text("下載更新")
     page.click("#rec")
     _expect()(page.locator("#toast")).to_contain_text("更新完再錄音")
+    held[0].fulfill(json={"ok": True})   # 不回的話，測試結束解除攔截時會真的送到伺服器，回 400
 
 
 def test_failed_lyrics_save_is_sent_again_when_changing_song(page, server, lyrics):
