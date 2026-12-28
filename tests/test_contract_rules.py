@@ -98,7 +98,7 @@ V1 = {"VERSION": "2.4.4\n", NSI: '!define VERSION "2.4.4"\nDelete "a"\nDelete "b
 V2 = {"VERSION": "2.4.5\n", NSI: '!define VERSION "2.4.5"\nDelete "a"\nDelete "c"\n', REQ: "flask==3\nsoxr==2.4.5\n", "static/new.html": "n\n", "static/help.html": "h2\n"}
 
 
-FORK = {"VERSION": "2.4.4.1\n", NSI: V1[NSI].replace("2.4.4", "2.4.4.1")}   # 版號寫法不同，不用登記
+FORK = {"VERSION": "2.4.4.2\n", NSI: V1[NSI].replace("2.4.4", "2.4.4.2")}   # 版號寫法不同，不用登記
 
 
 def test_front_missing_reports_upstream_lines_not_ported(upstream):

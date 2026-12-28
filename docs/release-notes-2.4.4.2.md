@@ -1,6 +1,6 @@
-# 2.4.4.2 release 說明（草稿）
+# 2.4.4.2 release 說明
 
-發版時貼到 GitHub draft release 的說明欄。第一段是授權要求，不能拿掉（`refactor-port-plan.md` 3.16）。版號還沒決定，發版時照實際版號改檔名和標題。
+發版時貼到 GitHub draft release 的說明欄。第一段是授權要求，不能拿掉（`refactor-port-plan.md` 3.16）。
 
 ---
 
