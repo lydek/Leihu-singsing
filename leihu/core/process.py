@@ -73,7 +73,7 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
                 with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
                     meta = read_meta(d)
                     meta["notes"] = [x for x in meta.get("notes", []) if "歌詞" not in x] + [
-                        "已停止辨識歌詞。可以在練唱畫面搜尋歌詞，或貼上歌詞後按「本機對齊」。"]
+                        "已停止辨識歌詞。可以在練唱畫面貼上或搜尋歌詞，或用練唱畫面歌詞面板的「重新辨識歌詞」再試一次。"]
                     write_meta(d, meta)
                 raise
             except Exception as e:
@@ -184,7 +184,7 @@ def search_lyrics_later(d: Path, cfg: dict, apply_first: bool = False) -> None:
                 traceback.print_exc()
                 err = e
             if err is not None and apply_first:
-                _lyrics_note(dd, f"線上歌詞搜尋失敗（{err}）。可以在練唱畫面用「換歌詞」再試一次，或貼上歌詞後按「本機對齊」。")
+                _lyrics_note(dd, f"線上歌詞搜尋失敗（{err}）。可以在練唱畫面用「換歌詞」再試一次，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
         if align and ALIGN_SUBMIT:   # fork：套用了沒有時間的歌詞：排進處理佇列逐字對齊，不在這個背景執行緒搶顯示卡
             ALIGN_SUBMIT(d.name, align)
     _LYRICS_POOL.submit(run)

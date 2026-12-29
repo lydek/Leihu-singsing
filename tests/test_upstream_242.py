@@ -226,6 +226,29 @@ def test_step_lyrics_keeps_aligned_lyrics(app_module, lyr_song, monkeypatch):
     assert P.usage_score({"lyrics_source": "aligned"}) == P.usage_score({"lyrics_source": "claude"})
 
 
+@pytest.mark.parametrize("source", ["aligned", "whisper"])
+def test_unreliable_recognition_says_what_happened_to_the_lyrics(app_module, lyr_song, monkeypatch, source):
+    """辨識不可靠：保留使用者的歌詞時不能說「已先留白」；只有原本就是辨識結果的才會留白。"""
+    import numpy as np
+
+    import gpu_worker as G
+    import pipeline as P
+
+    mine = "[00:01.00]目前的歌詞\n"
+    (lyr_song / "lyrics.lrc").write_text(mine, "utf-8")
+    P.update_meta(lyr_song, lyrics_source=source)
+    monkeypatch.setattr(G, "call", lambda *a, **k: {"words": [{"word": "辨識", "start": 1.0, "end": 2.0}], "stats": [],
+                                                    "lang": "zh", "lang_note": "", "language": "zh"})
+    monkeypatch.setattr(P, "module_status", lambda: {"whisper": True})
+    monkeypatch.setattr(P, "analysis_vocal", lambda d: np.zeros(16000, np.float32))
+    monkeypatch.setattr(P, "lyric_quality", lambda *a: {"ok": False, "reasons": ["太短"]})
+    P.step_lyrics(lyr_song, {}, lambda *a: None)
+    kept = source == "aligned"
+    note = next(n for n in P.read_meta(lyr_song)["notes"] if "不夠準確" in n)
+    assert (lyr_song / "lyrics.lrc").read_text("utf-8") == (mine if kept else "")
+    assert ("已先留白" in note, "目前的歌詞沒有變" in note) == (not kept, kept)
+
+
 def test_align_job_is_not_restored_after_restart(app_module):
     """align 工作帶著使用者貼的歌詞，queue.json 只存歌曲＋標籤，重開後不排回（上游也不存）。"""
     from leihu.web import background

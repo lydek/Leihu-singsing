@@ -1,6 +1,6 @@
 // 移植自 static/app.js 的歌詞面板：歌詞來源切換、儲存、匯入匯出、校時（第一句、這句以後）、
 // 跟拍打點、線上歌詞候選與搜尋、Claude 對齊、自動分配逐字時間
-import { reactive, shallowReactive } from "vue";
+import { computed, reactive, shallowReactive } from "vue";
 import { api, libMoving, toast } from "../lib/api";
 import { isUpdating, JOBS, pollJobs, waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
@@ -18,6 +18,7 @@ export const LP = reactive({
   srcName: "—", useAuto: false, useAutoText: "改用辨識結果", useOnline: false, useAligned: false,
   lost: "",   // 哪裡都寫不進去的 Claude 對齊結果：付過費，留到複製走為止（換歌、換歌曲庫也留著）
   warn: false, warnTitle: "", warnWhy: "", warnShow: false, candHint: "",
+  lang: "__cfg",   // 這首的辨識語言（和「重新辨識歌詞」上游 2.4.5 都拿掉了，fork 保留）；__cfg＝依設定
   // 線上歌詞
   candOpen: false,   // C32：背景找到的候選版本放在「換歌詞」分頁的線上歌詞清單（LP.lsResults），這時多一個「都不用」
   tab: store.get<"get" | "time" | "text">("lyrTab", "get"),   // 面板的分頁：換歌詞、對時間、文字／匯出
@@ -306,6 +307,7 @@ export function applyLyrState(lyr: Record<string, any>, shown = true) {   // sho
   const rec = lyr.recognized !== false;   // 1.6.5：匯入時沒有自動辨識的歌
   LP.warnTitle = rec ? "自動辨識的歌詞不夠準確，已先留白" : "還沒有歌詞（線上沒有找到相符的版本，或還在背景搜尋）";
   LP.warnShow = rec && !!lyr.auto;
+  LP.lang = lyr.song_language ?? "__cfg";
   requestFuri();
   LP.candHint = lyr.unreliable || !lyr.auto
     ? (rec ? "辨識結果不可靠，依歌名和歌曲長度排序；選有「時間軸」的版本最省事。" : "依歌名和歌曲長度排序；選有「時間軸」的版本最省事。")
@@ -313,8 +315,9 @@ export function applyLyrState(lyr: Record<string, any>, shown = true) {   // sho
 }
 let lyrReq = 0;
 async function reloadLyrState() {
-  const sid = S.song!.id, here = songHere(), req = ++lyrReq;
+  const sid = S.song!.id, here = songHere(), req = ++lyrReq, set = langSet;
   const lyr = await api(`/api/songs/${sid}/lyrics`);
+  if (here() && set !== langSet) lyr.song_language = lyrState?.song_language;   // 讀的期間改了辨識語言：回來的可能是改之前的
   if (!here() || req !== lyrReq) return lyr;   // 回應前已換歌、改用了別的歌曲庫，或又讀了一次（較新的那次才算）
   S.autoLrc = lyr.auto; applyLyrState(lyr, false);
   return lyr;
@@ -330,6 +333,44 @@ export async function useLyrics(which: "auto" | "online" | "aligned") {
     await reloadLyrState();
     toast({ auto: "已改用辨識結果", online: "已改用線上歌詞", aligned: "已改用對齊結果" }[which], 2000);
   } catch (e: any) { toast(e.message); }
+}
+
+let langReq = 0, langSet = 0, langTail = Promise.resolve(true);   // 選了幾次、存成功幾次、排著的存檔（有沒有存到）
+/** 選單和日文讀音都照真的存著的語言 */
+function showLang() {
+  const lang = lyrState?.song_language;
+  LP.lang = lang ?? "__cfg"; KS.langUser = lang || null; KS.lang = lang || lyrState?.language || null;
+  requestFuri();
+}
+export async function setLyrLang(v: string) {
+  const here = songHere(), gen = libGen, lang = v === "__cfg" ? null : v, req = ++langReq, url = `/api/songs/${S.song!.id}`;
+  LP.lang = v;
+  // 連續改兩次：一次存一個，先選的才不會後到而蓋掉後選的
+  const saved = langTail.then(() => {
+    if (gen !== libGen) throw new Error("已改用別的歌曲庫，辨識語言沒有存到");   // 同編號的不一定是同一首
+    return api(url, { method: "PATCH", json: { lyrics_language: lang }, signal: AbortSignal.timeout?.(15000) });   // 卡住的不能讓後面的一直等
+  });
+  langTail = saved.then(() => true, () => false);
+  try { await saved; }
+  catch (e: any) {
+    if (req === langReq) langTail = Promise.resolve(true);   // 選單退回存著的了：之後按「重新辨識」照那個語言做
+    if (here() && req === langReq) showLang(); toast(e.name === "TimeoutError" ? "辨識語言沒有回應，可能沒有存到" : e.message); return;
+  }
+  if (!here()) return;   // 等的期間換了歌：讀音是另一首的
+  langSet++;
+  if (lyrState) lyrState.song_language = lang;
+  if (req !== langReq) return;   // 後面還有一次在存：以那次為準
+  showLang();
+  toast("已設定這首歌的辨識語言，按「重新辨識歌詞」套用", 2500);
+}
+export async function redoLyrics() {
+  const sid = S.song!.id, gen = libGen, kept = S.lrc.trim() && !["whisper", undefined, null, ""].includes(lyrState?.source);   // 先記下：等的時候可能換了歌
+  if (!(await langTail) || gen !== libGen) return;   // 剛選的語言還在存：存好才送，不然用舊的語言辨識；沒存到的已經提示原因
+  try { await api(`/api/songs/${sid}/process`, { json: { steps: ["lyrics"] } }); pollJobs();
+    // 線上、匯入、對齊過、自己改過的不會被蓋掉：不說的話，做完歌詞一字未變，看起來像沒做
+    if (kept) toast("已加入處理佇列。目前的歌詞不會換掉：做完重新開啟這首歌，再按「改用辨識結果」", 8000);
+    else toast("已加入處理佇列，完成後重新開啟這首歌"); }
+  catch (e: any) { toast(e.message); }
 }
 
 /* 匯入歌詞檔（LRC／SRT／TXT），自動判斷 UTF-8、Big5、GBK 編碼 */
@@ -571,6 +612,9 @@ export async function applyCandidate(it: Cand) {
     return true;   // 有套用：「換歌詞」對話框可以關了
   } catch (e: any) { toast(e.message); }
 }
+/** 會去哪些網站找：設定裡關掉的不列 */
+export const lyricSites = computed(() => [["lrclib", "LRCLIB"], ["netease", "網易雲"], ["kugou", "酷狗"]]
+  .filter(([id]) => !JOBS.st?.lyric_sites_off?.includes(id)).map(([, name]) => name).join("、"));
 let lsReq = 0;   // 線上歌詞清單（LP.lsResults）的請求編號：背景候選、搜尋、都不用共用
 async function checkCandidates(id: string) {
   LP.candOpen = false;
@@ -593,7 +637,7 @@ export async function candKeep() {
 export async function searchLyrics(q: string) {
   const req = ++lsReq;   // 自動搜尋還沒回來就自己打字再搜：只套用最後一次
   LP.candOpen = false;   // 換成這次搜尋的結果；背景找到的版本之後還是搜得到
-  LP.lsMsg = "搜尋中（原文與簡體各搜一次）…"; LP.lsResults = [];
+  LP.lsMsg = `搜尋中（${lyricSites.value}，原文與簡體各搜一次）…`; LP.lsResults = [];
   const sid = S.song!.id;
   try {
     const r = await api(`/api/songs/${sid}/lyrics/search?q=${encodeURIComponent(q || "")}`);

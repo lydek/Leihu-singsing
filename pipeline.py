@@ -2240,7 +2240,8 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
                 atomic_write_text(d / "lyrics.lrc", "")
                 meta["lyrics_source"] = None
             meta["lyrics_unreliable"] = True
-            notes.append("自動辨識的歌詞不夠準確（" + "、".join(q["reasons"]) + "），已先留白。建議用練唱畫面的「換歌詞」找線上歌詞或匯入歌詞檔。")
+            notes.append("自動辨識的歌詞不夠準確（" + "、".join(q["reasons"])
+                         + ("），目前的歌詞沒有變。" if keep_user else "），已先留白。建議用練唱畫面的「換歌詞」找線上歌詞或匯入歌詞檔。"))
         if not keep_user:   # fork：歌詞寫好了才收，寫不進去時留著的對齊結果還在
             drop_aligned(d)
         meta["notes"] = notes

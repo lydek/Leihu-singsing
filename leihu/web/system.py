@@ -55,7 +55,8 @@ def status():
     live["paused"] = _user_paused()
     import gpu_worker as G  # 不會載入 torch
     fb = G.broken_info()   # fork（第 7 批）：顯示卡處理程式開不起來、暫時改用 CPU 時才有這一欄（狀態列顯示）
-    resp = jsonify(**({"gpu_fallback": fb} if fb else {}),
+    off = [s for s in ("netease", "kugou") if not P.lyric_site_on(s)]   # fork：關掉了歌詞網站才有這一欄（搜尋區列出會去哪找）
+    resp = jsonify(**({"gpu_fallback": fb} if fb else {}), **({"lyric_sites_off": off} if off else {}),
                    version=VERSION, root=str(P.ROOT), modules=mods, cuda_note=P.CUDA_NOTE, hq=hq,
                    vram=(P.gpu_info(block=False) or {}).get("vram"), parallel_ok=P.parallel_ok(),
                    hq_model=P.HQ_KARAOKE, hqv=hqv, pitch_algo=P.pitch_algo(cfg), live=live, yt=bool(cfg.get("yt_enabled")),
