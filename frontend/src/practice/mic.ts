@@ -1,7 +1,7 @@
 // 移植自 static/app.js 的「麥克風與即時音高」段：麥克風、音量表與增益、每句評分、建議 KEY、錄音、錄音列表與評分
 import { markRaw, reactive } from "vue";
 import { api, libMoving, toast } from "../lib/api";
-import { isUpdating, JOBS, pollJobs, waitJob } from "../lib/jobs";
+import { isUpdating, JOBS, pollJobs, stepText, waitJob } from "../lib/jobs";
 import { LIB, libGen } from "../lib/library";
 import { practiceShown } from "../lib/state";
 import { store } from "../lib/store";
@@ -28,6 +28,7 @@ export const MIC = reactive({
   judge: null as null | { grade: string; label: string; sub: string; n: number },
   kh: null as null | { shift: number; share: number; suggest: number },
   takes: [] as any[],
+  scoring: {} as Record<string, string>,   // 還在排隊等評分的錄音 → 前面還有幾個
   last: "",   // 剛錄好的那筆：播放列多一個「看結果」
   tkOn: false, picked: new Set<string>(),
   coach: "", coachBusy: false, lostCoach: "",
@@ -516,7 +517,7 @@ async function sendTake(t: Unsent) {
   toast("錄音已上傳，正在評分…");
   if (S.song?.id === song && !rec) MIC.last = res.id;
   await refreshTakes();   // 換歌了也照常：refreshTakes 讀的是現在這首，評分完再刷新一次
-  await waitJob(res.job);
+  await waitScore(res.id, res.job);
   await refreshTakes(S.song?.id === song ? res.id : undefined, mine);   // 還是同一首才選取剛錄的
 }
 export function encodeWav(x: Float32Array, sr: number) {
@@ -531,22 +532,30 @@ export function encodeWav(x: Float32Array, sr: number) {
 }
 
 /* 錄音列表與評分 */
+async function waitScore(id: string, job: string) {
+  try { await waitJob(job, j => { MIC.scoring[id] = j.status === "queued" ? stepText(j) : ""; }); }
+  catch (e) { delete MIC.scoring[id]; await refreshTakes(shownTake() === id ? id : undefined); throw e; }   // 失敗、取消也要重讀，不然清單一直寫「評分中」；正在載入這筆的，載入的可能是失敗前的內容
+  finally { delete MIC.scoring[id]; }
+}
 let loading = "";   // 正在載入的那筆
+/** 畫面上的那筆錄音；正在載入別筆時是載入的那筆 */
+export const shownTake = () => loading || S.take?.id;
 let intent = 0;   // 最後一次想看哪筆：自己點選、錄完、按重新評分都算一次
 /** selectId：評分完的那筆。mine 是停止錄音（或按重新傳送、重新評分）那時的 intent：之後又點了別筆、錄了新的就不換過去；沒在看哪筆、看的就是這筆則照換 */
+let takesReq = 0, takesShown = 0;   // 讀了幾次清單、畫面上的是第幾次讀的
 export async function refreshTakes(selectId?: string, mine = -1) {
   if (!S.song) return;
-  const sid = S.song.id, gen = libGen;
+  const sid = S.song.id, gen = libGen, req = ++takesReq;
   let song: any;
   try { song = await api(`/api/songs/${sid}`); }
   catch (e: any) { toast(e.message); return; }   // 工作輪詢也會呼叫：不留未處理的 Promise 錯誤
   // 直播模式不重讀歌曲庫：「最常唱」要跟著錄音次數變（回應前換了歌也照樣同步；換了歌曲庫就不動，同編號的不一定是同一首）
   const e = libGen === gen && LIB.songs.find(x => x.id === sid);
   if (e) e.takes = (song.takes || []).length;
-  if (S.song?.id !== sid) return;   // 回應前已換歌
-  renderTakes(song.takes);
+  if (S.song?.id !== sid || libGen !== gen) return;   // 回應前已換歌、換了歌曲庫
+  if (req > takesShown) { takesShown = req; renderTakes(song.takes); }   // 先問的後到：不能把評分完的蓋回「評分中」
   // 等清單回來才比：等的時候也可能點了別筆，或較新的那筆先評分完
-  if (selectId && (mine === intent || [undefined, selectId].includes(loading || S.take?.id))) selectTake(selectId, true);
+  if (selectId && (mine === intent || [undefined, selectId].includes(shownTake()))) selectTake(selectId, true);
 }
 export function renderTakes(takes: any[] | undefined) {
   MIC.takes = takes || [];
@@ -574,7 +583,7 @@ export async function rescoreTake(id: string, quiet?: boolean) {
     if (!quiet) toast("重新分析這次錄音…");
     const sid = S.song!.id, mine = ++intent;
     const r = await api(`/api/songs/${sid}/takes/${id}/rescore`, { json: {} });
-    await waitJob(r.job);
+    await waitScore(id, r.job);
     if (S.song?.id !== sid) return;   // 評分時換了歌：這筆錄音不在現在這首的清單裡
     await refreshTakes(id, mine);
   } catch (e: any) { toast(e.message); }

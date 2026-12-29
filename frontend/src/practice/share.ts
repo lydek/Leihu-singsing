@@ -3,7 +3,7 @@
 import { reactive, watch } from "vue";
 import { api, offline, toast } from "../lib/api";
 import { DLG } from "../lib/dialogs";
-import { waitJob } from "../lib/jobs";
+import { stepText, waitJob } from "../lib/jobs";
 import { store } from "../lib/store";
 import { clamp, fmt } from "../lib/util";
 import { ac, fadeStop, pause, S, startFaded } from "./engine";
@@ -79,7 +79,7 @@ export async function shPrepare(withBalance: boolean) {
       if (!r.need_job) break;
       await waitJob(r.need_job, j => {
         if (req !== SH.req) throw Object.assign(new Error("已切換"), { cancelled: true });
-        SHR.pvMsg = `先準備錄音時的 KEY ${fmtKey(take.key)}／${Math.round(take.speed * 100)}% 版本：${Math.round(j.progress * 100)}%`;
+        SHR.pvMsg = j.status === "queued" ? stepText(j) : `先準備錄音時的 KEY ${fmtKey(take.key)}／${Math.round(take.speed * 100)}% 版本：${Math.round(j.progress * 100)}%`;
       });
       if (req !== SH.req) return;
     }
@@ -189,10 +189,10 @@ export async function shExport() {
       r = await api(url, { json: opts() });
       if (!r.need_job) break;   // 匯出工作已經建立：視窗關掉也照樣等它，做完跳提示
       if (!live()) return;
-      await waitJob(r.need_job, j => { if (live()) SHR.msg = `先準備伴奏：${Math.round(j.progress * 100)}%`; });
+      await waitJob(r.need_job, j => { if (live()) SHR.msg = j.status === "queued" ? stepText(j) : `先準備伴奏：${Math.round(j.progress * 100)}%`; });
       if (!live()) return;
     }
-    await waitJob(r.job, j => { if (live()) SHR.msg = `${j.step}（${Math.round(j.progress * 100)}%）`; });
+    await waitJob(r.job, j => { if (live()) SHR.msg = j.status === "queued" ? stepText(j) : `${j.step}（${Math.round(j.progress * 100)}%）`; });
     if (!live()) return toast("匯出完成，檔案在「下載\\雷虎練唱台」", 6000);   // 視窗已經關掉：背景還是做完了，要讓人知道
     SHR.msg = "匯出完成，檔案在「下載\\雷虎練唱台」";
     SHR.files = r.files;

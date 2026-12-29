@@ -366,7 +366,7 @@ class _Stop(Exception):
 
 @pytest.mark.parametrize("active, pipeline, want", [
     (False, {"hold": False}, 30.0),     # NVIDIA、CPU：照舊
-    (True, {"hold": False}, 600.0),     # ROCm：10 分鐘
+    (True, {"hold": False}, 180.0),     # ROCm：3 分鐘
     (True, {"hold": True}, 30.0),       # ROCm 直播中：照 30 秒
     (True, None, 30.0),                 # 主程式沒載 pipeline（不在回收執行緒裡載入它）
     (True, RuntimeError("查不到"), 30.0),

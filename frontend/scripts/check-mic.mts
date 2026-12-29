@@ -286,6 +286,104 @@ for (const [at, fail] of [["wait", 503], ["post", 400]] as const) {   // 刪掉�
   MIC.tkOn = false; MIC.picked.clear(); S.take = null;
 }
 
+// ---- 連續讀兩次清單，先問的後到：舊的不能把評分完的蓋回「評分中」
+{
+  const answers: ((r: Response) => void)[] = [];
+  globalThis.fetch = (() => new Promise<Response>(r => answers.push(r))) as any;
+  S.song = { id: "s" } as any; MIC.takes = [];
+  const first = refreshTakes(), second = refreshTakes();
+  await tick();
+  answers[1](json({ takes: [{ id: "a", status: "done" }] })); await second;
+  answers[0](json({ takes: [{ id: "a", status: "scoring" }] })); await first;
+  assert.equal(MIC.takes[0].status, "done");
+  MIC.takes = [];
+}
+
+// ---- 評分失敗、被取消：清單和正在看的那筆都要重讀，不能一直寫「評分中」
+for (const status of ["error", "cancelled"]) {
+  let done = false;
+  const take = () => ({ id: "f", algo: 5, status: done ? "error" : "scoring" });
+  globalThis.fetch = (async (url: string) => {
+    if (url === "/api/songs/s/takes/f/rescore") return json({ job: "j" });
+    if (url === "/api/jobs/j") { done = true; return json({ status, error: "壞了" }); }
+    return url === "/api/songs/s" ? json({ takes: [take()] }) : url === "/api/songs/s/takes/f" ? json(take()) : json({ error: "沒有" }, 404);
+  }) as any;
+  S.song = { id: "s" } as any; S.take = take() as any; MIC.takes = [take()];
+  await rescoreTake("f", true); for (let i = 0; i < 5; i++) await new Promise(r => setImmediate(r));   // 重讀那筆錄音不等
+  assert.deepEqual([MIC.takes[0].status, S.take!.status, { ...MIC.scoring }], ["error", "error", {}], status);
+  S.take = null;
+}
+
+// ---- 失敗時剛好正在載入這筆（讀到的是失敗前的）：要再讀一次，不能一直寫「評分中」
+{
+  let open: (() => void) | null = null, failed = false;
+  const take = (id: string, status = "done") => ({ id, algo: 5, status });
+  globalThis.fetch = (async (url: string) => {
+    if (url === "/api/songs/s/takes/f/rescore") return json({ job: "j" });
+    if (url === "/api/jobs/j") { failed = true; return json({ status: "error", error: "壞了" }); }
+    if (url === "/api/songs/s") return json({ takes: [take("f", "error"), take("g")] });
+    if (url !== "/api/songs/s/takes/f") return json({ error: "沒有" }, 404);
+    if (!failed) { await new Promise<void>(ok => (open = ok)); return json(take("f", "scoring")); }
+    return json(take("f", "error"));
+  }) as any;
+  const wait = async () => { for (let i = 0; i < 20; i++) await tick(); };
+  S.song = { id: "s" } as any; S.take = take("g") as any; MIC.takes = [take("f", "scoring"), take("g")];
+  const picked = selectTake("f"); await wait();
+  await rescoreTake("f", true); await wait();
+  open!(); await picked; await wait();
+  assert.deepEqual([S.take?.id, S.take?.status], ["f", "error"]);
+  S.take = null;
+}
+
+// ---- 評分被別的視窗取消（取消的不會列在工作裡）、或失敗：輪詢時重讀清單；做完的只讀一次，別首的不讀
+{
+  const { pollJobs } = await import("../src/lib/jobs.ts"), realST = globalThis.setTimeout;
+  globalThis.setTimeout = (() => 0) as any;   // 上面換成馬上執行的：輪詢會一直接著排下一次
+  const wait = async () => { for (let i = 0; i < 20; i++) await tick(); };
+  let n = 0;
+  const job = (status: string, song = "s") => ({ id: `take${n}`, kind: "take", label: "f", song, status, progress: 0, created: 1 });
+  for (const [after, song, want] of [[null, "s", 1], ["late", "s", 2], ["error", "s", 1], ["done", "s", 1], ["running", "s", 0], [null, "別首", 0]] as const) {
+    let jobs: any[] = [], reads = 0;
+    n++;
+    globalThis.fetch = (async (url: string) => {
+      if (url.startsWith("/api/status")) return json({ jobs });
+      if (url === "/api/songs/s") { reads++; return json({ takes: [{ id: "f", algo: 5, status: after === "late" && reads < 2 ? "scoring" : "error" }] }); }   // late：取消了，錄音的狀態還沒改好
+      return url === "/api/songs/s/takes/f" ? json({ id: "f", algo: 5, status: "error" }) : json({ error: "沒有" }, 404);
+    }) as any;
+    S.song = { id: "s" } as any; S.take = { id: "f", algo: 5, status: "scoring" } as any; MIC.takes = [{ id: "f", algo: 5, status: "scoring" }];
+    await pollJobs(); await wait();
+    reads = 0; jobs = [job("queued", song)];
+    await pollJobs(); await wait();
+    assert.equal(reads, 0);
+    jobs = after && after !== "late" ? [job(after, song)] : [];
+    await pollJobs(); await wait();
+    jobs = after === "running" ? jobs : [];
+    await pollJobs(); await wait(); await pollJobs(); await wait();
+    assert.equal(reads, want, `${after} ${song}`);
+    if (want) assert.deepEqual([MIC.takes[0].status, S.take!.status], ["error", "error"]);
+    jobs = []; await pollJobs(); await wait();   // 這一輪結束，下一輪重新算
+    S.take = null;
+  }
+  // 被取消的時候正好在載入這筆，載入的還是取消前的：要再讀一次
+  let open: (() => void) | null = null, jobs: any[] = [job("queued")];
+  const take = (id: string, status: string) => ({ id, algo: 5, status });
+  globalThis.fetch = (async (url: string) => {
+    if (url.startsWith("/api/status")) return json({ jobs });
+    if (url === "/api/songs/s") return json({ takes: [take("f", jobs.length ? "scoring" : "error"), take("g", "done")] });
+    if (url !== "/api/songs/s/takes/f") return json({ error: "沒有" }, 404);
+    if (jobs.length) { await new Promise<void>(ok => (open = ok)); return json(take("f", "scoring")); }
+    return json(take("f", "error"));
+  }) as any;
+  S.song = { id: "s" } as any; S.take = take("g", "done") as any; MIC.takes = [take("f", "scoring"), take("g", "done")];
+  await pollJobs(); await wait();
+  const picked = selectTake("f"); await wait();
+  jobs = []; await pollJobs(); await wait();
+  open!(); await picked; await wait(); await pollJobs(); await wait();
+  assert.deepEqual([S.take?.id, S.take?.status], ["f", "error"]);
+  S.take = null;
+  globalThis.setTimeout = realST;
+}
+
 // ---- 舊版分析的錄音打開時自動重新評分一次；新版的、沒有歌聲的、還在評分的不動
 for (const [status, algo, want] of [["done", 4, 1], ["done", 5, 0], ["empty", 4, 0], ["scoring", 4, 0]] as const) {
   const id = status + algo, base = `/api/songs/s/takes/${id}`;

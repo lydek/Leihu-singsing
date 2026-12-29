@@ -18,6 +18,7 @@ import atexit
 import contextlib
 import gc
 import os
+import re
 import secrets
 import subprocess
 import sys
@@ -488,6 +489,17 @@ class RemoteError(RuntimeError):
         self.kind, self.msg = kind, msg
 
 
+# cuda 要是字的開頭、hip 後面要接 error：訊息裡可能有路徑（D:\Barracuda\…、D:\Hip Hop\…）
+_GPU_ERROR = re.compile(r"\b(?:nv)?cuda|cublas|cudnn|\bhip error|rocblas|miopen|\bhsa\b", re.I)
+
+
+def _gpu_error(e: RemoteError) -> bool:
+    """fork：顯示卡本身的錯誤。驅動重設（遊戲、直播軟體弄當了）之後，同一個程式裡的 CUDA 不會恢復。
+    記憶體不足不算：做完會釋放，別處有自己的處理。"""
+    return e.kind not in ("UserError", "CpuWhisperNeeded", "NoGpuCt2") and bool(_GPU_ERROR.search(str(e))) \
+        and "out of memory" not in str(e).lower()
+
+
 def _exit_reason(err: Path | None) -> str:
     """子程式寫下的 traceback 的最後一行（真正的原因）；沒有（例如原生程式當掉）時請看 app.log。讀完刪掉暫存檔。"""
     text = ""
@@ -505,6 +517,7 @@ class _Worker:
     def __init__(self, proc, conn, pid):
         self.proc, self.conn, self.pid = proc, conn, pid
         self.busy = True
+        self.stale = False   # fork：開著的時候別的子程式顯示卡出錯：做完手上的就結束，不拿來重試
         self.last = time.time()
         self.err: Path | None = None   # 子程式結束時寫 traceback 的暫存檔（_exit_reason）
 
@@ -604,6 +617,7 @@ class Pool:
         self.waiting: set[str] = set()   # fork（2.3.6 審查）：還在等報到的啟動編號；不在裡面的報到（取消、逾時之後才來）直接關掉
         self.authkey = secrets.token_bytes(16)
         self.started = False
+        self.no_retry: set[str] = set()   # fork：換了新的子程式還是顯示卡出錯的工作
         self.generation = 0   # shutdown() 加一：啟動途中的子程式用的是舊設定，啟動完丟掉
 
     # -- 子程式管理
@@ -779,7 +793,7 @@ class Pool:
         while True:
             time.sleep(3)
             old = []
-            # fork（8c 決定 5）：ROCm 的顯示卡處理程式閒置 10 分鐘才結束（直播中照 30 秒）。在鎖外問：
+            # fork（8c 決定 5）：ROCm 的顯示卡處理程式閒置 3 分鐘才結束（直播中照 30 秒）。在鎖外問：
             # live_status 可能要掃描程式清單好幾秒，鎖著會擋住派工和 shutdown。死掉的先移出名單（查詢時派工才看得到空位）；
             # 只回收第一次就閒置超過 30 秒的（兩次之間才跨過的留到下一輪，否則沒問過直播狀態就用 30 秒收掉）
             with self.cv:
@@ -816,7 +830,32 @@ class Pool:
             return len(self.workers)
 
     # -- 呼叫
-    def call(self, name: str, *args, progress=None, low: bool = False, **kw):
+    def call(self, name: str, *args, **kw):
+        """fork：顯示卡出錯時換一個新的子程式再做一次（_call 已經把出錯的那個結束掉），不然後面排隊的歌會一直用到壞的那個。
+        換了還是一樣的工作，之後不再多試，照原本的方式退回。"""
+        try:
+            return self._call(name, *args, **kw)
+        except RemoteError as e:
+            if self.cpu or not _gpu_error(e) or name in self.no_retry:
+                raise
+            print(f"[gpu] {name} 顯示卡出錯，換一個處理程式再試一次：{e}", flush=True)
+            with self.cv:   # 閒著的也是出錯之前開的：不能拿來重試
+                idle = [w for w in self.workers if not w.busy]
+                self.workers = [w for w in self.workers if w.busy]
+                for w in self.workers:
+                    w.stale = True
+                # 先全部移出名單再結束：結束一個要好幾秒，別的工作會拿到還沒輪到的
+                self.cv.notify_all()
+            for w in idle:
+                w.kill()
+        try:
+            return self._call(name, *args, **kw)
+        except RemoteError as e:
+            if _gpu_error(e):
+                self.no_retry.add(name)
+            raise
+
+    def _call(self, name: str, *args, progress=None, low: bool = False, **kw):
         """在子程式裡執行 TASKS[name]。progress(step, p) 由主程式這邊呼叫；它或 CURRENT.check() 丟出例外
         （停止、暫停）時直接結束子程式，顯示卡馬上釋放。子程式太久沒回報就當作卡住（WorkerFailed）。"""
         stall = _stall(name, args)   # 在 _acquire 前面：丟例外時不會一直占著處理程式
@@ -858,7 +897,9 @@ class Pool:
                     if msg[1] == "UserError":
                         import pipeline as P
                         raise P.UserError(msg[2])
-                    raise RemoteError(msg[1], msg[2])
+                    err = RemoteError(msg[1], msg[2])
+                    ok = self.cpu or not _gpu_error(err)
+                    raise err
                 if check:
                     check()
                 if not w.alive():
@@ -866,7 +907,7 @@ class Pool:
                 if time.time() - last > stall:
                     raise GpuStalled(f"{self.label} {stall:.0f} 秒沒有回應（{name}）")
         finally:
-            if ok and w.alive():
+            if ok and w.alive() and not w.stale:
                 self._release(w)
             else:
                 self._drop(w)

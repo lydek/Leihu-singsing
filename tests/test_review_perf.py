@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sys
 from pathlib import Path
 
 import pytest
@@ -45,17 +46,64 @@ def test_probe_exception_is_not_cached(probe_env, monkeypatch):
 
 
 def test_probe_result_without_gpu_is_cached(probe_env, monkeypatch):
-    """探測正常跑完、確定沒有顯示卡：照舊寫進快取。"""
+    """裝的是 CPU 版 PyTorch、確定沒有顯示卡可用：照舊寫進快取。"""
     import gpu_worker as G
     import pipeline as P
 
+    monkeypatch.setattr(P, "_torch_version", lambda: "2.0+cpu")
     monkeypatch.setattr(G.POOL, "call", lambda *a, **k: {"ok": False, "note": "沒有 CUDA", "cc": None})
     P.gpu_info()
     cached = json.loads((probe_env / "gpu_probe.json").read_text("utf-8"))
-    assert cached["ok"] is False and cached["torch"] == "2.0-test"
+    assert cached["ok"] is False and cached["torch"] == "2.0+cpu"
     monkeypatch.setattr(P, "_GPU_INFO", None)   # 下次開程式：沿用，不再探測
     monkeypatch.setattr(G.POOL, "call", lambda *a, **k: pytest.fail("探測正常跑完的結果要沿用"))
     assert P.gpu_info()["ok"] is False
+
+
+@pytest.mark.parametrize("first", ["看不到顯示卡", "4 GB 的卡"])
+def test_gpu_is_probed_again_when_it_comes_back_or_is_replaced(probe_env, monkeypatch, first):
+    """上次開程式時獨顯剛好關著、或之後換了別張卡：下次開程式要重新探測，不能一直用 CPU、一直當成 4 GB。"""
+    import gpu_worker as G
+    import pipeline as P
+
+    small = {"ok": True, "note": "", "cc": 8, "name": "小卡", "vram": 4 << 30}
+    big = {**small, "name": "大卡", "vram": 12 << 30}
+    monkeypatch.setattr(P, "_torch_version", lambda: "2.0+cu128")
+    monkeypatch.setattr(P, "_gpu_cards", lambda: ["PCI\\A"])
+    monkeypatch.setattr(G.POOL, "call", lambda *a, **k: small if "4 GB" in first else {"ok": False, "note": "", "cc": None})
+    P.gpu_info()
+    monkeypatch.setattr(P, "_GPU_INFO", None)   # 下次開程式
+    monkeypatch.setattr(P, "_gpu_cards", lambda: ["PCI\\B" if "4 GB" in first else "PCI\\A"])
+    monkeypatch.setattr(G.POOL, "call", lambda *a, **k: big)
+    assert P.gpu_info()["name"] == "大卡"
+    monkeypatch.setattr(P, "_GPU_INFO", None)
+    monkeypatch.setattr(G.POOL, "call", lambda *a, **k: pytest.fail("同一張卡、能用的結果要沿用"))
+    assert P.gpu_info()["name"] == "大卡"
+
+
+def test_gpu_cards_can_be_listed(app_module):
+    import pipeline as P
+
+    cards = P._gpu_cards()
+    assert cards == P._gpu_cards() and all(c.startswith("PCI") for c in cards)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 的 API")
+def test_only_real_gpu_cards_are_listed(app_module, monkeypatch):
+    """遠端桌面、虛擬螢幕不算顯示卡；同一張卡接兩個螢幕只算一張。"""
+    import ctypes
+
+    import pipeline as P
+
+    ids = ["PCI\\B", "ROOT\\RDP", "PCI\\A", "PCI\\B"]
+
+    def enum(_name, n, dev, _flags):
+        if n < len(ids):
+            dev._obj.id = ids[n]
+        return n < len(ids)
+
+    monkeypatch.setattr(ctypes.windll.user32, "EnumDisplayDevicesW", enum)
+    assert P._gpu_cards() == ["PCI\\A", "PCI\\B"]
 
 
 def test_negative_cache_left_by_old_probe_exception_is_probed_again(probe_env, monkeypatch):

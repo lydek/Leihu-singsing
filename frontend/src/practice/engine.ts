@@ -18,7 +18,7 @@ import {
 } from "./lyricsPanel";
 import { LIVE, queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
 import { overlayLeave, overlaySeek, overlaySync } from "./overlay";
-import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, resetMic, splitRecording, stopRecording } from "./mic";
+import { judgeLoop, judgeSeek, keyHintReset, micFrame, recording, refreshTakes, resetMic, splitRecording, stopRecording } from "./mic";
 
 type Note = { s: number; e: number; m: number };
 type Node = Faded & { g: GainNode };
@@ -171,6 +171,8 @@ export async function openSong(id: string) {
   // 2.3.4：音量不再每首各自記，一律沿用上次調的
   S.t = 0; S.loopA = S.loopB = null; S.live = []; S.take = null; S.takeBuf = null;
   resetMic(song.takes);
+  // 開歌途中評分完的，工作輪詢那時通知的是上一首：再問一次，不然一直停在「評分中」
+  if (song.takes?.some((t: any) => t.status === "scoring")) refreshTakes();
   computeRange();
   S.editLyr = false; S.dirty = true;
   resetPanel(id, lyr.lrc);

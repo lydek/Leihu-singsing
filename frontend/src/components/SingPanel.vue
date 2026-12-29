@@ -20,7 +20,7 @@ const when = (t: any) => {
   return `${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 };
 const sub2 = (t: any) => t.acc != null ? `平均偏差 ${t.mean > 0 ? "+" : ""}${Math.round(t.mean)}¢${t.octave ? `・${t.octave < 0 ? "低" : "高"}八度` : ""}`
-  : t.status === "scoring" ? "評分中…" : t.status === "error" ? "評分失敗" : "沒有偵測到歌聲";
+  : t.status === "scoring" ? MIC.scoring[t.id] || "評分中…" : t.status === "error" ? "評分失敗" : "沒有偵測到歌聲";
 const takeClick = (t: any) => (MIC.tkOn ? tkPick(t.id) : selectTake(t.id));
 // 同 F3：鍵盤移到錄音列上，Space 是選這筆；滑鼠點過的照舊交給播放快捷鍵（engine 的 keydown 也看 spaceForButton）
 function takeSpace(e: KeyboardEvent, t: any) {
@@ -94,7 +94,7 @@ const takeKey = (k: number) => { changeVariant(k, S.speed); toast(`已改成 KEY
       <template v-if="S.take">
         <template v-if="S.take.acc == null">
           <!-- 評分中、失敗，或沒有偵測到歌聲：都要能刪除或重新評分，不會卡住 -->
-          <p class="hint">{{ S.take.status === "scoring" ? "評分中…（如果一直停在這裡，可以按「重新評分」）"
+          <p class="hint">{{ S.take.status === "scoring" ? MIC.scoring[S.take.id] || "評分中…（如果一直停在這裡，可以按「重新評分」）"
             : S.take.error || "沒有偵測到歌聲：錄音音量太小，或這段沒有唱到。請確認麥克風選對、唱歌時音量表有動。" }}</p>
           <div class="row"><button id="rescore" class="ghost" @click="rescoreTake(S.take.id)">重新評分</button><button id="del-take" class="ghost danger" @click="confirm2('del') && deleteTake(S.take.id)">{{ armed === 'del' ? "確定刪除？" : "刪除這次錄音" }}</button></div>
         </template>

@@ -587,6 +587,15 @@ def test_l1_queued_exports_get_different_names(song, queues, app_module):
     assert files[0] != files[1]
 
 
+@pytest.mark.parametrize("broken", ["{壞掉", "[]"])
+def test_coach_on_a_broken_take_says_why(song, app_module, broken):
+    (song / "takes").mkdir()
+    (song / "takes" / "t1.json").write_text(broken, "utf-8")
+    (song / "takes" / "t1.wav").write_bytes(b"x")
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/claude/coach", json={"take": "t1"})
+    assert r.status_code == 400 and "錄音資料損壞" in r.get_json()["error"]
+
+
 @pytest.mark.parametrize("path", ["align/local", "claude/align"])
 def test_align_with_a_non_object_body_is_a_bad_request(song, app_module, path):
     r = app_module.app.test_client().post(f"/api/songs/{SID}/{path}", json=["x"])
