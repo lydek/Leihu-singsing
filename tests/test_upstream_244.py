@@ -1209,6 +1209,19 @@ def test_closing_the_window_asks_the_server_about_exports_and_moves(monkeypatch,
         srv.server_close()
 
 
+def _desktop_log_in_memory(monkeypatch):
+    """desktop.main() 會切換工作目錄、把輸出改寫到 logs/desktop.log：測試不寫真的記錄檔，結束後都還原。"""
+    import io
+    import sys
+
+    import desktop
+
+    monkeypatch.setattr(desktop, "open_log", lambda name: io.StringIO())
+    monkeypatch.setattr(sys, "stdout", sys.stdout)
+    monkeypatch.setattr(sys, "stderr", sys.stderr)
+    monkeypatch.chdir(desktop.ROOT)
+
+
 def _main_window(monkeypatch):
     """用假的 pywebview 跑 desktop.main()，回傳 (js_api, 視窗)。"""
     import sys
@@ -1230,6 +1243,7 @@ def _main_window(monkeypatch):
     for name, value in {"set_app_id": None, "already_running": False, "find_instance": 1, "set_window_icon": None}.items():
         monkeypatch.setattr(desktop, name, lambda *a, value=value: value)
     monkeypatch.setattr(desktop.os, "_exit", lambda code: None)
+    _desktop_log_in_memory(monkeypatch)
     desktop.main()
     return made[0], window
 
@@ -1263,6 +1277,7 @@ def test_without_webview2_the_browser_is_used(monkeypatch, opened, existing):
     said = []
     user32 = types.SimpleNamespace(MessageBoxW=lambda _h, msg, title, _flags: (log.append(title), said.append(msg)))
     monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(user32=user32))
+    _desktop_log_in_memory(monkeypatch)
     desktop.main()
     asked = not (opened and existing)
     assert log == ["http://127.0.0.1:9/", *[desktop.app_title()] * asked, *["terminate"] * (not existing)]

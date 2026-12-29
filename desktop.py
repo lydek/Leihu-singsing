@@ -24,23 +24,18 @@ ROOT = Path(__file__).resolve().parent
 # 變成相對於程式資料夾），伺服器（cwd 是 ROOT）繼承後才對得上
 if os.environ.get("LIANTAI_DATA"):
     os.environ["LIANTAI_DATA"] = str(Path(os.environ["LIANTAI_DATA"]).resolve())
-os.chdir(ROOT)
-(ROOT / "logs").mkdir(exist_ok=True)
 
 
 def open_log(name: str):
     """logs 裡的記錄檔，接著往下寫。超過 10 MB：留一份 .old，重新開始（不會無限長大）。"""
     lp = ROOT / "logs" / name
+    lp.parent.mkdir(exist_ok=True)
     try:
         if lp.exists() and lp.stat().st_size > 10 * 1024 * 1024:
             os.replace(lp, lp.with_name(name + ".old"))
     except OSError:
         pass
     return open(lp, "a", encoding="utf-8", buffering=1)
-
-
-_log = open_log("desktop.log")
-sys.stdout = sys.stderr = _log
 
 
 PORT_SCAN = 10   # 找已在跑的伺服器時掃的埠數
@@ -435,6 +430,9 @@ def run_in_browser(base: str, proc) -> None:
 
 
 def main():
+    # 放在這裡，不在 import 時做：只是 import（測試）不該換工作資料夾、寫真的記錄檔
+    os.chdir(ROOT)
+    sys.stdout = sys.stderr = open_log("desktop.log")
     set_app_id()
     if already_running():
         os._exit(0)

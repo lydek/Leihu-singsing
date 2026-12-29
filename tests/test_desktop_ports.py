@@ -3,21 +3,32 @@
 from __future__ import annotations
 
 import importlib
+import os
 import socket
+import subprocess
 import sys
 import time
+from pathlib import Path
 
 import pytest
 
+ROOT = Path(__file__).resolve().parents[1]
+
 
 @pytest.fixture
-def desktop(monkeypatch):
-    out, err = sys.stdout, sys.stderr
-    monkeypatch.chdir(".")  # desktop 匯入時會 chdir 到程式資料夾
-    mod = importlib.import_module("desktop")
-    mod._log.flush()
-    sys.stdout, sys.stderr = out, err  # 匯入時把 stdout/stderr 導到 logs/desktop.log
-    return mod
+def desktop():
+    return importlib.import_module("desktop")
+
+
+def test_importing_desktop_changes_nothing(tmp_path):
+    """換工作資料夾、改寫 stdout、開 logs/desktop.log 都在 main() 做：只是 import 不能動到真的記錄檔。"""
+    log = ROOT / "logs" / "desktop.log"
+    before = log.stat().st_mtime_ns if log.exists() else None
+    code = f"import os, sys; sys.path.insert(0, {str(ROOT)!r}); import desktop; print(os.getcwd()); print(sys.stdout is sys.__stdout__)"
+    r = subprocess.run([sys.executable, "-c", code], cwd=tmp_path, timeout=60, capture_output=True, text=True,
+                       encoding="utf-8", env=dict(os.environ, PYTHONIOENCODING="utf-8"))
+    assert r.stdout.splitlines() == [str(tmp_path), "True"], r.stderr
+    assert (log.stat().st_mtime_ns if log.exists() else None) == before
 
 
 def _closed_ports(n: int) -> int:

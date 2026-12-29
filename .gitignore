@@ -26,6 +26,8 @@ installer/out/
 hotkeys_status.json
 .hotkeys_pause
 setlist.json
+setlists/
+spawn.log
 .song_cache.json
 .duet_cleaned
 .hui_fixed

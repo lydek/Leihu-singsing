@@ -6,7 +6,7 @@
 步驟 0 的範圍：背景工作只錄送出時的回應（Jobs 只排隊不執行），連網的路由只錄參數驗證和錯誤案例。
 伺服器擋掉所有對外連線（serve.py），有案例想連外就會在檔案差異裡看到 net_blocked.log。
 
-重新錄製：LIANTAI_SNAPSHOT_UPDATE=1 uv run pytest tests/contract
+重新錄製：照 docs/refactor-port-plan.md 3.7，先登記 RULES，再用 compare_upstream.py --record。只比對：check_snapshot.py（要用內嵌 Python）
 """
 
 from __future__ import annotations
@@ -637,6 +637,12 @@ def uncovered_routes(app_module) -> tuple[set[str], int]:
         for m in r.methods - {"HEAD", "OPTIONS"}
     }
     return rules - hit, len(rules)
+
+
+def test_every_route_has_a_case(app_module):
+    """平常的測試也查（test_contract_snapshot 要另外跑）：新增路由要一起補案例。"""
+    missing, _ = uncovered_routes(app_module)
+    assert not missing, f"沒有案例的路由：{sorted(missing)}"
 
 
 def test_contract_snapshot(tmp_path, app_module):

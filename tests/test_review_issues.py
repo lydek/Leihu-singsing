@@ -691,15 +691,9 @@ def test_l7_install_script_works_in_a_folder_with_brackets(tmp_path):
 
 
 @pytest.fixture
-def desktop(monkeypatch):
-    import importlib
-    import sys
+def desktop():
+    import desktop as mod
 
-    out, err = sys.stdout, sys.stderr
-    monkeypatch.chdir(".")   # desktop 匯入時會 chdir、把 stdout 導到 logs/desktop.log
-    mod = importlib.import_module("desktop")
-    mod._log.flush()
-    sys.stdout, sys.stderr = out, err
     return mod
 
 
