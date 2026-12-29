@@ -110,6 +110,111 @@ def test_other_error_becomes_remote_error(G, monkeypatch):
     assert not w.killed
 
 
+def _workers(G, monkeypatch, *scripts):
+    """依序給出的子程式：每個有自己的回應。"""
+    pool, first = _pool(G, monkeypatch, scripts[0])
+    ws = [first]
+    for s in scripts[1:]:
+        w = G._Worker(_Proc(), _Conn(s), 4242 + len(ws))
+        w.killed = False
+        w.kill = lambda w=w: setattr(w, "killed", True)
+        ws.append(w)
+    left = iter(ws)
+
+    def acquire():
+        idle = [w for w in pool.workers if not w.busy]
+        w = idle[0] if idle else next(left)
+        w.busy = True
+        if w not in pool.workers:
+            pool.workers.append(w)
+        return w
+
+    first.busy = True
+    pool.workers.clear()
+    monkeypatch.setattr(pool, "_acquire", acquire)
+    return pool, ws
+
+
+LOST = ("err", "AcceleratorError", "CUDA error: device lost")
+
+
+def test_gpu_error_moves_to_a_new_worker(G, monkeypatch):
+    """顯示卡驅動重設後，舊的子程式每件工作都會失敗：結束它、換新的再做一次，後面的歌才不會全部變成聲像分離。"""
+    pool, (a, b) = _workers(G, monkeypatch, [LOST], [("ok", 1), ("ok", 2)])
+    assert pool.call("separate", "x") == 1
+    assert a.killed and not b.killed
+    assert pool.call("separate", "y") == 2 and pool.workers == [b]
+
+
+def test_gpu_retry_does_not_reuse_a_worker_that_was_busy_during_the_error(G, monkeypatch):
+    """出錯時另一個子程式還在忙，重試前剛好做完：它也是出錯之前開的，做完就結束，不能拿來重試。"""
+    pool, (a, b, new) = _workers(G, monkeypatch, [LOST], [("ok", "b")], [("ok", 1)])
+    pool.workers.append(b)
+    real, turn = pool._acquire, []
+
+    def acquire():
+        if not turn:
+            turn.append(1)
+            a.busy = True
+            pool.workers.append(a)
+            return a
+        if len(turn) == 1:   # 重試要拿子程式之前，b 手上的工作做完了
+            turn.append(2)
+            pool._acquire = lambda: b
+            assert pool._call("pitch") == "b"
+            pool._acquire = acquire
+            assert b.killed and b not in pool.workers
+        return new if new not in pool.workers and not pool.workers.append(new) else real()
+
+    monkeypatch.setattr(pool, "_acquire", acquire)
+    assert pool.call("separate", "x") == 1 and (a.killed, new.killed) == (True, False)
+
+
+@pytest.mark.parametrize(("msg", "gpu"), [("HIP error: invalid device ordinal", True), ("CUDA error: device lost", True),
+                                          ("Could not locate nvcuda.dll", True),
+                                          ("[Errno 13] Permission denied: 'D:\\\\Barracuda\\\\a\\\\lead.flac'", False),
+                                          ("[Errno 13] Permission denied: 'D:\\\\Hip Hop\\\\a\\\\lead.flac'", False)])
+def test_gpu_error_is_not_a_folder_name(G, msg, gpu):
+    """歌曲庫的資料夾叫 Hip Hop：檔案打不開不是顯示卡的錯，不能把處理程式都結束掉。"""
+    assert G._gpu_error(G.RemoteError("RuntimeError", msg)) == gpu
+
+
+def test_gpu_retry_does_not_use_an_idle_worker_from_before_the_error(G, monkeypatch):
+    """兩首同時處理時有兩個子程式：驅動重設後閒著的那個也壞了，重試要用新開的。"""
+    pool, (a, old, new) = _workers(G, monkeypatch, [LOST], [LOST], [("ok", 1)])
+    a.busy = old.busy = False
+    pool.workers[:] = [a, old]
+    left = iter([new])
+
+    def acquire():
+        w = next((w for w in pool.workers if not w.busy), None) or next(left)
+        w.busy = True
+        return w
+
+    monkeypatch.setattr(pool, "_acquire", acquire)
+    assert pool.call("separate", "x") == 1
+    assert (a.killed, old.killed, new.killed, pool.no_retry) == (True, True, False, set())
+
+
+def test_gpu_error_that_does_not_go_away_is_retried_once(G, monkeypatch):
+    """換了還是一樣：照原本的方式退回；同一種工作之後不再多試，但壞的子程式照樣換掉。"""
+    pool, ws = _workers(G, monkeypatch, [LOST], [LOST], [LOST])
+    for used in (2, 3):
+        with pytest.raises(G.RemoteError, match="device lost"):
+            pool.call("separate", "x")
+        assert [w.killed for w in ws] == [i < used for i in range(3)]
+
+
+@pytest.mark.parametrize("err", [("err", "OutOfMemoryError", "CUDA out of memory"), ("err", "ValueError", "壞了"),
+                                 ("err", "CpuWhisperNeeded", "CUDA 不能用")])
+def test_other_errors_keep_the_worker(G, monkeypatch, err):
+    """記憶體不足、程式的錯、改派 CPU 的訊號：子程式沒壞，不重做。"""
+    pool, w = _pool(G, monkeypatch, [err])
+    with pytest.raises(G.RemoteError):
+        pool.call("separate", "x")
+    assert not w.killed and len(w.conn.sent) == 1
+
+
 def test_progress_callback_exception_drops_worker(G, monkeypatch):
     """progress 丟例外（按停止）：結束子程式，顯示卡才會馬上釋放。"""
     pool, w = _pool(G, monkeypatch, [("p", "s", 0.1), ("ok", 1)])
@@ -136,3 +241,16 @@ def test_check_cancel_drops_worker(G, monkeypatch):
     with pytest.raises(Cancelled):
         pool.call("pitch", "y16")
     assert w.killed and w not in pool.workers
+
+
+def test_idle_workers_leave_the_pool_before_any_is_ended(G, monkeypatch):
+    """結束一個要好幾秒：這時別的工作來拿，不能拿到還沒輪到、一樣壞掉的那個。"""
+    pool, (a, b, c, new) = _workers(G, monkeypatch, [LOST], [LOST], [LOST], [("ok", 1)])
+    pool.workers[:] = [a, b, c]
+    order, seen = iter([a, new]), []
+    monkeypatch.setattr(pool, "_acquire", lambda: next(order))
+    b.busy = c.busy = False
+    for w in (b, c):
+        monkeypatch.setattr(w, "kill", lambda w=w: (seen.append([x for x in pool.workers if x in (b, c)]), setattr(w, "killed", True)))
+    assert pool.call("separate", "x") == 1
+    assert seen == [[], []] and b.killed and c.killed

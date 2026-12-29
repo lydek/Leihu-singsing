@@ -8,7 +8,7 @@ import { store } from "./store";
 import { loadStorage } from "./storage";
 import { openSong, S } from "../practice/engine";
 import { showAligned } from "../practice/lyricsPanel";
-import { refreshTakes } from "../practice/mic";
+import { MIC, refreshTakes, shownTake } from "../practice/mic";
 
 export type Job = Record<string, any> & { id: string; kind: string; status: string; song: string; progress: number };
 
@@ -27,6 +27,7 @@ export const isUpdating = () => JOBS.updating || /downloading|installing/.test(J
 const jobSeen: Record<string, string> = {};
 let jobTimer: number | undefined;
 let polled = false;   // 第一次輪詢就已經做完的是開視窗以前的事，不提示
+let scoring: (Job & { gone?: boolean })[] = [];   // 上一次輪詢時還在評分的錄音。gone：之後沒在評分了，還沒確認清單跟上
 let pollSeq = 0;   // 同時有兩次輪詢時只認最後一次：舊的回應不倒蓋狀態，也不多排一條輪詢
 let liveHoldWas: boolean | null = null, gpuFbWas = false, gpuErrWas = false, ytPauseOn = false, updErr = "";
 let hqWas: string | null | undefined, hqvWas: string | null = null;
@@ -71,6 +72,12 @@ export async function pollJobs() {
     }
   }
   polled = true;
+  // 評分被別的視窗取消（取消的不會列出來）、或失敗了：重讀清單，不然一直寫「評分中」。做完的上面讀過了
+  // 伺服器是先取消、再改錄音的狀態：剛好在中間讀到，或沒讀到，下一次再讀
+  const gone = scoring.filter(was => was.song === S.song?.id && !/queued|running|done/.test((st.jobs as Job[]).find(j => j.id === was.id)?.status || "")
+    && (!was.gone || MIC.takes.some(t => t.id === was.label && t.status === "scoring")));
+  for (const was of gone) refreshTakes(shownTake() === was.label ? was.label : undefined);
+  scoring = [...(st.jobs as Job[]).filter(j => j.kind === "take" && /queued|running/.test(j.status)), ...gone.map(j => ({ ...j, gone: true }))];
   // 高品質模型在背景下載時算忙碌，進度每秒更新
   for (const dl of [st.hq, st.hqv]) if (dl && (dl.state === "downloading" || dl.state === "error")) busy = true;
   app.hq = st.hq; app.hqModel = st.hq_model; app.pitchAlgo = st.pitch_algo;
@@ -122,6 +129,9 @@ export function songTitle(id: string) {
   }
   return titles[id] || t || "歌曲";
 }
+
+/** 進度文字；還在排隊的加上前面有幾個（全部暫停、直播中暫停等有說明的照原本的） */
+export const stepText = (j: Job) => j.status === "queued" && j.ahead && j.step === "排隊中" ? `排隊中，前面還有 ${j.ahead} 個工作` : j.step;
 
 // 等一個工作做完；onStep 每次輪詢都會收到最新進度（丟出例外可以中途放棄）
 export async function waitJob(jid: string, onStep?: (j: Job) => void): Promise<Job> {

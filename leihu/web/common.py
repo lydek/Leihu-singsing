@@ -119,11 +119,33 @@ def submit_all(sid: str) -> str:
     return jobs.submit("process", sid, run, label="all")
 
 
+_STARTED_WITH: dict[tuple[str, str], tuple] = {}   # （歌曲、標籤）→ 最近一次開始做時的選擇
+
+
+def _choices(sid: str) -> tuple:
+    """使用者選的、開始做才讀的設定：合唱模式（自動切換的不算）、這首的辨識語言。"""
+    meta = P.read_meta(P.song_dir(sid))
+    return P.user_vocal_mode(meta) and meta.get("vocal_mode"), meta.get("lyrics_language")
+
+
+def _same_job(sid: str, label: str) -> str | None:
+    """使用者按了重做：同樣的已經在排隊就用那一個。fork：已經開始做的，之後改了選擇就要再排一次，不然做出來的是舊的。"""
+    jid = jobs.find("process", sid, label, ("queued",))
+    if not jid and _STARTED_WITH.get((sid, label)) == _choices(sid):
+        jid = jobs.find("process", sid, label, ("running",))
+    return jid
+
+
+def redo_steps(sid: str, steps: list[str]) -> str:
+    return _same_job(sid, ",".join(steps)) or submit_steps(sid, steps)
+
+
 def submit_steps(sid: str, steps: list[str]) -> str:
     """使用者要求重做的步驟，標籤就是步驟。沒處理完的歌要補做用 submit_unfinished（做完會順便找歌詞）。"""
     proc = P.process_song(sid, steps)
 
     def run(report):
+        _STARTED_WITH[sid, ",".join(steps)] = _choices(sid)
         proc(report)
         if "separate" in steps:
             _prerender_after(sid, "submit_steps")
@@ -196,6 +218,7 @@ def submit_unfinished(sid: str, steps: list[str], label: str | None = None) -> s
     proc = P.process_song(sid, steps)
 
     def run(report, sid=sid, proc=proc):
+        _STARTED_WITH[sid, label or ",".join(steps)] = _choices(sid)   # fork：同 submit_steps
         proc(report)
         d = P.song_dir(sid)
         meta = P.read_meta(d)
@@ -284,13 +307,13 @@ def queue_max(sid: str) -> str:
         only, both = _VOCAL_DL[P.hq_vocal(P.load_config())]
         size = both if vocal and not P.hq_ready() and not P.hqv_ready() else f"約 {only} MB" if P.hq_ready() else "約 900 MB"
         raise P.UserError(f"高品質分離模型（{size}）還在下載，進度顯示在歌曲庫上方，下載完成後再按一次")
-    jid = jobs.find("process", sid, "max")
-    if jid:
+    if jid := _same_job(sid, "max"):
         return jid
     proc = P.process_song(sid, ["separate", "pitch", "lyrics"],
                           cfg_override={"karaoke_quality": "high", "karaoke_overlap": 4})
 
     def run(report):
+        _STARTED_WITH[sid, "max"] = _choices(sid)
         proc(report)
         P.update_meta(P.song_dir(sid), fine_suggest=False, fine_done=True, fine_queued=False)
         try:

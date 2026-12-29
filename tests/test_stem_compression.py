@@ -830,9 +830,11 @@ def test_compact_library_lets_other_jobs_go_first(P, song, monkeypatch):
         q = P.Jobs()
         before: dict = {}
         jid = q.submit("process", "", lambda r: P.compact_library(r, before=before), label="compact")
-        take = q.submit("take", SID, lambda r: None)
-        for want in (jid, take, jid):
+        take = ""
+        for nth in range(3):
             got, fn, _ = q._next(False, 1)
+            take = take or q.submit("take", SID, lambda r: None)   # 壓縮開始之後才來的（還沒開始的話，評分直接先做）
+            want = (jid, take, jid)[nth]
             assert got == want
             q._work(got, fn)
             msgs.append(q.get(jid)["step"])

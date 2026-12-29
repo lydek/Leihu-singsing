@@ -30,9 +30,9 @@ from .common import (
     prerender_key,
     queue_fine,
     queue_max,
+    redo_steps,
     require_hq_vocal,
     submit_all,
-    submit_steps,
     submit_unfinished,
     submit_upgrade,
     unfinished_steps,
@@ -467,9 +467,7 @@ def reprocess(sid):
                       vocal_mode_user=True, vocal_mode_auto=None)   # 使用者自己選的：之後不再自動切換
     if body.get("max_quality"):
         return jsonify(job=queue_max(sid))
-    label = ",".join(steps)
-    jid = jobs.find("process", sid, label) or submit_steps(sid, steps)
-    return jsonify(job=jid)
+    return jsonify(job=redo_steps(sid, steps))
 
 
 @bp.post("/api/songs/<sid>/sheet")

@@ -461,9 +461,23 @@ class Jobs:
             self.state[jid] = {"id": jid, "kind": kind, "song": song_id, "label": label,
                                "status": "queued", "step": "排隊中", "progress": 0.0,
                                "error": None, "created": time.time()}
-            self.pending.append((jid, fn))
+            self.pending.insert(self._place(kind, song_id), (jid, fn))
             self.cv.notify_all()
         return jid
+
+    def _place(self, kind: str, song_id: str) -> int:
+        """新的工作排在哪裡。fork：錄音評分、匯出很快，使用者又在等，排到還沒開始處理的歌前面（不然匯入一大批時要等整批做完）；
+        同一首歌先排的還是先做，才不會用到馬上要換掉的分軌、旋律、成績。其他的照順序排最後。"""
+        if kind not in ("take", "export"):
+            return len(self.pending)
+        jobs = [self.state.get(j) or {} for j, _ in self.pending]
+        at = next((n for n, st in enumerate(jobs) if st.get("kind") == "process"), len(jobs))
+        # 已取消的還留在佇列裡，不用等它
+        at = max([at, *(n + 1 for n, st in enumerate(jobs) if st.get("kind") in ("process", "take", "export")
+                        and st.get("song") == song_id and st.get("status") != "cancelled")])
+        while at < len(jobs) and jobs[at].get("kind") in ("take", "export"):   # 先送的評分、匯出先做
+            at += 1
+        return at
 
     def move(self, jid: str, delta: int) -> bool:
         """調整排隊順序：delta = -1 往前、+1 往後（只在還沒開始的工作之間移動）。"""
@@ -670,11 +684,11 @@ class Jobs:
                     ahead += 1
             return ahead + sum(1 for j in self.state.values() if j["status"] == "running")
 
-    def find(self, kind: str, song_id: str, label: str = "") -> str | None:
+    def find(self, kind: str, song_id: str, label: str = "", status: tuple = ("queued", "running")) -> str | None:
         with self.lock:
             for j in self.state.values():
                 if (j["kind"], j["song"], j["label"]) == (kind, song_id, label) \
-                        and j["status"] in ("queued", "running") and not j.get("cancel"):
+                        and j["status"] in status and not j.get("cancel"):
                     return j["id"]
         return None
 

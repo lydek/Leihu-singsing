@@ -2,7 +2,7 @@
 // 對照 static/index.html 的 #view-practice（子階段 1：開歌、播放、混音、旋律卷軸、歌詞顯示）
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { api, toast } from "../lib/api";
-import { waitJob } from "../lib/jobs";
+import { stepText, waitJob } from "../lib/jobs";
 import { repitch } from "../lib/library";
 import { app, pitchOutdated } from "../lib/state";
 import { store } from "../lib/store";
@@ -151,9 +151,9 @@ async function mixdown() {
   try {
     // 2.4.4 起閒置的移調版本會被清掉（音訊還在瀏覽器裡，照樣能播）：匯出前先備妥
     const v = await api(`/api/songs/${id}/variant`, { json: { key: body.key, speed: body.speed } });
-    if (!v.ready) await waitJob(v.job);
+    if (!v.ready) await waitJob(v.job, j => { mxMsg.value = j.status === "queued" ? stepText(j) : "匯出中…"; });
     const r = await api(`/api/songs/${id}/mixdown`, { json: body });
-    await waitJob(r.job);
+    await waitJob(r.job, j => { mxMsg.value = j.status === "queued" ? stepText(j) : "匯出中…"; });
     mxPath.value = r.file; mxMsg.value = `已存到：${r.file}`;
   } catch (e: any) { mxMsg.value = e.cancelled ? "匯出已取消。準備期間換了 KEY 或速度的話，請再按一次匯出" : e.message; }
   finally { mxBusy.value = false; }

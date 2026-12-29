@@ -792,11 +792,12 @@ def auto_align(d: Path, lrc: str):
             return False
         del m["align_wait"]
 
-    def done() -> None:
-        if library_gen() != gen:   # 換了歌曲庫：同編號的是另一份，它的記號不能動
-            return
+    def forget() -> None:
         with contextlib.suppress(UserError, OSError):   # 歌剛被刪掉；寫不進去時下次多對一次
             mutate_meta(song_dir(d.name), clear)
+
+    def done() -> None:
+        write_after_move(gen, forget)   # 換了歌曲庫：同編號的是另一份，它的記號不能動
 
     def run(report):
         try:

@@ -20,8 +20,8 @@ CT2_DIR = Path(sys.prefix) / "rocm-ct2"            # ROCm 版 CTranslate2 4.9.2�
 # 或 {"gpu": "cpu"}（--gpu=cpu）、{"gpu": "cpu", "rocm_failed": 架構}（顯示卡運算測試沒過）
 CHOICE_FILE = Path(sys.prefix) / "leihu-gpu.json"
 # 第 8 節決定 5：顯示卡處理程式閒置多久才結束。新的子程式第一次跑旋律多約 40 秒（評分冷 44.6 秒、熱 3.9 秒），
-# 唱一首歌一定超過原本的 30 秒；留著子程式只多佔約 0.7 GB 顯示卡記憶體
-IDLE_EXIT = 600.0
+# 唱一首歌一定超過原本的 30 秒。留著的期間多佔約 0.7 GB 顯示卡記憶體、2.3 GB 系統記憶體，所以只留 3 分鐘
+IDLE_EXIT = 180.0
 
 
 class CpuWhisperNeeded(Exception):  # noqa: N818  名稱會當成 RemoteError 的種類傳回主程式

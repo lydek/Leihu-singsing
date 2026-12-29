@@ -313,9 +313,29 @@ def _torch_version() -> str:
         return ""
 
 
+def _gpu_cards() -> list[str]:
+    """fork：這台電腦有哪些顯示卡（硬體編號），用來看有沒有換過卡。不載入 CUDA、不開子程式。"""
+    if sys.platform != "win32":
+        return []
+    import ctypes
+    from ctypes import wintypes as w
+
+    class Device(ctypes.Structure):   # DISPLAY_DEVICEW
+        _fields_ = [("cb", w.DWORD), ("name", w.WCHAR * 32), ("string", w.WCHAR * 128), ("flags", w.DWORD),
+                    ("id", w.WCHAR * 128), ("key", w.WCHAR * 128)]
+    out, dev, n = set(), Device(), 0
+    dev.cb = ctypes.sizeof(Device)
+    while ctypes.windll.user32.EnumDisplayDevicesW(None, n, ctypes.byref(dev), 0):
+        if dev.id.startswith("PCI"):   # 遠端桌面、虛擬螢幕不算
+            out.add(dev.id)
+        n += 1
+    return sorted(out)
+
+
 def gpu_info(block: bool = True) -> dict | None:
     """顯示卡能不能用（主程式不載入 CUDA，所以由子程式檢查一次，結果存在 models/gpu_probe.json；
-    換了 PyTorch 版本才重新檢查）。block=False：還不知道時回傳 None，並在背景開始檢查。"""
+    換了 PyTorch 版本或顯示卡才重新檢查）。block=False：還不知道時回傳 None，並在背景開始檢查。
+    fork：裝了顯示卡版的 PyTorch 卻「不能用」，可能只是這次獨顯剛好關著、驅動正在更新：不沿用，下次開程式再檢查。"""
     global _GPU_INFO, CUDA_NOTE
     if _GPU_INFO is not None:
         return _GPU_INFO
@@ -323,11 +343,11 @@ def gpu_info(block: bool = True) -> dict | None:
     if not tv:
         _GPU_INFO = {"ok": False, "note": "", "cc": None, "torch": ""}
         return _GPU_INFO
-    cache = MODELS / "gpu_probe.json"
+    cache, cards, cpu_only = MODELS / "gpu_probe.json", _gpu_cards(), "+cpu" in tv
     try:
         c = json.loads(cache.read_text("utf-8"))
-        # 舊的紀錄沒有記憶體大小：重新檢查一次。fork（Codex 全面審查）：沒有 probed 的負紀錄可能是舊版探測逾時寫的，也重新檢查一次
-        if c.get("torch") == tv and ("vram" in c if c.get("ok") else c.get("probed")):
+        # 舊的紀錄沒有記憶體大小、沒有顯示卡：重新檢查一次
+        if c.get("torch") == tv and ("vram" in c and c.get("cards") == cards if c.get("ok") else cpu_only):
             _GPU_INFO = c
             CUDA_NOTE = c.get("note") or ""
             return c
@@ -357,7 +377,7 @@ def gpu_info(block: bool = True) -> dict | None:
             CUDA_NOTE = ""
             _GPU_INFO = {"ok": False, "note": "", "cc": None, "torch": tv}
             return _GPU_INFO
-        info["torch"], info["probed"] = tv, True
+        info["torch"], info["cards"] = tv, cards
         try:
             MODELS.mkdir(parents=True, exist_ok=True)
             atomic_write_text(cache, json.dumps(info, ensure_ascii=False))
@@ -3208,6 +3228,20 @@ def library_writer_since(gen: int):
     登記成寫入者之後才比：接用要等寫入者都結束，不會插在比完和寫入之間。"""
     with library_writer():
         yield library_gen() == gen
+
+
+def write_after_move(gen: int, fn) -> None:
+    """fork：取消工作的收尾（停止的路由搬移中也能按，接用別的歌曲庫時會自己取消）。沒在搬移就現在寫；搬移中不能改舊位置的檔案
+    （複製後大小對不起來，整次搬移會失敗），也不能在這裡等（接用時叫的人就是搬移的那個），另開執行緒等搬完。換了歌曲庫就不寫。"""
+    with library_write_slot() as w:
+        if w and library_gen() == gen:
+            fn()
+    if not w:
+        def later():
+            with library_writer_since(gen) as same:
+                if same:
+                    fn()
+        threading.Thread(target=later, daemon=True, name="write-after-move").start()
 
 
 def set_moving(on: bool) -> None:

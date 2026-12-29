@@ -58,8 +58,18 @@ def add_take(sid):
             with contextlib.suppress(OSError):   # 刪不掉（防毒鎖住）也要回報原本的錯誤
                 p.unlink(missing_ok=True)
         raise
-    jid = jobs.submit("take", sid, lambda report: _score(P.song_dir(sid), tid, report), label=tid)  # 開始時才取路徑
+    jid = _submit_score(sid, tid)
     return jsonify(id=tid, job=jid)
+
+
+def _submit_score(sid, tid):
+    gen = P.library_gen()
+
+    def cancelled():   # fork：排隊時就被停止的不會進 _score，也要記下來，不然錄音一直停在「評分中」
+        with contextlib.suppress(Exception):   # 因為刪除歌曲而取消的：資料夾已經不在
+            _score_failed(P.song_dir(sid), tid, P.JobCancelled("已取消"))
+    return jobs.submit("take", sid, lambda report: _score(P.song_dir(sid), tid, report), label=tid,   # 開始時才取路徑
+                       on_cancel=lambda: P.write_after_move(gen, cancelled))
 
 
 def _score(d, tid, report):
@@ -67,18 +77,21 @@ def _score(d, tid, report):
     try:
         P.score_take(d, tid, report)
     except Exception as e:
-        why = f"評分失敗：{e}"
-        cancelled = isinstance(e, P.JobCancelled)
-
-        def failed(info):
-            # 已經評分完成的錄音按「重新評分」又取消：原本的成績照舊，不改成失敗（不然不能試聽、分享）
-            if not (cancelled and info.get("status") in ("done", "empty")):
-                info.update(status="error", error=why)
-        try:   # 重讀和寫回在同一把鎖裡：不蓋掉剛存進去的 Claude 建議。讀不到（None）會丟例外，不寫；錄音已刪也不寫（M7）
-            P.update_take_info(d / "takes", tid, failed, default=None)
-        except Exception:
-            pass
+        _score_failed(d, tid, e)
         raise
+
+
+def _score_failed(d, tid, e):
+    cancelled = isinstance(e, P.JobCancelled)
+
+    def failed(info):
+        # 已經評分完成的錄音按「重新評分」又取消：原本的成績照舊，不改成失敗（不然不能試聽、分享）
+        if not (cancelled and info.get("status") in ("done", "empty")):
+            info.update(status="error", error=f"評分失敗：{e}")
+    try:   # 重讀和寫回在同一把鎖裡：不蓋掉剛存進去的 Claude 建議。讀不到（None）會丟例外，不寫；錄音已刪也不寫（M7）
+        P.update_take_info(d / "takes", tid, failed, default=None)
+    except Exception:
+        pass
 
 
 def _take_paths(sid, tid):
@@ -100,9 +113,7 @@ def _deleted_take_404(j, w):
         abort(404)
 
 
-@bp.get("/api/songs/<sid>/takes/<tid>")
-def get_take(sid, tid):
-    _, j, w = _take_paths(sid, tid)
+def _read_take(j, w) -> dict:
     try:
         with _deleted_take_404(j, w):
             t = P.loads_untrusted(j.read_text("utf-8"))
@@ -110,6 +121,13 @@ def get_take(sid, tid):
         t = None
     if not isinstance(t, dict):
         raise P.UserError("錄音資料損壞，讀不出來")
+    return t
+
+
+@bp.get("/api/songs/<sid>/takes/<tid>")
+def get_take(sid, tid):
+    _, j, w = _take_paths(sid, tid)
+    t = _read_take(j, w)
     t["id"] = tid   # fork（S3）：接用的歌曲庫裡 id 不可信（會被拿來拼 API 網址），用網址上的錄音編號
     return jsonify(t)
 
@@ -119,7 +137,7 @@ def rescore_take(sid, tid):
     _, j, w = _take_paths(sid, tid)
     if not (j.exists() and w.exists()):
         abort(404)
-    jid = jobs.find("take", sid, tid) or jobs.submit("take", sid, lambda report: _score(P.song_dir(sid), tid, report), label=tid)
+    jid = jobs.find("take", sid, tid) or _submit_score(sid, tid)
     return jsonify(job=jid)
 
 
@@ -312,10 +330,10 @@ def claude_coach(sid):
     tid = json_body().get("take")
     if not isinstance(tid, str) or not tid:   # fork（2.3.6 審查）：沒給或不是字串：照舊回 400，不是 500
         raise P.UserError("找不到這次錄音")
-    _, j, _ = _take_paths(sid, tid)
+    _, j, w = _take_paths(sid, tid)
     if not j.exists():
         raise P.UserError("找不到這次錄音")
-    t = json.loads(j.read_text("utf-8"))
+    t = _read_take(j, w)   # fork：檔案壞了、讀的時候剛好刪掉，都寫出原因，不是 500
     if t.get("acc") is None:
         raise P.UserError("這次錄音還沒評分完成")
     title = P.read_meta(d).get("title", "")

@@ -720,6 +720,30 @@ def test_stopping_a_queued_alignment_forgets_it(P, song, ready, monkeypatch):
     assert "align_wait" not in P.read_meta(song) and ready == []
 
 
+def test_stopping_a_queued_alignment_while_moving_waits_for_the_move(P, song, ready):
+    """搬移歌曲庫的途中停掉排隊的對齊：不能改正在複製的 meta.json（大小對不起來，整次搬移失敗），搬完才清掉記號。"""
+    import threading
+
+    from leihu.web.common import jobs
+
+    (song / "lyrics.lrc").write_text(LRC, "utf-8")
+    run = P.auto_align(song, LRC)
+    jobs.freeze(True)
+    try:
+        jid = P.ALIGN_SUBMIT(SID, run)
+        P.set_moving(True)
+        try:
+            assert jobs.cancel(jid) and "align_wait" in P.read_meta(song)
+        finally:
+            P.set_moving(False)
+    finally:
+        jobs.freeze(False)
+    for t in threading.enumerate():
+        if t.name == "write-after-move":
+            t.join(10)
+    assert "align_wait" not in P.read_meta(song) and ready == []
+
+
 @pytest.mark.parametrize("when", ["後來", "同時", "沒有停止"])
 @pytest.mark.parametrize("why", ["paused", "oom"])
 def test_stopping_an_alignment_that_went_back_to_the_queue_forgets_it(P, song, monkeypatch, why, when):

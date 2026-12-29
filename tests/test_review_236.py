@@ -237,10 +237,56 @@ def test_7_cancel_mark_skipped_after_adopting_another_library(app_module, monkey
 
     marked = []
     monkeypatch.setattr(system, "_mark_dl_cancelled", lambda sid: marked.append(sid))
-    monkeypatch.setitem(P.STORAGE, "adopt_gen", 5)
-    system._mark_dl_cancelled_after_move("a", 4)   # 等的期間換成別的歌曲庫
-    system._mark_dl_cancelled_after_move("b", 5)   # 只是搬移：照樣寫到新的位置
+    monkeypatch.setattr(system, "jobs", types.SimpleNamespace(cancel=lambda j: True, get=lambda j: {"label": "youtube", "song": j}))
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 4)
+    for sid, gen in (("a", 5), ("b", 5)):   # a：等的期間換成別的歌曲庫；b：只是搬移，照樣寫到新的位置
+        P.set_moving(True)
+        try:
+            assert app_module.app.test_client().post(f"/api/jobs/{sid}/cancel").status_code == 200 and marked == []
+            P.STORAGE["adopt_gen"] = gen
+        finally:
+            P.set_moving(False)
+        for t in threading.enumerate():
+            if t.name == "write-after-move":
+                t.join(10)
     assert marked == ["b"]
+    assert app_module.app.test_client().post("/api/jobs/c/cancel").status_code == 200 and marked == ["b", "c"]   # 沒在搬移：馬上寫
+
+
+def test_stopping_a_queued_score_while_moving_waits_for_the_new_place(app_module, monkeypatch, tmp_path):
+    """搬移歌曲庫的途中停掉排隊的評分：不能改正在複製的檔案（大小對不起來，整次搬移失敗），搬完寫到新的位置。換成別的歌曲庫就不寫。"""
+    import pipeline as P
+    from leihu.web import common, takes
+
+    libs, sid, notes = {n: tmp_path / n for n in ("old", "new", "other")}, "0123456789", []
+    for d in libs.values():
+        (d / sid / "takes").mkdir(parents=True)
+        (d / sid / "meta.json").write_text("{}", "utf-8")
+        (d / sid / "takes" / "t1.json").write_text('{"id": "t1", "status": "scoring"}', "utf-8")
+        (d / sid / "takes" / "t1.wav").write_bytes(b"x")
+    status = lambda n: json.loads((libs[n] / sid / "takes" / "t1.json").read_text("utf-8"))["status"]  # noqa: E731
+    monkeypatch.setattr(common.jobs, "submit", lambda *a, on_cancel, **k: notes.append(on_cancel))
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", 5)
+    for after, gen in (("new", 5), ("other", 6)):
+        monkeypatch.setattr(P, "LIB", libs["old"])
+        takes._submit_score(sid, "t1")
+        P.set_moving(True)
+        try:
+            notes[-1]()
+            assert status("old") == "scoring"
+            monkeypatch.setattr(P, "LIB", libs[after])
+            P.STORAGE["adopt_gen"] = gen
+        finally:
+            P.set_moving(False)
+        for t in threading.enumerate():
+            if t.name == "write-after-move":
+                t.join(10)
+    assert (status("old"), status("new"), status("other")) == ("scoring", "error", "scoring")
+    P.STORAGE["adopt_gen"] = 5   # 沒在搬移：馬上寫
+    monkeypatch.setattr(P, "LIB", libs["old"])
+    takes._submit_score(sid, "t1")
+    notes[-1]()
+    assert status("old") == "error"
 
 
 def test_7_lead_fix_scan_stops_when_library_changed_while_waiting(app_module, monkeypatch, tmp_path):

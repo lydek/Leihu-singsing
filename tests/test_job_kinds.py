@@ -237,6 +237,30 @@ def test_redo_does_the_same_before_and_after_restart(env, app_module, steps, wan
     assert ran == want
 
 
+@pytest.mark.parametrize(("body", "change"), [
+    ({"steps": ["pitch", "lyrics"], "vocal_mode": "all"}, {"steps": ["pitch", "lyrics"], "vocal_mode": "lead"}),
+    ({"steps": ["lyrics"]}, "ja"),
+])
+def test_redo_with_another_choice_while_running_is_queued_again(env, app_module, body, change):
+    """重做到一半改了合唱模式或辨識語言再按一次：正在跑的是照舊的選擇做的，要另外排一次。沒改的不重複排。"""
+    P, jobs, _ran, _ = env
+    client, url = app_module.app.test_client(), f"/api/songs/{SID}/process"
+    press = lambda b: client.post(url, json=b).get_json()["job"]   # noqa: E731
+    first = press(body)
+    assert press(body) == first   # 還在排隊
+    [(jid, fn)] = jobs.pending
+    jobs.pending.clear()
+    jobs.state[jid]["status"] = "running"
+    fn(lambda *a, **k: None)
+    assert press(body) == first and not jobs.pending   # 正在做、選擇相同
+    if isinstance(change, str):
+        P.update_meta(P.LIB / SID, lyrics_language=change)
+        change = body
+    second = press(change)
+    assert second != first and [j for j, _ in jobs.pending] == [second]
+    assert press(change) == second   # 排著的還沒開始：用同一個
+
+
 @pytest.mark.parametrize("unfinished", [{"steps": {"import": True}}, {"separation": "dsp"}])
 def test_restored_unfinished_song_still_looks_for_lyrics(env, unfinished):
     """沒處理完（或 AI 分離失敗、改用聲像分離）的歌按「優先處理」後重開：照舊補做完順便找歌詞。"""
@@ -247,3 +271,66 @@ def test_restored_unfinished_song_still_looks_for_lyrics(env, unfinished):
     B._resubmit(SID, "separate,pitch")
     _run_only_job(jobs, "separate,pitch")
     assert ran == ["separate,pitch", "search", "prerender"]
+
+
+def test_high_quality_redo_with_another_choice_while_running_is_queued_again(env, monkeypatch):
+    """高品質重做也一樣：做到一半改了辨識語言再按一次，要另外排。"""
+    from leihu.web import common
+
+    P, jobs, _ran, _ = env
+    monkeypatch.setattr(P, "hq_ready", lambda: True)
+    monkeypatch.setattr(P, "hqv_ready", lambda: True)
+    monkeypatch.setattr(P, "process_song", lambda *a, **k: lambda report: None)
+    monkeypatch.setattr(common, "prerender_key", lambda sid: None)
+    first = common.queue_max(SID)
+    [(jid, fn)] = jobs.pending
+    jobs.pending.clear()
+    jobs.state[jid]["status"] = "running"
+    fn(lambda *a, **k: None)
+    assert common.queue_max(SID) == first and not jobs.pending
+    P.update_meta(P.LIB / SID, lyrics_language="ja")
+    assert common.queue_max(SID) != first and len(jobs.pending) == 1
+
+
+def test_score_cancelled_while_waiting_is_recorded(env, app_module):
+    """還在排隊就停止評分：錄音不能一直停在「評分中」。原本有成績的重新評分照舊。刪歌時一起取消的，歌照樣刪得掉。"""
+    P, jobs, _ran, _ = env
+    client, td = app_module.app.test_client(), P.LIB / SID / "takes"
+    td.mkdir(exist_ok=True)
+    for tid, status, want in (("t1", "scoring", "error"), ("t2", "done", "done")):
+        (td / f"{tid}.json").write_text(json.dumps({"id": tid, "status": status, "created": 1}), "utf-8")
+        (td / f"{tid}.wav").write_bytes(b"RIFF")
+        jid = client.post(f"/api/songs/{SID}/takes/{tid}/rescore", json={}).get_json()["job"]
+        assert jobs.cancel(jid)
+        assert json.loads((td / f"{tid}.json").read_text("utf-8"))["status"] == want
+    client.post(f"/api/songs/{SID}/takes/t2/rescore", json={})
+    assert client.delete(f"/api/songs/{SID}").status_code == 200
+
+
+def test_unfinished_song_pressed_again_while_running_is_not_queued_twice(env, app_module, monkeypatch):
+    """沒處理完的歌補做到一半，按「重新分離」：選擇沒變就是同一個，改了辨識語言才另外排。"""
+    from leihu.web import common
+
+    P, jobs, _ran, meta = env
+    meta(steps={"import": True})
+    monkeypatch.setattr(common, "_STARTED_WITH", {})
+    client = app_module.app.test_client()
+    press = lambda: client.post(f"/api/songs/{SID}/process", json={"steps": ["separate", "pitch"]}).get_json()["job"]   # noqa: E731
+    first = common.submit_unfinished(SID, ["separate", "pitch"])
+    [(jid, fn)] = jobs.pending
+    jobs.pending.clear()
+    jobs.state[jid]["status"] = "running"
+    fn(lambda *a, **k: None)
+    assert press() == first and not jobs.pending
+    P.update_meta(P.LIB / SID, lyrics_language="ja")
+    assert press() != first and len(jobs.pending) == 1
+
+
+def test_new_recording_cancelled_before_it_is_scored_is_an_error(env, app_module):
+    """剛上傳、還在排隊就停止評分：不能一直停在「評分中」。"""
+    import io
+
+    P, jobs, _ran, _ = env
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/takes", data={"file": (io.BytesIO(b"RIFF" + bytes(100)), "a.wav")}).get_json()
+    assert jobs.cancel(r["job"])
+    assert json.loads((P.LIB / SID / "takes" / f"{r['id']}.json").read_text("utf-8"))["status"] == "error"

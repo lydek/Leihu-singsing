@@ -1591,7 +1591,9 @@ def test_result_button_goes_to_that_take(page):
     _five_second_song(page, takes=takes)
     page.route(f"**/api/songs/{SID1}/takes", lambda r: r.fulfill(json={"id": "mine", "job": "e2erec"}))
     page.route("**/takes/mine", lambda r: r.fulfill(json=takes[1]))
-    page.route("**/api/jobs/e2erec", lambda r: r.fulfill(json={"id": "e2erec", "status": "done", "step": "", "progress": 1}))
+    waiting = [{"status": "scoring", "acc": None}]
+    page.route("**/api/jobs/e2erec", lambda r: r.fulfill(json={"id": "e2erec", "step": "排隊中", "progress": 0, "ahead": 1,
+                                                             "status": "queued" if waiting else "done"}))
     page.goto("/")
     expect = _expect()
     _open_song(page, SID1)
@@ -1600,7 +1602,11 @@ def test_result_button_goes_to_that_take(page):
     page.click("#rec-quick")
     expect(page.locator("#rec-quick")).to_contain_text("停止")
     page.wait_for_timeout(2500)
+    takes[1].update(waiting[0])
     page.click("#rec-quick")
+    expect(page.locator("#takes .take").nth(1)).to_contain_text("排隊中，前面還有 1 個工作")   # 還沒輪到評分
+    takes[1].update(status="done", acc=0.9)
+    waiting.clear()
     page.click("#rec-result")
     expect(page.locator("#rec-result")).to_have_text("看結果 90%")
     expect(page.locator("#takes .take").nth(1)).to_be_focused()

@@ -65,6 +65,67 @@ def test_to_front(q):
     assert [q.state[j]["song"] for j, _ in q.pending] == ["c", "a", "b"]
 
 
+def test_scoring_and_exports_do_not_wait_for_a_whole_batch(q):
+    """匯入一大批時錄音：評分、匯出只等正在處理的那首，不用等整批；彼此照順序，之後加入的歌排在後面。"""
+    _running(q, "now")
+    for s in "abc":
+        _add(q, s)
+    take = q.submit("take", "x", lambda report: None, label="t1")
+    q.submit("export", "y", lambda report: None, label="t1")
+    q.submit("take", "z", lambda report: None, label="t2")
+    _add(q, "d")
+    assert _order(q) == ["x", "y", "z", "a", "b", "c", "d"] and q.position(take) == 1
+
+
+def test_scoring_waits_for_the_same_song(q):
+    """這首自己排著重新處理：做完才評分，不會用到馬上要換掉的旋律。其他種類的工作不插隊。"""
+    for s in "aba":
+        _add(q, s)
+    _add(q, "c")
+    q.submit("take", "a", lambda report: None, label="t")
+    q.submit("storage", "", lambda report: None, label="move")
+    assert [(st["kind"], st["song"]) for st in (q.state[j] for j, _ in q.pending)] == [
+        ("process", "a"), ("process", "b"), ("process", "a"), ("take", "a"), ("process", "c"), ("storage", "")]
+
+
+def test_later_scoring_of_the_same_song_stays_behind_earlier_ones(q):
+    """同一首排著處理時連錄兩次再匯出：照送出的順序做，匯出才會用到剛評好的成績。"""
+    for s in "ab":
+        _add(q, s)
+    for kind, label in (("take", "t1"), ("take", "t2"), ("export", "t2")):
+        q.submit(kind, "a", lambda report: None, label=label)
+    assert [(st["kind"], st["song"], st["label"]) for st in (q.state[j] for j, _ in q.pending)][1:4] == [
+        ("take", "a", "t1"), ("take", "a", "t2"), ("export", "a", "t2")]
+    assert _order(q)[-1] == "b"
+
+
+@pytest.mark.parametrize("kind", ["process", "take", "export"])
+def test_scoring_does_not_wait_behind_a_cancelled_job_of_the_same_song(q, kind):
+    """停掉的工作還留在佇列後面：這首的評分不用排到它後面，等整批做完。"""
+    _running(q, "now")
+    for s in "bc":
+        _add(q, s)
+    if kind == "process":
+        old = _add(q, "a")
+    else:   # 使用者把它移到後面，再停掉
+        old = q.submit(kind, "a", lambda report: None, label="t0")
+        q.move(old, 1)
+        q.move(old, 1)
+    q.update(old, status="cancelled")
+    take = q.submit("take", "a", lambda report: None, label="t1")
+    assert q.position(take) == 1 and q.pending[0][0] == take
+
+
+def test_export_waits_for_an_earlier_score_behind_a_prioritized_song(q):
+    """重新評分還排著，別首按了「優先處理」：再匯出這首，也要等評好才做。"""
+    b, c = _add(q, "b"), _add(q, "c")
+    q.submit("take", "a", lambda report: None, label="t")
+    q.to_front(c)
+    q.submit("export", "a", lambda report: None, label="t")
+    assert [(st["kind"], st["song"]) for st in (q.state[j] for j, _ in q.pending)] == [
+        ("process", "c"), ("take", "a"), ("export", "a"), ("process", "b")] and q.position(b) == 3
+
+
 def test_position_counts_queued_ahead_and_running(q):
     a, b, c = (_add(q, s) for s in "abc")
     assert [q.position(j) for j in (a, b, c)] == [0, 1, 2]

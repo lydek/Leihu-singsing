@@ -784,6 +784,33 @@ globalThis.fetch = realFetch;
   globalThis.fetch = realFetch; globalThis.setTimeout = realSetTimeout;
 }
 
+// ---- 開歌途中評分完：工作輪詢那時通知的是上一首（或舊的清單），開好後錄音清單不能停在「評分中」
+{
+  const { pollJobs } = await import("../src/lib/jobs.ts");
+  const { MIC } = await import("../src/practice/mic.ts");
+  const json = (x: unknown) => new Response(JSON.stringify(x), { headers: { "content-type": "application/json" } });
+  for (const from of ["A", "B"]) {   // 重開同一首；從別首換過來
+    let status = "scoring", read = false, ready!: () => void;
+    const wait = new Promise<void>(r => (ready = r));
+    globalThis.fetch = (async (u: string) => {
+      if (u.startsWith("/api/status")) return json({ jobs: [{ id: "take" + from, kind: "take", song: "A", label: "t1", status: status === "done" ? "done" : "running", progress: 0 }] });
+      if (u.endsWith("/pitch")) { await wait; return json({ hop: .01, midi: [], notes: [] }); }
+      if (u.endsWith("/lyrics")) return json({ lrc: "" });
+      if (u.endsWith("/api/songs/A")) { read = true; return json({ id: "A", takes: [{ id: "t1", status }] }); }
+      return u.endsWith("/variant") ? new Response("", { status: 500 }) : json([]);
+    }) as any;
+    S.song = app.song = { id: from } as any; MIC.takes = [];
+    await pollJobs();
+    const open = openSong("A").catch(() => {});
+    while (!read) await tick();   // 讀到的是還在評分的
+    status = "done"; await pollJobs(); await tick();
+    ready(); await open;
+    for (let i = 0; i < 5; i++) await tick();
+    assert.deepEqual(MIC.takes.map((t: any) => t.status), ["done"], `從 ${from} 開 A`);
+  }
+  globalThis.fetch = realFetch;
+}
+
 // ---- 長歌詞換行後的逐字上色：整句當成接起來的一條，上面幾行全亮、目前這行亮到一半
 {
   const { wrapClip } = await import("../src/practice/engine.ts");
