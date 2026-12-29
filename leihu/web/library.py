@@ -149,9 +149,10 @@ def youtube_resolve():
     lines = body.get("lines") or []
     if not isinstance(lines, list):
         raise P.UserError("格式不正確")
+    gen = P.library_gen()   # fork：查完、確認時可能已經換了歌曲庫，見 _youtube_batch
     if isinstance(body.get("sheet"), list):   # 匯入的表單：每一列直接對應，不經過文字框
-        return jsonify(items=P.resolve_lines([], body["sheet"]))
-    return jsonify(items=P.resolve_lines([str(x) for x in lines]))
+        return jsonify(items=P.resolve_lines([], body["sheet"]), gen=gen)
+    return jsonify(items=P.resolve_lines([str(x) for x in lines]), gen=gen)
 
 
 @bp.post("/api/youtube/batch")
@@ -163,6 +164,8 @@ def youtube_batch():
 
 def _youtube_batch():
     body = json_body()
+    if body.get("gen") not in (None, P.library_gen()):   # fork：「更新資訊」記的是歌曲編號，另一個歌曲庫（例如備份）裡同編號的不能改
+        raise P.UserError("查完之後換過歌曲庫或重新開啟過程式，請重新查一次再加入")
     cat = body.get("category") or None
     if cat not in P.load_categories(strict=True):   # 讀不到就在建立歌曲前停下
         cat = None

@@ -209,7 +209,7 @@ def songlist_xlsx(rows: list[dict], show_key: bool) -> bytes:
 
 def _no_formula(s: str) -> str:
     """歌手、曲名、網址可能是別人給的（YouTube 標題、匯入的備份）：Excel 會把 = + - @ 開頭的當公式。KEY 欄的 +2、-3 不處理。"""
-    return "'" + s if s.startswith(("=", "+", "-", "@")) else s
+    return "'" + s if s.lstrip().startswith(("=", "+", "-", "@")) else s   # 前面有空白、Tab 也算
 
 
 def songlist_csv(rows: list[dict]) -> bytes:

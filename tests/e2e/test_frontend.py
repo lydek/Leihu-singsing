@@ -3275,7 +3275,7 @@ def test_batch_keeps_what_was_pasted_while_adding(page):
     """Codex 審查：加入下載佇列還沒回來時，又從歌曲庫貼了另一份歌單：回來時不能把新貼的清掉、關掉對話框。
     剛關掉就又打開：上一次的 close 事件晚到，也不能把新開的關掉。"""
     expect, held = _expect(), []
-    page.route("**/api/youtube/resolve", lambda r: r.fulfill(json={"items": [{"url": "u", "title": "歌", "duration": 200}]}))
+    page.route("**/api/youtube/resolve", lambda r: r.fulfill(json={"items": [{"url": "u", "title": "歌", "duration": 200}], "gen": 7}))
     page.route("**/api/youtube/batch", lambda r: held.append(r))
     page.goto("/")
     expect(page.locator(".song").first).to_be_visible()
@@ -3292,7 +3292,9 @@ def test_batch_keeps_what_was_pasted_while_adding(page):
             page.fill("#yt-url", new)
             page.locator("#yt-url").press("Enter")
             expect(text).to_have_value(new)
-        _next(page, held).fulfill(json={"added": 1, "updated": 0, "skipped": 0})
+        adding = _next(page, held)
+        assert adding.request.post_data_json["gen"] == 7   # 哪個歌曲庫查的：換掉的話伺服器會擋下
+        adding.fulfill(json={"added": 1, "updated": 0, "skipped": 0})
         expect(page.locator(".batch-item")).to_have_count(0)
         if new:
             expect(dlg).to_be_visible()
@@ -4050,3 +4052,76 @@ def test_closing_the_song_menu_cancels_the_pending_delete(page):
     more.click()
     expect(delete).to_have_text("刪除", timeout=1000)   # 3 秒內：不是等它自己取消的
     page.keyboard.press("Escape")
+
+
+def test_export_song_list_twice_saves_one_file(page):
+    """連按兩下「匯出」只匯出一份：還沒存完時按鈕不能按。"""
+    sent = []
+
+    def export(route):
+        sent.append(1)
+        page.wait_for_timeout(300)
+        route.fulfill(json={"count": 2, "file": "x"})
+
+    page.route("**/api/export/songlist", export)
+    page.goto("/")
+    _expect()(page.get_by_text(SONGS[SID1]).first).to_be_visible()
+    page.evaluate("document.getElementById('export-open').click()")
+    page.dblclick("#ex-go")
+    _expect()(page.locator("#export-dlg")).to_be_hidden()
+    assert len(sent) == 1
+
+
+@pytest.mark.parametrize("button", ["exp-go", "sl-save", "sl-xlsx"])
+def test_export_buttons_clicked_twice_save_one_file(page, button):
+    """匯出歌詞、直播歌單的文字檔和 Excel：連按兩下只存一份，存完可以再按。"""
+    sent, wait = [], [300]
+
+    def export(route):
+        sent.append(1)
+        if wait[0]:
+            page.wait_for_timeout(wait[0])
+        route.fulfill(json={"ok": True, "path": "x", "file": "x"})
+
+    page.route("**/api/export/setlist", export)
+    page.route("**/lyrics/export", export)
+    page.goto("/")
+    if button == "exp-go":
+        _open_song(page, SID1)
+        page.click("#adj-btn")
+        page.click("#lyr-tab-text")
+    else:
+        page.click("#lib-more-btn")
+        page.click("#lib-setlist")
+    for delay in (300, 0):   # 0：第二下之前就存好了，按鈕已經又能按
+        wait[0] = delay
+        sent.clear()
+        page.dblclick(f"#{button}", delay=0 if delay else 60)
+        _expect()(page.locator(f"#{button}")).to_be_enabled()
+        page.wait_for_timeout(100)
+        assert len(sent) == 1, delay
+
+
+def test_storage_move_done_before_a_reload_is_not_announced_again(page):
+    """歌曲庫早就搬完、重新整理頁面：不再跳一次「搬移完成」。開著的時候搬完的照樣通知。"""
+    job = {"id": "mv1", "kind": "storage", "status": "done", "song": "", "label": "move", "step": "", "progress": 1}
+    jobs = [job]
+    page.route("**/api/status*", lambda r: r.fulfill(json={**r.fetch().json(), "jobs": jobs}))
+    page.goto("/")
+    _expect()(page.get_by_text(SONGS[SID1]).first).to_be_visible()
+    page.wait_for_timeout(1500)
+    _expect()(page.locator("#toast")).not_to_contain_text("搬移完成")
+    jobs.append({**job, "id": "mv2", "status": "running"})
+    page.wait_for_timeout(1500)
+    jobs[1] = {**job, "id": "mv2"}
+    _expect()(page.locator("#toast")).to_contain_text("搬移完成", timeout=10_000)
+
+
+def test_font_choice_survives_a_failed_settings_request(page):
+    """開頁時讀設定失敗（伺服器回 500）：沿用上次選的字體，不要改回預設。"""
+    page.add_init_script("localStorage.setItem('font', '\"sans\"')")
+    page.route("**/api/config", lambda r: r.fulfill(status=500, json={"error": "x"}))
+    page.goto("/")
+    _expect()(page.get_by_text(SONGS[SID1]).first).to_be_visible()
+    assert page.evaluate("document.documentElement.dataset.font") == "sans"
+    page.errors.clear()   # 故意回的 500，瀏覽器會印一行

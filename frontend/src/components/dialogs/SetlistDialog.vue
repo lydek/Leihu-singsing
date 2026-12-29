@@ -12,6 +12,7 @@ type Item = { t: number; s?: number; title: string; artist?: string; key?: numbe
 const SL = reactive({ file: "", loaded: "", data: null as null | { items: Item[]; started?: number }, hist: [] as { file: string; started: number; count: number; current?: boolean }[] });
 const mode = ref("list"), start = ref(""), picked = ref<number[]>([]);
 const textEl = ref<HTMLTextAreaElement>();
+const busy = ref(false);   // 正在匯出：連按兩次會多存一份
 const { armed, confirm2, reset } = useArm();
 watch([() => SL.loaded, picked, () => DLG.setlist], reset, { deep: true });   // 換了場次、勾選或關掉視窗，要重新確認
 
@@ -103,13 +104,19 @@ async function copy() {
   try { await navigator.clipboard.writeText(text.value); toast("已複製", 1500); }
   catch { textEl.value!.select(); document.execCommand("copy"); toast("已複製", 1500); }
 }
-async function save() {
+async function save(e: MouseEvent) {
+  if (e.detail > 1) return;   // 同 exportLyrics：連按兩下只存一份
+  busy.value = true;
   try { await api("/api/export/setlist", { json: { file: SL.loaded, text: text.value, kind: mode.value } }); toast("已存到「下載\\雷虎練唱台」", 3000); }
   catch (e: any) { toast(e.message); }
+  finally { busy.value = false; }
 }
-async function xlsx() {
+async function xlsx(e: MouseEvent) {
+  if (e.detail > 1) return;
+  busy.value = true;
   try { await api("/api/export/setlist", { json: { file: SL.loaded, format: "xlsx", start: slStart() } }); toast("已存到「下載\\雷虎練唱台」", 3000); }
   catch (e: any) { toast(e.message); }
+  finally { busy.value = false; }
 }
 async function newSession() {
   if (!confirm2("new")) return;
@@ -138,7 +145,7 @@ async function newSession() {
       </div>
       <p v-show="mode === 'chapters'" id="sl-hint" class="hint">開台時間是影片的 00:00。預設是第一首歌開始的時間，請改成實際開台（影片開始）的時間；YouTube 要至少 3 段、每段 10 秒以上才會顯示章節。</p>
       <textarea ref="textEl" id="sl-text" aria-label="歌單文字" rows="8" readonly :value="text"></textarea>
-      <div class="row"><button id="sl-copy" class="primary" @click="copy">複製文字</button><button id="sl-save" class="ghost" @click="save">存成文字檔</button><button id="sl-xlsx" class="ghost" @click="xlsx">匯出 Excel</button>
+      <div class="row"><button id="sl-copy" class="primary" @click="copy">複製文字</button><button id="sl-save" class="ghost" :disabled="busy" @click="save">存成文字檔</button><button id="sl-xlsx" class="ghost" :disabled="busy" @click="xlsx">匯出 Excel</button>
         <button id="sl-new" class="ghost danger" @click="newSession">{{ armed === "new" ? "確定開始新的一場？" : "開始新的一場" }}</button>
         <span class="spacer"></span><button id="sl-close" class="ghost" @click="DLG.setlist = false">關閉</button></div>
   </ModalDialog>

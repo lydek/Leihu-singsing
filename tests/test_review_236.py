@@ -62,6 +62,25 @@ def test_1_adopt_cancels_queued_key_and_compact_jobs(queues, monkeypatch, app_mo
     assert P.STORAGE["adopt_gen"] == gen + 1
 
 
+def test_1_unfinished_songs_are_resumed_in_the_new_library(queues, monkeypatch, app_module, tmp_path):
+    """全部暫停後改用另一份同編號的歌曲庫：排隊的補做工作會取消，但沒處理完的歌在新歌曲庫照樣補排。"""
+    import pipeline as P
+    from leihu.web import background as B
+
+    jobs, _ = queues
+    monkeypatch.setattr(P, "list_songs", lambda: [{"id": SID, "created": 1, "steps": {"import": True}}])
+    monkeypatch.setattr(P, "adopt_storage", lambda path: {"library": str(tmp_path)})
+    tried: set = set()
+    assert B._unfinished_scan(tried) == 1 and B._unfinished_scan(tried) == 0
+    (old,) = [j["id"] for j in jobs.of_song(SID)]
+    assert app_module.app.test_client().post("/api/storage/adopt", json={"path": "D:/x"}).status_code == 200
+    assert jobs.state[old]["status"] == "cancelled"
+    assert B._unfinished_scan(tried) == 1
+    (new,) = [j for j in jobs.active() if j["song"] == SID]
+    jobs.cancel(new["id"])   # 換完之後使用者自己按停止的：不再自動排
+    assert B._unfinished_scan(set()) == 0
+
+
 def test_1_adopt_refuses_while_move_is_queued(queues, monkeypatch, app_module):
     import pipeline as P
 

@@ -225,6 +225,7 @@ def test_pages_cannot_be_framed(client, path):
     r = client.get(path)
     assert r.headers["X-Frame-Options"] == "DENY"
     assert r.headers["Content-Security-Policy"] == "frame-ancestors 'none'"
+    assert r.headers["X-Content-Type-Options"] == "nosniff"
 
 
 def test_overlay_can_still_be_embedded(client):

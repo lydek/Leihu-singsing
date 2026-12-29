@@ -358,6 +358,7 @@ class Jobs:
         # fork（D6）：wait_for(狀態) 為真的工作先跳過、做後面的。會拿另一條佇列的鎖：
         # 兩條佇列要同時拿鎖時，一律先拿有 wait_for 的這條，不會互等
         self.wait_for = wait_for
+        self._old_lib: set[str] = set()   # fork：換歌曲庫之前結束的工作（forget_touched）
         self.frozen = False   # fork（69）：搬移歌曲庫中不開始新的工作（不寫進設定，和全部暫停不同）
         self._on_cancel: dict = {}   # fork（69）：排隊中被取消時要呼叫的收尾
         if live_safe:
@@ -592,8 +593,13 @@ class Jobs:
     def touched_songs(self) -> set:
         """排隊中、執行中、這次開程式被取消或按了停止的工作的歌（背景自動排工作時跳過這些）。"""
         with self.lock:
-            return {j["song"] for j in self.state.values()
-                    if j["status"] in ("queued", "running", "cancelled") or j.get("cancel")}
+            return {j["song"] for k, j in self.state.items() if k not in self._old_lib
+                    and (j["status"] in ("queued", "running", "cancelled") or j.get("cancel"))}
+
+    def forget_touched(self) -> None:
+        """fork：換成另一個歌曲庫。到現在為止結束的是舊歌曲庫的歌，同編號的不是這首：touched_songs 不再算。"""
+        with self.lock:
+            self._old_lib = {k for k, j in self.state.items() if j["status"] not in ("queued", "running")}
 
     def in_order(self) -> list[dict]:
         """執行中的，再來是排隊中的（照目前順序）：狀態的複本。"""

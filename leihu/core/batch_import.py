@@ -48,6 +48,7 @@ BATCH_MAX = 1000   # 一次最多幾首（表單可能有好幾百首）
 
 
 def _ydl():
+    _wait_ytdlp(lambda *a: None)   # fork：背景正在更新 yt-dlp 時先等它，換檔案的途中載入會失敗
     import yt_dlp
     return yt_dlp.YoutubeDL({"quiet": True, "no_warnings": True, "skip_download": True,
                              "extract_flat": "in_playlist", "socket_timeout": 20})
@@ -149,7 +150,7 @@ def resolve_lines(lines: list, rows=None) -> list[dict]:
 
 def _unescape_formula(s: str) -> str:
     """匯出 CSV 時 = + - @ 開頭的歌手、曲名前面加了 '（exporter.songlist_csv），匯回來時拿掉。"""
-    return s[1:] if len(s) > 1 and s[0] == "'" and s[1] in "=+-@" else s
+    return s[1:] if s[:1] == "'" and s[1:].lstrip().startswith(("=", "+", "-", "@")) else s
 
 
 SHEET_MAX_COLS = 100   # 歌單只用到前面幾欄

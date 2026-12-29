@@ -1,5 +1,6 @@
 # 從 pipeline.py 搬出。
 # pipeline._load_part 把這個檔案載入 pipeline 的命名空間，等於這段程式寫在 pipeline.py 裡；不能單獨 import。
+from concurrent.futures import ThreadPoolExecutor
 
 
 def process_song(song_id: str, steps: list[str], cfg_override: dict | None = None):
@@ -92,16 +93,12 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
     return run
 
 
-_LYRICS_POOL = None
-_EARLY_POOL = None
+_LYRICS_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lyrics-search")   # 一次一首
+_EARLY_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lyrics-early")
 
 
 def _early_lyrics(meta: dict):
     """在背景先上網搜尋歌詞（只抓資料，不需要分離結果）。回傳 Future。"""
-    global _EARLY_POOL
-    from concurrent.futures import ThreadPoolExecutor
-    if _EARLY_POOL is None:
-        _EARLY_POOL = ThreadPoolExecutor(max_workers=2, thread_name_prefix="lyrics-early")
     return _EARLY_POOL.submit(fetch_candidates, meta, "", None, 45)
 
 
@@ -153,11 +150,6 @@ def _apply_early_lyrics(d: Path, cfg: dict, fut, report) -> bool:
 def search_lyrics_later(d: Path, cfg: dict, apply_first: bool = False) -> None:
     """在背景依序搜尋線上歌詞（一次一首），結果出來後歌曲庫會標「有線上歌詞可選」。
     apply_first：沒有自動辨識的歌，直接套用最符合的第一個版本。"""
-    global _LYRICS_POOL
-    from concurrent.futures import ThreadPoolExecutor
-    if _LYRICS_POOL is None:
-        _LYRICS_POOL = ThreadPoolExecutor(max_workers=1, thread_name_prefix="lyrics-search")
-
     gen = library_gen()   # 排隊期間切換到另一份歌曲庫（可能有同編號的歌）：不寫進那份
 
     def run():

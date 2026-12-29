@@ -184,6 +184,29 @@ def test_ytdlp_upgrade_installs_only_the_wheel(app_module, monkeypatch):
     assert "--no-deps" in cmd   # 不連帶更新其他套件（yt-dlp 本身沒有必要的相依套件）
 
 
+def test_ytdlp_upgrade_can_be_cancelled_without_killing_pip(app_module, monkeypatch):
+    """按了停止不用等 pip（最長 5 分鐘）；pip 自己裝完，下一首接著等同一個，不同時跑兩個。"""
+    import subprocess
+    import threading
+
+    import pipeline as P
+
+    runs, go = [], threading.Event()
+    monkeypatch.setattr(P, "NO_BACKGROUND", False)
+    monkeypatch.setattr(subprocess, "run", lambda cmd, **k: (runs.append(cmd), go.wait(10)))
+
+    def stop(*a):
+        raise P.JobDeferred()
+
+    try:
+        with pytest.raises(P.JobDeferred):
+            P._upgrade_ytdlp(stop)
+        P._upgrade_ytdlp(lambda *a: go.set())
+    finally:
+        go.set()
+    assert len(runs) == 1
+
+
 def test_reading_packages_are_wheels_only(app_module, monkeypatch):
     """拼音套件、日文讀音字典：同樣只裝 wheel，不執行原始碼套件的建置腳本。"""
     import subprocess
@@ -248,6 +271,10 @@ def test_touched_songs_and_order(q):
     add("z", "s6", "done", cancel=True)
     assert jobs.touched_songs() == {"s1", "s2", "s3", "s4", "s6"}
     assert [j["id"] for j in jobs.in_order()] == ["r", "p1", "p2"]
+    jobs.forget_touched()   # 換了歌曲庫：之前取消的不算，還在排隊、處理中的照算，之後取消的也算
+    assert jobs.touched_songs() == {"s1", "s2", "s3"}
+    add("w", "s7", "cancelled")
+    assert jobs.touched_songs() == {"s1", "s2", "s3", "s7"}
     jobs.in_order()[0]["status"] = "改了"   # 回傳複本，改了不影響佇列
     assert jobs.state["r"]["status"] == "running"
     assert jobs.any_running()

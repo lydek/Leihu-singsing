@@ -551,3 +551,35 @@ def test_o14_install_ps1_download_flow(tmp_path, fn, url, sha):
     assert run(good) == "ok 1 True"
     got = run(b"tampered")
     assert got.startswith("fail 2 False | "), got  # 重下一次，還是不符就停止，檔案刪掉（不會被執行）
+
+
+def test_batch_import_is_refused_after_switching_library(batch, app_module, monkeypatch):
+    """「更新資訊」記的是歌曲編號：查完後換到另一個歌曲庫（例如備份），不能改到那邊同編號的歌。"""
+    import pipeline as P
+    from leihu.web import library
+
+    changed = []
+    monkeypatch.setattr(library, "apply_sheet", lambda sid, *a: changed.append(sid))
+    monkeypatch.setattr(library, "prerender_key", lambda sid: None)
+    monkeypatch.setattr(P, "resolve_lines", lambda *a: [])
+    client = app_module.app.test_client()
+    gen = client.post("/api/youtube/resolve", json={"lines": ["x"]}).get_json()["gen"]
+    body = {"items": [{"url": "https://www.youtube.com/watch?v=abcdefghijk", "update": "samesongid", "sheet": {"song": "a"}}], "gen": gen}
+    assert client.post("/api/youtube/batch", json=body).get_json()["updated"] == 1
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", gen + 1)
+    r = client.post("/api/youtube/batch", json=body)
+    assert r.status_code == 400 and "換過歌曲庫或重新開啟過程式" in r.get_json()["error"]
+    assert changed == ["samesongid"]
+
+
+def test_library_number_is_not_reused_after_a_restart():
+    """接用一次加 1、從 0 開始的話，重開後會和重開前畫面上記的一樣，擋不住另一個歌曲庫的清單。"""
+    import subprocess
+    import sys
+
+    import pipeline as P
+
+    # 兩次啟動的時間一樣（電腦校時往回調）也不能一樣，接用過幾次之後也不能碰到
+    code = "import time; time.time = lambda: 1e9; import pipeline as P; print('gen', P.library_gen())"
+    a, b = (int(subprocess.run([sys.executable, "-c", code], cwd=P.ROOT, capture_output=True, text=True).stdout.split("gen ")[-1]) for _ in range(2))
+    assert abs(a - b) > 1000 and max(a, b) < 2 ** 53 - 1000   # 畫面用 JavaScript 的數字送回來

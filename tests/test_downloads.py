@@ -26,6 +26,8 @@ if mode == "flood":   # 錯誤訊息寫滿 stderr 的管線緩衝區，之後才
     sys.stderr.write("x" * 300_000 + "\n"); sys.stderr.flush()
     print("TITLE 測試歌曲", flush=True)
     open(out, "wb").write(b"RIFF")
+elif mode == "fail":
+    sys.exit("ERROR: 網站改版了")
 else:                 # 一直下載不完；每 0.1 秒寫一次心跳，停了就代表行程結束了
     beat = os.environ["FAKE_YTDLP_BEAT"]
     open(beat, "w").write(str(time.time()))
@@ -48,7 +50,6 @@ def fake_ytdlp(tmp_path, monkeypatch, app_module):
     monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fake"))
     monkeypatch.setenv("FAKE_YTDLP_BEAT", str(tmp_path / "beat"))
     monkeypatch.setattr(P, "ffmpeg_path", lambda: sys.executable)
-    monkeypatch.setattr(P, "_upgrade_ytdlp", lambda: None)
     d = tmp_path / "song"
     d.mkdir()
     (d / "meta.json").write_text(json.dumps({"id": "ytsong0001"}), "utf-8")
@@ -59,6 +60,56 @@ def _beating(path, wait=1.0) -> bool:
     before = path.read_text()
     time.sleep(wait)
     return path.read_text() != before
+
+
+def test_download_waits_for_a_background_update_and_can_stop_waiting(fake_ytdlp, monkeypatch):
+    """下載失敗、正在更新 yt-dlp 時按停止：馬上停。下一首開始時 pip 還在換檔案（這時找不到 yt-dlp）：先等它裝完。"""
+    import importlib.util
+
+    import pipeline as P
+
+    installed, find = threading.Event(), importlib.util.find_spec
+    monkeypatch.setenv("FAKE_YTDLP_MODE", "fail")
+    monkeypatch.setattr(P, "NO_BACKGROUND", False)
+    monkeypatch.setattr(P, "_pip_ytdlp", lambda: installed.wait(20))
+    url, updating = "https://youtu.be/abcdefghijk", []
+
+    def stop(step, _p):
+        if step == "正在更新 yt-dlp":
+            raise P.JobDeferred("停止")
+
+    def go_on(step, _p):
+        if step == "正在更新 yt-dlp":
+            updating.append(step)
+            installed.set()
+
+    try:
+        with pytest.raises(P.JobDeferred):
+            P.step_youtube(fake_ytdlp, url, stop)
+        monkeypatch.setattr(importlib.util, "find_spec",
+                            lambda name, *a: None if name == "yt_dlp" and not installed.is_set() else find(name, *a))
+        with pytest.raises(P.UserError, match="YouTube 下載失敗"):   # 不是「沒有安裝 yt-dlp」
+            P.step_youtube(fake_ytdlp, url, go_on)
+    finally:
+        installed.set()
+    assert updating
+
+
+def test_batch_lookup_waits_for_a_background_update(app_module, monkeypatch):
+    """背景正在更新 yt-dlp（換檔案的途中載入不了）：批次加入的查詢先等它裝完。"""
+    import sys
+    import types
+
+    import pipeline as P
+
+    def install():
+        time.sleep(0.2)
+        monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=lambda opts: "新版"))
+
+    monkeypatch.setitem(sys.modules, "yt_dlp", None)   # 載入會丟 ModuleNotFoundError
+    monkeypatch.setitem(P._YTDLP_UP, "thread", threading.Thread(target=install))
+    P._YTDLP_UP["thread"].start()
+    assert P._ydl() == "新版"
 
 
 def test_s8_stderr_flood_does_not_deadlock(fake_ytdlp, monkeypatch):

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import shutil
+import time
 
 import numpy as np
 import pytest
@@ -342,6 +343,28 @@ def test_b4_cancel_survives_a_failed_prefetch(queued, monkeypatch, error):
     assert _meta(queued)["dl_cancelled"] is True
 
 
+def test_prefetch_stops_soon_after_cancel(queued, monkeypatch):
+    """預先下載不在佇列裡，按了取消要自己停：不然繼續下載到完，期間也不能刪這首歌。下載到一半的檔案一起刪掉。"""
+    import pipeline as P
+
+    monkeypatch.setitem(P.YT_PAUSE, "on", False)
+
+    def step_youtube(d, url, report):
+        (d / "original.webm.part").write_bytes(b"x")
+        report("下載中", 0.02)
+        P.set_dl_state(d, "cancelled")
+        t0 = time.monotonic()
+        while time.monotonic() - t0 < 10:
+            report("下載中", 0.03)
+            time.sleep(0.05)
+        pytest.fail("取消後下載沒有停")
+
+    monkeypatch.setattr(P, "step_youtube", step_youtube)
+    assert P.prefetch_youtube(SID) is False
+    assert _meta(queued)["dl_state"] == "cancelled"
+    assert not list(queued.glob("original.*"))
+
+
 def test_f6_prefetch_stops_when_library_move_starts(queued, monkeypatch):
     import pipeline as P
 
@@ -565,6 +588,7 @@ def test_l3_csv_formulas_are_escaped_and_survive_reimport(app_module):
 
     rows = [{"artist": "+歌手", "title": '=HYPERLINK("x")', "key": "-3", "category": "", "url": ""},
             {"artist": "@a", "title": "-b", "key": "+2", "category": "", "url": "=1+1"}]
+    assert exporter._no_formula("\t=1+1") == "'\t=1+1" and exporter._no_formula(" +1") == "' +1"   # 前面有空白、Tab 也算
     data = exporter.songlist_csv(rows)
     text = data.decode("utf-8-sig")
     assert "'+歌手" in text and "'=HYPERLINK" in text and "'@a" in text and "'-b" in text
