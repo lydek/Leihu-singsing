@@ -240,7 +240,6 @@ def mixdown(sid):
         raise P.UserError("所有音軌都是靜音，沒有東西可以匯出")
     fmt = "wav" if body.get("fmt") == "wav" else "mp3"
     meta = P.read_meta(d)
-    norm = P.norm_gain_db(meta, gains) if body.get("norm") else 0.0
     kname = f"KEY{key:+d}" if key else "原調"
     sname = f"_{int(round(speed * 100))}%" if abs(speed - 1) > 1e-3 else ""
     vname = "伴奏" if gains["lead"] == 0 else "混音"
@@ -266,7 +265,9 @@ def mixdown(sid):
             y = y.T if y.shape[1] == 2 else np.repeat(y.T, 2, 0)
             parts.append(y * g)
         n = min(p.shape[1] for p in parts)
-        mix = sum(p[:, :n] for p in parts) * (10 ** (norm / 20))
+        mix = sum(p[:, :n] for p in parts)
+        if body.get("norm"):   # fork：輪到時才算：排隊期間重新分離過，響度就不一樣了（沒變的話不會重量）
+            mix = mix * 10 ** (P.norm_gain_db(P.measure_stem_loudness(d), gains) / 20)
         mix = SH.peak_limit(mix, sr)
         report("輸出檔案", 0.7)
         out.parent.mkdir(parents=True, exist_ok=True)
@@ -285,10 +286,10 @@ _LOUD_BUSY: set = set()
 _LOUD_LOCK = threading.Lock()
 
 
-def _refresh_loudness(sid: str) -> bool:
-    """分軌改寫過、響度還是舊的：在背景重算。回傳是不是正在重算。"""
-    d = P.song_dir(sid)
-    if P.read_meta(d).get("combo_lufs_sig") == P._stems_sig(d):
+def _refresh_loudness(sid: str, meta: dict) -> bool:
+    """meta 裡的響度是分軌改寫以前的：在背景重算，回傳 True。看要回給畫面的那一份 meta：
+    重讀的話，中間剛好算完會說成是新的，畫面卻拿到舊數字。"""
+    if meta.get("combo_lufs_sig") == P._stems_sig(P.song_dir(sid)):
         return False
     with _LOUD_LOCK:   # fork：同時開兩次也只算一次
         if sid in _LOUD_BUSY:
@@ -331,9 +332,18 @@ def song(sid):
             meta = P.measure_loudness(d)   # 舊歌曲第一次開啟時補量響度（約 1 秒）
         if w and meta.get("steps", {}).get("separate"):
             if not meta.get("combo_lufs"):
-                meta = P.measure_stem_loudness(d)   # 各音軌組合的響度（只算一次）
+                with _LOUD_LOCK:   # fork：背景正在量這首：不同時再量一次，畫面會等它量好
+                    busy = sid in _LOUD_BUSY
+                    _LOUD_BUSY.add(sid)
+                if busy:
+                    meta["loudness_stale"] = True
+                else:
+                    try:
+                        meta = P.measure_stem_loudness(d)   # 各音軌組合的響度（只算一次）
+                    finally:
+                        _LOUD_BUSY.discard(sid)
             else:
-                meta["loudness_stale"] = _refresh_loudness(sid)   # 分軌後來變過：先用原本的數字開歌，在背景重算，不讓使用者等
+                meta["loudness_stale"] = _refresh_loudness(sid, meta)   # 分軌後來變過：先用原本的數字開歌，在背景重算，不讓使用者等
     meta["norm_gain_db"] = P.norm_gain_db(meta)
     meta["norm_target"] = P.TARGET_LUFS
     meta["norm_range"] = [P.NORM_MIN_DB, P.NORM_MAX_DB]

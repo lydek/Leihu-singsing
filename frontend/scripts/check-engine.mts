@@ -14,7 +14,7 @@ const devices = Object.assign(new EventTarget(), {
       .map(d => outputs.names ? d : { ...d, label: "" });   // names：還沒允許麥克風時看不到名稱
   } });
 Object.defineProperty(globalThis, "navigator", { configurable: true, value: { mediaDevices: devices } });
-const { ac, setOutputs, changeVariant, fonts, frame, openSong, pause, play, playbackStep, playbackTick, S, setLeadPrivate } = await import("../src/practice/engine.ts");
+const { ac, setOutputs, changeVariant, fonts, frame, openSong, pause, play, playbackStep, playbackTick, S, setLeadPrivate, waitLoudness } = await import("../src/practice/engine.ts");
 const { flushLyrics, LYR_SAVING, saveLyricsSoon } = await import("../src/practice/lyricsPanel.ts");
 const { DRAW, drawSong, LIVE, queueAtEnd, queueNext } = await import("../src/practice/live.ts");
 const { bumpLibGen, LIB } = await import("../src/lib/library.ts");
@@ -791,6 +791,62 @@ globalThis.fetch = realFetch;
   assert.equal(wrapClip(rows, 0.25), "polygon(0 -1em, 50.0px -1em, 50.0px -1em, 50.0px 30.0px, 0 30.0px)");
   assert.equal(wrapClip(rows, 0.8125), "polygon(0 -1em, 100% -1em, 100% 30.0px, 60.0px 30.0px, 60.0px calc(100% + .3em), 0 calc(100% + .3em))");
   assert.equal(wrapClip(rows, 1), "none");
+}
+
+// ---- 開歌時響度是舊的：會去問算好了沒，換上新的數字；不是舊的就不問（2.4.5）
+for (const stale of [true, false]) {
+  let asked = 0;
+  const body = (url: string) => (url.endsWith("/pitch") ? { hop: 0.01, midi: [], notes: [] } : url.endsWith("/lyrics") ? { lrc: "", auto: false }
+    : url.endsWith("/loudness") ? (asked++, { busy: false, combo_lufs: { "111": -9 } })
+    : { id: "loud", title: "響度", loudness_stale: stale, combo_lufs: { "111": -20 } });
+  globalThis.fetch = (async (url: string) => new Response(JSON.stringify(body(url)), { headers: { "content-type": "application/json" } })) as any;
+  globalThis.setTimeout = ((f: () => void, ms: number) => (ms === 2000 || ms === 700 ? (setImmediate(f), 0) : realSetTimeout(f, ms))) as any;
+  S.song = null; S.playing = false;
+  openSong("loud").catch(() => {});
+  for (let i = 0; i < 20; i++) await tick();
+  assert.equal(app.song?.id, "loud");
+  assert.deepEqual([asked, app.song!.combo_lufs], stale ? [1, { "111": -9 }] : [0, { "111": -20 }]);
+  globalThis.fetch = realFetch; globalThis.setTimeout = realSetTimeout;
+}
+
+// ---- 音量標準化用哪一種音軌組合（和 pipeline._combo_key 相同的案例：tests/test_mixdown.py）
+{
+  const { comboKey } = await import("../src/practice/engine.ts");
+  app.song = { id: "vol", combo_lufs: { "100": -15, "010": -45, "001": -15.2, "110": -15, "101": -12.1, "011": -15, "111": -12 } } as any;
+  const vol = S.vol, priv = S.leadPrivate;
+  S.leadPrivate = false;
+  for (const [lead, back, inst, want] of [[0, 1, .5, "011"], [0, 1, .45, "011"], [0, 1, .01, "011"], [0, 1, 0, "010"], [.25, .9, 1, "011"], [.45, 1, .45, "011"], [.4, .4, .4, "000"]] as const) {
+    S.vol = { lead, back, inst } as any;
+    assert.equal(comboKey(), want, `${lead}/${back}/${inst}`);
+  }
+  S.leadPrivate = true; S.vol = { lead: 1, back: 1, inst: 1 } as any;
+  assert.equal(comboKey(), "011");   // 原唱只給我聽：觀眾聽不到，不算
+  S.vol = vol; S.leadPrivate = priv;
+}
+
+// ---- 響度正在重算：等到算好才換上新的數字；等的期間換了歌就不寫（2.4.5）
+{
+  let left = 2, asked = 0;
+  globalThis.setTimeout = ((f: () => void) => setImmediate(f)) as any;
+  globalThis.fetch = (async (url: string) => { if (!url.endsWith("/loudness")) return new Response("{}"); asked++; return new Response(JSON.stringify(left-- > 0 ? { busy: true } : { busy: false, combo_lufs: { "111": -9 } }),
+    { headers: { "content-type": "application/json" } }); }) as any;
+  const song = (id: string) => { S.song = app.song = { id, combo_lufs: { "111": -20 } } as any; };
+  song("a"); await waitLoudness("a");
+  assert.deepEqual([asked, app.song!.combo_lufs], [3, { "111": -9 }]);
+  // 正在播：聲音也要跟著換成新的音量，不能只換數字
+  const bus = S.bus, vol = S.vol, normVol = S.normVol, gains: number[] = [];
+  S.bus = { context: { currentTime: 0 }, gain: { cancelScheduledValues() {}, setTargetAtTime: (v: number) => gains.push(v) } } as any;
+  S.vol = { lead: 1, back: 1, inst: 1 } as any; S.normVol = true;
+  left = 0; S.song = app.song = { id: "a", norm_target: -16, combo_lufs: { "111": -20 } } as any;
+  await waitLoudness("a");
+  assert.deepEqual(gains.map(g => +g.toFixed(3)), [+(10 ** ((-16 - -9) / 20)).toFixed(3)]);
+  S.bus = bus; S.vol = vol; S.normVol = normVol; asked = 3;
+  left = 0; song("a"); const wait = waitLoudness("a"); song("b"); await wait;
+  assert.deepEqual([asked, app.song!.combo_lufs], [3, { "111": -20 }]);
+  left = 0; song("a");   // 已經問出去、回來前才換歌
+  globalThis.fetch = (async () => { song("b"); return new Response('{"busy":false,"combo_lufs":{"111":-9}}', { headers: { "content-type": "application/json" } }); }) as any;
+  await waitLoudness("a"); assert.deepEqual(app.song!.combo_lufs, { "111": -20 });
+  globalThis.setTimeout = realSetTimeout; globalThis.fetch = realFetch;
 }
 
 console.log("引擎檢查通過");

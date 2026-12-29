@@ -169,6 +169,39 @@ def test_norm_uses_combo_loudness_of_open_stems(song, export):
     assert _level(y) == pytest.approx((0.04 + 0.5) * 10 ** (4 / 20), abs=TOL)
 
 
+def test_equally_loud_stems_always_give_the_same_loudness():
+    """主唱和合音一樣大聲時選哪一軌要固定：以前看字串雜湊，重開程式後匯出的音量會不一樣。"""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    code = ("import pipeline as P; print(P._combo_key({'100': -10.0, '010': -10.0, '001': -25.0},"
+            " {'lead': 0.45, 'back': 0.45, 'inst': 1}))")
+    got = {subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, cwd=Path(__file__).parents[1],
+                          env={**os.environ, "PYTHONHASHSEED": str(s)}).stdout.split()[-1] for s in (1, 3)}
+    assert got == {"101"}
+
+
+@pytest.mark.parametrize(("gains", "key"), [
+    ({"lead": 0, "back": 1, "inst": 0.5}, "011"),
+    ({"lead": 0, "back": 1, "inst": 0.45}, "011"),    # 伴奏還是比合音大聲很多：不能只照合音加到上限（以前從 -1 dB 跳到 +24 dB）
+    ({"lead": 0, "back": 1, "inst": 0}, "010"),       # 真的只聽合音：照合音補
+    ({"lead": 0.25, "back": 0.9, "inst": 1}, "011"),  # 導唱：主唱只是小聲帶著，和以前一樣不算
+    ({"lead": 0, "back": 1, "inst": 0.01}, "011"),    # 伴奏拉到很低也一樣：中途換成照合音的話，伴奏拉低反而變大聲
+    ({"lead": 0.45, "back": 1, "inst": 0.45}, "011"),   # 伴奏算進去就夠了，主唱沒有更大聲
+    ({"lead": 0.4, "back": 0.4, "inst": 0.4}, "000"),  # 都低於一半：和以前一樣照整首
+])
+def test_quiet_stem_does_not_set_the_loudness_while_a_louder_one_is_turned_down(gains, key):
+    """和前端 comboKey 相同的案例：frontend/scripts/check-engine.mts。"""
+    import pipeline as P
+
+    combo = {"100": -15.0, "010": -45.0, "001": -15.2, "110": -15.0, "101": -12.1, "011": -15.0, "111": -12.0}
+    assert P._combo_key(combo, gains) == key
+    if key == "011":
+        assert P.norm_gain_db({"combo_lufs": combo}, gains) == -1.0
+
+
 def test_norm_boost_is_capped_at_24_db(song, export):
     import pipeline as P
 

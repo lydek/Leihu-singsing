@@ -342,6 +342,26 @@ def test_queued_mixdown_checks_stale_when_it_runs(song, monkeypatch, app_module)
         fn(lambda *a: None)
 
 
+def test_queued_mixdown_uses_the_loudness_of_the_new_stems(song, monkeypatch, app_module):
+    """匯出排在重新分離後面：音量標準化要照新分軌的響度，不是送出時舊分軌的。"""
+    import pipeline as P
+    from leihu.web import common, library
+
+    monkeypatch.setattr(common.jobs, "state", {})
+    monkeypatch.setattr(common.jobs, "pending", [])
+    out = []
+    monkeypatch.setattr(library.SH, "peak_limit", lambda y, sr: y)
+    monkeypatch.setattr(library.SH, "export_audio", lambda y, sr, p: out.append(float(np.abs(y).max())))
+    combos = ["".join(x) for x in __import__("itertools").product("01", repeat=3)][1:]
+    P.update_meta(song, combo_lufs=dict.fromkeys(combos, P.TARGET_LUFS - 20), combo_lufs_sig=P._stems_sig(song))
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/mixdown", json={"norm": True, "vol": {"lead": 0, "back": 0, "inst": 1}})
+    assert r.status_code == 200
+    P.update_meta(song, combo_lufs=dict.fromkeys(combos, P.TARGET_LUFS), combo_lufs_sig=P._stems_sig(song))   # 排隊時重新分離、重量過
+    (_, fn), = common.jobs.pending
+    fn(lambda *a: None)
+    assert out == [pytest.approx(_level(P, song, "inst"), abs=0.01)]
+
+
 # ---------------------------------------------------------------- live_light
 
 
