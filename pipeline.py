@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import contextlib
+import copy
 import hashlib
 import json
 import math
@@ -568,6 +569,15 @@ def _clean_meta(meta: dict) -> None:
         meta["steps"] = {}
     if "notes" in meta:
         meta["notes"] = [n for n in meta["notes"] if isinstance(n, str)] if isinstance(meta["notes"], list) else []
+        # 舊版只在說明裡寫這份線上歌詞的時間是估的：記到 rough，之後不管哪裡把說明收掉都還在（align_hints 不能當參考）
+        if isinstance(meta.get("lyrics_online"), dict) and rough_noted(meta):
+            meta["lyrics_online"]["rough"] = True
+    # 原版 2.4.5 對齊後改用線上歌詞、辨識結果、匯入時，對齊紀錄還留著：這些只有自動對齊過（align_auto）的才是真的對齊過
+    if meta.get("lyrics_source") in NOT_ALIGNED and meta.get("aligned_at") and not meta.get("align_auto"):
+        forget_align(meta)
+    # 自動對齊只對沒有時間的歌詞做：記到 rough，切換到別份、對齊紀錄清掉之後都還在（同上，align_hints 不能當參考）
+    if meta.get("lyrics_source") == "online" and meta.get("align_method") and isinstance(meta.get("lyrics_online"), dict):
+        meta["lyrics_online"]["rough"] = True
 
 
 def read_meta(d: Path) -> dict:
@@ -662,6 +672,12 @@ def rewrite_text(path: Path, fn) -> bool:
             return False
         atomic_write_text(path, t2)
         return True
+
+
+def read_song(fn):
+    """fork（A2）：在 _META_LOCK 裡執行 fn：要讀這首歌的好幾個檔案時，不會讀到別的請求換到一半的。"""
+    with _META_LOCK:
+        return fn()
 
 
 _SONG_CACHE: dict = {}   # 歌曲編號 → (檔案時間, 整理好的資料)
@@ -2214,8 +2230,9 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
     lrc = to_lrc(lines)
     q = lyric_quality(stats, words, d, lines)
     print(f"[lyrics] 辨識可信度 {q}", flush=True)
-    atomic_write_text(d / "lyrics_auto.lrc", lrc)      # 辨識結果一律保留，之後可以叫出來看
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
+        # 辨識結果一律保留，之後可以叫出來看。fork：在鎖裡寫：開歌時正在修正上一次的辨識結果的話，會把它寫回來、蓋掉這次的
+        atomic_write_text(d / "lyrics_auto.lrc", lrc)
         meta = read_meta(d)
         current = _read_lyrics(d)
         source = meta.get("lyrics_source")
@@ -2228,7 +2245,7 @@ def step_lyrics(d: Path, cfg: dict, report) -> None:
             notes.append(lang_note + "。")
         if not keep_user:   # fork：歌詞換掉了，上一份的「需檢查」清單不算數
             clear_check(d)
-            meta.pop("align_check", None)
+            forget_align(meta)
         if q["ok"]:
             if not keep_user:   # 使用者已經換成線上／匯入的歌詞時，重新辨識不覆蓋
                 atomic_write_text(d / "lyrics.lrc", lrc)

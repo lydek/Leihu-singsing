@@ -231,9 +231,10 @@ def test_strict_alignment_rejects_lyrics_that_do_not_match(P, song, monkeypatch,
 
 # ---------------------------------------------------------------- 自動對齊
 
-def test_auto_align_replaces_only_the_rough_times(P, song, ready):
+@pytest.mark.parametrize("how", ["ROUGH_HOW", "OLD_ROUGH_HOW"])   # 舊版本寫的說明也要換掉
+def test_auto_align_replaces_only_the_rough_times(P, song, ready, how):
     (song / "lyrics.lrc").write_text(LRC, "utf-8")
-    P.update_meta(song, lyrics_source="online", notes=[f"已自動套用線上歌詞（歌／人，{P.ROUGH_HOW}）。"])
+    P.update_meta(song, lyrics_source="online", notes=[f"已自動套用線上歌詞（歌／人，{getattr(P, how)}）。"])
     P.auto_align(song, LRC)(lambda *a: None)
     meta = P.read_meta(song)
     assert ready == [(["第一句", "第二句"], True)]

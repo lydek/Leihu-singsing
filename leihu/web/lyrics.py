@@ -20,7 +20,7 @@ bp = Blueprint("lyrics", __name__)
 @bp.get("/api/songs/<sid>/lyrics")
 def get_lyrics(sid):
     with P.library_write_slot() as w:   # fork（70）：搬移中只讀，修正過的歌詞這次不存回（下次開啟再存）
-        return _get_lyrics(sid, w)
+        return P.read_song(lambda: _get_lyrics(sid, w))   # fork：歌詞、來源、對齊紀錄、清單是同一個時間的，不會讀到換到一半的
 
 
 def _known(body: dict) -> list[str] | None:
@@ -31,6 +31,23 @@ def _known(body: dict) -> list[str] | None:
     if known is not None and not (isinstance(known, list) and all(isinstance(x, str) for x in known)):
         raise P.UserError("expect 格式不正確")
     return known and [P.lf(x) for x in known]
+
+
+def _check_list(d) -> dict:
+    """強制對齊後沒把握的句子：lines 是還沒處理的，texts 是對齊時每一句的文字。"""
+    f, meta = d / P.CHECK_FILE, P.read_meta(d)
+    try:
+        data = json.loads(f.read_text("utf-8")) if f.exists() else {"lines": [], "texts": []}
+        import mms_align as M
+        if data.get("v", 1) < M.CHECK_V and data.get("lines"):   # 舊標準標的（2.4.3 比較嚴）：用現在的標準重新篩一次
+            data["lines"] = [c for c in data["lines"] if M.still_flagged(c.get("reasons"))]
+        data.pop("done", None)   # fork：處理過的句子，只留給復原用
+        # fork：原版換成線上歌詞、匯入時沒有清掉清單：沒有對齊紀錄的不是這一份的
+        if meta.get("lyrics_source") in P.NOT_ALIGNED and not meta.get("align_method"):
+            data.update(lines=[], texts=[])
+        return data
+    except Exception:
+        return {"lines": [], "texts": []}
 
 
 def _get_lyrics(sid, w):
@@ -46,6 +63,7 @@ def _get_lyrics(sid, w):
         if c != t and w:   # 在 _META_LOCK 裡重讀歌詞和來源再寫回：同時存進來的手動歌詞不會被當成辨識結果改掉
             P.rewrite_text(d / n, lambda t2: P.fixed_lyrics(n, t2, P.read_meta(d)))
         return c
+    left = _check_list(d).get("lines")
     return jsonify(lrc=rd("lyrics.lrc"), auto=rd("lyrics_auto.lrc"), online=rd("lyrics_online.lrc"),
                    source=meta.get("lyrics_source"), online_info=meta.get("lyrics_online"),
                    unreliable=not P.recognition_reliable(meta),
@@ -54,6 +72,7 @@ def _get_lyrics(sid, w):
                    language=meta.get("language"), song_language=meta.get("lyrics_language"),
                    align_method=meta.get("align_method"), aligned_at=meta.get("aligned_at"),
                    kana_fix=meta.get("kana_fix") or {}, kana_at=meta.get("kana_at") or {},
+                   **({"check_n": len(left)} if left and isinstance(left, list) else {}),   # fork：還有幾句沒把握，面板開歌時就要看得到
                    **({"aligned": True} if (d / P.ALIGNED_FILE).exists() else {}))   # fork：有沒換上的對齊結果
 
 
@@ -117,20 +136,22 @@ def use_lyrics(sid):
         r = P.use_aligned(d, known)
         return jsonify(lrc=r["lrc"], source=r["source"])
     src = {"auto": "lyrics_auto.lrc", "online": "lyrics_online.lrc"}.get(which)
-    if not src or not (d / src).exists():
-        raise P.UserError("沒有這份歌詞")
-    lrc = (d / src).read_text("utf-8")
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
+        if not src or not (d / src).exists():   # fork：在鎖裡讀：別的視窗套用到一半、失敗又換回去的那份不能拿來用
+            raise P.UserError("沒有這份歌詞")
+        lrc = (d / src).read_text("utf-8")
         P.expect_lyrics(d, known)
         meta = P.read_meta(d)
         with P.keep_aligned(d, meta):   # fork：從剛對齊好的切走：先留著，才切得回來
             P.atomic_write_text(d / "lyrics.lrc", lrc)
+            P.forget_align(meta)
+            if lrc.strip():
+                P.drop_notes(meta)
+            meta["lyrics_source"] = "online" if which == "online" else "whisper"
+            meta["lyrics_pending"] = False
+            meta["steps"]["lyrics"] = True
+            P.write_meta(d, meta)
         P.clear_check(d)
-        meta.pop("align_check", None)
-        meta["lyrics_source"] = "online" if which == "online" else "whisper"
-        meta["lyrics_pending"] = False
-        meta["steps"]["lyrics"] = True
-        P.write_meta(d, meta)
     return jsonify(lrc=lrc, source=meta["lyrics_source"])
 
 
@@ -141,28 +162,43 @@ def put_lyrics(sid):
     lrc = P.lf(body_field(body, "lrc", str, ""))
     clear = body_field(body, "clear_check", bool, False)   # fork：復原到對齊前的歌詞
     manual = body_field(body, "manual", bool, False)   # fork：不是從現在這份改來的（等換歌詞時改的）：不寫進線上歌詞那一份
+    retry = body_field(body, "retry", bool, False)   # fork：上次送沒收到回應，其實可能已經存到了
     known = _known(body)
     with P._META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料；歌詞檔和來源一起換（辨識完成時一起看）
         P.expect_lyrics(d, known)
+        if (manual or clear) and P.is_held(d, lrc):   # fork：復原到換掉前的那份就是留著的對齊結果：來源、需檢查清單一起換回來
+            with contextlib.suppress(P.UserError):   # 檔案內容不對：照一般的手動存檔
+                P.use_aligned(d, None)
+                P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
+                return jsonify(ok=True)
         meta = P.read_meta(d)
+        # fork：沒改就按「儲存歌詞」：不算手動編輯，不然對齊紀錄、匯入的時間就不算數了。辨識結果照舊：存過就是使用者確認過的。
+        # 重送的復原：上次已經把對齊結果換回來了，再存一次會變成手動編輯
+        if (retry or not (manual or clear)) and meta.get("lyrics_source") in ("aligned", "claude", "import") and lrc == P._read_lyrics(d):
+            P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
+            return jsonify(ok=True)
+        # fork：原版留下的清單不是這一份的（同 _check_list）：來源改成手動之後就分不出來，現在清掉
+        stale = meta.get("lyrics_source") in P.NOT_ALIGNED and not meta.get("align_method")
         online = meta.get("lyrics_source") == "online" and bool(lrc.strip()) and not manual
         # fork：manual 蓋掉的可能是剛對齊好的：先留著。寫不進去就整個不存
         with P.keep_aligned(d, meta, mark=not online, hold=manual) as kept:
             P.atomic_write_text(d / "lyrics.lrc", lrc, throttle=True)   # fork：連續調整不必每次都備份
         P.MANUAL_SAVES[sid] = P.MANUAL_SAVES.get(sid, 0) + 1
-        if clear or kept:
+        # fork：蓋掉的是別份（自動對齊過的線上歌詞、匯入的）時，它的清單也不算數；本來就是自己改的，是同一份，留著
+        if clear or kept or stale or not lrc.strip() or (manual and meta.get("lyrics_source") in P.NOT_ALIGNED):
             P.clear_check(d)
-            meta.pop("align_check", None)
+            P.forget_align(meta)
         meta["steps"]["lyrics"] = bool(lrc.strip())
         if online:
             P.atomic_write_text(d / "lyrics_online.lrc", lrc)   # 調整線上歌詞的時間：存回線上歌詞那一份
         else:   # fork：對齊完成後畫面不會自己再存一次，走到這裡都是使用者改的，不用上游的 aligned
-            if clear or kept or meta.get("lyrics_source") not in ("aligned", "claude", "manual") or not lrc.strip():
-                meta.pop("align_method", None)   # 換過別的歌詞、復原到對齊前：以前的對齊紀錄不算數
+            # aligned_at 換歌詞時一定會清；沒有它的是 2.4.4 以前的紀錄，不一定是現在這份的
+            if not (meta.get("aligned_at") or meta.get("lyrics_source") in ("aligned", "claude", "manual")):
+                meta.pop("align_method", None)
                 meta.pop("aligned_at", None)
             meta["lyrics_source"] = "manual"
         if lrc.strip():
-            meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
+            P.drop_notes(meta)
         P.write_meta(d, meta)
     return jsonify(ok=True)
 
@@ -191,7 +227,7 @@ def claude_align(sid):
     用比較強的模型並讓它先想清楚：比較貴（一首約台幣十元上下）也比較久（一兩分鐘），但不用再花時間手動修。"""
     gen = P.library_gen()   # fork：等回覆期間接用了別的歌曲庫就不寫回（同編號的不是這首）
     d = P.song_dir(sid)
-    body = request.get_json(force=True)
+    body = json_body()
     ref_lines = _ref_lines(body)
     before = P.expect_lyrics(d, _known(body))   # fork：付費之前先比對；做完換上時再比對一次
     meta = P.read_meta(d)
@@ -347,16 +383,7 @@ def claude_align(sid):
 @bp.get("/api/songs/<sid>/align/check")
 def align_check(sid):
     """2.5.0：強制對齊後沒把握的句子（逐字微調視窗標出來）。"""
-    f = P.song_dir(sid) / P.CHECK_FILE
-    try:
-        data = json.loads(f.read_text("utf-8")) if f.exists() else {"lines": [], "texts": []}
-        import mms_align as M
-        if data.get("v", 1) < M.CHECK_V and data.get("lines"):   # 舊標準標的（2.4.3 比較嚴）：用現在的標準重新篩一次
-            data["lines"] = [c for c in data["lines"] if M.still_flagged(c.get("reasons"))]
-        data.pop("done", None)   # fork：處理過的句子，只留給復原用
-        return jsonify(data)
-    except Exception:
-        return jsonify({"lines": [], "texts": []})
+    return jsonify(_check_list(P.song_dir(sid)))
 
 
 @bp.post("/api/songs/<sid>/align/check/resolve")
@@ -407,7 +434,7 @@ def set_back_ranges(sid):
 @bp.post("/api/songs/<sid>/align/local")
 def local_align(sid):
     """2.4.2：本機對齊（不用 Claude、不花錢）。舊歌第一次要重新聽一次取得逐字時間，所以排進處理佇列。"""
-    body = request.get_json(force=True)
+    body = json_body()
     lines = _ref_lines(body)
     before = P.expect_lyrics(P.song_dir(sid), _known(body))   # fork：做完換上時再比對一次
     jid = jobs.submit("process", sid, P.local_align_job(sid, lines, before=before), label="align")

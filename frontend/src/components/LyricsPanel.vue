@@ -121,7 +121,7 @@ const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], [
               <button id="align" :disabled="LP.alignBusy" title="歌詞和這個版本不完全一樣時用：Claude 判斷哪些句子這版沒唱，其他句子用強制對齊找出每個字的時間。需連網，一首約 1～3 分鐘、台幣十元上下的 API 費用" @click="align">用 Claude 對齊</button>
               <span id="align-state" class="hint">{{ LP.alignState }}</span>
               <button v-if="LP.alignDone && S.lines.length" id="align-ft" @click="alignFt">逐字微調</button>
-              <button v-if="LP.useAligned" id="use-aligned" @click="useLyrics('aligned')">改用對齊結果</button>
+              <button v-if="LP.useAligned" id="use-aligned" @click="useLyrics('aligned')">{{ LP.useAlignedText }}</button>
               <button v-if="LP.lost" id="copy-lost" @click="copyLost">複製對齊結果</button></div>
             <span id="align-cost" class="hint">{{ LP.alignCost }}</span>
           </div>

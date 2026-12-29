@@ -296,6 +296,19 @@ def test_refine_flags_lines_far_from_online_time_only(tmp_path):
     assert M.still_flagged(["和線上歌詞的時間差很多"]) and not M.still_flagged(["長音"])
 
 
+def test_silent_line_is_flagged_even_when_it_matches_the_online_time(P, song):
+    """時間和線上歌詞一樣、但那裡沒有人聲：還是要請使用者檢查。有人聲的那句不用。"""
+    import mms_align as M
+
+    y = np.zeros((2, P.SR * 14), np.float32)
+    y[:, :P.SR * 5] = 0.25
+    for name, x in (("lead", y), ("back", np.zeros_like(y))):
+        P.write_wav(song / f"{name}{P.STEM_EXT}", x, P.SR)
+    units = _units([1.0, 11.0], {0: 0.1, 1: 0.1})
+    M.refine(units, song, [], hints={0: 1.0, 1: 11.0}, off=0.0, agree=1.0)
+    assert {u["line"] for u in units if u["conf"] < M.LOW} == {1}
+
+
 def test_align_hints_come_from_untouched_online_lyrics(P, song, monkeypatch):
     """參考用線上歌詞那一份，照文字找同一句；自動對齊的歌詞本來就沒有時間（存的是粗略分配的），不當參考。"""
     import gpu_worker as G
@@ -429,6 +442,19 @@ def test_estimated_times_are_not_used_as_align_hints(P, song, monkeypatch):
     assert (song / "lyrics_online.lrc").exists() and P.align_hints(song, ["一句"]) == {}
 
 
+def test_auto_align_record_survives_edits_but_not_new_lyrics(app_module, P, song):
+    """自動對齊不改來源（匯入、線上）：手動微調後還記得對齊過，匯入另一份就不算。"""
+    c = app_module.app.test_client()
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": "import", "align_method": "mms", "aligned_at": 1000.5, "align_auto": True})
+    (song / "lyrics.lrc").write_text("[00:01.00]一句\n", "utf-8")
+    assert c.put(f"/api/songs/{SID}/lyrics", json={"lrc": "[00:01.10]一句\n"}).status_code == 200
+    got = c.get(f"/api/songs/{SID}/lyrics").get_json()
+    assert (got["source"], got["align_method"], got["aligned_at"]) == ("manual", "mms", 1000.5)
+    P.import_lyrics(song, "[00:03.00]別的", {}, "a.lrc")
+    got = c.get(f"/api/songs/{SID}/lyrics").get_json()
+    assert (got["source"], got["align_method"], got["aligned_at"]) == ("import", None, None)
+
+
 @pytest.mark.parametrize("known", [True, False])   # 前一句自己有沒有線上時間（線上歌詞漏了一句、文字不一樣）
 def test_wrong_hint_on_a_quiet_line_does_not_squeeze_the_line_before(known):
     """某一句的線上時間早了很多、那句又很小聲（自己的分數看不出來）：不能把前一句原本對好的字擠壞。
@@ -535,6 +561,75 @@ def _drift_after_hints(peak, shift, lines, noisy=()):
     return [i for i in true if abs(st[i][0] - true[i]) > 0.6]
 
 
+def test_lyrics_tell_how_many_lines_still_need_checking(P, song, app_module):
+    """開歌時面板要知道還有幾句沒把握；處理過的不算，清單壞掉不影響讀歌詞。"""
+    import mms_align as M
+
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "aligned"})
+    (song / "lyrics.lrc").write_text("[00:01.00]一\n[00:02.00]二\n", "utf-8")
+    c, f = app_module.app.test_client(), song / P.CHECK_FILE
+    get = lambda: c.get(f"/api/songs/{SID}/lyrics").get_json().get("check_n")  # noqa: E731
+    assert get() is None
+    f.write_text(json.dumps({"v": M.CHECK_V, "lines": [{"line": 0, "reasons": ["x"]}, {"line": 1, "reasons": ["x"]}], "texts": ["一", "二"]}), "utf-8")
+    assert get() == 2
+    c.post(f"/api/songs/{SID}/align/check/resolve", json={"text": "一", "line": 0})
+    assert get() == 1 and len(c.get(f"/api/songs/{SID}/align/check").get_json()["lines"]) == 1
+    f.write_text("[1]", "utf-8")
+    assert get() is None
+
+
+@pytest.mark.parametrize("notes", [["已自動套用線上歌詞（歌／人，已自動逐字對齊）。"], []])
+@pytest.mark.parametrize("source", ["online", "aligned"])
+def test_old_automatic_alignment_is_not_a_hint(P, song, notes, source):
+    """2.4.4.2 自動對齊過的歌：線上歌詞那一份的時間是以前對出來的，沒有 rough、aligned_at。重新對齊不能拿來當參考。"""
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": source, "align_method": "mms", "notes": notes,
+                        "lyrics_online": {"source": "lrclib", "track": "歌", "artist": "人"}})
+    (song / "lyrics_online.lrc").write_text("[00:01.00]第一句\n[00:02.00]第二句\n", "utf-8")
+    got = P.align_hints(song, ["第一句", "第二句"])
+    assert got == ({} if notes or source == "online" else {0: 1.0, 1: 2.0})
+    P.apply_candidate(song, {"synced": "[00:03.00]第一句\n[00:04.00]第二句\n", "track": "歌", "artist": "人"})
+    assert P.align_hints(song, ["第一句", "第二句"]) == {0: 3.0, 1: 4.0}   # 換成有時間的就能用
+
+
+@pytest.mark.parametrize("source", ["online", "import", "whisper"])
+def test_alignment_record_left_by_the_original_is_dropped(P, song, app_module, source):
+    """原版 2.4.5 對齊後改用線上歌詞、匯入、辨識結果：對齊紀錄和需檢查清單還留著。不能說這份對齊過，時間也要能當參考。
+    Fork 自動對齊過的（align_auto）才是真的。"""
+    import mms_align as M
+
+    base = {"id": SID, "steps": {}, "lyrics_source": source, "align_method": "mms", "aligned_at": 1.0, "align_check": 1, "import_rough": False}
+    text = "[00:03.00]第一句\n"
+    for name in ("lyrics.lrc", "lyrics_online.lrc"):
+        (song / name).write_text(text, "utf-8")
+    (song / P.CHECK_FILE).write_text(json.dumps({"v": M.CHECK_V, "lines": [{"line": 0, "reasons": ["x"]}], "texts": ["第一句"]}), "utf-8")
+    get = lambda: app_module.app.test_client().get(f"/api/songs/{SID}/lyrics").get_json()  # noqa: E731
+    P.write_meta(song, base)
+    got = get()
+    assert (got["align_method"], got["aligned_at"], got.get("check_n")) == (None, None, None)
+    checks = lambda: app_module.app.test_client().get(f"/api/songs/{SID}/align/check").get_json()["lines"]  # noqa: E731
+    assert checks() == []   # 逐字微調也不能標
+    assert P.align_hints(song, ["第一句"]) == {0: 3.0}
+    P.write_meta(song, {**base, "align_auto": True})
+    got = get()
+    assert (got["align_method"], got["aligned_at"], got["check_n"], len(checks())) == ("mms", 1.0, 1, 1)
+    for auto in (False, True):   # 改一個字之後來源變成手動：原版留下的清單不能又跑出來，fork 自己對齊的照樣留著
+        P.write_meta(song, {**base, **({"align_auto": True} if auto else {})})
+        (song / P.CHECK_FILE).write_text(json.dumps({"v": M.CHECK_V, "lines": [{"line": 0, "reasons": ["x"]}], "texts": ["第一句"]}), "utf-8")
+        assert app_module.app.test_client().put(f"/api/songs/{SID}/lyrics", json={"lrc": f"[00:04.0{int(auto)}]第一句\n"}).status_code == 200
+        assert (get().get("check_n"), len(checks())) == ((1, 1) if auto else (None, 0))
+
+
+@pytest.mark.parametrize(("info", "hints"), [
+    ({"track": "歌", "artist": "人"}, {}), ({"track": "歌（現場）", "artist": "人"}, {0: 3.0}), ({"track": None, "artist": None}, {0: 3.0})])
+def test_note_about_the_previous_lyrics_does_not_count(P, song, info, hints):
+    """舊版自動套用沒有時間的歌詞後，自己改選別的版本時沒有收掉說明：新的那份有時間，要能當參考。"""
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "online", "lyrics_online": {"source": "x", **info},
+                        "notes": [f"已自動套用線上歌詞（歌／人，{P.ROUGH_HOW}）。"]})
+    (song / "lyrics_online.lrc").write_text("[00:03.00]第一句\n", "utf-8")
+    assert P.align_hints(song, ["第一句"]) == hints
+    assert bool(P.read_meta(song)["lyrics_online"].get("rough")) == (not hints)
+
+
 def test_skipped_line_inside_the_lyrics_is_listed_for_checking(P, song, monkeypatch):
     """「放一段錄音：喂喂喂」被當成製作名單、沒有對時間：夾在歌詞中間的要列進需檢查。真的製作名單（開頭、結尾）和 [副歌] 不列。"""
     import gpu_worker as G
@@ -585,6 +680,31 @@ def test_imported_times_are_used_when_the_online_lyrics_have_none(P, song):
     assert P.align_hints(song, lines) == {i: 30.0 + i for i in range(7)}
 
 
+@pytest.mark.parametrize("how", ["ROUGH_HOW", "OLD_ROUGH_HOW"])
+def test_opening_an_old_song_does_not_turn_estimated_times_into_hints(P, song, app_module, how):
+    """舊版只在說明裡寫線上歌詞的時間是估的，打開歌就會收掉說明：之後還是不能當參考。"""
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "online", "lyrics_online": {"source": "x"},
+                        "notes": [f"已自動套用線上歌詞（歌／人，{getattr(P, how)}）。"]})
+    (song / "lyrics_online.lrc").write_text("[00:03.00]第一句\n", "utf-8")
+    assert app_module.app.test_client().get(f"/api/songs/{SID}").status_code == 200
+    assert P.read_meta(song)["notes"] == [] and P.align_hints(song, ["第一句"]) == {}
+
+
+@pytest.mark.parametrize("how", ["ROUGH_HOW", "OLD_ROUGH_HOW"])
+def test_estimated_times_stay_marked_when_other_code_drops_the_note(P, song, how):
+    """不是打開歌、是重新處理時把「歌詞」的說明換掉：一樣要記得時間是估的。換上另一份有時間的線上歌詞就不算了。"""
+    old = {"id": SID, "steps": {}, "lyrics_source": "online", "lyrics_online": {"source": "x"},
+           "notes": [f"已自動套用線上歌詞（歌／人，{getattr(P, how)}）。"]}
+    P.write_meta(song, old)
+    (song / "lyrics_online.lrc").write_text("[00:03.00]第一句\n", "utf-8")
+    P._lyrics_note(song, None)
+    assert P.read_meta(song)["notes"] == [] and P.align_hints(song, ["第一句"]) == {}
+    P.write_meta(song, old)
+    P.apply_candidate(song, {"synced": "[00:04.00]第一句\n[00:08.00]第二句"})
+    P.dismiss_notes(song)
+    assert not P.read_meta(song)["lyrics_online"].get("rough") and list(P.align_hints(song, ["第一句"])) == [0]
+
+
 @pytest.mark.parametrize("credit", ["Mixing Engineer: José", "母帶工程師：René"])
 def test_accents_in_credits_do_not_block_alignment(P, _no_mms_align, credit):
     """製作名單不會唱，本來就會跳過：名字有重音字母，不能讓整首都不對齊。歌詞本身有的照舊不能。"""
@@ -593,6 +713,151 @@ def test_accents_in_credits_do_not_block_alignment(P, _no_mms_align, credit):
     same = ["鋼琴：José", "鋼琴：René", "鋼琴：Iván"]   # 三行以上開頭一樣：不是歌手名
     assert P._sung(["我愛你", *same], {})[1:] == [" " * len(x) for x in same]
     assert can_align(P._sung(["我愛你", credit], {})) and not can_align(P._sung(["canción"], {}))
+
+
+@pytest.mark.parametrize("how", ["apply", "import", "use"])
+def test_undo_after_replacing_an_alignment_brings_its_record_back(app_module, P, song, how):
+    """對齊好之後換成別份再按「復原」：歌詞就是對齊的那份，來源、對齊紀錄和需檢查清單也要一起回來，不能變成手動編輯。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    old, new = "[00:01.00]舊的一句\n", "[00:02.00]對齊好的一句\n"
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": "manual"})
+    (song / "lyrics.lrc").write_text(old, "utf-8")
+    (song / "lyrics_auto.lrc").write_text("[00:01.00]辨識的\n", "utf-8")
+    r = {"lrc": new, "source": "aligned", "fields": {"align_method": "mms", "align_check": 1, "aligned_at": 1000.5},
+         "check": [{"line": 0, "reasons": ["x"]}], "lines": ["對齊好的一句"]}
+    P.mutate_meta(song, lambda m: P.save_aligned(song, m, r, old) and False)
+    record = lambda: {k: c.get(url).get_json().get(k) for k in ("lrc", "source", "align_method", "aligned_at", "check_n")}  # noqa: E731
+    was = record()
+    assert was["source"] == "aligned" and was["check_n"] == 1
+    if how == "apply":
+        P.apply_candidate(song, {"synced": "[00:03.00]別的\n[00:05.00]另一句\n", "track": "歌", "artist": "人"})
+    elif how == "import":
+        P.import_lyrics(song, "[00:03.00]別的", {}, "a.lrc")
+    else:
+        assert c.post(f"{url}/use", json={"which": "auto"}).status_code == 200
+    now = record()
+    assert now["source"] in ("online", "import", "whisper") and now["align_method"] is None and now["check_n"] is None
+    saves = P.MANUAL_SAVES.get(SID, 0)
+    assert c.put(url, json={"lrc": new, "manual": True}).status_code == 200
+    assert record() == was and P.MANUAL_SAVES[SID] == saves + 1 and not (song / P.ALIGNED_FILE).exists()
+    assert c.put(url, json={"lrc": new, "manual": True, "retry": True}).status_code == 200   # 存到了但回應沒收到，又送一次
+    assert record() == was and not (song / P.ALIGNED_FILE).exists()
+
+
+def test_undo_with_a_broken_kept_alignment_is_saved_as_a_manual_edit(app_module, P, song):
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": "import"})
+    (song / "lyrics.lrc").write_text("[00:01.00]甲\n", "utf-8")
+    (song / P.ALIGNED_FILE).write_text(json.dumps({"lrc": "[00:02.00]乙\n", "source": "x"}), "utf-8")
+    assert c.put(url, json={"lrc": "[00:02.00]乙\n", "manual": True}).status_code == 200
+    got = c.get(url).get_json()
+    assert (got["lrc"], got["source"]) == ("[00:02.00]乙\n", "manual")
+
+
+@pytest.mark.parametrize(("source", "left"), [("online", None), ("import", None), ("manual", 1)])
+def test_check_list_of_replaced_lyrics_is_dropped(app_module, P, song, source, left):
+    """自動對齊過的線上歌詞、匯入的，被手動的整份蓋掉：需檢查清單不是這一份的。本來就是自己改的就留著。"""
+    import mms_align as M
+
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": source, "align_method": "mms", "aligned_at": 1.0, "align_auto": True})
+    (song / "lyrics.lrc").write_text("[00:01.00]甲\n", "utf-8")
+    (song / P.CHECK_FILE).write_text(json.dumps({"v": M.CHECK_V, "lines": [{"line": 0, "reasons": ["x"]}], "texts": ["甲"]}), "utf-8")
+    assert c.get(url).get_json()["check_n"] == 1
+    assert c.put(url, json={"lrc": "[00:02.00]乙\n", "manual": True}).status_code == 200
+    got = c.get(url).get_json()
+    assert (got.get("check_n"), got["align_method"], got["aligned_at"]) == ((1, "mms", 1.0) if left else (None, None, None))
+
+
+def _hold_two(P, song):
+    """目前是對齊結果甲，另外留著對齊結果乙。"""
+    a, b = ({"lrc": f"[00:0{n}.00]{t}\n", "source": s, "fields": {"align_method": "mms", "align_check": 1, "aligned_at": float(n)},
+             "check": [{"line": 0, "reasons": ["x"]}], "lines": [t]} for n, t, s in ((1, "甲", "claude"), (2, "乙", "aligned")))
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": "manual"})
+    P.mutate_meta(song, lambda m: P.write_aligned(song, m, a) and False)
+    P.hold_aligned(song, b)
+    return a["lrc"], b["lrc"]
+
+
+def test_undo_after_using_the_other_alignment_swaps_them_back(app_module, P, song):
+    """兩份對齊結果：改用乙再按「復原」，甲的來源和清單都要回來，乙還留著、可以再換。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    a, b = _hold_two(P, song)
+    record = lambda: {k: c.get(url).get_json().get(k) for k in ("lrc", "source", "aligned_at", "check_n", "aligned")}  # noqa: E731
+    was = record()
+    assert was["source"] == "claude" and was["check_n"] == 1
+    assert c.post(f"{url}/use", json={"which": "aligned"}).get_json()["lrc"] == b
+    assert c.put(url, json={"lrc": a, "manual": True, "clear_check": True}).status_code == 200   # 畫面按「復原」送的
+    assert record() == was and P.is_held(song, b)
+
+
+@pytest.mark.parametrize("back", ["undo", "use"])
+def test_aligning_again_keeps_the_untouched_paid_result(app_module, P, song, back):
+    """Claude 對齊好、還沒動過就再按本機對齊：Claude 那份要留著；「復原」和「改用對齊結果」都換得回它的來源、對齊紀錄和清單。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    a, _ = _hold_two(P, song)
+    P.drop_aligned(song)
+    record = lambda: {k: c.get(url).get_json().get(k) for k in ("lrc", "source", "align_method", "aligned_at", "check_n")}  # noqa: E731
+    was, saved = record(), []
+    new = {"lrc": "[00:04.00]甲\n", "source": "aligned", "fields": {"align_method": "mms", "aligned_at": 4.0}, "check": [], "lines": ["甲"]}
+    P.mutate_meta(song, lambda m: saved.append(P.save_aligned(song, m, new, a)) and False)
+    got = c.get(url).get_json()
+    assert saved == [True] and (got["lrc"], got["source"], got["aligned"]) == (new["lrc"], "aligned", True)
+    if back == "undo":
+        assert c.put(url, json={"lrc": a, "manual": True, "clear_check": True}).status_code == 200
+    else:
+        assert c.post(f"{url}/use", json={"which": "aligned"}).status_code == 200
+    assert record() == was and was["source"] == "claude" and P.is_held(song, new["lrc"])
+
+
+@pytest.mark.parametrize("name", ["lyrics_online.lrc", "lyrics.lrc"])
+def test_online_lyrics_that_cannot_be_saved_keep_the_alignment(P, song, monkeypatch, name):
+    """付費對齊好的歌套用線上歌詞，兩個檔案有一個寫不進去：歌詞、來源、清單、留著的那份、線上歌詞那一份都要和原本一樣。"""
+    _hold_two(P, song)
+    (song / "lyrics_online.lrc").write_text("[00:09.00]原本的\n", "utf-8")
+    files = ("lyrics.lrc", "lyrics_online.lrc", P.CHECK_FILE, P.ALIGNED_FILE)
+    look = lambda: ([json.loads(t) if n.endswith("json") else t for n in files for t in [(song / n).read_text("utf-8")]], P.read_meta(song))  # noqa: E731
+    was, real = look(), P.atomic_write_text
+
+    def write(p, text, **k):
+        if p.name == name and "別的" in text:
+            raise PermissionError("檔案被佔用")
+        real(p, text, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", write)
+    with pytest.raises(PermissionError):
+        P.apply_candidate(song, {"synced": "[00:03.00]別的\n[00:05.00]另一句\n", "track": "歌", "artist": "人"})
+    assert look() == was
+
+
+def test_old_automatic_alignment_is_not_a_hint_after_switching_away(app_module, P, song):
+    """2.4.4.2 自動對齊過的線上歌詞沒有記 rough：切到辨識結果再切回來，對齊紀錄清掉了，還是不能當參考。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics/use"
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "online", "align_method": "mms",
+                        "lyrics_online": {"source": "lrclib", "track": "歌", "artist": "人"}})
+    for name in ("lyrics.lrc", "lyrics_online.lrc", "lyrics_auto.lrc"):
+        (song / name).write_text("[00:01.00]第一句\n[00:02.00]第二句\n", "utf-8")
+    for which in ("auto", "online"):
+        assert c.post(url, json={"which": which}).status_code == 200
+        assert P.align_hints(song, ["第一句", "第二句"]) == {}, which
+
+
+@pytest.mark.parametrize("auto", [False, True])
+def test_local_alignment_records_when_it_was_done(P, song, monkeypatch, tmp_path, auto):
+    import gpu_worker as G
+    import mms_align as M
+
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "online"})
+    (song / "lyrics.lrc").write_text("[00:09.00]第一句\n", "utf-8")
+    (tmp_path / "model.pt").write_bytes(b"x")
+    monkeypatch.setattr(M, "can_align", lambda lines: True)
+    monkeypatch.setattr(M, "ensure_model", lambda *a: None)
+    monkeypatch.setattr(M, "model_file", lambda models: tmp_path / "model.pt")
+    monkeypatch.setattr(G, "call", lambda *a, **k: [{"line": 0, "pos": 0, "start": 1.0, "ctc": 0.9, "conf": 1.0, "reasons": []}])
+    t0 = time.time()
+    P.local_align_job(SID, ["第一句"], only_if=P._read_lyrics(song) if auto else None)(lambda *a: None)
+    m = P.read_meta(song)
+    assert m["aligned_at"] >= t0 and m.get("align_auto", False) == auto
 
 
 def test_line_nobody_can_hear_is_put_at_its_online_time():
@@ -655,3 +920,256 @@ def test_alignment_windows_are_kept(monkeypatch, tmp_path):
     a, b, c = align({0: (1.0, 2.0, 1.5)})
     assert 1.0 <= a["start"] <= 1.52 and a["start"] < b["start"] <= 2.0 and c["line"] == 1 and c["start"] > b["start"]
     assert align({0: (1.0, 2.0, 1.5), 1: (0.0, 0.5, 0.5)}) is None
+
+
+@pytest.mark.parametrize("source", ["aligned", "claude", "import", "whisper"])
+def test_saving_unchanged_lyrics_is_not_a_manual_edit(app_module, P, song, source):
+    """沒改就按「儲存歌詞」：對齊紀錄、匯入的時間照舊；真的改了才算手動編輯。辨識結果存過就是使用者確認過的。"""
+    c, url, text = app_module.app.test_client(), f"/api/songs/{SID}/lyrics", "[00:01.00]甲\n"
+    aligned = {"align_method": "mms", "aligned_at": 1.0} if source in ("aligned", "claude") else {}
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": source, **aligned})
+    (song / "lyrics.lrc").write_text(text, "utf-8")
+    saves = P.MANUAL_SAVES.get(SID, 0)
+    assert c.put(url, json={"lrc": text, "expect": text}).status_code == 200
+    assert P.read_meta(song)["lyrics_source"] == ("manual" if source == "whisper" else source)
+    assert P.MANUAL_SAVES[SID] == saves + 1
+    assert c.put(url, json={"lrc": "[00:02.00]甲\n", "expect": text}).status_code == 200
+    assert P.read_meta(song)["lyrics_source"] == "manual"
+
+
+@pytest.mark.parametrize("undo", ["clear_check", "manual"])
+@pytest.mark.parametrize("source", ["aligned", "import"])
+def test_undo_to_identical_lyrics_still_changes_the_source(app_module, P, song, source, undo):
+    """退回對齊前、換來源前的歌詞，剛好和現在的一字不差：還是要算手動編輯，「需檢查」清單和對齊紀錄都不是這一份的。"""
+    import mms_align as M
+
+    c, url, text = app_module.app.test_client(), f"/api/songs/{SID}/lyrics", "[00:01.00]甲\n"
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": source, "align_method": "mms", "aligned_at": 1.0, "align_auto": True})
+    (song / "lyrics.lrc").write_text(text, "utf-8")
+    (song / P.CHECK_FILE).write_text(json.dumps({"v": M.CHECK_V, "lines": [{"line": 0, "reasons": ["x"]}], "texts": ["甲"]}), "utf-8")
+    assert c.get(url).get_json()["check_n"] == 1
+    assert c.put(url, json={"lrc": text, undo: True}).status_code == 200
+    got = c.get(url).get_json()
+    assert (got["source"], got.get("check_n"), got["align_method"]) == ("manual", None, None)
+
+
+@pytest.mark.parametrize("how", ["aligned", "auto", "save", "import", "apply", "use"])
+def test_notes_asking_for_lyrics_go_away_once_there_are_lyrics(app_module, P, song, how):
+    """找不到歌詞時寫的說明，之後貼歌詞對齊（自動對齊的 source 是 None）、存檔、匯入、套用線上歌詞：不能還叫人去找歌詞。別的說明留著。"""
+    keep = ["已自動套用線上歌詞（歌／人）。", "別的"]
+    P.write_meta(song, {"id": SID, "steps": {}, "notes": [
+        "歌詞辨識沒有完成：x。可以在練唱畫面貼上歌詞。", "已停止辨識歌詞。可以在練唱畫面貼上或搜尋歌詞。",
+        "自動辨識的歌詞不夠準確（重複），已先留白。", *keep]})
+    P.find_and_store_candidates(song, {}, apply_first=True, pre=([], {}))
+    assert any("沒有找到相符的線上歌詞" in x for x in P.read_meta(song)["notes"])
+    P.update_meta(song, notes=[*P.read_meta(song)["notes"], "線上歌詞搜尋失敗（x）。可以再試一次。", keep[0]])   # 搜尋會先收掉和線上歌詞有關的
+    text = "[00:01.00]甲\n"
+    if how in ("aligned", "auto"):
+        P.mutate_meta(song, lambda m: P.write_aligned(song, m, {"lrc": text, "source": "aligned" if how == "aligned" else None,
+                                                                "fields": {"align_method": "mms"}, "check": [], "lines": ["甲"]}) and False)
+    elif how == "save":
+        assert app_module.app.test_client().put(f"/api/songs/{SID}/lyrics", json={"lrc": text}).status_code == 200
+    elif how == "import":
+        P.import_lyrics(song, text, {}, "a.lrc")
+    elif how == "use":
+        (song / "lyrics_auto.lrc").write_text(text, "utf-8")
+        assert app_module.app.test_client().post(f"/api/songs/{SID}/lyrics/use", json={"which": "auto"}).status_code == 200
+    else:
+        P.apply_candidate(song, {"synced": text, "duration": None})
+    assert sorted(P.read_meta(song)["notes"]) == sorted(keep)
+
+
+@pytest.mark.parametrize("fails", [True, False])
+def test_background_search_does_not_ask_for_lyrics_that_are_already_there(app_module, P, song, monkeypatch, fails):
+    """在背景搜尋的時候使用者自己貼好了歌詞：搜尋失敗、找不到，都不能又寫說明叫人去找歌詞。沒有歌詞時照寫。"""
+    c, pasted = app_module.app.test_client(), [False]
+    save = lambda: pasted[0] and c.put(f"/api/songs/{SID}/lyrics", json={"lrc": "[00:01.00]甲\n"})  # noqa: E731
+
+    def fetch(meta):
+        if fails:
+            save()
+            raise OSError("timed out")
+        return [], {}
+
+    real = P._lyrics_note
+    monkeypatch.setattr(P, "fetch_candidates", fetch)
+    monkeypatch.setattr(P, "_lyrics_note", lambda d, note: (save(), real(d, note)))   # 檢查過「還沒有歌詞」之後才存進來的
+    monkeypatch.setattr(P, "_LYRICS_POOL", type("Pool", (), {"submit": staticmethod(lambda fn: fn())}))
+    P.write_meta(song, {"id": SID, "steps": {}, "notes": []})
+    P.search_lyrics_later(song, {}, apply_first=True)
+    assert len(P.read_meta(song)["notes"]) == 1
+    P.write_meta(song, {"id": SID, "steps": {}, "notes": []})
+    pasted[0] = True
+    P.search_lyrics_later(song, {}, apply_first=True)
+    assert P.read_meta(song)["notes"] == []
+
+
+@pytest.mark.parametrize("err", [ValueError("壞了"), None])
+def test_stopped_recognition_does_not_ask_for_lyrics_that_are_already_there(P, song, monkeypatch, err):
+    """已經有歌詞的歌重新辨識，失敗或按停止：歌詞沒有動，說明要這樣寫，不能叫人去貼歌詞。"""
+    def step(d, cfg, report):
+        raise err or P.JobCancelled("已取消")
+
+    monkeypatch.setattr(P, "step_lyrics", step)
+    monkeypatch.setattr(P, "search_lyrics_later", lambda *a, **k: None)
+    for lrc, want in (("[00:01.00]甲\n", "目前的歌詞沒有變"), ("", "貼上")):
+        P.write_meta(song, {"id": SID, "steps": {"import": True}, "notes": []})
+        (song / "lyrics.lrc").write_text(lrc, "utf-8")
+        try:
+            P.process_song(SID, ["lyrics"])(lambda *a, **k: None)
+        except P.JobCancelled:
+            assert err is None
+        (note,) = P.read_meta(song)["notes"]
+        assert want in note and ("貼上" in note) == (not lrc)
+
+
+def test_lyrics_are_read_as_one_version(app_module, P, song, monkeypatch):
+    """讀歌詞的途中別的視窗換了一份：歌詞、來源、對齊紀錄、需檢查的句數要是同一份的。"""
+    from leihu.web import lyrics
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    _hold_two(P, song)
+    look = lambda: {k: c.get(url).get_json().get(k) for k in ("lrc", "source", "align_method", "check_n")}  # noqa: E731
+    was, real, ts = look(), lyrics._check_list, []
+
+    def check(d):
+        r = real(d)
+        if not ts:
+            ts.append(threading.Thread(target=P.import_lyrics, args=(song, "[00:03.00]丙\n", {}, "a.lrc")))
+            ts[0].start()
+            ts[0].join(0.5)
+        return r
+
+    monkeypatch.setattr(lyrics, "_check_list", check)
+    got = c.get(url).get_json()
+    ts[0].join(10)
+    assert {k: got.get(k) for k in was} == was
+    assert look()["source"] == "import"
+
+
+def test_online_lyrics_of_a_failed_apply_are_not_used_by_another_window(app_module, P, song, monkeypatch):
+    """視窗一套用線上歌詞失敗、檔案換回原本的；視窗二剛好在中間按「改用線上歌詞」：要拿到換回來的那份。"""
+    c, real, ts, got = app_module.app.test_client(), P.atomic_write_text, [], []
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "manual"})
+    (song / "lyrics.lrc").write_text("[00:01.00]現在的\n", "utf-8")
+    (song / "lyrics_online.lrc").write_text("[00:09.00]原本的\n", "utf-8")
+
+    def write(p, text, **k):
+        if p.name == "lyrics.lrc" and "別的" in text and not ts:
+            ts.append(threading.Thread(target=lambda: got.append(c.post(f"/api/songs/{SID}/lyrics/use", json={"which": "online"}).get_json())))
+            ts[0].start()
+            ts[0].join(0.5)
+            raise PermissionError("檔案被佔用")
+        real(p, text, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", write)
+    with pytest.raises(PermissionError):
+        P.apply_candidate(song, {"synced": "[00:03.00]別的\n", "track": "歌", "artist": "人"})
+    ts[0].join(10)
+    assert got[0]["lrc"] == (song / "lyrics.lrc").read_text("utf-8") == "[00:09.00]原本的\n"
+
+
+def test_clearing_the_lyrics_drops_the_check_list(app_module, P, song):
+    """歌詞清空：對齊紀錄和「需檢查」清單都是上一份的，之後貼別份歌詞不能又標出來。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    _hold_two(P, song)
+    assert c.get(url).get_json()["check_n"] == 1
+    for lrc in ("", "[00:03.00]丙\n"):
+        assert c.put(url, json={"lrc": lrc}).status_code == 200
+        got = c.get(url).get_json()
+        assert (got.get("check_n"), got["align_method"]) == (None, None) and not (song / P.CHECK_FILE).exists()
+    assert "align_check" not in P.read_meta(song)
+
+
+def test_old_check_list_is_filtered_before_it_is_put_aside(app_module, P, song):
+    """2.4.3 對齊的清單標準比較嚴：換掉歌詞再「改用對齊結果」，已經不算的句子不能又標出來。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    P.write_meta(song, {"id": SID, "steps": {"lyrics": True}, "lyrics_source": "aligned", "align_method": "mms", "aligned_at": 1.0})
+    (song / "lyrics.lrc").write_text("[00:01.00]甲\n[00:02.00]乙\n", "utf-8")
+    (song / P.CHECK_FILE).write_text(json.dumps({"lines": [{"line": 0, "reasons": ["長音"]}, {"line": 1, "reasons": ["和線上歌詞的時間差很多"]}],
+                                                 "texts": ["甲", "乙"]}), "utf-8")
+    assert c.get(url).get_json()["check_n"] == 1
+    assert c.put(url, json={"lrc": "[00:03.00]別的\n", "manual": True}).status_code == 200
+    assert c.post(f"{url}/use", json={"which": "aligned"}).status_code == 200
+    assert [x["line"] for x in c.get(f"/api/songs/{SID}/align/check").get_json()["lines"]] == [1]
+
+
+@pytest.mark.parametrize("how", ["apply", "import", "use"])
+def test_replacing_lyrics_is_all_or_nothing_when_the_song_data_cannot_be_saved(app_module, P, song, monkeypatch, how):
+    """歌詞檔換好了、最後存歌曲資料時失敗：歌詞、線上歌詞、來源、對齊紀錄、清單、留著的那份都要和原本一樣，不能新歌詞配舊紀錄。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    _hold_two(P, song)
+    for name in ("lyrics_online.lrc", "lyrics_auto.lrc"):
+        (song / name).write_text("[00:09.00]原本的\n", "utf-8")
+    files = ("lyrics.lrc", "lyrics_online.lrc", P.CHECK_FILE, P.ALIGNED_FILE)
+    look = lambda: ([json.loads(t) if n.endswith("json") else t for n in files for t in [(song / n).read_text("utf-8")]], P.read_meta(song))  # noqa: E731
+    was, real, count = look(), P.atomic_write_text, [2]   # 第一次是先把來源記成手動
+
+    def write(p, text, **k):
+        if p.name == "meta.json":
+            count[0] -= 1
+            if count[0] == 0:
+                raise PermissionError("檔案被佔用")
+        real(p, text, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", write)
+    if how == "apply":
+        with pytest.raises(PermissionError):
+            P.apply_candidate(song, {"synced": "[00:03.00]別的\n[00:05.00]另一句\n", "track": "歌", "artist": "人"})
+    elif how == "import":
+        with pytest.raises(PermissionError):
+            P.import_lyrics(song, "[00:03.00]別的", {}, "a.lrc")
+    else:
+        assert c.post(f"{url}/use", json={"which": "online"}).status_code == 500
+    assert count[0] <= 0 and look() == was
+
+
+@pytest.mark.parametrize("how", ["apply", "import"])
+def test_first_lyrics_leave_nothing_behind_when_the_song_data_cannot_be_saved(P, song, monkeypatch, how):
+    """原本沒有歌詞的歌，套用、匯入到最後存歌曲資料失敗：不能留下歌詞檔，也不能記成有歌詞。"""
+    P.write_meta(song, {"id": SID, "steps": {}})
+    (song / "lyrics.lrc").unlink(missing_ok=True)
+    real, count, seen = P.atomic_write_text, [2], []
+
+    def write(p, text, **k):
+        if p.name == "meta.json":
+            count[0] -= 1
+            if count[0] == 0:
+                seen.append((song / "lyrics.lrc").exists())
+                raise PermissionError("檔案被佔用")
+        real(p, text, **k)
+
+    monkeypatch.setattr(P, "atomic_write_text", write)
+    with pytest.raises(PermissionError):
+        if how == "apply":
+            P.apply_candidate(song, {"synced": "[00:03.00]別的\n[00:05.00]另一句\n", "track": "歌", "artist": "人"})
+        else:
+            P.import_lyrics(song, "[00:03.00]別的", {}, "a.lrc")
+    assert seen == [True]   # 歌詞檔寫好之後才失敗
+    assert not (song / "lyrics.lrc").exists() and not (song / "lyrics_online.lrc").exists()
+    meta = P.read_meta(song)
+    assert meta["steps"] == {} and "lyrics_source" not in meta
+
+
+def test_hints_are_not_taken_from_lyrics_swapped_in_meanwhile(P, song, monkeypatch):
+    """對齊正在讀參考時間時，別的視窗換成沒有時間的歌詞（時間是估的）：估的不能當參考。"""
+    P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "online"})
+    for name in ("lyrics.lrc", "lyrics_online.lrc"):
+        (song / name).write_text("[00:01.00]第一句\n[00:02.00]第二句\n", "utf-8")
+    real, ts = P.read_meta, []
+
+    def swap():
+        (song / "lyrics_online.lrc").write_text("[00:07.00]第一句\n[00:08.00]第二句\n", "utf-8")
+        P.write_meta(song, {"id": SID, "steps": {}, "lyrics_source": "online", "lyrics_online": {"rough": True}})
+
+    def read(d):
+        meta = real(d)
+        if not ts:
+            ts.append(threading.Thread(target=lambda: P.mutate_meta(song, lambda m: swap() or False)))
+            ts[0].start()
+            ts[0].join(0.5)
+        return meta
+
+    monkeypatch.setattr(P, "read_meta", read)
+    assert P.align_hints(song, ["第一句", "第二句"]) == {0: 1.0, 1: 2.0}
+    ts[0].join(10)
+    assert P.align_hints(song, ["第一句", "第二句"]) == {}
