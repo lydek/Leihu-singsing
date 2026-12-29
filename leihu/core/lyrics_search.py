@@ -509,6 +509,8 @@ def dismiss_notes(d: Path, texts=None, info_only: bool = False) -> int:
 def _lyrics_note(d: Path, note: str | None) -> None:
     with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
         meta = read_meta(d)
+        if note and any(h in note for h in NO_LYRICS_NOTES) and _read_lyrics(d).strip():
+            note = None   # fork：等搜尋的時候使用者已經放好歌詞，不再叫人去找
         meta["notes"] = [x for x in meta.get("notes", []) if "線上歌詞" not in x] + ([note] if note else [])
         write_meta(d, meta)
 

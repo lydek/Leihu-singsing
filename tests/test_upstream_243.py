@@ -753,6 +753,10 @@ def test_half_finished_swap_does_not_overwrite_the_online_lyrics(song, client, m
         _lock(m, "meta.json", [2])
         r = client.put(url, json={"lrc": EDITED, "manual": True}) if which == "put" else client.post(url + "/use", json={"which": which})
         assert r.status_code == 500
+    if which == "auto":   # 沒換成：歌詞和來源都還是線上的，接著改的本來就是線上歌詞
+        got = client.get(url).get_json()
+        assert (got["lrc"], got["source"], got["online"]) == (online, "online", online)
+        return
     assert client.put(url, json={"lrc": "[00:08.00]又改了\n"}).status_code == 200
     assert (song / "lyrics_online.lrc").read_text("utf-8") == online
 

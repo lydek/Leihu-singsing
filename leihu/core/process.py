@@ -73,6 +73,7 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
                 with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
                     meta = read_meta(d)
                     meta["notes"] = [x for x in meta.get("notes", []) if "歌詞" not in x] + [
+                        "已停止辨識歌詞，目前的歌詞沒有變。" if _read_lyrics(d).strip() else   # fork：已經有歌詞的不叫人去貼
                         "已停止辨識歌詞。可以在練唱畫面貼上或搜尋歌詞，或用練唱畫面歌詞面板的「重新辨識歌詞」再試一次。"]
                     write_meta(d, meta)
                 raise
@@ -83,7 +84,7 @@ def process_song(song_id: str, steps: list[str], cfg_override: dict | None = Non
                 with _META_LOCK:   # 讀出到寫回之間不讓別的執行緒改這首歌的資料
                     meta = read_meta(d)
                     meta["notes"] = [x for x in meta.get("notes", []) if "歌詞" not in x] + [
-                        f"歌詞辨識沒有完成：{e}。可以在練唱畫面貼上歌詞。"]
+                        f"歌詞辨識沒有完成：{e}。" + ("目前的歌詞沒有變。" if _read_lyrics(d).strip() else "可以在練唱畫面貼上歌詞。")]
                     write_meta(d, meta)
             # 線上歌詞搜尋要等網站回應（網站忙的時候可能要幾十秒），改在背景做，不卡住下一首歌的處理
             report("排入線上歌詞搜尋（背景進行）", 0.97)

@@ -587,6 +587,12 @@ def test_l1_queued_exports_get_different_names(song, queues, app_module):
     assert files[0] != files[1]
 
 
+@pytest.mark.parametrize("path", ["align/local", "claude/align"])
+def test_align_with_a_non_object_body_is_a_bad_request(song, app_module, path):
+    r = app_module.app.test_client().post(f"/api/songs/{SID}/{path}", json=["x"])
+    assert r.status_code == 400 and "請求格式不正確" in r.get_json()["error"]
+
+
 def test_l2_coach_reply_does_not_overwrite_a_rescore(song, monkeypatch, app_module):
     import claude_api as C
 

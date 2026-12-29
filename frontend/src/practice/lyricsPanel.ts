@@ -15,7 +15,7 @@ export type Cand = Record<string, any> & { track?: string; artist?: string; sour
 
 export const LP = reactive({
   // 歌詞來源
-  srcName: "—", useAuto: false, useAutoText: "改用辨識結果", useOnline: false, useAligned: false,
+  srcName: "—", useAuto: false, useAutoText: "改用辨識結果", useOnline: false, useAligned: false, useAlignedText: "改用對齊結果",
   lost: "",   // 哪裡都寫不進去的 Claude 對齊結果：付過費，留到複製走為止（換歌、換歌曲庫也留著）
   warn: false, warnTitle: "", warnWhy: "", warnShow: false, candHint: "",
   lang: "__cfg",   // 這首的辨識語言（和「重新辨識歌詞」上游 2.4.5 都拿掉了，fork 保留）；__cfg＝依設定
@@ -280,7 +280,8 @@ const SRC_NAMES: Record<string, string> = { whisper: "自動辨識結果", onlin
 let lyrState: Record<string, any> | null = null;
 /** 2.4.5：這首已經自動對齊過，提醒不用再對一次；沒有對齊過回傳空字串 */
 function alignedText(lyr: Record<string, any>) {
-  if (!(lyr.source === "claude" || lyr.source === "aligned" || (lyr.source === "manual" && lyr.align_method))) return "";
+  // fork：自動逐字對齊不改來源（線上、匯入），看 aligned_at；它在換歌詞時會清掉
+  if (!(lyr.source === "claude" || lyr.source === "aligned" || lyr.aligned_at || (lyr.source === "manual" && lyr.align_method))) return "";
   const how = lyr.source === "claude" || String(lyr.align_method || "").startsWith("claude") ? "Claude 對齊" : "本機對齊";
   const d = lyr.aligned_at ? new Date(lyr.aligned_at * 1000) : null;
   const when = d ? `（${d.getMonth() + 1}/${d.getDate()} ${d.getHours()}:${String(d.getMinutes()).padStart(2, "0")}）` : "";
@@ -300,6 +301,7 @@ export function applyLyrState(lyr: Record<string, any>, shown = true) {   // sho
   LP.useAutoText = lyr.unreliable ? "改用辨識結果（不準確）" : "改用辨識結果";
   LP.useOnline = !!lyr.online && lyr.source !== "online";
   LP.useAligned = !!lyr.aligned;
+  LP.useAlignedText = lyr.source === "claude" || lyr.source === "aligned" ? "改用另一份對齊結果" : "改用對齊結果";
   LP.alignedText = empty ? "" : alignedText(lyr);
   LP.alignedHint = lyr.source === "manual" ? "再對齊一次會蓋掉手動調整的時間" : "不用再對齊，除非要換歌詞";
   LP.warn = !!(lyr.unreliable && empty);

@@ -634,6 +634,20 @@ def _fake_local_align(page) -> None:
     page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "source": "aligned"}) if r.request.method == "GET" else r.fallback())
 
 
+def test_auto_aligned_song_shows_when_it_was_aligned(page):
+    """自動逐字對齊不改歌詞來源：匯入、線上歌詞也要顯示已經對齊過（2.4.5）。"""
+    got = {"source": "import", "align_method": "mms", "aligned_at": 1766900000}
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), **got}))
+    page.goto("/")
+    _open_song(page, SID1)
+    _expect()(page.locator("#align-done")).to_contain_text("這首已經用「本機對齊」對齊過（")
+    got.update(align_method=None, aligned_at=None)
+    page.goto("/")
+    _open_song(page, SID1)
+    _expect()(page.locator("#align-local")).to_have_count(1)
+    _expect()(page.locator("#align-done")).to_have_count(0)
+
+
 def test_align_result_opens_fine_tune(page):
     """對齊完成後，結果旁邊的按鈕直接打開逐字微調視窗；關掉後焦點回到按鈕，復原對齊後按鈕收掉。"""
     _fake_local_align(page)

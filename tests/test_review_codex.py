@@ -309,6 +309,31 @@ def test_n1_clearing_lyrics_during_recognition_is_kept(song, monkeypatch, app_mo
     assert (song / "lyrics.lrc").read_text("utf-8") == ""
 
 
+def test_fixing_the_old_recognition_does_not_overwrite_the_new_one(song, monkeypatch, app_module):
+    """辨識快做完時開這首歌：開歌會修正上一次的辨識結果再寫回，不能蓋掉剛辨識好的。"""
+    import pipeline as P
+
+    auto, reading, wrote, ts = song / "lyrics_auto.lrc", threading.Event(), threading.Event(), []
+    auto.write_text("[00:01.00]上一次的", "utf-8")
+
+    def fix(text):
+        reading.set()
+        wrote.wait(0.5)
+        return text + "（修正過）"
+
+    def opened():
+        ts.append(threading.Thread(target=P.rewrite_text, args=(auto, fix)))
+        ts[0].start()
+        reading.wait(5)
+
+    real = P.atomic_write_text
+    _recognition(monkeypatch, P, opened)
+    monkeypatch.setattr(P, "atomic_write_text", lambda p, text, **k: (real(p, text, **k), p == auto and "上一次" not in text and wrote.set())[0])
+    P.step_lyrics(song, {}, lambda *a: None)
+    ts[0].join(10)
+    assert "上一次" not in auto.read_text("utf-8")
+
+
 def test_n1_job_restored_after_restart_keeps_manual_lyrics(song, queues, monkeypatch, app_module):
     """重開後不知道手動歌詞是不是排入之後存的：一律保留（辨識結果另存，可以切換）。"""
     import pipeline as P
