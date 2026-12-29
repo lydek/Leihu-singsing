@@ -87,6 +87,16 @@ def test_repo_urls_point_to_fork(app_module):
     assert built.count("LeihuTW/Leihu-singsing") == sum(ln.count("LeihuTW/Leihu-singsing") for ln in help_lines)
 
 
+def test_readme_says_fork_and_links_the_original():
+    """授權條款的附加許可：分享修改版要註明來源（作者＋原作網址），也不能讓人以為這是原版。"""
+    text = (ROOT / "README.md").read_text("utf-8")
+    head, tail = text.split("## 安裝", 1)[0], text.split("## 授權", 1)[1]
+    assert head.startswith("# 雷虎練唱台 Fork") and "不是原版" in head
+    for part in (head, tail):
+        assert "https://github.com/LeihuTW/Leihu-singsing" in part and "雷虎肯茲" in part
+    assert "本專案網址" not in tail   # 在這個 repo 裡會變成指 fork
+
+
 def test_ver_compares_four_parts(app_module):
     v = app_module._ver
     assert v("v2.3.2.2") > v("2.3.2.1") > v("2.3.2")  # 只看 3 段的話 fork 的新版會被當成一樣

@@ -33,6 +33,6 @@ uvx ruff@0.17.6 check tests
 - 還在使用、可以改的 `static/` 檔案：
   - `static/style.css`：新前端也直接 import。
   - `static/help.html`：由 `frontend/src/help` 建置產生。要改說明頁，改原始檔再建置。
-  - `static/overlay.html`（直播歌詞）、圖示和字型。
+  - `static/overlay.html`（直播歌詞）、`static/song-list-template.csv`（批次加入的歌單範本）、圖示和字型。
 - 跟進上游的前端改動：見 `frontend/UPSTREAM-SYNC.md`。
 - 新前端的測試：`frontend/scripts/check-*.mts`（`npm test`）和 `tests/e2e`（Playwright，要先建置）。
