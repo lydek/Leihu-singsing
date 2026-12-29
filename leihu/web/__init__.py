@@ -44,6 +44,7 @@ def create_app() -> Flask:
 
     @app.after_request
     def _no_framing(resp):
+        resp.headers["X-Content-Type-Options"] = "nosniff"   # fork：歌曲、錄音這類檔案不讓瀏覽器自己猜成網頁
         # fork：別的網站把練唱台藏在透明 iframe 裡，可以騙使用者點到刪除、下載；/overlay 只顯示歌詞、沒有按鈕，照舊可以嵌
         if request.path != "/overlay":
             resp.headers["X-Frame-Options"] = "DENY"

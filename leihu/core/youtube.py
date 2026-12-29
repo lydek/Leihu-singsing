@@ -67,9 +67,30 @@ def new_youtube_song(url: str, title: str = "") -> str:
     return _blank_song((title or "YouTube 影片") + DL_SUFFIX["queued"], source_url=url, dl_state="queued")
 
 
-def _upgrade_ytdlp() -> None:
+_YTDLP_UP: dict = {"thread": None}
+
+
+def _upgrade_ytdlp(report=lambda *a: None) -> None:
+    """更新 yt-dlp，等它做完。fork：等的時候每秒呼叫一次 report，按了停止、要搬歌曲庫就不等了；
+    pip 不結束，讓它在背景裝完：裝到一半結束會變成沒有 yt-dlp。"""
     if NO_BACKGROUND:
         return
+    with _DL_LOCKS_GUARD:
+        t = _YTDLP_UP["thread"]
+        if not (t and t.is_alive()):   # 上次沒等完的還在裝：接著等它，不同時跑兩個 pip
+            t = _YTDLP_UP["thread"] = threading.Thread(target=_pip_ytdlp, daemon=True, name="yt-dlp-pip")
+            t.start()
+    _wait_ytdlp(report)
+
+
+def _wait_ytdlp(report) -> None:
+    """fork：背景的 pip 還在換 yt-dlp（舊版已經移除、新版還沒放好）時先等它，不然會以為沒有安裝。"""
+    while (t := _YTDLP_UP["thread"]) and t.is_alive():
+        t.join(1)
+        report("正在更新 yt-dlp", 0.02)
+
+
+def _pip_ytdlp() -> None:
     import subprocess
     # fork（review-refactor-dimensions.md S5）：只裝 wheel（不下載原始碼套件、不執行建置腳本），不連帶更新其他套件；
     # yt-dlp 有 py3-none-any 的 wheel、沒有必要的相依套件（2026-12 查 PyPI）。仍然信任 PyPI 上的 yt-dlp：它本身就會被執行
@@ -112,6 +133,7 @@ def step_youtube(d: Path, url: str, report) -> None:
     import gpu_worker as G
     # fork：重開後恢復、預先下載、重新下載都直接用 meta.json 的 source_url（接用別人的歌曲庫時可能被改過）
     url = clean_youtube_url(url)
+    _wait_ytdlp(report)   # 上一首失敗時開始的更新，按了停止後還在裝
     if importlib.util.find_spec("yt_dlp") is None:
         raise UserError("沒有安裝 yt-dlp，無法從 YouTube 下載")
     ff = ffmpeg_path()
@@ -197,7 +219,7 @@ def step_youtube(d: Path, url: str, report) -> None:
                      r"confirm your age|age-restricted|age restricted", err):
             raise UserError(f"這部影片無法下載（可能是私人、會員限定或需要登入）：{err.strip()[-200:]}")
         report("下載失敗，更新 yt-dlp 後重試", 0.02)
-        _upgrade_ytdlp()
+        _upgrade_ytdlp(report)
         code, title, err = attempt()
         if code and _RATE_LIMIT_RE.search(err):
             raise YouTubeRateLimited(err.strip()[-200:])
@@ -238,9 +260,18 @@ def prefetch_youtube(song_id: str) -> bool:
         if YT_PAUSE["on"] or meta.get("steps", {}).get("import") or meta.get("prefetched") \
                 or meta.get("prefetch_failed") or meta.get("dl_state") != "queued" or not meta.get("source_url"):
             return False
+        checked = [time.monotonic()]
+
+        def cancelled() -> bool:
+            return bool(read_meta(d).get("dl_cancelled"))
+
         def report(*_):
-            if STORAGE["moving"]:
-                raise JobDeferred()   # 搬移歌曲庫要開始了：停下來（下載可能超過搬移願意等的時間），之後再下載
+            if time.monotonic() - checked[0] >= 1:   # 下載進度一秒有很多行：最多一秒讀一次檔
+                checked[0] = time.monotonic()
+                if cancelled():
+                    raise JobDeferred()
+            if STORAGE["moving"] or STORAGE.get("closing"):
+                raise JobDeferred()   # 搬移歌曲庫、安裝更新要開始了：停下來（下載可能超過搬移願意等的時間），之後再下載
 
         def requeue():   # 還沒處理，維持「排隊」；下載途中被取消的，維持「已取消」
             with _META_LOCK:   # 讀和寫中間按了停止的話，"queued" 會把取消標記拿掉
@@ -249,6 +280,10 @@ def prefetch_youtube(song_id: str) -> bool:
             step_youtube(d, meta["source_url"], report)
         except JobDeferred:
             requeue()
+            if cancelled():   # 取消了就不會再處理：下載到一半的不要留著占空間
+                for f in d.glob("original.*"):
+                    with contextlib.suppress(OSError):
+                        _retry_locked(f.unlink)
             return False
         except YouTubeRateLimited as e:
             if not YT_PAUSE["on"]:

@@ -8,7 +8,7 @@ import { app } from "../../lib/state";
 import { store } from "../../lib/store";
 import ModalDialog from "../ModalDialog.vue";
 
-const fmt = ref("html"), scope = ref("all"), title = ref(""), ready = ref(true), showKey = ref(true);
+const fmt = ref("html"), scope = ref("all"), title = ref(""), ready = ref(true), showKey = ref(true), busy = ref(false);
 const curName = computed(() => (LIB.cur === "__all__" || LIB.cur === "__flag__" ? "全部" : LIB.cur === "__none__" ? "未分類" : LIB.cur));
 const noCur = computed(() => LIB.cur === "__all__" || LIB.cur === "__flag__");
 // 關掉 YouTube 功能時 CSV 選項會藏起來：選著的 CSV 改回網頁（原版 applyYt）
@@ -20,6 +20,7 @@ watch(() => DLG.export, on => {
 });
 watch(title, t => store.set("exportTitle", t.trim()));   // 誤點外面、按 Esc 關掉，打好的標題還在
 async function go() {
+  busy.value = true;   // 連按兩次會多匯出一份
   try {
     const r = await api("/api/export/songlist", { json: {
       format: fmt.value, category: scope.value === "cur" ? LIB.cur : "__all__", ready_only: ready.value,
@@ -27,6 +28,7 @@ async function go() {
     toast(`已匯出 ${r.count} 首，存到「下載\\雷虎練唱台」`, 4000);
     DLG.export = false;
   } catch (e: any) { toast(e.message); }
+  finally { busy.value = false; }
 }
 </script>
 
@@ -45,6 +47,6 @@ async function go() {
         <label class="row"><input id="ex-ready" v-model="ready" type="checkbox"> 只列處理好、能唱的歌</label>
         <label v-show="fmt !== 'csv'" id="ex-key-f" class="row"><input id="ex-key" v-model="showKey" type="checkbox"> 顯示 KEY</label></div>
       <p class="hint">檔案會存到「下載\雷虎練唱台」，存好會在檔案總管裡顯示。</p>
-      <div class="row"><button id="ex-go" class="primary" @click="go">匯出</button><span class="spacer"></span><button id="ex-close" class="ghost" @click="DLG.export = false">關閉</button></div>
+      <div class="row"><button id="ex-go" class="primary" :disabled="busy" @click="go">匯出</button><span class="spacer"></span><button id="ex-close" class="ghost" @click="DLG.export = false">關閉</button></div>
   </ModalDialog>
 </template>

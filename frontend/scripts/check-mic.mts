@@ -286,6 +286,18 @@ for (const [at, fail] of [["wait", 503], ["post", 400]] as const) {   // 刪掉�
   MIC.tkOn = false; MIC.picked.clear(); S.take = null;
 }
 
+// ---- 重讀錄音清單等回應時改用了別的歌曲庫：同編號的不一定是同一首，舊的清單不能換上
+{
+  let answerList!: (r: Response) => void;
+  globalThis.fetch = (() => new Promise<Response>(r => (answerList = r))) as any;
+  S.song = { id: "s" } as any; MIC.takes = [{ id: "new" }] as any;
+  const p = refreshTakes();
+  await tick(); bumpLibGen();
+  answerList(json({ takes: [{ id: "old", status: "done" }] })); await p;
+  assert.deepEqual(MIC.takes.map(t => t.id), ["new"]);
+  MIC.takes = [];
+}
+
 // ---- 連續讀兩次清單，先問的後到：舊的不能把評分完的蓋回「評分中」
 {
   const answers: ((r: Response) => void)[] = [];

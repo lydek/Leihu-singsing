@@ -916,7 +916,8 @@ export async function alignLocal() {
 }
 
 /* 匯出歌詞：存到「下載\雷虎練唱台」 */
-export async function exportLyrics() {
+export async function exportLyrics(e?: MouseEvent) {
+  if (e && e.detail > 1) return;   // 連按兩下的第二下：存得快的話按鈕已經又能按了
   LP.expBusy = true;   // 連按兩次會多存一份
   try {
     const r = await api(`/api/songs/${S.song!.id}/lyrics/export`, { json: { fmt: LP.expFmt, lrc: S.lrc } });

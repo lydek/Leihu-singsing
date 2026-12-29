@@ -625,7 +625,7 @@ def test_resolve_lines_caps_at_batch_max(P, batch, monkeypatch):
 # ---------------------------------------------------------------- batch_import：_unescape_formula
 
 
-@pytest.mark.parametrize("s, want", [("'=SUM(A1)", "=SUM(A1)"), ("'+1", "+1"), ("'-x", "-x"), ("'@a", "@a"),
+@pytest.mark.parametrize("s, want", [("'=SUM(A1)", "=SUM(A1)"), ("'+1", "+1"), ("'-x", "-x"), ("'@a", "@a"), ("'\t=1", "\t=1"), ("' +1", " +1"),
                                      ("'abc", "'abc"), ("'", "'"), ("=a", "=a"), ("", "")])
 def test_unescape_formula_only_strips_guard_before_formula_chars(P, s, want):
     assert P._unescape_formula(s) == want

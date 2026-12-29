@@ -169,6 +169,7 @@ def _adopt():
                 for j in vjobs.active():
                     if j["status"] == "queued":
                         vjobs.cancel(j["id"], queued_only=True)
+                jobs.forget_touched()   # 沒處理完的歌在新歌曲庫照樣自動補做
                 save_queue(force=True)   # 不等背景那 3 秒：馬上關掉的話，舊工作會在新歌曲庫復活
         _restart_workers()   # 佇列還凍結時關：解凍後才關的話，剛開始的工作用的程式會被殺掉
     finally:

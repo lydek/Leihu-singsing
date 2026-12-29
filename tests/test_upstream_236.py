@@ -34,6 +34,15 @@ def test_unfinished_scan_queues_imported_but_unprocessed_songs(scan):
     assert B._unfinished_scan(tried) == 0
 
 
+def test_unfinished_scan_starts_over_after_switching_library(scan, monkeypatch):
+    """換成另一個歌曲庫（例如同一份的備份）：同編號的歌照樣補做，不用等重開程式。"""
+    B, P, _ = scan
+    tried: set = set()
+    assert B._unfinished_scan(tried) == 2 and B._unfinished_scan(tried) == 0
+    monkeypatch.setitem(P.STORAGE, "adopt_gen", P.library_gen() + 1)
+    assert B._unfinished_scan(tried) == 2
+
+
 def test_unfinished_scan_waits_while_library_moving(scan, monkeypatch):
     """fork（6b）：搬移歌曲庫中不排新工作，搬完的下一輪才排。"""
     B, P, sent = scan

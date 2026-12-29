@@ -6,7 +6,7 @@ import { applyFont, loadServerPrefs, store } from "./lib/store";
 
 // 先套用上次的字體避免閃一下，再跟伺服器的設定同步
 applyFont(store.get("font", "huninn"));
-const cfg = fetch("/api/config").then(r => r.json()).then(c => { applyFont(c.font); return c; }).catch(() => null);
+const cfg = fetch("/api/config").then(r => { if (!r.ok) throw r; return r.json(); }).then(c => { applyFont(c.font); return c; }).catch(() => null);
 
 // 外部網站連結用系統的瀏覽器開啟（桌面程式視窗裡不能直接開別的網站）
 document.addEventListener("click", e => {

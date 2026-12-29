@@ -67,6 +67,7 @@ export async function pollJobs() {
     jobSeen[j.id] = j.status;
     if (j.kind === "storage" && j.status !== "running" && jobSeen["_st" + j.id] !== j.status) {   // 搬移結束：通知、更新畫面
       jobSeen["_st" + j.id] = j.status;
+      if (!polled) continue;   // 重新整理後看到之前就搬完的：不再通知
       if (j.status === "done") { toast("歌曲庫搬移完成，已經改用新的位置", 6000); loadSongs(); if (DLG.settings) loadStorage(); }
       if (j.status === "error") toast("搬移失敗：" + (j.error || ""), 8000);
     }

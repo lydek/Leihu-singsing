@@ -447,7 +447,7 @@ def unfinished_sweep() -> None:
     這次開程式已經補排過一次的（例如失敗了）不會一直重排，重開程式才會再試一次。"""
     _QUEUE_READY.wait()
     time.sleep(20)
-    tried: set[str] = set()
+    tried: set = set()
     while True:
         try:
             _unfinished_scan(tried)
@@ -465,10 +465,11 @@ def _unfinished_scan(tried: set) -> int:
 def _unfinished_scan_now(tried: set) -> int:
     busy = _left_songs() | jobs.touched_songs()   # 排隊中、處理中，或這次開程式被按過停止的：不自動排（fork A7）。先取 _left_songs，理由同 _queue_snapshot
     todo = []
+    gen = P.library_gen()   # fork：換成另一個歌曲庫後，同編號的歌不算排過
     for s in P.list_songs():
         sid = s["id"]
         st = s.get("steps") or {}
-        if sid in tried or sid in busy or not st.get("import"):
+        if (gen, sid) in tried or sid in busy or not st.get("import"):
             continue
         if st.get("separate") and st.get("pitch"):
             continue
@@ -477,7 +478,7 @@ def _unfinished_scan_now(tried: set) -> int:
         todo.append(s)
     todo.sort(key=lambda m: m.get("created") or 0)
     for s in todo:
-        tried.add(s["id"])
+        tried.add((gen, s["id"]))
         submit_unfinished(s["id"], resume_steps(s), label="resume")   # 背景工作：直播中暫停
     if todo:
         print(f"[job] {len(todo)} 首音檔已下載但還沒處理完的歌，已自動排進佇列："
@@ -512,20 +513,20 @@ def _live_light_scan(tried: set) -> None:
         if not w:
             return
         for s in P.list_songs():
-            sid = s["id"]
-            if not s.get("live_light") or sid in tried:
+            sid, key = s["id"], (P.library_gen(), s["id"])   # fork：換了歌曲庫，同編號的歌不算排過
+            if not s.get("live_light") or key in tried:
                 continue
             if _busy(sid):   # fork（2.3.6 審查）：任何排隊中、處理中的處理工作都算（原本漏了 resume、unfinished、步驟標籤）
                 continue
             submit_upgrade(sid, auto=True)
-            tried.add(sid)
+            tried.add(key)
 
 
 def live_light_upgrade() -> None:
     """直播中匯入、先用輕量模型處理的歌：直播結束後自動用高品質模型重新分離＋分析旋律（歌詞、錄音不動）。
     upgrade 是背景工作，萬一又開播會自動暫停。"""
     time.sleep(90)
-    tried: set[str] = set()   # 這次開程式已經排過的（失敗或被按停止就不再自動排）
+    tried: set = set()   # 這次開程式已經排過的（失敗或被按停止就不再自動排）
     while True:
         try:
             cfg = P.load_config()
