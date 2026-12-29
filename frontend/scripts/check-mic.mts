@@ -175,6 +175,7 @@ globalThis.fetch = (async (url: string) => {
   if (f === "net") throw new TypeError("Failed to fetch");
   if (f === "stuck") throw new DOMException("The operation timed out.", "TimeoutError");
   if (f === "moving") return json({ error: MOVING }, 400);
+  if (f === "updating") return json({ error: "正在安裝更新，裝好會自動重新開啟" }, 400);
   if (f) return json({ error: "壞了" }, f as number);
   return json({ id: "t", job: "j" });
 }) as any;
@@ -192,6 +193,7 @@ for (const [fail, tries, takes, waits, last] of [
   [[400], 1, 0, [], "錄音沒有存到：壞了"],   // 伺服器明確拒絕：不重試，說清楚沒存到
   [["net", "net", "net", "net", "net"], 5, 0, [3000, 10000, 30000, 60000], "錄音沒有存到：連不上練唱台"],
   [[...Array(6).fill("moving"), "net"], 8, 2, [...Array(6).fill(30000), 3000], null],   // 搬移歌曲庫中：搬完再傳，不算次數
+  [["updating"], 2, 2, [30000], null],   // 正在安裝更新：裝好再傳
 ] as [(string | number)[], number, number, number[], string | null][]) {
   MIC.last = "";
   await upload(fail);

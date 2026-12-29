@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import zipfile
@@ -200,9 +201,30 @@ def _ct2_dirs() -> tuple[Path, Path, Path]:
     return d, d.with_name(d.name + ".new"), d.with_name(d.name + ".old")
 
 
+def has_songs(d: Path) -> bool:
+    """有人把歌曲庫放在套件資料夾裡：不能整個刪。套件自己沒有這個檔名。有讀不到的資料夾，不知道有沒有，當成有。"""
+    def stop(e: OSError):
+        raise e
+    try:   # 不用 rglob：讀不到的資料夾它會直接跳過
+        return d.is_dir() and any(f.lower() == "meta.json" for _, _, files in os.walk(d, onerror=stop) for f in files)
+    except OSError:
+        return True
+
+
+def _packages(d: Path) -> list[Path]:
+    """這個資料夾裡要移除的：沒有歌就是整個；有歌只算 CTranslate2 本身，留著的話顯示卡子程式還會載入它。"""
+    return [p for p in ([d / "ctranslate2"] if has_songs(d) else [d]) if p.exists()]
+
+
+def _remove(d: Path) -> None:
+    for p in _packages(d):
+        if not has_songs(p):   # CTranslate2 裡面也有歌、讀不到：留著，_packages 還看得到它，不會當成清乾淨了
+            shutil.rmtree(p, ignore_errors=True)
+
+
 def leftovers(sp: Path) -> list[str]:
     """還留著的 ROCm 套件和資料夾。中斷的安裝可能只剩其中幾個，所以全部都看。"""
-    return [*_rocm_dists(), *(str(d) for d in (*_ct2_dirs(), *(sp / t for t in TOPS)) if d.exists())]
+    return [*_rocm_dists(), *(str(p) for d in (*_ct2_dirs(), *(sp / t for t in TOPS)) for p in _packages(d))]
 
 
 def uninstall(I) -> bool:
@@ -211,7 +233,7 @@ def uninstall(I) -> bool:
     if names:
         I.pip("uninstall", "-y", *names)
     for d in (*_ct2_dirs(), *(I.SP / t for t in TOPS)):
-        shutil.rmtree(d, ignore_errors=True)
+        _remove(d)
     left = leftovers(I.SP)
     if left:
         I.say(f"  ! AMD 顯示卡加速（ROCm）的套件沒有移除乾淨：{'、'.join(left)}。請關掉練唱台後重新執行")
@@ -325,8 +347,8 @@ def _drop_ct2(I) -> bool:
     """8d：CTranslate2 沒有編這個架構，歌詞辨識要照 NoGpuCt2 改派到 CPU。換卡後留著的舊版要清乾淨：
     刪不掉（檔案被鎖住）時顯示卡子程式還會載入它、在沒有 kernel 的卡上跑（Codex 審查）。"""
     for d in _ct2_dirs():
-        shutil.rmtree(d, ignore_errors=True)
-    left = [str(d) for d in _ct2_dirs() if d.exists()]
+        _remove(d)
+    left = [str(p) for d in _ct2_dirs() for p in _packages(d)]
     if left:
         I.say(f"  ! 舊的 ROCm 版 CTranslate2 沒有移除乾淨：{'、'.join(left)}。請關掉練唱台後重新執行")
     return not left
@@ -401,21 +423,31 @@ def install_ct2(I, whl: Path | None = None) -> bool:
     d, new, old = _ct2_dirs()
     if old.exists():   # 上次換到一半
         if d.exists():
-            shutil.rmtree(old, ignore_errors=True)
-        else:
+            _remove(old)
+        elif not has_songs(old):
             old.rename(d)
-    shutil.rmtree(new, ignore_errors=True)
+    _remove(new)
     whl = whl or _fetch_ct2(I)
     if whl is None:
         return False
     if I.pip("install", "--no-deps", "--target", str(new), str(whl)) or not ct2_ok(I, new, gpu=False):
-        shutil.rmtree(new, ignore_errors=True)
+        _remove(new)
         I.say("  ! ROCm 版 CTranslate2 安裝失敗（紀錄在 logs\\install.log）")
         return False
-    if d.exists():
-        d.rename(old)
-    new.rename(d)
-    shutil.rmtree(old, ignore_errors=True)
+    if any(map(has_songs, (d, new, old))):   # 裡面有歌：資料夾不能換掉、改名，只換 CTranslate2 本身
+        _remove(d)
+        if (d / "ctranslate2").exists():
+            _remove(new)
+            I.say(f"  ! 舊的 ROCm 版 CTranslate2 沒有移除乾淨：{d / 'ctranslate2'}。請關掉練唱台後重新執行")
+            return False
+        shutil.copytree(new / "ctranslate2", d / "ctranslate2")
+        _remove(new)
+        _remove(old)
+    else:
+        if d.exists():
+            d.rename(old)
+        new.rename(d)
+        _remove(old)
     (I.DL / _name(CT2_ZIP[0])).unlink(missing_ok=True)
     whl.unlink(missing_ok=True)
     return True

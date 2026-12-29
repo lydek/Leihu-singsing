@@ -54,6 +54,12 @@ function Expand-Python($zip, $dir) {
   } finally { $archive.Dispose() }
 }
 
+# 資料夾裡有沒有歌（有人把歌曲庫放進來接用過）；看不到裡面就當作有
+function Test-Songs($dir) {
+  try { return [bool](Get-ChildItem -LiteralPath $dir -Recurse -Force -Filter meta.json -ErrorAction Stop | Select-Object -First 1) }
+  catch { return $true }
+}
+
 # get-pip.py 會被直接執行：釘住 pypa/get-pip 的 commit（2026-11-03 版，2026-11-21 下載核對過），核對 SHA-256 才執行
 $GetPipUrl = "https://raw.githubusercontent.com/pypa/get-pip/c7135ee10cd1b1fcb8fbf63d5d0004885cba7aa4/public/get-pip.py"
 $GetPipSha = "356e0d0de21cdc348c3394084d90939b85e4246c4d14c76aee6ca4f46646ea98"
@@ -71,6 +77,13 @@ try {
   Say ""
   Say "雷虎練唱台 安裝程式"
   Say "========================================"
+  # fork：安裝檔放程式檔放到一半就中斷（斷電、強制關機）：這裡沒有程式檔可以補，要重新執行安裝檔
+  if (Test-Path -LiteralPath (Join-Path $AppDir ".copying")) {
+    Say "上次更新到一半中斷了，程式檔不完整，這裡修不好。"
+    Say "請重新下載安裝檔再裝一次。歌曲庫、錄音和設定都還在。"
+    if ($Repair) { Read-Host "按 Enter 關閉" }
+    exit 1
+  }
   # 關掉正在執行的雷虎練唱台，避免檔案被鎖住
   Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith("$AppDir\python\", [StringComparison]::OrdinalIgnoreCase) } |
@@ -81,7 +94,9 @@ try {
     & $py -c "import sys, zipfile, json, ssl" 2>&1 | Out-Null
     if ($LASTEXITCODE -ne 0) {
       Say "偵測到不完整的 Python（可能是上次安裝中斷），清除後重新下載…"
-      Remove-Item -LiteralPath (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue
+      # 裡面有歌就不整個刪：只拿掉 python.exe，下面重新解壓縮會蓋掉其他的
+      if (Test-Songs (Join-Path $AppDir "python")) { Remove-Item -LiteralPath $py -Force -ErrorAction SilentlyContinue }
+      else { Remove-Item -LiteralPath (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue }
     }
   }
   if (-not (Test-Path -LiteralPath $py)) {
@@ -90,9 +105,9 @@ try {
     Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
     Get-Python $tmp
     try { Expand-Python $tmp (Join-Path $AppDir "python") }
-    catch {   # 壓縮檔下載不完整：重下一次
+    catch {   # 壓縮檔下載不完整：重下一次。解到一半的不用刪，再解一次會蓋掉（資料夾裡可能有歌）
       Say "  Python 壓縮檔損壞，重新下載…"
-      Remove-Item -LiteralPath $tmp, (Join-Path $AppDir "python") -Recurse -Force -ErrorAction SilentlyContinue
+      Remove-Item -LiteralPath $tmp -Force -ErrorAction SilentlyContinue
       Get-Python $tmp
       Expand-Python $tmp (Join-Path $AppDir "python")
     }

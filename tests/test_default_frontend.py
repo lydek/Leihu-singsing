@@ -37,6 +37,6 @@ def test_installer_drops_legacy_frontend_on_update():
     assert "static/index.html" not in (ROOT / "installer" / "build.sh").read_text("utf-8")
     assert "static/app.js" not in (ROOT / "installer" / "build.sh").read_text("utf-8")
     nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
-    keep, copy = nsi.index("\n  keep:"), nsi.index('File /r "payload\\*"')
+    keep, copy = nsi.index("\n  keep:"), nsi.index("!insertmacro CopyProgram")
     for f in ("index.html", "app.js"):
         assert keep < nsi.index(f'Delete "$INSTDIR\\static\\{f}"') < copy, f

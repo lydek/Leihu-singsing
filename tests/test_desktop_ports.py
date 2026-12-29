@@ -58,6 +58,24 @@ def test_no_instance_is_fast_and_skips_http(desktop, monkeypatch):
     assert asked == []  # 沒人聽的埠不發 HTTP
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 的具名鎖")
+def test_second_window_of_the_same_install_is_noticed(desktop, monkeypatch, tmp_path):
+    """用真的具名鎖：第一次不算已開啟，第二次要認得出來；換一個安裝資料夾又是另一份。"""
+    import ctypes
+    import types
+
+    shown = []
+    user32 = types.SimpleNamespace(FindWindowW=types.SimpleNamespace(), MessageBoxW=lambda _h, msg, *_: shown.append(msg))
+    monkeypatch.setattr(user32, "FindWindowW", type("F", (), {"__call__": lambda self, *a: None})())
+    monkeypatch.setattr(ctypes, "windll", types.SimpleNamespace(user32=user32))
+    monkeypatch.setattr(desktop, "_MUTEX", None)
+    monkeypatch.setattr(desktop, "ROOT", tmp_path)
+    assert not desktop.already_running() and not shown
+    assert desktop.already_running() and "已經開啟" in shown[0]
+    monkeypatch.setattr(desktop, "ROOT", tmp_path / "other")
+    assert not desktop.already_running()
+
+
 def test_picks_first_listening_port_that_is_this_install(desktop, monkeypatch):
     start = _closed_ports(10)
     socks = []

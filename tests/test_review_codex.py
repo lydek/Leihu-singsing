@@ -143,6 +143,28 @@ def test_b4_requeue_reads_and_writes_under_one_lock(song, monkeypatch):
     assert held == [True]
 
 
+def test_prefetch_stops_for_the_installer(song, monkeypatch):
+    """預先下載可能要好幾分鐘：要安裝更新時停下來（維持排隊），更新才不會一直等到逾時。"""
+    import pipeline as P
+
+    P.update_meta(song, source_url="https://www.youtube.com/watch?v=x", dl_state="queued", steps={})
+    monkeypatch.setitem(P.YT_PAUSE, "on", False)
+    monkeypatch.setitem(P.STORAGE, "closing", False)
+    started = []
+
+    def download(d, url, report):
+        started.append(1)
+        report("下載中", 0.1)
+        P.STORAGE["closing"] = True
+        report("下載中", 0.2)
+        pytest.fail("沒有停下來")
+
+    monkeypatch.setattr(P, "step_youtube", download)
+    P.prefetch_youtube(SID)
+    assert P.read_meta(song)["dl_state"] == "queued"
+    assert not P.prefetch_youtube(SID) and started == [1]   # 也不會再開始
+
+
 def test_n4_lead_fix_stops_blocking_key_changes_before_pitch(song, monkeypatch):
     import pipeline as P
 
@@ -203,6 +225,43 @@ def test_b7_port_scan_stops_at_65535(monkeypatch, app_module):
     monkeypatch.setattr(desktop.socket, "socket", Sock)
     assert desktop.pick_port(65534) == 50000
     assert tried == [65534, 65535, 0]
+
+
+@pytest.mark.parametrize(("files", "asks"), [
+    ((), ""),   # 從原始碼執行
+    (("uninstall.exe", "installed.json"), ""),
+    (("uninstall.exe",), "修復與更新"),   # 正在更新、上次沒裝完
+    (("uninstall.exe", "installed.json", ".copying"), "重新下載安裝檔"),   # 程式檔放到一半
+])
+def test_opening_the_app_during_an_update_asks_first(monkeypatch, tmp_path, app_module, files, asks):
+    """更新還在跑就點桌面圖示：元件不齊，排隊的新歌會被分成聲像分離。先問，按「否」不開。"""
+    import ctypes
+
+    import desktop
+
+    said = []
+    monkeypatch.setattr(desktop, "ROOT", tmp_path)
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda _w, msg, *_a: said.append(msg) or 7)   # IDNO
+    for f in files:
+        (tmp_path / f).write_text("", "utf-8")
+    assert desktop.open_anyway() == (not asks)
+    assert len(said) == bool(asks) and asks in "".join(said)
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *_a: 6)   # IDYES
+    assert desktop.open_anyway()
+
+
+@pytest.mark.parametrize(("done", "opens"), [('{"version": "2.4.5.1"}', True), ('{"version": "2.4.4.2"}', False), ("[]", True)])
+def test_new_program_files_with_the_old_packages_ask_first(monkeypatch, tmp_path, app_module, done, opens):
+    """程式檔換好了、套件還沒開始裝就中斷：installed.json 記的還是舊版。讀不懂的不要每次都問。"""
+    import ctypes
+
+    import desktop
+
+    monkeypatch.setattr(desktop, "ROOT", tmp_path)
+    monkeypatch.setattr(ctypes.windll.user32, "MessageBoxW", lambda *_a: 7)   # IDNO
+    for f, text in (("uninstall.exe", ""), ("VERSION", "2.4.5.1\n"), ("installed.json", done)):
+        (tmp_path / f).write_text(text, "utf-8")
+    assert desktop.open_anyway() == opens
 
 
 # ---------------------------------------------------------------- 第 2 輪
@@ -393,7 +452,9 @@ def test_l6_uninstaller_never_deletes_the_whole_install_folder():
     assert _unsafe_rmdirs(nsi) == []
     # RMDir /r 會順著連結刪到別的資料夾：都用 RemoveDir，rd /s 只在它裡面
     assert not re.findall(r"(?im)^\s*RMDir\b.*/r\b", nsi) and nsi.count("rd /s") == 1
-    names = re.findall(r"!insertmacro RemoveDir (.+)", nsi)
+    code = re.search(r"(?s)!macro RemoveCode DIR\n.*?!macroend", nsi)[0]
+    assert code.count('!insertmacro RemoveDir "${DIR}"') == 1   # RemoveCode 裡用 RemoveDir 刪自己的那個；別的地方不能用變數
+    names = re.findall(r"!insertmacro Remove(?:Dir|Code) (.+)", nsi.replace(code, ""))
     assert len(names) >= 10 and all(re.fullmatch(r'"\.?\w+"', n) for n in names), names   # 空的或 .. 會刪掉整個安裝資料夾
     # RemoveIdentity 的名稱是空的話會刪掉開始功能表的捷徑：只能是寫死的這兩個
     assert re.findall(r"!insertmacro RemoveIdentity (.+)", nsi) == ['"雷虎練唱台" "LeihuLiantai"', '"${APPNAME}" "${INSTNAME}"']

@@ -29,6 +29,10 @@ def add_take(sid):
     f = request.files.get("file")
     if not f:
         raise P.UserError("沒有收到錄音")
+    # fork：安裝檔隨時會直接關掉程式，音檔和資料分兩次寫，中間被關掉就不見了：不收，畫面留著錄音再傳（libMoving）。
+    # 歌詞之類的照收：一次就寫完，擋下來反而會隨視窗一起不見。在這之前進來的已經登記成寫入者，更新會等它
+    if P.STORAGE.get("installing"):
+        raise P.UserError("正在安裝更新，裝好會自動重新開啟")
     # fork（D3）：存錄音檔之前先驗證。不是數字原本回 500，超出範圍照存（之後評分可能除以零）
     try:
         start, duration = float(request.form.get("start", 0)), float(request.form.get("duration", 0))

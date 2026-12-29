@@ -91,6 +91,9 @@ def check_update() -> None:
         P.log_error("check_update", e)
 
 
+CLOSE_WAIT = 30   # 安裝前等寫入做完的上限（秒）
+
+
 def _download_and_install() -> None:
     """下載新版安裝檔、核對檢查碼，再用安靜模式執行。安裝檔會先關閉程式，裝完自動重新開啟。"""
     import hashlib
@@ -117,6 +120,15 @@ def _download_and_install() -> None:
         print(f"[update] 啟動安裝檔 {exe}", flush=True)
         # /S＝安靜模式（沿用已下載的套件與模型，只更新需要的部分）；/D 一定要放最後、不能加引號
         cmd = f'"{exe}" /S /D={P.ROOT}'
+        # 安裝檔會直接結束這個程式：正在寫錄音、歌曲資料的等它寫完，等不到就不更新，不然檔案會壞掉。佇列也現在就存（平常每 3 秒存一次）
+        from .background import save_queue
+        P.STORAGE["closing"] = True   # 預先下載會停下來，不用等它（重開後會再下載）
+        with P._LIB_CV:   # 等的時候照常收錄音；等完到不收之間不放開鎖，不會再插進一個錄音
+            if not P.wait_library_idle(CLOSE_WAIT):
+                raise P.UserError("還有錄音或歌曲資料沒寫完，所以沒有更新。等它寫完，重新開啟練唱台再更新一次")
+            P.STORAGE["installing"] = True
+        if save_queue() is False:   # 防毒、備份程式鎖住 queue.json：關掉的話，剛排的工作就不見了
+            raise P.UserError("處理清單存不進去，所以沒有更新。請稍後再試一次")
         flags = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP：程式關閉時安裝檔不會跟著結束
         if P.spawned("installer", cmd):
             return
@@ -128,6 +140,7 @@ def _download_and_install() -> None:
         proc.wait()
         raise P.UserError("安裝沒有完成，請再試一次，或到下載頁手動下載安裝檔")
     except Exception as e:
+        P.STORAGE["closing"] = P.STORAGE["installing"] = False
         UPDATE.update(state="error", error=str(e) if isinstance(e, P.UserError) else f"更新失敗：{e}")
         P.log_error("update", e)
 

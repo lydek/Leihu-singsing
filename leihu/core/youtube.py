@@ -257,7 +257,7 @@ def prefetch_youtube(song_id: str) -> bool:
     try:
         d = song_dir(song_id)
         meta = read_meta(d)
-        if YT_PAUSE["on"] or meta.get("steps", {}).get("import") or meta.get("prefetched") \
+        if YT_PAUSE["on"] or STORAGE.get("closing") or meta.get("steps", {}).get("import") or meta.get("prefetched") \
                 or meta.get("prefetch_failed") or meta.get("dl_state") != "queued" or not meta.get("source_url"):
             return False
         checked = [time.monotonic()]

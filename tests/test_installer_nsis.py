@@ -91,6 +91,14 @@ def built(tmp_path_factory):
         nsi = nsi.replace(UNINSTALL, key).replace("SetCompressor /SOLID lzma", "SetCompress off").replace("Sleep 1500", "Sleep 1")
         if name == "leihu.nsi":   # 解除安裝問要不要刪歌曲庫：直接按 Enter、安靜模式都是「否」
             assert re.search(rf'MB_DEFBUTTON2 "{ask}.*" /SD IDNO IDYES all$', nsi, re.MULTILINE)
+        else:   # 放不進檔案的訊息安靜模式也會跳出來：測試時不等人按。留下哪些資料夾的訊息安靜模式看不到：改寫進檔案
+            nsi, n = re.subn(r'(MessageBox MB_ICONSTOP "有檔案被其他程式.*")$', r"\1 /SD IDOK", nsi, flags=re.MULTILINE)
+            assert n == 1
+            nsi, n = re.subn(r'(MessageBox MB_ICONSTOP "寫不進安裝資料夾.*")$', r"\1 /SD IDOK", nsi, flags=re.MULTILINE)
+            assert n == 1
+            nsi, n = re.subn(r'MessageBox MB_ICONINFORMATION ("這些程式資料夾裡放了歌.*") /SD IDOK',
+                             lambda m: f'FileOpen $0 "{base / "local" / "kept.txt"}" w\n    FileWriteUTF16LE $0 {m[1]}\n    FileClose $0', nsi)
+            assert n == 1
         # 真的安裝會開一個 PowerShell 視窗顯示進度；測試跑幾十次，改成背景執行
         nsi, n = re.subn(r"ExecWait ('\"\$PS\".*') \$0", r"nsExec::Exec \1\n  Pop $0", nsi)
         assert n == (name == "leihu.nsi")
@@ -201,7 +209,7 @@ def test_leftover_test_marker_is_removed_by_the_release(pc):
 
 @pytest.mark.parametrize("kind, name, written", [
     ("fork", "自己取的 名字", ["VERSION"]), ("test", "自己取的 名字", [".test-install", "VERSION"]),
-    ("test", "自己取的 名字", [".test-install"]), ("test", TEST[1], [".test-install"])])
+    ("fork", "自己取的 名字", [".copying"]), ("test", "自己取的 名字", [".test-install"]), ("test", TEST[1], [".test-install"])])
 def test_interrupted_install_can_continue(pc, kind, name, written):
     """剛開始解壓就中斷：下一次要接得回去。"""
     d = pc.local / name
@@ -209,6 +217,17 @@ def test_interrupted_install_can_continue(pc, kind, name, written):
     for n in written:
         (d / n).write_text(OURS, "utf-8")
     assert pc.install(kind, d) == 0 and (d / "uninstall.exe").exists()
+
+
+@pytest.mark.parametrize("mine", ["leihu/a.txt", "static/app.js", "a.txt"])
+def test_copying_mark_does_not_open_a_folder_with_other_files(pc, mine):
+    """別的資料夾裡剛好有 .copying：還有其他檔案就不能裝進去，會刪到使用者的東西。"""
+    d = pc.local / "work"
+    (d / mine).parent.mkdir(parents=True, exist_ok=True)
+    (d / mine).write_bytes(b"mine")
+    (d / ".copying").write_text("", "utf-8")
+    before = _data(d)
+    assert pc.install("fork", d) != 0 and _data(d) == before
 
 
 def test_marker_is_written_before_the_version():
@@ -231,6 +250,56 @@ def test_reinstall_from_scratch_keeps_songs_and_settings(pc):
     assert {n: (d / n).read_bytes() for n in keep} == keep
 
 
+@pytest.mark.parametrize("folder", ["python", "setup", "static", "downloads", "models"])
+def test_wipe_and_uninstall_keep_songs_put_inside_program_folders(pc, folder):
+    """舊版可以接用放在程式資料夾裡的歌曲庫：全新重裝、解除安裝（保留歌曲庫）都不能刪掉。"""
+    d = _fake(pc.local / FORK[1], version=b"2.4.3.1")
+    song = d / folder / "library" / "0123456789"
+    song.mkdir(parents=True)
+    (song / "meta.json").write_text("{}", "utf-8")
+    (song / "original.wav").write_bytes(b"wav")
+    (d / "python").mkdir(exist_ok=True)
+    (d / "python" / "python.exe").write_bytes(b"old")
+    (d / "bin").mkdir()
+    (d / "bin" / "old.txt").write_bytes(b"old")
+    assert pc.install("wipe", d) == 0
+    assert not (d / "bin").exists()   # 沒有歌的照樣清掉
+    assert (song / "original.wav").read_bytes() == b"wav"
+    assert pc.uninstall(d) == 0 and not (d / "desktop.py").exists()
+    assert (song / "original.wav").read_bytes() == b"wav"
+    assert (pc.local / "kept.txt").read_text("utf-16-le").split("：")[1].split() == [str(d / folder)]   # 說明留下了哪個資料夾
+    assert pc.install("fork", d) == 0 and (d / "uninstall.exe").exists()   # 裝得回同一個資料夾
+    assert (song / "original.wav").read_bytes() == b"wav"
+
+
+@pytest.mark.parametrize("folder", ["python", "static"])
+def test_reinstall_after_deleting_everything_but_songs_in_program_folders(pc, folder):
+    """自訂名稱的資料夾，解除安裝選「一併刪除」：只剩程式資料夾裡的歌，也要裝得回去。"""
+    d = pc.local / "sing"
+    assert pc.install("all", d) == 0
+    song = d / folder / "library" / "0123456789"
+    song.mkdir(parents=True)
+    (song / "meta.json").write_text("{}", "utf-8")
+    assert pc.uninstall(d) == 0 and {p.name for p in d.iterdir()} == {folder, "uninstall.exe", ".kept-data"}
+    assert pc.install("fork", d) == 0 and (song / "meta.json").exists()
+
+
+@pytest.mark.parametrize("kind", ["fork", "wipe"])
+def test_update_keeps_songs_put_inside_the_code_folder(pc, kind):
+    """程式碼資料夾更新時整個換新；有人把歌曲庫放進去接用過的話，不能跟著刪掉。"""
+    d = _fake(pc.local / FORK[1], version=b"2.4.3.1")
+    song = d / "leihu" / "library" / "0123456789"
+    song.mkdir(parents=True)
+    (song / "meta.json").write_text("{}", "utf-8")
+    (song / "original.wav").write_bytes(b"wav")
+    (d / "python").mkdir()
+    (d / "python" / "python.exe").write_bytes(b"old")
+    shutil.copytree(d / "leihu", d / "leihu.none")   # 自己留的備份，meta.json 一模一樣：不能因此當成沒有歌
+    assert pc.install(kind, d) == 0
+    assert (song / "original.wav").read_bytes() == b"wav" and (d / "leihu" / "__init__.py").exists()
+    assert (d / "desktop.py").read_text("utf-8") == "new"
+
+
 @contextlib.contextmanager
 def _locked(file: Path):
     """別的程式開著、不分享：讀不到、寫不進、刪不掉。"""
@@ -244,6 +313,51 @@ def _locked(file: Path):
         yield
     finally:
         k32.CloseHandle(wintypes.HANDLE(h))
+
+
+def test_locked_program_file_stops_the_update(pc):
+    """更新時有程式檔一直被別的程式開著：不能略過它、當成裝好了（版號新、程式舊）。只鎖一下子的，等它放開。"""
+    import threading
+
+    d = _fake(pc.local / FORK[1], version=b"2.4.3.1")
+    with _locked(d / "desktop.py"):
+        assert pc.install("fork", d) != 0
+    assert (d / "desktop.py").read_text("utf-8") == "old" and not (d / "uninstall.exe").exists()
+    assert (d / ".copying").exists()   # 程式檔不齊：練唱台和「修復與更新」看到它會說明
+    hold = _locked(d / "desktop.py")
+    hold.__enter__()
+    threading.Timer(4, lambda: hold.__exit__(None, None, None)).start()
+    assert pc.install("fork", d) == 0
+    assert (d / "desktop.py").read_text("utf-8") == "new" and not (d / ".copying").exists()
+
+
+def test_nothing_is_replaced_when_the_unfinished_mark_cannot_be_written(pc):
+    """「程式檔還沒放完」的標記寫不進去：先停，舊的程式原封不動。"""
+    d = _fake(pc.local / FORK[1], version=b"2.4.3.1")
+    (d / ".copying").write_text("", "utf-8")
+    before = _data(d)
+    with _locked(d / ".copying"):
+        assert pc.install("fork", d) != 0
+    assert _data(d) == before
+
+
+@pytest.mark.parametrize("kind", ["fork", "wipe"])
+def test_running_program_is_not_closed_when_nothing_can_be_replaced(pc, kind):
+    """標記寫不進去就停：練唱台還開著，不能先把它關掉。寫得進去才關。"""
+    d = _fake(pc.local / FORK[1], version=b"2.4.3.1")
+    (d / ".copying").write_text("", "utf-8")
+    (d / "python").mkdir()
+    exe = shutil.copy2(Path(os.environ["SYSTEMROOT"]) / "System32" / "PING.EXE", d / "python" / "python.exe")
+    app = subprocess.Popen([str(exe), "-n", "120", "127.0.0.1"], stdout=subprocess.DEVNULL)
+    try:
+        with _locked(d / ".copying"):
+            assert pc.install(kind, d) != 0
+        assert app.poll() is None
+        assert pc.install(kind, d) == 0
+        assert app.wait(10) is not None
+    finally:
+        app.kill()
+        app.wait()
 
 
 def test_unreadable_version_is_refused(pc):
@@ -303,7 +417,9 @@ def test_kept_data_can_be_installed_again(pc, moved):
         shutil.rmtree(d / "library")
     assert pc.uninstall(d) == 0 and (d / SONG).exists() != moved and (d / "config.json").exists() and not (d / "models").exists()
     assert pc.install("test", d) != 0   # 是正式版保留的
-    assert pc.install("all", d) == 0 and pc.uninstall(d) == 0
+    assert pc.install("all", d) == 0
+    (d / ".twp_fixed.json.tmp").write_bytes(b"{")   # 寫到一半留下的也要刪
+    assert pc.uninstall(d) == 0
     assert [p.name for p in d.iterdir()] == ["uninstall.exe"]   # 測試直接在原地執行它（_?=），刪不掉自己
 
 
@@ -381,8 +497,7 @@ def test_does_not_delete_another_copy_inside(pc, where):
     assert pc.install("wipe", d) == 0 and _data(orig) == before
     assert pc.install("all", d) == 0 and pc.uninstall(d) == 0
     assert _data(orig) == before
-    kept = {".kept-data"} if where != "python" else set()   # 有留下資料才記
-    assert {p.name for p in d.iterdir()} == {where, "uninstall.exe"} | kept
+    assert {p.name for p in d.iterdir()} == {where, "uninstall.exe", ".kept-data"}   # python 裡也有歌，一樣要記
 
 
 def test_another_copy_beside_the_program_does_not_block_uninstall(pc):
@@ -412,8 +527,15 @@ def test_one_click_update_replaces_the_old_name(pc):
     old = d / "static" / "v2" / "assets" / "App-old.js"
     old.parent.mkdir(parents=True)
     old.write_text("old", "utf-8")
+    timing = d / "static" / "timing.html"
+    timing.write_text("old", "utf-8")
+    module = d / "leihu" / "core" / "renamed.py"
+    module.parent.mkdir(parents=True, exist_ok=True)
+    module.write_text("old", "utf-8")
     assert pc.install("fork", d) == 0
+    assert not module.exists()   # 改名、拿掉的程式檔
     assert not old.exists()   # 前端每版的檔名都不同：舊的不會一直累積
+    assert not timing.exists()   # 2.4.5 拿掉的逐句調整視窗
     assert pc.location(FORK) == str(d) and pc.shortcuts(FORK) == (True, True)
     assert pc.location(ORIG) is None and pc.shortcuts(ORIG) == (False, False)
 

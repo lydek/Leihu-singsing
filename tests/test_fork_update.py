@@ -31,7 +31,7 @@ def test_version_matches_everywhere(app_module):
     assert app_module.VERSION == VERSION
     assert f"LeihuLiantai/{VERSION} (+{FORK})" == P.USER_AGENT
     nsi = (ROOT / "installer" / "leihu.nsi").read_text("utf-8")
-    assert f'!define VERSION "{VERSION}"' in nsi and f'VIProductVersion "{VERSION}"' in nsi
+    assert f'!define VERSION "{VERSION}"' in nsi and 'VIProductVersion "${VERSION}"' in nsi
     # 主畫面左上角：/api/status 回來前顯示 jobs.ts 的預設版號；前端原始碼（說明頁另外查）裡每個 4 段版號都要是目前版本
     text = "\n".join(p.read_text("utf-8") for p in _front_src())
     found = [v for v in re.findall(r"(?<![\d.])\d+(?:\.\d+){3}(?!\.?\d)", text) if v != "127.0.0.1"]
@@ -215,6 +215,8 @@ def installer_run(update, monkeypatch, tmp_path):
     monkeypatch.setattr(P, "spawned", lambda kind, cmd: started.append((kind, cmd)) or True)
     monkeypatch.setattr(subprocess, "Popen", lambda *a, **k: pytest.fail("不該真的開安裝檔"))
     monkeypatch.setattr(P, "log_error", lambda *a, **k: None)
+    for k in ("closing", "installing"):   # 裝成功會留著 True：不能影響後面的測試
+        monkeypatch.setitem(P.STORAGE, k, False)
 
     def run(data: bytes | Exception, digest_of: bytes, digest: str | None = None, size: int | None = None):
         def urlopen(req, timeout):
@@ -307,3 +309,85 @@ def test_installer_that_exits_without_updating_is_reported(installer_run, monkey
     data = b"x" * 1000
     run(data, data)
     assert app.UPDATE["state"] == "error" and "安裝沒有完成" in app.UPDATE["error"]
+    assert not P.STORAGE["installing"] and not P.STORAGE["closing"]   # 程式還開著：錄音要照常收
+
+
+def test_update_stops_when_the_queue_cannot_be_saved(installer_run, monkeypatch):
+    """防毒、備份程式鎖住 queue.json：照樣更新的話，剛排的工作重開後就不見了。"""
+    import pipeline as P
+    from leihu.web import background
+
+    def locked(*a, **k):
+        raise PermissionError(13, "x")
+
+    app, run, started, _ = installer_run
+    monkeypatch.setattr(P, "atomic_write_text", locked)
+    monkeypatch.setattr(P, "library_ready", lambda: True)
+    monkeypatch.setattr(background, "_queue_snapshot", lambda: [{"new": 1}])
+    background._QUEUE_READY.set()
+    data = b"x" * 1000
+    run(data, data)
+    assert started == [] and app.UPDATE["state"] == "error" and "處理清單" in app.UPDATE["error"]
+    assert not P.STORAGE["installing"] and not P.STORAGE["closing"]
+
+
+@pytest.mark.parametrize("written", [True, False])
+def test_queue_is_saved_before_the_installer_closes_the_program(app_module, monkeypatch, tmp_path, written):
+    """安裝檔會直接結束程式：最後 3 秒內排的工作還沒寫進 queue.json，啟動安裝檔之前要先存。
+    錄音、歌曲資料一直沒寫完：不更新，不然檔案會壞掉。"""
+    import hashlib
+    import io
+    import urllib.request
+
+    import pipeline as P
+    from leihu.web import background
+    from leihu.web import update as U
+
+    done, data = [], b"installer"
+    monkeypatch.setattr(U.tempfile, "gettempdir", lambda: str(tmp_path))
+    monkeypatch.setattr(U, "_UPDATE_ASSET", {"name": "a.exe", "url": "https://example.invalid/a.exe", "size": len(data),
+                                             "digest": "sha256:" + hashlib.sha256(data).hexdigest()})
+    monkeypatch.setattr(U, "UPDATE", dict(U.UPDATE))
+    monkeypatch.setitem(P.STORAGE, "closing", False)
+    monkeypatch.setitem(P.STORAGE, "installing", False)
+    monkeypatch.setattr(urllib.request, "urlopen", lambda *a, **k: io.BytesIO(data))
+    monkeypatch.setattr(P, "wait_library_idle", lambda timeout: done.append(("idle", P.STORAGE.get("closing"))) or written)
+    monkeypatch.setattr(background, "save_queue", lambda: done.append("queue"))
+    monkeypatch.setattr(P, "spawned", lambda kind, cmd: done.append(kind) or True)
+    U._download_and_install()
+    if written:
+        assert (done, U.UPDATE["state"], U.UPDATE["error"]) == ([("idle", True), "queue", "installer"], "installing", "")
+    else:   # 預先下載可以繼續
+        assert (done, U.UPDATE["state"], P.STORAGE["closing"]) == ([("idle", True)], "error", False) and "沒寫完" in U.UPDATE["error"]
+
+
+@pytest.mark.parametrize("finishes", [True, False])
+def test_recordings_are_still_saved_while_the_update_waits(installer_run, monkeypatch, finishes):
+    """等寫入做完最長 30 秒：這段時間錄完的照常存；都寫完、要開安裝檔了才不收。等不到就不更新，也不能一直不收。"""
+    import threading
+
+    import pipeline as P
+    from leihu.web import update as U
+
+    app, run, _, _ = installer_run
+    monkeypatch.setattr(U, "CLOSE_WAIT", 10 if finishes else 0.3)
+    seen, done = [], threading.Event()
+    monkeypatch.setattr(P, "spawned", lambda kind, cmd: seen.append(("start", P.STORAGE["installing"])) or True)
+
+    with P.library_writer():
+        t = threading.Thread(target=lambda: (run(b"x", b"x"), done.set()), daemon=True)
+        t.start()
+        for _ in range(500):
+            if P.STORAGE["closing"] or done.is_set():
+                break
+            done.wait(0.01)
+        if finishes:
+            with P.library_writer():   # 等待中又進來一個：不能被鎖住
+                seen.append(("wait", P.STORAGE["installing"]))
+        else:
+            assert done.wait(5)
+    assert done.wait(5)
+    if finishes:
+        assert seen == [("wait", False), ("start", True)] and app.UPDATE["state"] == "installing"
+    else:
+        assert seen == [] and not P.STORAGE["installing"] and app.UPDATE["state"] == "error"

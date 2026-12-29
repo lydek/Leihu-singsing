@@ -3599,6 +3599,9 @@ def adopt_storage(path: str) -> dict:
         to, then = (DEFAULT_LIB, "，再到「儲存位置」接用它") if _original_uses(LIB) else (LIB, "")
         raise UserError("這是原版雷虎練唱台正在用的歌曲庫，接用會變成兩邊改同一批檔案。請先關掉兩邊，"
                         f"把裡面的歌曲資料夾複製到 {to}，同名的資料夾不要覆蓋{then}。做法見說明頁「可以和原版一起裝嗎？」")
+    # fork：同 move_storage；更新也會把程式碼資料夾整個換掉
+    if _inside(lib, ROOT) and not _same_place(lib, DEFAULT_LIB):
+        raise UserError("這個歌曲庫在練唱台的程式資料夾裡面，更新或解除安裝時可能一起刪掉。請先把它搬到別的位置，再接用")
     out = {"library": str(lib), "songs": n}
     models = lib.parent / "models"
     # fork：別份安裝的模型不接（那一份解除安裝時會刪掉），原版搬到別處、正在用的也不接。先看好再鎖設定：原版的檔案被鎖住時要等

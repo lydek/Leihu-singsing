@@ -649,15 +649,15 @@ def _queue_snapshot() -> list[dict]:
 _SAVE_LOCK = threading.Lock()   # 取快照和寫檔一起做：較舊的快照不能晚寫、蓋掉較新的
 
 
-def save_queue(force: bool = False) -> None:
+def save_queue(force: bool = False) -> bool:
     """佇列寫進 queue.json。上次的還沒排回來之前不寫（會蓋掉它）；force：換了歌曲庫，上次的不要了。"""
     if force:
         _LEFT.clear()
         _QUEUE_READY.set()
     if not _QUEUE_READY.is_set():
-        return
+        return True
     if not P.library_ready():   # 外接硬碟中途斷線：排著的會一個個失敗，存成空的話接回來重開就沒得繼續
-        return
+        return True
     with _SAVE_LOCK:
         try:
             text = json.dumps(_queue_snapshot(), ensure_ascii=False)
@@ -665,6 +665,8 @@ def save_queue(force: bool = False) -> None:
                 P.atomic_write_text(QUEUE_FILE, text)
         except Exception as e:
             P.log_error("queue_saver", e)
+            return False
+    return True
 
 
 def queue_saver() -> None:
