@@ -401,7 +401,8 @@ def t_mms(P, progress, song_dir: str, lines: list, skip: list, back_ranges, cpu:
         faulthandler.dump_traceback_later(45, repeat=True, file=sys.stdout)
     try:
         return M.align(d, lines, P.MODELS, notes, back_ranges=back_ranges, skip=skip, progress=progress,
-                       device="cpu" if cpu else None, furigana=P.furigana, hints=hints)
+                       # fork：不看 is_available()：裝的 PyTorch 不支援這張卡時它也是真的，跑下去才失敗
+                       device="cpu" if cpu or not P.cuda_ok() else None, furigana=P.furigana, hints=hints)
     finally:
         faulthandler.cancel_dump_traceback_later()
         M._MODEL.clear()   # fork：和其他工作一樣做完就放掉模型（1.2 GB），不然接著分離可能顯示卡記憶體不夠
