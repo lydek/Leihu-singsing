@@ -1161,9 +1161,12 @@ def test_compact_button_shows_for_small_saving_and_asks_twice(page):
 
 
 def test_lyrics_sources_can_be_turned_off(page):
-    """網易雲、酷狗預設開著；關掉後存得進去，重開設定還是關的。"""
+    """網易雲、酷狗預設開著；關掉後存得進去，重開設定還是關的。搜尋區只列出真的會去找的網站。"""
     expect = _expect()
     page.goto("/")
+
+    sites = page.locator("#ls-box h3 .hint")
+    expect(sites).to_have_text("LRCLIB、網易雲、酷狗，需連網")
 
     def shown(netease, kugou):
         page.click("#btn-settings")
@@ -1175,6 +1178,7 @@ def test_lyrics_sources_can_be_turned_off(page):
         page.uncheck("#cfg-kugou")
         page.click("#cfg-save")
         expect(page.locator("#settings")).to_be_hidden()
+        expect(sites).to_have_text("LRCLIB、網易雲，需連網")   # 不用重新整理
         shown(True, False)
         page.uncheck("#cfg-netease")
         page.check("#cfg-kugou")
@@ -1483,7 +1487,7 @@ def test_change_lyrics_dialog(page, live):
     page.click("#live-toggle" if live else "#adj-btn")
     page.click("#lv-search")
     dlg = page.locator("#ls-dlg")
-    for x in ("#ls-q", "#align-local", "#lrc-import"):
+    for x in ("#ls-q", "#align-local", "#lrc-import", "#lyr-redo"):
         expect(dlg.locator(x)).to_be_visible()
     page.click("#align-local")
     page.click("#align-ft")
@@ -1886,6 +1890,42 @@ def test_offline_message_is_in_chinese(page):
     page.click("#nav-lib")
     _expect()(page.locator("#toast")).to_contain_text("連不上練唱台")
     page.errors[:] = [e for e in page.errors if "ERR_FAILED" not in e]   # 只拿掉上面故意斷線的
+
+
+def test_song_language_can_be_set_in_the_lyrics_panel(page, lyrics):
+    """「這首的辨識語言」「重新辨識歌詞」（上游 2.4.5 拿掉，fork 保留）：指定成中文就不標日文讀音，重開還在；沒存到要退回原本的選項。"""
+    lyrics("[00:00.00]夜に駆ける")
+    token = {"p": [["夜", "よる"], ["に", ""], ["駆", "か"], ["ける", ""]]}
+    page.route("**/api/furigana", lambda r: r.fulfill(json={"state": {"state": "ready"}, "ruby": {"夜に駆ける": [token]}}))
+    expect = _expect()
+    page.goto("/")
+    _open_song(page, SID1)
+    lang, kanji = page.locator("#lyr-lang"), page.locator("#lyr-now .base ruby[data-b]")
+    page.click("#lyr-tab-get")
+    try:
+        expect(kanji).to_have_count(2)
+        lang.select_option("zh")
+        expect(kanji).to_have_count(0)
+        page.reload()
+        _open_song(page, SID1)
+        expect(lang).to_have_value("zh")
+        expect(kanji).to_have_count(0)
+        lang.select_option("ja")
+        expect(kanji).to_have_count(2)
+        sent = []                         # 改完語言可以只重新辨識歌詞，不連人聲一起重新分離
+        page.route(f"**/api/songs/{SID1}/process", lambda r: (sent.append(r.request.post_data_json), r.fulfill(json={"job": "x"})))
+        page.click("#lyr-redo")
+        expect(page.locator("#toast")).to_contain_text("已加入處理佇列")
+        assert sent == [{"steps": ["lyrics"]}]
+        page.route(f"**/api/songs/{SID1}", lambda r: r.fulfill(status=400, json={"error": "存不進去"}) if r.request.method == "PATCH" else r.fallback())
+        lang.select_option("zh")
+        expect(page.locator("#toast")).to_contain_text("存不進去")
+        expect(lang).to_have_value("ja")
+        expect(kanji).to_have_count(2)
+        page.unroute(f"**/api/songs/{SID1}")
+        page.errors[:] = [e for e in page.errors if "400" not in e]   # 只拿掉上面故意失敗的
+    finally:
+        page.request.patch(f"/api/songs/{SID1}", data={"lyrics_language": None})
 
 
 @pytest.mark.parametrize("save", [False, True])

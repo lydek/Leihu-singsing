@@ -119,3 +119,12 @@ def test_turning_a_source_off_mid_search_stops_the_next_request(P, monkeypatch):
     assert list(found) == ["lrclib:1"]
     assert len([u for u in seen if "lrclib" in u]) > 1
     assert all(len([u for u in seen if h in u]) <= 1 for h in ("163.com", "kugou.com")), seen
+
+
+def test_status_lists_only_sources_turned_off(app_module, P, monkeypatch):
+    """搜尋區要列出真的會去找的網站；都開著時沒有這一欄（平常的回應不變）。"""
+    c, cfg = app_module.app.test_client(), dict(P.load_config())
+    monkeypatch.setattr(P, "load_config", lambda: cfg)
+    assert "lyric_sites_off" not in c.get("/api/status").get_json()
+    cfg["lyrics_kugou"] = False
+    assert c.get("/api/status").get_json()["lyric_sites_off"] == ["kugou"]

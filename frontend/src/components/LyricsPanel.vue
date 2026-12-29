@@ -4,8 +4,8 @@ import { nextTick, ref, watch } from "vue";
 import { S } from "../practice/engine";
 import {
   align, alignLocal, autoShift, candKeep, copyLost, distributeAll, exportLyrics, fromCur, fromNext,
-  importLrcFile, LP, nudgeFirst, onLrcInput, revealExport, saveLyrics,
-  searchLyrics, setFirstLine, shiftAllLyrics, tapStart, endTap, UNDO, undoLyrics, useLyrics,
+  importLrcFile, LP, lyricSites, nudgeFirst, onLrcInput, redoLyrics, revealExport, saveLyrics,
+  searchLyrics, setFirstLine, setLyrLang, shiftAllLyrics, tapStart, endTap, UNDO, undoLyrics, useLyrics,
 } from "../practice/lyricsPanel";
 import { cur, tapPress } from "../practice/engine";
 import { openFineTune } from "../practice/fineTune";
@@ -84,6 +84,7 @@ watch(() => S.song?.id, () => { mergeBase = S.lrc; });   // 換歌後歌詞剛�
 watch(lrcRaw, v => { store.set("lrcRaw", v); mergeBase = S.lrc; renderView(); });   // 文字框重畫了：從現在的歌詞重新開始
 // B11：步長統一 0.1（逐字微調視窗的精細步長 0.05）；差很多直接輸入時間或用「依歌聲自動校正」
 const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
+const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], ["ja", "日文"], ["en", "英文"], ["ko", "韓文"], ["yue", "粵語"]];
 </script>
 
 <template>
@@ -126,7 +127,7 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
           </div>
         </section>
         <section ref="lsBox" id="ls-box" class="lyr-sec">
-          <h3>搜尋線上歌詞 <span class="hint">需連網</span></h3>
+          <h3>搜尋線上歌詞 <span class="hint">{{ lyricSites }}，需連網</span></h3>
           <div class="detail">
             <div class="row"><input id="ls-q" v-model="LP.lsQ" type="text" aria-label="用歌名、歌手搜尋歌詞" placeholder="歌名 歌手" style="flex:1;min-width:0" @keydown.enter="!imeBusy($event) && ($event.preventDefault(), searchLyrics(LP.lsQ.trim()))"><button id="ls-go" @click="searchLyrics(LP.lsQ.trim())">搜尋</button></div>
             <b v-if="LP.candOpen">找到線上歌詞，選一版使用</b>
@@ -136,10 +137,17 @@ const FL = [[-0.1, "−0.1"], [0.1, "＋0.1"]] as const;
           </div>
         </section>
         <section class="lyr-sec">
-          <h3>歌詞檔</h3>
+          <h3>歌詞檔、重新辨識</h3>
           <div class="row">
             <button id="lrc-import" class="ghost" title="匯入 LRC、SRT 或 TXT 歌詞檔" @click="pickLrc">匯入歌詞檔</button>
             <input ref="lrcFile" id="lrc-file" type="file" accept=".lrc,.srt,.txt,text/plain" hidden @change="onLrcFile">
+          </div>
+          <div class="row lyr-src">
+            <label for="lyr-lang" class="hint">這首的辨識語言</label>
+            <select id="lyr-lang" :value="LP.lang" title="決定要不要標日文讀音，也用在「重新辨識歌詞」" @change="setLyrLang(($event.target as HTMLSelectElement).value)">
+              <option v-for="[v, n] in LANGS" :key="v" :value="v">{{ n }}</option>
+            </select>
+            <button id="lyr-redo" class="ghost" title="用選的語言重新辨識；線上、匯入、對齊過或自己改過的歌詞不會被覆蓋" @click="redoLyrics">重新辨識歌詞</button>
           </div>
         </section>
       </Teleport>

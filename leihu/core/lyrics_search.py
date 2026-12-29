@@ -536,7 +536,7 @@ def find_and_store_candidates(d: Path, cfg: dict, check=None, apply_first: bool 
         return
     if not likely:
         _lyrics_note(d, "沒有找到相符的線上歌詞。" + ("可以在練唱畫面的「換歌詞」看看其他候選、" if cands else "可以在練唱畫面")
-                     + "貼上歌詞後按「本機對齊」。")
+                     + "貼上歌詞，或用練唱畫面歌詞面板的「重新辨識歌詞」自動辨識。")
         return
     c = likely[0]
     res = apply_candidate(d, c, only_if_empty=True)
