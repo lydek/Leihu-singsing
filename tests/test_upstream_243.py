@@ -304,6 +304,30 @@ def test_claude_align_uses_forced_alignment_for_sung_lines(song, client, monkeyp
     assert P.read_meta(song)["align_method"] == "claude+mms" and (song / P.CHECK_FILE).exists()
 
 
+def test_only_auto_align_ignores_online_times(song, client, monkeypatch, tmp_path):
+    """fork：自己按的本機對齊、Claude 對齊都拿線上歌詞的時間當參考；自動對齊的歌詞原本沒有時間，不拿。"""
+    import claude_api as C
+    import gpu_worker as G
+    import mms_align as M
+    import pipeline as P
+
+    lines, lrc, seen = ["第一句", "第二句"], "[00:09.00]第一句\n[00:12.00]第二句\n", []
+    (song / "lyrics_online.lrc").write_text("[00:01.00]第一句\n[00:05.00]第二句\n", "utf-8")
+    (song / "lyrics.lrc").write_text(lrc, "utf-8")
+    (tmp_path / "model.pt").write_bytes(b"x")
+    monkeypatch.setattr(C, "ask_tool", lambda *a, **k: (claude_reply(), {}))
+    monkeypatch.setattr(M, "can_align", lambda lines: True)
+    monkeypatch.setattr(M, "ensure_model", lambda *a: None)
+    monkeypatch.setattr(M, "model_file", lambda models: tmp_path / "model.pt")
+    monkeypatch.setattr(G, "call", lambda name, d, lines, skip, ranges, direct, hints, **k: seen.append(hints) or [
+        {"line": i, "pos": 0, "start": 1.0 + 4 * i, "ctc": 0.9, "conf": 1.0, "reasons": []} for i in (0, 1)])
+    P.local_align_job(SID, lines, only_if=P._read_lyrics(song))(lambda *a: None)
+    P.local_align_job(SID, lines)(lambda *a: None)
+    r = client.post(f"/api/songs/{SID}/claude/align", json={"text": "\n".join(lines)})
+    assert r.status_code == 200, r.get_data(as_text=True)
+    assert seen == [{}, {0: 1.0, 1: 5.0}, {0: 1.0, 1: 5.0}]
+
+
 def test_claude_align_tolerates_malformed_items(song, client, monkeypatch):
     """fork：Claude 回傳的元素格式不對時當成沒配到，不要 500；沒做成強制對齊就不留上一次的需檢查清單。"""
     import claude_api as C

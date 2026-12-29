@@ -602,23 +602,42 @@ def ensure_words(d: Path, cfg: dict, report) -> None:
 CHECK_FILE = "lyrics_check.json"   # 強制對齊後「需檢查」的句子（逐字微調視窗用）
 
 
+def rough_noted(meta: dict) -> bool:
+    """說明寫著目前這份線上歌詞的時間是估的。自動套用的說明裡有歌名、歌手：和目前這份不同的是上一份留下來的，不算
+    （shortcut: 換成同名同歌手的另一個版本分不出來，照舊當成估的，只是少了參考）。"""
+    info = meta.get("lyrics_online")
+    own = f"（{info['track'] or ''}／{info.get('artist') or ''}，" if isinstance(info, dict) and "track" in info else ""
+    return any(any(h in n for h in ROUGH_NOTES) and (own in n or not n.startswith("已自動套用線上歌詞（"))
+               for n in map(str, meta.get("notes") or []))
+
+
 def align_hints(d: Path, lines: list[str]) -> dict[int, float]:
     """2.4.5：線上歌詞（或匯入的歌詞檔）裡同一句的時間，給強制對齊當參考。{第幾句: 秒}
     只用原始的線上歌詞；對齊過、手動改過的 lyrics.lrc 不用（可能就是要重對的那份）。"""
     import difflib
-    f = d / "lyrics_online.lrc"
-    if not f.exists() and read_meta(d).get("lyrics_source") == "import":
-        f = d / "lyrics.lrc"
-    try:
-        ref = [(l["t"], _norm(l["text"])) for l in parse_lrc(f.read_text("utf-8")) if l.get("t") is not None]
-    except (OSError, ValueError):   # fork：沒有這個檔、被別的程式鎖住、不是 UTF-8：只是參考，沒有也能對
-        return {}
-    ref = [x for x in ref if x[1]]
+    f, meta = d / "lyrics_online.lrc", read_meta(d)
+    info = meta.get("lyrics_online")
+    # fork：歌詞原本沒有時間，這份的時間是估的。舊版沒有記 rough：看說明，或自動對齊過（只對沒有時間的歌詞做，不改來源；
+    # 2.4.4.2 以前只記 align_method）。不然會拿以前的對齊結果當參考，對錯的句子改不過來
+    rough = isinstance(info, dict) and info.get("rough") or meta.get("lyrics_source") == "online" and (meta.get("aligned_at") or meta.get("align_method")) \
+        or rough_noted(meta)
+    files = [] if rough else [f]
+    if meta.get("lyrics_source") == "import" and not meta.get("import_rough", True):   # 舊版匯入的沒有記，分不出來：不用
+        files.append(d / "lyrics.lrc")   # fork：匯入前套用過的線上歌詞還在，但沒有時間、或是另一首的：改用匯入的
     mine = [_norm(t) or f"\0{i}" for i, t in enumerate(lines)]
     out = {}
-    for m in difflib.SequenceMatcher(None, mine, [k for _, k in ref], autojunk=False).get_matching_blocks():
-        for k in range(m.size):
-            out[m.a + k] = float(ref[m.b + k][0])
+    for f in files:
+        try:
+            ref = [(l["t"], _norm(l["text"])) for l in parse_lrc(f.read_text("utf-8")) if l.get("t") is not None]
+        except (OSError, ValueError):   # fork：沒有這個檔、被別的程式鎖住、不是 UTF-8：只是參考，沒有也能對
+            continue
+        ref = [x for x in ref if x[1]]
+        got = {m.a + k: float(ref[m.b + k][0])
+               for m in difflib.SequenceMatcher(None, mine, [k for _, k in ref], autojunk=False).get_matching_blocks() for k in range(m.size)}
+        if len(got) > len(out):
+            out = got
+        if len(out) >= max(6, len(lines) / 2):   # fork：另一首的也可能剛好有幾句一樣：對得上的不到一半，就看匯入的有沒有比較多
+            break
     return out
 
 
@@ -633,6 +652,7 @@ def _sung(lines: list[str], meta: dict) -> list[str]:
     online = meta.get("lyrics_online")
     names = [meta.get("artist"), meta.get("yt_artist"), online.get("artist") if isinstance(online, dict) else None]
     singers = [_norm(n) for s in names if isinstance(s, str) for n in re.split(r"\W+", s)]
+    from mms_align import is_credit
     lines = [re.sub(r"\[[^\]]*\]", lambda m: " " * len(m[0]), l) for l in lines]
     used: dict = {}
     for l in lines:
@@ -643,22 +663,25 @@ def _sung(lines: list[str], meta: dict) -> list[str]:
         m = SINGER_RE.match(l)
         who = _norm(m[1]) if m else ""
         # 「和聲：某某」是製作資訊；兩句以上不同的「和聲：啦啦」是歌詞。shortcut: 只有一句時分不出來，當成製作資訊（句首用內插）
-        backing = who in ("和声", "和聲") and len(used[who]) > 1
+        backing = who in ("和声", "和聲", "合声", "合聲") and len(used[who]) > 1
         if _CREDIT.match(l) and not backing:
             return " " * len(l)
         if who and (backing or who in ("男", "女", "合", "男女", "合唱", "all", "both")
                     or any(n.startswith(who) or len(who) > 1 and who in n for n in singers)
-                    or len(used[who]) >= 3 and who[-1] not in "说问道想讲喊叫"):
+                    or len(used[who]) >= 3 and who[-1] not in "说问道想讲喊叫" and not is_credit(l)):
             return " " * m.end() + l[m.end():]
         return l
-    return [blank(l) for l in lines]
+    # 「Mixing Engineer: José」：mms_align 本來就會跳過這種行，但留著的話，名字的重音字母會讓整首不能對
+    return [" " * len(l) if is_credit(l) else l for l in map(blank, lines)]
 
 
-def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: bool = False) -> tuple[list[dict], list[dict]]:
+def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: bool = False,
+                    use_hints: bool = True) -> tuple[list[dict], list[dict]]:
     """2.5.0 強制對齊（MMS）：歌詞已知，直接找每個字的發音落在哪裡，不先聽寫。
     回傳 (每句 {t, text, chars}, 需檢查的句子 [{line, reasons, low:[字的位置]}])。
     skip 的句子（這版沒唱）和對不到字的句子：時間照前後句推算、沒有逐字時間。
-    strict（fork，自動對齊用）：歌詞和歌聲對不上（多半是別首、別的版本）時丟 UserError。"""
+    strict（fork，自動對齊、Claude 對齊用）：歌詞和歌聲對不上（多半是別首、別的版本）時丟 UserError。
+    use_hints（fork）：自動對齊不用線上歌詞的時間當參考：那些歌詞原本沒有時間，存的是粗略分配的。"""
     import gpu_worker as G
     import mms_align as M
     meta = read_meta(d)
@@ -673,8 +696,7 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: boo
     # 聲像分離（沒有 AI 模型）的合音軌混著伴奏：只加使用者指定的段落；合唱模式照樣整首
     ranges = [[0, 1e9]] if meta.get("separation") != "dsp" or meta.get("vocal_mode") == "all" \
         else [list(r) for r in _back_ranges(meta)] or None
-    # fork：自動對齊（strict）的歌詞原本沒有時間，線上歌詞那份存的是粗略分配的，不能當參考
-    units = G.call("mms", str(d), sung, list(skip), ranges, cpu, {} if strict else align_hints(d, lines),
+    units = G.call("mms", str(d), sung, list(skip), ranges, cpu, align_hints(d, lines) if use_hints else {},
                    progress=report, cpu=cpu)
     if strict and M.mean_score(units) < M.MIN_SCORE:
         raise UserError(f"歌詞和歌聲對不上（比對分數 {M.mean_score(units):.2f}）")
@@ -695,6 +717,11 @@ def mms_align_lines(d: Path, lines: list[str], skip=(), report=None, strict: boo
                               "low": [len(line[:u["pos"]].encode("utf-16-le")) // 2 for u in low]})
         else:
             out.append({"t": None, "text": line, "chars": []})
+            # fork：夾在歌詞中間、被當成製作名單沒有對的（「放一段錄音：喂喂喂」）可能是歌詞：列出來讓使用者看。
+            # 開頭那一串前面最多是歌名、歌手，結尾的後面沒有歌詞，都不列；[副歌] 這種本來就不唱
+            if not sung[li].strip() and re.sub(r"\[[^\]]*\]", "", line).strip() and li not in set(skip) \
+                    and sum(k < li for k in by) >= 3 and any(k > li for k in by):
+                check.append({"line": li, "reasons": ["看起來是製作名單，沒有對時間"], "low": []})
     # 沒有時間的句子：放在前後句之間
     known = [i for i, o in enumerate(out) if o["t"] is not None]
     if not known:
@@ -995,7 +1022,7 @@ def local_align_job(song_id: str, lines: list[str], only_if: str | None = None, 
         instead = "改用舊方法" if only_if is None else "維持原本的時間"
         try:
             report("逐字強制對齊", 0.03)
-            out, check = mms_align_lines(d, lines, report=report, strict=only_if is not None)
+            out, check = mms_align_lines(d, lines, report=report, strict=only_if is not None, use_hints=only_if is None)
         except JobCancelled:   # fork：按了停止（或讓位重排）不能當成強制對齊失敗、改跑舊方法
             raise
         except UserError as e:
@@ -1113,13 +1140,17 @@ def import_lyrics(d: Path, text: str, cfg: dict, filename: str = "", known: list
         meta.pop("align_check", None)
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "import"
+        meta["import_rough"] = how.startswith(UNTIMED)   # 時間是估的：align_hints 不當參考
         meta["lyrics_pending"] = False
         meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
         write_meta(d, meta)
     return lrc, how
 
 
+OLD_ROUGH_HOW = "依主唱有聲音的段落分配時間（建議用「對準目前位置」和逐句調整微調）"   # 2.4.4.1 以前寫進歌曲資料的說法
 ROUGH_HOW = "依主唱有聲音的段落分配時間（建議用「本機對齊」或「調整歌詞」微調）"
+AUTO_HOW = "已自動逐字對齊"   # 自動對齊後換掉上面兩種
+ROUGH_NOTES = (ROUGH_HOW, OLD_ROUGH_HOW, AUTO_HOW)   # 說明裡有這些：線上歌詞原本沒有時間
 
 
 def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False, known: list[str] | None = None) -> tuple[str, str] | None:
@@ -1170,7 +1201,9 @@ def apply_candidate(d: Path, cand: dict, only_if_empty: bool = False, known: lis
         meta["steps"]["lyrics"] = True
         meta["lyrics_source"] = "online"
         meta["lyrics_pending"] = False
-        meta["lyrics_online"] = {"source": cand.get("source"), "track": cand.get("track"), "artist": cand.get("artist")}
-        meta["notes"] = [x for x in meta.get("notes", []) if "歌詞辨識沒有完成" not in x]
+        meta["lyrics_online"] = {"source": cand.get("source"), "track": cand.get("track"), "artist": cand.get("artist"),
+                                 **({} if timed else {"rough": True})}   # 時間是估的：align_hints 不當參考
+        # fork：上一份「時間是估的」的說明也拿掉，不然會算到這一份頭上（_clean_meta）
+        meta["notes"] = [x for x in meta.get("notes", []) if not any(h in x for h in ("歌詞辨識沒有完成", *ROUGH_NOTES))]
         write_meta(d, meta)
     return lrc, how

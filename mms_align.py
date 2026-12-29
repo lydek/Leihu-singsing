@@ -366,11 +366,15 @@ CREDIT = re.compile(r"^[^:：]{0,16}(作詞|作词|作曲|編曲|编曲|填詞|�
                     r"吉他|貝斯|贝斯|鼓手|弦樂|弦乐|鋼琴|钢琴|鍵盤|設計|设计|企劃|企划|統籌|统筹|出品|發行|发行|演唱|原唱|"
                     r"\b(?:OP|SP|Lyrics|Composer|Arranger|Producer|Mixing|Mastering|Recording)\b)[^:：]{0,12}[:：]", re.I)
 CREDIT1 = re.compile(r"^\s*[詞词曲鼓]\s*[:：]")
+# fork：冒號前面是一句話的是歌詞（「她彈著鋼琴說：」「他在台上演唱著：」），冒號是時間的也不是製作資訊（「3:00」）
+# 「結他」（粵語的吉他）、「顧問」「發想」「頻道」「主講」「原著」是職稱，不算
+SENTENCE = re.compile(r"^[^:：]*(?:[我你妳她它沒没]|(?<![吉其結结])他|(?<!原)[著着](?!作)|(?:[說说喊叫]|(?<!主)[講讲]|(?<![頻频])道|"
+                      r"(?<![發发])想|(?<![顧顾])[問问])\s*[:：]|\d:\d)")
 
 
 def is_credit(line: str) -> bool:
     """「混音師：…」「錄音工程師：…」這種資訊行：歌裡沒有唱，不能拿去對。"""
-    return bool(CREDIT.match(line) or CREDIT1.match(line))
+    return bool(CREDIT.match(line) and not SENTENCE.match(line) or CREDIT1.match(line))
 
 
 def viterbi(em: np.ndarray, targets: list[int], lo: np.ndarray, hi: np.ndarray):
@@ -521,12 +525,33 @@ def hint_offset(st: dict, hints: dict) -> tuple[float, float]:
     return med, float((np.abs(d - med) < 0.8).mean())
 
 
+def _worse(was: list[dict], now: list[dict]) -> bool:
+    """fork：同一句限制前後的字：限制後聲音明顯更不像（分數掉一半以上）。除了整句的平均，也只看被搬走的字：
+    線上時間差一兩秒時只有句首被拉走，後面的字沒動，整句的平均看不出來。小聲的句子分數本來就低，掉到幾乎沒有才算。
+    句首原本就離後面的字一秒以上、現在拉近了：是飄到前面雜音上的被拉回來，雜音的分數不能拿來比。"""
+    every = [(a["ctc"], b["ctc"]) for a, b in zip(was, now)]
+    far = [abs(a["start"] - b["start"]) > 0.3 for a, b in zip(was, now)]
+    k = far.index(False) if False in far else 0   # 前 k 個字被搬走
+    gap = was[k]["start"] - was[k - 1]["start"] if k else 0.0
+    back = gap > 1.0 and now[k]["start"] - now[k - 1]["start"] < gap
+    moved = [] if back else [x for x, f in zip(every, far) if f]
+    return any(p and ((m := np.mean(p, axis=0))[0] > 0.25 and m[1] < 0.5 * m[0] or m[0] > 0.1 and m[1] < 0.1 * m[0]) for p in (every, moved))
+
+
+def _by_line(units: list[dict]) -> dict[int, list[dict]]:
+    by: dict = {}
+    for u in units:
+        by.setdefault(u["line"], []).append(u)
+    return by
+
+
 def align_with_hints(run, hints: dict, total: float):
     """run(windows) → units。先不限制對一次；線上歌詞的句子時間和大部分句子都一致時（同一個版本），
     還差很多的那幾句就是跑掉了：限制每句要在線上歌詞時間附近，再對一次。
     限制後聲音反而更不像的句子，表示線上歌詞那幾句的時間才是錯的，放掉限制。回傳 (units, 位移, 一致比例)。"""
     units = run(None)
-    st = _line_stat(units)
+    st, was = _line_stat(units), _by_line(units)
+    hints = {li: h for li, h in hints.items() if li in st}   # fork：不唱的（製作名單）不能拿來限制前一句
     off, agree = hint_offset(st, hints)
     if agree < 0.7:   # 版本不同、或線上歌詞時間本來就亂：不能當依據
         return units, off, agree
@@ -540,7 +565,7 @@ def align_with_hints(run, hints: dict, total: float):
         for k, (h, li) in enumerate(hs):
             if li in free:
                 continue
-            nx = next((x for x, _ in hs[k + 1:] if x > h + 0.05), None)
+            nx = next((x for x, i in hs[k + 1:] if i not in free and x > h + 0.05), None)   # fork：時間不可信的不能拿來限制前一句
             end = (nx if nx is not None and nx - h < 12 else h + 12) + off + 1.5
             r = 0.3 if li in tight else 1.0
             win[li] = (max(0.0, h + off - r), min(total, max(end, h + off + 2.5)), h + off + r)
@@ -548,8 +573,16 @@ def align_with_hints(run, hints: dict, total: float):
         if u2 is None:   # 排不出來（那幾句擠在一起）：只放掉差最多的句子再試
             free.update(sorted(bad, key=lambda li: -abs(st[li][0] - hints[li] - off))[:max(1, len(bad) // 2)])
             continue
-        s2 = _line_stat(u2)
-        worse = [li for li in bad if li in s2 and s2[li][1] < 0.5 * st[li][1] and st[li][1] > 0.25]
+        s2, now = _line_stat(u2), _by_line(u2)
+        worse = [li for li in bad if li in now and _worse(was[li], now[li])]
+        # fork：原本對得好的句子被擠壞了：旁邊那句的線上時間才是錯的（那句本來就聽不清楚，自己的分數看不出來）
+        # 被擠的那句自己可能沒有線上時間，所以每一句都看，放掉前後最近的有時間的。兩邊都差很多時只放掉差比較多的：
+        # 另一邊可能是真的跑掉、正要拉回來。還是擠的話，下一次再放掉另一邊
+        for li in st:
+            if li not in bad and li in now and _worse(was[li], now[li]):
+                near = [i for i in sorted(win) if i < li][-1:] + [i for i in sorted(win) if i > li][:1]
+                near = sorted((i for i in near if i in bad), key=lambda i: -abs(st[i][0] - hints[i] - off))[:1]
+                worse += near or [i for i in win if i == li]
         if worse:
             free.update(worse)
             continue
@@ -558,9 +591,7 @@ def align_with_hints(run, hints: dict, total: float):
             return u2, off, agree
         tight.update(faint)
         units2 = u2
-    else:
-        return (units2 if units2 is not None else units), off, agree
-    return units, off, agree
+    return (units2 if units2 is not None else units), off, agree   # fork：收緊的那一輪不行，還有前一輪的可以用
 
 
 def _rms(d: Path, name: str):
