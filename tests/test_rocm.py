@@ -1379,9 +1379,74 @@ def test_clean_stale_rocm_tops(inst, monkeypatch, capsys):
     assert not f.exists()
 
 
+@pytest.mark.parametrize("top", ["nvidia", "~orch"])
+def test_clean_stale_keeps_a_library_inside_a_package_folder(inst, top):
+    """有人把歌曲庫放在套件資料夾裡接用：更新清舊檔時不能把歌、錄音刪掉。"""
+    song = inst.SP / top / "library" / "aaaaaaaaaa"
+    (song / "takes").mkdir(parents=True)
+    files = [song / "meta.json", song / "lead.flac", song / "takes" / "t.wav"]
+    for f in files:
+        f.write_bytes(b"x")
+    inst.clean_stale()
+    assert all(f.exists() for f in files)
+
+
+def test_clean_stale_keeps_folders_it_cannot_read(inst, monkeypatch):
+    """防毒、備份程式暫時擋住裡面的資料夾：不知道有沒有歌，整個留著。"""
+    (inst.SP / "~orch" / "library").mkdir(parents=True)
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda p=".": (_ for _ in ()).throw(PermissionError(13, "x")) if str(p).endswith("library") else real(p))
+    monkeypatch.setattr(inst.shutil, "rmtree", lambda d, **k: pytest.fail(f"不能刪 {d}"))
+    inst.clean_stale()
+
+
 def test_repair_shortcuts_force_nvidia_or_amd():
     """開始選單的「強制使用顯示卡加速」修復分成 NVIDIA 和 AMD 兩個；舊版只有一個，固定裝 NVIDIA 版，升級時要刪掉。"""
     nsi = (Path(__file__).resolve().parents[1] / "installer" / "leihu.nsi").read_text("utf-8")
     assert re.search(r"修復（強制使用 NVIDIA 顯示卡加速）\.lnk\" \"\$PS\" .*install\.ps1.* -Repair -Gpu cu128'", nsi)
     assert re.search(r"修復（強制使用 AMD 顯示卡加速）\.lnk\" \"\$PS\" .*install\.ps1.* -Repair -Gpu rocm'", nsi)
     assert re.search(r'^\s*Delete "\$SMPROGRAMS\\\$\{APPNAME\}\\\$\{APPNAME\} 修復（強制使用顯示卡加速）\.lnk"', nsi, re.M)
+
+
+@pytest.mark.parametrize("how", ["uninstall", "drop", "install"])
+def test_songs_put_inside_the_ct2_folder_are_kept(inst, ri, monkeypatch, tmp_path, how):
+    """有人把歌曲庫放在 rocm-ct2 裡：移除、重裝都只動 CTranslate2 本身。上次換到一半留下的 .old 也一樣。"""
+    _fake_ct2_download(inst, ri, monkeypatch, tmp_path)
+    _dists(monkeypatch, ri, {})
+    monkeypatch.setattr(inst, "say", lambda *a: None)
+    dirs = (rocm.CT2_DIR, rocm.CT2_DIR.with_name("rocm-ct2.old"), rocm.CT2_DIR.with_name("rocm-ct2.new"), inst.SP / "rocm_sdk")
+    songs = [d / "library" / "0123456789" / "meta.json" for d in dirs]
+    for i, f in enumerate(songs):   # 編號相同、內容不同：不能合併到別的資料夾
+        f.parent.mkdir(parents=True)
+        f.write_text(str(i), "utf-8")
+    for d in dirs[:3]:
+        (d / "ctranslate2").mkdir()
+        (d / "ctranslate2" / "OLD").write_text("", "utf-8")
+    assert {"uninstall": ri.uninstall, "drop": ri._drop_ct2, "install": ri.install_ct2}[how](inst._SELF)
+    assert [f.read_text("utf-8") for f in songs] == ["0", "1", "2", "3"]
+    assert not any((d / "ctranslate2" / "OLD").exists() for d in dirs[:3])
+    assert [(d / "ctranslate2" / "NEW").exists() for d in dirs[:3]] == [how == "install", False, False]
+
+
+@pytest.mark.parametrize("how", ["uninstall", "drop", "install"])
+def test_ct2_that_cannot_be_removed_is_reported(inst, ri, monkeypatch, tmp_path, how):
+    """防毒、備份程式擋住 ctranslate2 裡的資料夾，不知道有沒有歌：留著，但不能說清乾淨了，也不能裝到一半丟例外。"""
+    _fake_ct2_download(inst, ri, monkeypatch, tmp_path)
+    _dists(monkeypatch, ri, {})
+    said = []
+    monkeypatch.setattr(inst, "say", said.append)
+    (rocm.CT2_DIR / "ctranslate2" / "locked").mkdir(parents=True)
+    real = os.scandir
+    monkeypatch.setattr(os, "scandir", lambda p=".": (_ for _ in ()).throw(PermissionError(13, "x")) if str(p).endswith("locked") else real(p))
+    assert not {"uninstall": ri.uninstall, "drop": ri._drop_ct2, "install": ri.install_ct2}[how](inst._SELF)
+    assert (rocm.CT2_DIR / "ctranslate2" / "locked").exists() and "沒有移除乾淨" in said[-1]
+
+
+def test_songs_in_the_old_ct2_folder_are_not_moved(inst, ri, monkeypatch, tmp_path):
+    """上次換到一半，只剩有歌的 .old：不能改名成 rocm-ct2，歌曲庫的位置會跑掉。"""
+    _fake_ct2_download(inst, ri, monkeypatch, tmp_path)
+    song = rocm.CT2_DIR.with_name("rocm-ct2.old") / "library" / "0123456789" / "meta.json"
+    song.parent.mkdir(parents=True)
+    song.write_text("{}", "utf-8")
+    assert ri.install_ct2(inst._SELF)
+    assert song.exists() and (rocm.CT2_DIR / "ctranslate2" / "NEW").exists()

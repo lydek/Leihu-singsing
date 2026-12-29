@@ -16,8 +16,8 @@ export async function api<T = any>(path: string, opts: RequestInit & { json?: un
   if (!r.ok) throw Object.assign(new Error((data && data.error) || `請求失敗（${r.status}）`), { status: r.status });   // fork（F5）：附上狀態碼，呼叫端才分得出伺服器拒絕還是暫時連不上
   return data;
 }
-// fork（F5 審查）：搬移歌曲庫中被擋（伺服器回 400），搬完就會收，不是真的拒絕
-export const libMoving = (e: any): boolean => e.status === 400 && e.message.startsWith("正在搬移歌曲庫");
+// fork（F5 審查）：搬移歌曲庫、安裝更新中被擋（伺服器回 400），做完就會收，不是真的拒絕
+export const libMoving = (e: any): boolean => e.status === 400 && /^正在(搬移歌曲庫|安裝更新)/.test(e.message);
 
 export const toastState = reactive({ msg: "", shown: false });
 let toastTimer: number | undefined, toastEnd = 0;

@@ -136,5 +136,5 @@ jobs:
         run: |
           set -eu
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --draft \
-            --title "雷虎練唱台 ${GITHUB_REF_NAME#v}" --verify-tag \
+            --title "雷虎練唱台 Fork ${GITHUB_REF_NAME#v}" --verify-tag \
             --notes "fork 版本，原作：雷虎練唱台／雷虎肯茲 Leihustore（https://github.com/LeihuTW/Leihu-singsing）。安裝檔的 SHA-256 見 .sha256 檔。"

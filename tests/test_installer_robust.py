@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import re
 import shutil
+import subprocess
 import sys
 import time
 from pathlib import Path
@@ -33,6 +35,39 @@ def test_o21_run_has_overall_timeout(installer, monkeypatch):
     code = installer.run([sys.executable, "-c", "import time; time.sleep(60)"])
     assert code != 0
     assert time.time() - t0 < 20
+
+
+@pytest.mark.parametrize("broken", ["refused", "stuck", "missing"])
+def test_run_timeout_does_not_depend_on_taskkill(installer, monkeypatch, broken):
+    """taskkill 被擋住（回傳非 0）、卡住、開不起來：直接結束子程序，不能永遠等下去。"""
+    def taskkill(cmd, **k):
+        assert cmd[0] == "taskkill" and k["timeout"]
+        if broken == "stuck":
+            raise subprocess.TimeoutExpired(cmd, k["timeout"])
+        if broken == "missing":
+            raise OSError("找不到")
+        return subprocess.CompletedProcess(cmd, 1)
+
+    monkeypatch.setattr(installer, "RUN_TIMEOUT", 0.3)
+    monkeypatch.setattr(installer, "say", lambda *a, **k: None)
+    monkeypatch.setattr(installer.subprocess, "run", taskkill)
+    t0 = time.time()
+    assert installer.run([sys.executable, "-c", "import time; time.sleep(30)"]) != 0
+    assert time.time() - t0 < 10
+
+
+def test_checks_cover_every_pinned_package(installer):
+    """安裝到一半中斷、少裝了哪個套件，檢查時要找得到、修得回來。"""
+    pins = {_norm(m[1]) for m in re.finditer(r"^([A-Za-z0-9._-]+)==", (ROOT / "requirements-win.txt").read_text("utf-8"), re.M)}
+    fixes = {_norm(p) for _, _, fix in installer.CHECKS if not isinstance(fix, str) for p in fix}
+    # 其他套件的相依套件：主套件的檢查載入得了就有
+    assert pins - fixes == {"audioread", "numba", "llvmlite"}
+    codes = " ".join(code for _, code, _ in installer.CHECKS)   # 用到才載入的，import app 發現不了：檢查要真的載入
+    assert not [m for m in ("faster_whisper", "ctranslate2", "pypinyin", "taibun", "soxr") if m not in codes]
+
+
+def _norm(name: str) -> str:
+    return re.sub(r"[-_.]+", "-", name).lower()
 
 
 def test_m3_probe_passes_paths_by_argv(installer, monkeypatch, tmp_path):
@@ -126,3 +161,45 @@ def test_download_full_part_file_416(installer, monkeypatch, tmp_path, part):
     assert out.read_bytes() == data
     assert seen[0] == f"bytes={len(part)}-"
     assert len(seen) <= 2
+
+
+def test_probe_timeout_does_not_wait_for_programs_it_started(installer, monkeypatch):
+    """檢查逾時、taskkill 又被擋住：檢查程式開的別的程式還開著輸出，也不能一直等。"""
+    monkeypatch.setattr(installer, "PY", Path(sys.executable))
+    monkeypatch.setattr(installer.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1))
+    real = subprocess.Popen.communicate
+    monkeypatch.setattr(subprocess.Popen, "communicate", lambda p, timeout=None: real(p, timeout=min(timeout or 99, 1)))
+    t0 = time.time()
+    code = "import subprocess, time; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(8)']); time.sleep(8)"
+    assert installer.probe(code, timeout=1) == (False, "逾時（卡住）")
+    assert time.time() - t0 < 6
+
+
+@pytest.mark.parametrize("name", ["meta.json", "META.JSON"])
+def test_download_cache_with_songs_inside_is_kept(installer, monkeypatch, name):
+    """每次安裝、更新完都會刪掉安裝檔暫存；有人把歌曲庫放進去接用過的話要留著。"""
+    song = installer.DL / "library" / "0123456789"
+    song.mkdir(parents=True)
+    (song / name).write_text("{}", "utf-8")   # 檔名大小寫不同，練唱台一樣認得
+    installer.clean_downloads()
+    assert (song / name).exists()
+    with monkeypatch.context() as m:   # 防毒、備份程式暫時擋住這個資料夾：不知道裡面有沒有歌，留著
+        real = os.scandir
+        m.setattr(os, "scandir", lambda p=".": (_ for _ in ()).throw(PermissionError(13, "x")) if str(p).endswith("library") else real(p))
+        m.setattr(installer.shutil, "rmtree", lambda *a, **k: pytest.fail("不能刪"))
+        installer.clean_downloads()
+    (song / name).unlink()
+    installer.clean_downloads()
+    assert not installer.DL.exists()
+
+
+def test_run_timeout_does_not_wait_for_programs_it_started(installer, monkeypatch):
+    """安裝套件逾時、taskkill 又被擋住：pip 開的別的程式還開著輸出，也不能一直等。逾時前印出來的照樣記下來。"""
+    monkeypatch.setattr(installer, "RUN_TIMEOUT", 2)
+    monkeypatch.setattr(installer, "say", lambda *a, **k: None)
+    monkeypatch.setattr(installer.subprocess, "run", lambda cmd, **k: subprocess.CompletedProcess(cmd, 1))
+    t0, got = time.time(), []
+    code = "import subprocess, sys, time; print('hi', flush=True); subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(12)']); time.sleep(12)"
+    assert installer.run([sys.executable, "-c", code], on_line=got.append) != 0
+    assert time.time() - t0 < 9 and got == ["hi"]
+    installer.clean_downloads()   # 沒有這個資料夾也可以

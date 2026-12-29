@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
 import re
@@ -130,23 +131,42 @@ def progress(frac: float, detail: str = "") -> None:
 RUN_TIMEOUT = 7200   # fork（O21）：pip 等子程序的整體逾時（秒）。PyTorch 約 2.8 GB，慢的網路也要留足時間
 
 
+def _kill_tree(p: subprocess.Popen) -> None:
+    """逾時：連同子程序一起結束。"""
+    try:
+        ok = subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True, timeout=15).returncode == 0
+    except (subprocess.TimeoutExpired, OSError):
+        ok = False
+    if not ok:   # taskkill 被擋住、卡住：至少結束它本身，不要永遠等下去
+        p.kill()
+
+
 def run(args: list[str], quiet: bool = True, on_line=None) -> int:
     LOG.write("> " + " ".join(args) + "\n")
     env = dict(os.environ, PYTHONIOENCODING="utf-8", PIP_DISABLE_PIP_VERSION_CHECK="1",
                PIP_NO_WARN_SCRIPT_LOCATION="1")
     p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                          encoding="utf-8", errors="replace", env=env)
+    import queue
     import threading
     timed_out = []
+    lines: queue.Queue = queue.Queue()
 
-    def kill():   # 網路卡住時不會永遠停在這裡：逾時就連同子程序一起結束
+    def pump():   # 另一個執行緒讀：結束不掉的子程序還拿著輸出時，讀的人會一直等
+        for ln in p.stdout:
+            lines.put(ln)
+        lines.put(None)
+
+    def kill():   # 網路卡住時不會永遠停在這裡
         timed_out.append(True)
-        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
+        _kill_tree(p)
+        lines.put(None)
+    threading.Thread(target=pump, daemon=True).start()
     timer = threading.Timer(RUN_TIMEOUT, kill)
     timer.daemon = True
     timer.start()
     try:
-        for line in p.stdout:
+        for line in iter(lines.get, None):
             line = line.rstrip()
             LOG.write("  " + line + "\n")
             if on_line:
@@ -196,8 +216,9 @@ def probe(code: str, *args, timeout: int = 90, mask: bool = True) -> tuple[bool,
         last = (out or "").strip().splitlines()
         return p.returncode == 0, last[-1] if last else ""
     except subprocess.TimeoutExpired:
-        subprocess.run(["taskkill", "/PID", str(p.pid), "/T", "/F"], capture_output=True)
-        p.communicate()
+        _kill_tree(p)
+        with contextlib.suppress(subprocess.TimeoutExpired):   # 它開的程式還沒結束的話，輸出不會關：不等
+            p.communicate(timeout=10)
         return False, "逾時（卡住）"
 
 
@@ -592,7 +613,7 @@ def clean_stale() -> None:
     always = ("nvidia", *rocm_install.TOPS)
     for top in ("torch", "torchvision", "torchaudio", "onnxruntime", *always):
         d = SP / top
-        if not d.exists():
+        if not d.exists() or rocm_install.has_songs(d):   # fork：裡面有歌（有人把歌曲庫放進來）就整個留著；套件沒有這個檔名
             continue
         root = d.resolve()
         if top not in always and not any(root in o.parents for o in owned):
@@ -610,9 +631,16 @@ def clean_stale() -> None:
             except OSError:
                 pass
     for junk in SP.glob("~*"):
-        shutil.rmtree(junk, ignore_errors=True)
+        if not rocm_install.has_songs(junk):
+            shutil.rmtree(junk, ignore_errors=True)
     if removed:
         say(f"  清除舊版殘留檔案 {removed} 個")
+
+
+def clean_downloads() -> None:
+    """刪掉安裝檔暫存。裡面有歌（有人把歌曲庫放進來接用過）就留著；有讀不到的資料夾，不知道有沒有，也留著。"""
+    if not rocm_install.has_songs(DL):
+        shutil.rmtree(DL, ignore_errors=True)
 
 
 CHECKS = [   # (名稱, 檢查程式, 壞掉時要重裝的套件)
@@ -620,11 +648,12 @@ CHECKS = [   # (名稱, 檢查程式, 壞掉時要重裝的套件)
     ("torchvision", "import torch, torchvision; print(torchvision.__version__)", "torch"),
     ("人聲分離", "import torch, audio_separator.separator.architectures.mdx_separator as m, onnxruntime as o; "
                  "print(o.__version__, o.get_available_providers()[0])", ["audio-separator", "onnx", "onnx2torch-py313"]),
-    ("歌詞辨識", "import torch, ctranslate2; print('GPU' if ctranslate2.get_cuda_device_count() else 'CPU')",
+    ("歌詞辨識", "import torch, ctranslate2, faster_whisper; print('GPU' if ctranslate2.get_cuda_device_count() else 'CPU')",
      ["faster-whisper", "ctranslate2"]),
     ("音高分析", "import torchcrepe; print('ok')", ["torchcrepe"]),
     ("視窗介面", "import webview; print('ok')", ["pywebview", "pythonnet"]),
     ("日文假名標音", "import sudachipy, sudachidict_small; print('ok')", ["sudachipy", "sudachidict_small"]),
+    ("歌詞讀音與圖片", "import PIL.Image, pypinyin, taibun; print('ok')", ["pillow", "pypinyin", "taibun"]),
     # fork（7b-1、2.3.6 審查）：讀音訊直接用 soxr（leihu/audio_io.py），import app 不會載入，另外檢查
     ("程式本體", "import app, soxr; print(app.VERSION)", ["flask", "numpy", "scipy", "soundfile", "soxr", "librosa", "pedalboard",
                                                            "opencc-python-reimplemented", "anthropic", "imageio-ffmpeg"]),
@@ -845,7 +874,7 @@ def main() -> int:
     stage(6, total, "完成", 99, 100)
     done_file.write_text(json.dumps(
         {"version": version, "torch": tag, "time": time.strftime("%Y-%m-%d %H:%M")}, ensure_ascii=False), "utf-8")
-    shutil.rmtree(DL, ignore_errors=True)
+    clean_downloads()
     progress(1, "完成")
     if not ok:
         say("有元件檢查沒有通過，程式仍可開啟，但部分功能可能無法使用。紀錄在 logs\\install.log。")

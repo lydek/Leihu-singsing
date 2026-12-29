@@ -28,7 +28,7 @@ InstallDirRegKey HKCU "${REGKEY}" "InstallLocation"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
 BrandingText "${APPNAME} ${VERSION}"
-VIProductVersion "2.4.5.1"
+VIProductVersion "${VERSION}"
 VIAddVersionKey /LANG=1028 "ProductName" "${APPNAME}"
 VIAddVersionKey /LANG=1028 "FileDescription" "${APPNAME} ${VERSION} 安裝程式"
 VIAddVersionKey /LANG=1028 "FileVersion" "${VERSION}"
@@ -39,7 +39,7 @@ VIAddVersionKey /LANG=1028 "LegalCopyright" "© 2026 雷虎肯茲 (Leihustore)"
 !define MUI_UNICON "payload\static\icon.ico"
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "安裝 ${APPNAME} ${VERSION}"
-!define MUI_WELCOMEPAGE_TEXT "雷虎練唱台會把歌曲分成主唱、合音、伴奏，畫出主唱旋律並辨識歌詞，讓你調 KEY、放慢速度練唱。$\r$\n$\r$\n安裝時會自動下載 Python、AI 套件與模型，約 3–5 GB；顯示卡記憶體 6 GB 以上時預設再多下載約 1.5 GB 的高品質分離模型（可以取消勾選），依網路速度需要 15–40 分鐘。有 NVIDIA 或支援的 AMD 顯示卡時會自動安裝顯示卡加速版。$\r$\n$\r$\n安裝過程會開啟一個黑色視窗顯示進度，請不要關閉它。"
+!define MUI_WELCOMEPAGE_TEXT "雷虎練唱台會把歌曲分成主唱、合音、伴奏，畫出主唱旋律、找到歌詞，讓你調 KEY、放慢速度練唱。$\r$\n$\r$\n安裝時會自動下載 Python、AI 套件與模型，約 3–5 GB；顯示卡記憶體 6 GB 以上時預設再多下載約 1.5 GB 的高品質分離模型（可以取消勾選），依網路速度需要 15–40 分鐘。有 NVIDIA 或支援的 AMD 顯示卡時會自動安裝顯示卡加速版。$\r$\n$\r$\n安裝過程會開啟一個黑色視窗顯示進度，請不要關閉它。"
 !define MUI_FINISHPAGE_RUN
 !define MUI_FINISHPAGE_RUN_TEXT "開啟雷虎練唱台"
 !define MUI_FINISHPAGE_RUN_FUNCTION LaunchApp
@@ -123,15 +123,15 @@ FunctionEnd
 
 ; 只刪安裝程式自己放的檔案：資料夾可能是手動輸入的、裡面有別的東西。payload 多了檔案時這裡也要加
 !macro RemoveProgramFiles
-  !insertmacro RemoveDir "python"
-  !insertmacro RemoveDir "downloads"
-  !insertmacro RemoveDir "static"
-  !insertmacro RemoveDir "leihu"
-  !insertmacro RemoveDir "setup"
-  !insertmacro RemoveDir "bin"
-  !insertmacro RemoveDir "__pycache__"
-  !insertmacro RemoveDir ".webview"
-  !insertmacro RemoveDir ".appwin"
+  !insertmacro RemoveCode "python"
+  !insertmacro RemoveCode "downloads"
+  !insertmacro RemoveCode "static"
+  !insertmacro RemoveCode "leihu"
+  !insertmacro RemoveCode "setup"
+  !insertmacro RemoveCode "bin"
+  !insertmacro RemoveCode "__pycache__"
+  !insertmacro RemoveCode ".webview"
+  !insertmacro RemoveCode ".appwin"
   Delete "$INSTDIR\app.py"
   Delete "$INSTDIR\desktop.py"
   Delete "$INSTDIR\installer.py"
@@ -149,13 +149,14 @@ FunctionEnd
 
 ; 解除安裝時另外要拿掉的（全新重裝保留模型和紀錄）
 !macro RemoveRestOfProgram
-  !insertmacro RemoveDir "models"
-  !insertmacro RemoveDir "logs"
+  !insertmacro RemoveCode "models"
+  !insertmacro RemoveCode "logs"
   Delete "$INSTDIR\版權與使用聲明.txt"
   Delete "$INSTDIR\LICENSE.md"
   Delete "$INSTDIR\使用說明.html"
   Delete "$INSTDIR\VERSION"
   Delete "$INSTDIR\.test-install"
+  Delete "$INSTDIR\.copying"
   Delete "$INSTDIR\uninstall.exe"
 !macroend
 
@@ -170,6 +171,7 @@ Section "Install"
   ; 用「瀏覽」選的資料夾會自動加上 ${INSTNAME}；裝過的（含解除安裝時保留歌曲庫的）照常
   ${GetFileName} "$INSTDIR" $1
   ${DirState} "$INSTDIR" $2
+  Call OnlyCopying
   ${If} $2 == 1
   ${AndIf} $1 != "${INSTNAME}"
   ${AndIfNot} ${FileExists} "$INSTDIR\VERSION"
@@ -177,6 +179,7 @@ Section "Install"
   ${AndIfNot} ${FileExists} "$INSTDIR\setup\install.ps1"
   ${AndIfNot} ${FileExists} "$INSTDIR\installed.json"
   ${AndIfNot} ${FileExists} "$INSTDIR\.kept-data"
+  ${AndIf} $3 != "yes"
     MessageBox MB_ICONSTOP "這個資料夾裡已經有其他檔案：$INSTDIR$\r$\n$\r$\n請選空的資料夾，或按「瀏覽」讓安裝程式建立 ${INSTNAME} 資料夾。" /SD IDOK
     Abort "請選其他安裝位置"
   ${EndIf}
@@ -190,20 +193,25 @@ Section "Install"
     ${EndIf}
     Abort "已取消安裝"
   wipe:
+    !insertmacro MarkCopying   ; 在 StopApp 前面：寫不進去時練唱台還開著，不會無故關掉
     !insertmacro StopApp "$INSTDIR"
     DetailPrint "清除舊的程式與套件…"
     !insertmacro RemoveProgramFiles
   keep:
   ${EndIf}
+  !insertmacro MarkCopying
   !insertmacro StopApp "$INSTDIR"
   ; fork（舊前端已移除）：「更新」不清 static，舊版留下的舊前端要另外刪，不然 /static/index.html 還開得到
   Delete "$INSTDIR\static\index.html"
   Delete "$INSTDIR\static\app.js"
+  Delete "$INSTDIR\static\timing.html"   ; 2.4.5 拿掉逐句調整視窗
+  ; fork：程式碼資料夾整個換新，這一版改名、拿掉的檔案才不會留著（裡面有歌就留著，見 RemoveCode）
+  !insertmacro RemoveCode "leihu"
   ; fork：static\v2\assets 的檔名每版都不同，不先清掉，舊版的會一直累積
   Delete "$INSTDIR\static\v2\assets\*.*"
   SetOutPath "$INSTDIR"
   !insertmacro WriteKind
-  File /r "payload\*"
+  !insertmacro CopyProgram   ; fork：放 payload 的檔案，放不進去會停
 
   DetailPrint "下載並安裝 Python、AI 套件與模型（會開啟一個進度視窗）…"
   Call FindPowerShell
@@ -281,8 +289,8 @@ Section "Uninstall"
     Delete "$INSTDIR\.hotkeys_pause"
     Delete "$INSTDIR\.duet_cleaned"
     Delete "$INSTDIR\.hui_fixed"
-    Delete "$INSTDIR\.twp_fixed.json"
-    Delete "$INSTDIR\.song_cache.json"
+    Delete "$INSTDIR\.twp_fixed.json*"
+    Delete "$INSTDIR\.song_cache.json*"
     Delete "$INSTDIR\spawn.log"
     RMDir "$INSTDIR"
   done:

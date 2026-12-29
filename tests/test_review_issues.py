@@ -726,6 +726,65 @@ def test_l7_install_script_works_in_a_folder_with_brackets(tmp_path):
     assert (app / "logs" / "install.log").exists()
 
 
+def test_repair_explains_when_an_update_was_cut_off(tmp_path):
+    """更新時程式檔放到一半斷電：「修復與更新」補不了，要說重新下載安裝檔，等使用者按 Enter，不能一閃就關。"""
+    import subprocess
+    from pathlib import Path
+
+    (tmp_path / ".copying").write_text("", "utf-8")
+    script = Path(__file__).resolve().parents[1] / "setup" / "install.ps1"
+    log = tmp_path / "logs" / "install.log"
+    with subprocess.Popen(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-AppDir", str(tmp_path), "-Repair"],
+                          cwd=tmp_path, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as p:
+        end = time.monotonic() + 60
+        while time.monotonic() < end and not (log.exists() and "請重新下載安裝檔再裝一次" in log.read_text("utf-8-sig")):
+            time.sleep(0.2)
+        with pytest.raises(subprocess.TimeoutExpired):
+            p.wait(1.5)   # 還開著，看得到說明
+        p.communicate(b"\n", timeout=60)
+    assert p.returncode == 1 and "網路" not in log.read_text("utf-8-sig")
+    assert not (tmp_path / "python").exists()
+
+
+@pytest.mark.parametrize("case", ["壞掉", "壞掉、有歌", "壓縮檔第一次壞掉、有歌"])
+def test_repairing_python_keeps_songs_put_inside_it(tmp_path, case):
+    """內嵌 Python 壞掉會整個刪掉重下；有人把歌曲庫放在裡面接用過的話，只換掉 Python，歌要留著。"""
+    import shutil
+    import subprocess
+    import sys
+    import zipfile
+    from pathlib import Path
+
+    app, good = tmp_path / "app", tmp_path / "good"
+    (app / "setup").mkdir(parents=True)
+    subprocess.run([sys._base_executable, "-m", "venv", "--without-pip", str(good)], check=True)
+    with zipfile.ZipFile(tmp_path / "2.zip", "w") as z:
+        z.write(good / "Scripts" / "python.exe", "python.exe")
+        z.write(good / "pyvenv.cfg", "pyvenv.cfg")
+    shutil.copy2(tmp_path / "2.zip", tmp_path / "1.zip")
+    song = app / "python" / "library" / "0123456789"
+    song.mkdir(parents=True)
+    (song / "original.wav").write_bytes(b"wav")
+    if "有歌" in case:
+        (song / "meta.json").write_text("{}", "utf-8")
+    if "第一次" in case:
+        (tmp_path / "1.zip").write_bytes(b"PK broken")
+    else:
+        shutil.copy2(good / "Scripts" / "python.exe", app / "python" / "python.exe")   # 少了 pyvenv.cfg：不能執行
+    script = app / "setup" / "install.ps1"
+    body = (Path(__file__).resolve().parents[1] / "setup" / "install.ps1").read_text("utf-8-sig")
+    fake = "$script:n = 0\nfunction Get-Python($out) { $script:n++; Copy-Item (Join-Path $env:ZIPS \"$($script:n).zip\") $out }\n"
+    assert body.count("\ntry {\n  Say \"\"\n") == 1
+    script.write_text(body.replace("\ntry {\n  Say \"\"\n", "\n" + fake + "try {\n  Say \"\"\n"), "utf-8-sig")
+    (tmp_path / "pip.py").write_text("", "utf-8")
+    (app / "installer.py").write_text("import pathlib\npathlib.Path(__file__).with_name('ran.txt').write_text('ok')\n", "utf-8")
+    r = subprocess.run(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script), "-AppDir", str(app)],
+                       cwd=tmp_path, capture_output=True, timeout=120, env={**os.environ, "ZIPS": str(tmp_path), "TEMP": str(tmp_path)})
+    log = (app / "logs" / "install.log").read_text("utf-8-sig")
+    assert r.returncode == 0 and (app / "ran.txt").exists(), log
+    assert (song / "original.wav").exists() == ("有歌" in case)
+
+
 # ---------------------------------------------------------------- B3、B7：桌面版找伺服器
 
 

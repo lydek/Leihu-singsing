@@ -33,6 +33,21 @@
   ${EndIf}
 !macroend
 
+; 程式的資料夾：裡面有歌（有人把歌曲庫放進來接用過）就整個留著，不能跟著程式一起刪。
+; robocopy /l 只列不複製，/xj 不跟著連結走（連到別處的歌曲庫不算，刪的只是連結）。0 是沒有歌；找得到是 1，讀不到、沒有這個資料夾是 8 以上。
+; 比對的對象要是不存在的資料夾：剛好有一份一樣的（備份）時也是 0，所以名字用亂數。$R9＝因為有歌留下來的資料夾，解除安裝最後會列出來
+!macro RemoveCode DIR
+  System::Call 'kernel32::SetEnvironmentVariable(t "LEIHU_DIR", t "$INSTDIR\${DIR}")i'
+  nsExec::Exec `"$SYSDIR\cmd.exe" /d /v:on /c !SystemRoot!\System32\robocopy.exe "!LEIHU_DIR!" "!LEIHU_DIR!.!RANDOM!!RANDOM!!RANDOM!" meta.json /l /s /xj /r:0 /w:0 >nul 2>nul`
+  Pop $0
+  ${If} $0 == 0
+    !insertmacro RemoveDir "${DIR}"
+  ${ElseIf} $0 == 1
+  ${OrIf} $0 == 9   ; 找得到，另外有讀不到的
+    StrCpy $R9 "$R9$\r$\n$INSTDIR\${DIR}"
+  ${EndIf}
+!macroend
+
 ; $6＝資料夾裡會被使用、解除安裝時會刪的歌曲庫、模型、歌單、設定現在的樣子：每個檔案和資料夾的名稱、建立時間，加上檔案的大小、修改時間，
 ; 算成一個值。換成別的、裡面多了錄音、改過歌詞都會不一樣。都沒有是 none，讀不到是空的。
 ; 不比資料夾的修改時間：Windows 會晚一點才更新，沒人動過也會不一樣（多了、少了檔案從名稱就看得出來）
@@ -46,21 +61,45 @@
   ${EndIf}
 !macroend
 
-; 解除安裝最後：有留下來的資料就記下來，之後才裝得回同一個資料夾
+; 解除安裝最後：有留下來的資料就記下來，之後才裝得回同一個資料夾。
+; 因為有歌而留著的 python、setup：拿掉裡面的程式檔，不然會被當成版號壞掉的安裝（FolderKind），再也裝不回來
 !macro KeepData
+  Delete "$INSTDIR\python\python.exe"
+  Delete "$INSTDIR\setup\install.ps1"
+  ${If} $R9 != ""
+    MessageBox MB_ICONINFORMATION "這些程式資料夾裡放了歌，所以留著，沒有刪掉：$R9" /SD IDOK
+  ${EndIf}
   !insertmacro DataPrint
+  ${If} $6 == "none"
+  ${AndIf} $R9 == ""   ; 只剩程式資料夾裡的歌也要記：自訂名稱的資料夾靠它才裝得回去
+    StrCpy $6 ""
+  ${EndIf}
   ${If} $6 != ""
-  ${AndIf} $6 != "none"
     FileOpen $0 "$INSTDIR\.kept-data" w
     FileWrite $0 "${INSTNAME} $6"
     FileClose $0
   ${EndIf}
 !macroend
 
-; 標記或版號寫不進去、刪不掉就停：裝下去會認錯是哪一種
+; $3＝"yes"：資料夾裡除了 .copying 沒有別的東西（剛開始裝就中斷，版號還沒寫）
+Function OnlyCopying
+  StrCpy $3 "yes"
+  FindFirst $4 $5 "$INSTDIR\*"
+  ${DoUntil} $5 == ""
+    ${If} $5 != "."
+    ${AndIf} $5 != ".."
+    ${AndIf} $5 != ".copying"
+      StrCpy $3 ""
+    ${EndIf}
+    FindNext $4 $5
+  ${Loop}
+  FindClose $4
+FunctionEnd
+
+; 標記或版號寫不進去、刪不掉就停：裝下去會認錯是哪一種。不加 /SD：同 CopyProgram，安靜模式也要看得到
 Function StopOnError
   ${If} ${Errors}
-    MessageBox MB_ICONSTOP "寫不進安裝資料夾，檔案可能被其他程式開著：$INSTDIR$\r$\n$\r$\n關掉相關程式後再裝一次。" /SD IDOK
+    MessageBox MB_ICONSTOP "寫不進安裝資料夾，檔案可能被其他程式開著：$INSTDIR$\r$\n$\r$\n關掉相關程式後再裝一次。"
     Abort "安裝沒有完成"
   ${EndIf}
 FunctionEnd
@@ -80,6 +119,43 @@ FunctionEnd
   File "payload\VERSION"
   Call StopOnError
   Delete "$INSTDIR\.kept-data"
+!macroend
+
+; 程式檔開始換了、還沒放完：放完（CopyProgram）才拿掉。中途斷電的話，練唱台和「修復與更新」看到它就說要重新執行安裝檔
+!macro MarkCopying
+  CreateDirectory "$INSTDIR"
+  ClearErrors
+  FileOpen $0 "$INSTDIR\.copying" w
+  Call StopOnError   ; 標記寫不進去就先不動程式檔：斷電的話會認不出來
+  FileClose $0
+!macroend
+
+; 放程式檔。有檔案被防毒、備份程式開著時，安靜模式（程式內更新）會直接略過那個檔：版號是新的，程式新舊混在一起，
+; 「修復與更新」也不會補。等一下再試，還是不行就停下來說明。訊息不加 /SD：安靜模式也要看得到，不然視窗關掉後什麼都沒說
+!macro CopyProgram
+  ${For} $1 1 6
+    StrCpy $2 ""
+    ClearErrors
+    File /r "payload\*"
+    ${IfNot} ${Errors}
+      StrCpy $2 "ok"
+      ${Break}
+    ${EndIf}
+    ${IfNot} ${Silent}   ; 有畫面時 NSIS 自己會問要不要重試
+      ${Break}
+    ${EndIf}
+    Sleep 2000
+  ${Next}
+  ${If} $2 != "ok"
+    MessageBox MB_ICONSTOP "有檔案被其他程式（防毒、備份、同步）開著，沒有換成新版，先不要開啟練唱台：$INSTDIR$\r$\n$\r$\n請稍後重新下載安裝檔再裝一次。歌曲庫、錄音和設定都還在。"
+    Abort "安裝沒有完成"
+  ${EndIf}
+  ClearErrors
+  Delete "$INSTDIR\.copying"
+  ${If} ${Errors}   ; 剛好被防毒掃到：留著的話，裝好的也會被當成沒放完
+    Sleep 2000
+    Delete "$INSTDIR\.copying"
+  ${EndIf}
 !macroend
 
 ; $3＝外層的另一份練唱台，沒有就是空的
@@ -183,7 +259,7 @@ Function FolderBlocked
   ${ElseIf} $3 == "test"
     StrCpy $3 "這個資料夾裝的是雷虎練唱台 測試版，裝進去會蓋掉它：$INSTDIR$\r$\n$\r$\n請選其他資料夾。"
   ${Else}
-    StrCpy $3 "看不出這個資料夾裝的是哪一種雷虎練唱台（VERSION 檔不見或壞掉）：$INSTDIR$\r$\n$\r$\n請選其他資料夾。裡面的歌在 library 資料夾，裝好後可以複製過去。"
+    StrCpy $3 "看不出這個資料夾裝的是哪一種雷虎練唱台（VERSION 檔不見或壞掉）：$INSTDIR$\r$\n$\r$\n請選其他資料夾。裡面的歌都還在（通常在 library 資料夾），裝好後可以複製過去。"
   ${EndIf}
 FunctionEnd
 

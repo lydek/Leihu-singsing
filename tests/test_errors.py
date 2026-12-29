@@ -481,3 +481,15 @@ def test_setlist_that_cannot_be_read_is_not_overwritten(client, monkeypatch, tmp
     monkeypatch.setattr(Path, "read_text", lambda self, *a, **k: (_ for _ in ()).throw(PermissionError(13, "x")) if self == f else real(self, *a, **k))
     assert client.post("/api/setlist/add", json={"id": SID, "title": "新的"}).status_code == 400
     assert f.read_bytes() == before
+
+
+def test_recordings_wait_while_the_installer_is_closing_the_program(client, song, monkeypatch):
+    """安裝檔隨時會關掉程式：錄音分兩次寫，不收（畫面會再傳）；歌詞一次寫完，照收，不然改的字會隨視窗不見。"""
+    import pipeline as P
+
+    P.update_meta(song, steps={})
+    monkeypatch.setitem(P.STORAGE, "installing", True)
+    r = _post_take(client)
+    assert r.status_code == 400 and r.get_json()["error"].startswith("正在安裝更新")   # 畫面看開頭決定要不要再傳
+    assert not (song / "takes").exists() or not any((song / "takes").iterdir())
+    assert client.put(f"/api/songs/{SID}/lyrics", json={"lrc": "[00:01.00]a"}).status_code == 200

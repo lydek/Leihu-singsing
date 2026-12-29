@@ -173,3 +173,21 @@ def test_song_deleted_between_listing_and_reading_is_skipped(app_module, odd_son
     odd_songs("dimtest011", "{}")
     (P.LIB / "dimtest011" / "meta.json").unlink()
     assert P._song_entry(P.LIB / "dimtest011") is None   # 原本回傳沒有 id 的空白歌，前端與 s["id"] 會壞
+
+
+def test_adopt_refuses_a_library_inside_the_program(app_module, tmp_path, monkeypatch):
+    """更新會把程式碼資料夾整個換掉、解除安裝會刪掉：歌曲庫不能接在裡面；預設位置照常。"""
+    import pipeline as P
+
+    saved = []
+    monkeypatch.setattr(P, "ROOT", tmp_path)
+    monkeypatch.setattr(P, "DEFAULT_LIB", tmp_path / "library")
+    monkeypatch.setattr(P, "save_config", saved.append)
+    monkeypatch.setattr(P, "_apply_storage", lambda: None)
+    for p in ("leihu/library", "library"):
+        (tmp_path / p / "0123456789").mkdir(parents=True)
+        (tmp_path / p / "0123456789" / "meta.json").write_text("{}", "utf-8")
+    with pytest.raises(P.UserError, match="程式資料夾"):
+        P.adopt_storage(str(tmp_path / "leihu"))
+    assert not saved
+    assert P.adopt_storage(str(tmp_path))["songs"] == 1 and saved

@@ -380,14 +380,15 @@ def already_running() -> bool:
         import ctypes
         import hashlib
         from ctypes import wintypes
-        k32, user32 = ctypes.windll.kernel32, ctypes.windll.user32
+        # fork：GetLastError 要用 ctypes 自己留的那份，直接呼叫可能已經被別的系統呼叫蓋掉
+        k32, user32 = ctypes.WinDLL("kernel32", use_last_error=True), ctypes.windll.user32
         k32.CreateMutexW.restype = wintypes.HANDLE
         key = os.path.normcase(str(ROOT))
         if os.environ.get("LIANTAI_DATA"):   # 另一個資料夾算另一份（和 running_instance 一致）；沒設時鎖名和舊版相同
             key += "|" + os.path.normcase(os.environ["LIANTAI_DATA"])
         name = "Local\\LeihuTW.LeihuLiantai." + hashlib.md5(key.encode("utf-8")).hexdigest()[:12]
         _MUTEX = k32.CreateMutexW(None, False, name)
-        if k32.GetLastError() != 183:   # ERROR_ALREADY_EXISTS
+        if ctypes.get_last_error() != 183:   # ERROR_ALREADY_EXISTS
             return False
         user32.FindWindowW.restype = wintypes.HWND
         hwnd = user32.FindWindowW(None, app_title())
@@ -402,6 +403,34 @@ def already_running() -> bool:
     except Exception:
         traceback.print_exc()
         return False
+
+
+def _install_done() -> bool:
+    """這一版裝完了：installed.json 記的是這一版。更新時程式檔先換好，套件還沒裝之前它記的是舊版。"""
+    try:
+        return json.loads((ROOT / "installed.json").read_text("utf-8")).get("version") == (ROOT / "VERSION").read_text("utf-8").strip()
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError, AttributeError):   # 有檔案但讀不懂：不要每次開程式都問
+        return True
+
+
+def open_anyway() -> bool:
+    """fork：正在安裝或更新，或上次裝到一半：元件不齊，新的歌會改用比較差的方法分離。先問要不要開，預設不開。
+    installed.json 開始裝套件時會先拿掉、裝好才寫回；.copying 是程式檔還沒放完。沒有 uninstall.exe 的是從原始碼執行，不問。"""
+    if sys.platform != "win32":
+        return True
+    if (ROOT / ".copying").exists():
+        why = "程式檔還沒放完：正在更新，或上次更新到一半中斷了。\n\n等更新視窗跑完會自動開啟；沒有更新視窗的話，請重新下載安裝檔再裝一次。"
+    elif (ROOT / "uninstall.exe").exists() and not _install_done():
+        why = ("正在安裝或更新，或上次沒有裝完。\n\n等更新視窗跑完再開啟；沒有更新視窗的話，"
+               "請從開始功能表執行「雷虎練唱台 Fork 版 修復與更新」，找不到的話請重新執行安裝檔。")
+    else:
+        return True
+    import ctypes
+    msg = f"{why}\n歌曲庫、錄音和設定都還在。\n\n現在就開啟的話可能打不開，或分離的品質比較差。還是要開啟嗎？"
+    # MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_TOPMOST；IDYES
+    return ctypes.windll.user32.MessageBoxW(None, msg, "雷虎練唱台 Fork", 0x4 | 0x30 | 0x100 | 0x40000) == 6
 
 
 def no_webview2() -> bool:
@@ -434,6 +463,8 @@ def main():
     os.chdir(ROOT)
     sys.stdout = sys.stderr = open_log("desktop.log")
     set_app_id()
+    if not open_anyway():   # 放在 already_running 前面：問的時候不能占著鎖，不然更新完自動開啟的那一個會打不開
+        os._exit(0)
     if already_running():
         os._exit(0)
     t0 = time.time()
