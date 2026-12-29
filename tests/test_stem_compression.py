@@ -901,13 +901,35 @@ def test_key_change_waits_for_the_song_being_compacted(app_module, P, song, monk
     assert [True, False] in waits and not vjobs.wait_for({"song": SID})
 
 
-def test_compact_progress_shows_small_sizes(P, song, monkeypatch):
+def test_compact_progress_shows_small_sizes(P, monkeypatch, tmp_path):
     """省不到 0.1 GB 用 MB；只加了標記、檔案反而大一點時不顯示 -0.0。"""
+    monkeypatch.setattr(P, "LIB", tmp_path)   # 只有一首歌：共用的歌曲庫裡有別的測試留下的歌，會重複加
+    (tmp_path / SID).mkdir()
     for saved, text in ((-50, "完成：省下 0 MB"), (52_000_000, "完成：省下 52 MB"), (2_340_000_000, "完成：省下 2.3 GB")):
         monkeypatch.setattr(P, "compact_song", lambda *a, saved=saved: saved)
         msgs = []
         P.compact_library(lambda m, p, msgs=msgs: msgs.append(m))
         assert msgs[-1] == text
+
+
+def test_compact_ignores_songs_deleted_before_their_turn(P, monkeypatch, tmp_path):
+    """排在後面的歌輪到之前刪掉了：不算「沒有全部轉換」。"""
+    monkeypatch.setattr(P, "LIB", tmp_path)
+    for sid in ("deleted001", "deleted002"):
+        (tmp_path / sid).mkdir()
+        P.write_meta(tmp_path / sid, {"id": sid})
+    seen, msgs, real = [], [], P.compact_song
+
+    def compact(d, *a):   # 第一首做的時候另一首被刪掉；兩首都用真的 compact_song 做
+        seen.append(d.exists())
+        for other in tmp_path.iterdir():
+            if other != d:
+                shutil.rmtree(other)
+        return real(d, *a)
+
+    monkeypatch.setattr(P, "compact_song", compact)
+    P.compact_library(lambda m, p: msgs.append(m))
+    assert seen == [True, False] and msgs[-1] == "完成：省下 0 MB"
 
 
 def test_setting_default_off_and_saved(app_module, P, setting):

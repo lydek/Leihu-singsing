@@ -749,7 +749,7 @@ def _sung_blocks(lead_m: np.ndarray, back_m: np.ndarray, sr: int, skip=()) -> li
         return []
     cand = (bs > 0.12 * ref) & (ls < 0.1 * bs)
     for a, b in skip:
-        cand[max(0, int(a * 10)):int(b * 10) + 1] = False
+        cand[max(0, int(a * 10)):max(0, int(b * 10) + 1)] = False
     act = lr > 0.1 * ref
     level = float(np.sqrt(np.mean(lr[act] ** 2))) if act.sum() >= 100 else 0.0   # 主唱平常多大聲；幾乎沒有主唱＝0
     hop, blocks, i = 320, [], 0
@@ -867,6 +867,7 @@ def auto_group_old(d: Path) -> bool:
 
 def fix_lead_gaps(d: Path) -> float:
     """主唱被誤分到合音的段落、句子搬回主唱（合音那段同時拿掉）。回傳搬了幾秒；沒有就不改檔。"""
+    finish_stem_swap(d)
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
     if not lp.exists() or not bp.exists():
         return 0.0
@@ -1252,9 +1253,7 @@ def separate_dsp(d: Path, report) -> None:
     back = np.stack([bl, br])
     inst = mix - lead[None, :] - back
     update_meta(d, back_ranges_done=[], back_ranges_v=None)   # fork：新的分軌還沒套用過合音段落（中斷了由背景掃描補做）
-    save_stem(d, "lead", np.stack([lead, lead]))
-    save_stem(d, "back", back)
-    save_stem(d, "inst", inst)
+    _replace_stems(d, {"lead": np.stack([lead, lead]), "back": back, "inst": inst})   # fork：三軌一起換
 
 
 def is_acapella(d: Path) -> bool:
@@ -1275,6 +1274,7 @@ def step_separate(d: Path, cfg: dict, report) -> bool:
     notes = []
     method = "dsp"
     light = bool(cfg.get("_cpu"))
+    finish_stem_swap(d)   # 上次換到一半的先換完：這次的暫存檔同名，中途失敗的話就再也換不完，留下一新一舊
     # fork（70）：分離會寫分軌，先讓 KEY 版本失效（刪不掉時留記號）、標記旋律待重做（step_pitch 做完才清），
     # 中途失敗或被關掉也不會把舊的當成有效；中途停止時背景會補做旋律
     invalidate_variants(d)
@@ -1376,6 +1376,7 @@ def apply_back_ranges(d: Path) -> bool:
         if meta.get("back_ranges") and meta.get("back_ranges_v") != BACK_RANGES_V:
             update_meta(d, back_ranges_v=BACK_RANGES_V)   # fork：早就搬好了，記下來，背景掃描不用每次開程式再排一次
         return False
+    finish_stem_swap(d)   # fork：開程式時檔案被鎖住、沒換完的：一新一舊的分軌再搬一次，那一段會兩軌都沒有。還是換不了就讓工作失敗
     lp, bp = stem_path(d, "lead"), stem_path(d, "back")
     if not lp.exists():
         return False

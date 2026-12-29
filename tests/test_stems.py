@@ -305,6 +305,124 @@ def test_replace_stems_keeps_backup_when_restore_fails(song, monkeypatch):
     assert _level(P, song, "back") == 0.2
 
 
+@pytest.mark.parametrize("after", [0, 1, 2])   # 換好幾軌之後被關掉
+def test_stem_swap_cut_off_midway_is_finished_at_next_start(song, monkeypatch, after):
+    """主唱、合音換到一半程式被關掉：下次開程式換完，搬動的那段主唱不會兩軌都有。"""
+    import pipeline as P
+
+    class Killed(BaseException):
+        pass
+
+    snap, real, n = song.parent.parent / "snap", P._replace_retry, []
+
+    def replace(src, dst):
+        if dst.name in ("lead.flac", "back.flac"):
+            if len(n) == after:
+                shutil.copytree(song, snap)   # 程式被強制關掉的那一刻磁碟上的樣子（之後的收尾不會做）
+                raise Killed
+            n.append(1)
+        real(src, dst)
+
+    monkeypatch.setattr(P, "_replace_retry", replace)
+    new = {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)}
+    if after == 2:   # 都換好了，只差收尾
+        monkeypatch.setattr(P.contextlib, "suppress", lambda *a: shutil.copytree(song, snap) and (_ for _ in ()).throw(Killed()))
+    with pytest.raises(Killed):
+        P._replace_stems(song, new)
+    monkeypatch.undo()
+    shutil.rmtree(song)
+    snap.rename(song)
+    assert (song / P.SWAP_FILE).exists()
+    monkeypatch.setattr(P, "LIB", song.parent)
+    P.finish_stem_swaps()
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+    assert not [p.name for p in song.iterdir() if ".tmp" in p.name or p.name.endswith(".bak") or p.name == P.SWAP_FILE]
+
+
+def test_single_stem_is_on_disk_before_it_replaces_the_old_one(tmp_path, monkeypatch, app_module):
+    """改名後馬上斷電：內容還在系統快取的話，新的是壞檔、舊的也沒了。"""
+    import pipeline as P
+
+    P.save_stem(tmp_path, "mix", np.zeros((2, 100), np.float32))
+    out, seen = tmp_path / f"mix{P.STEM_EXT}", []
+    old, real = out.read_bytes(), P._flush_to_disk
+    monkeypatch.setattr(P, "_flush_to_disk", lambda p: (seen.append((p != out, out.read_bytes() == old)), real(p)))
+    P.save_stem(tmp_path, "mix", np.full((2, 100), 0.5, np.float32))
+    assert seen == [(True, True)] and out.read_bytes() != old
+
+
+def test_stems_are_still_written_when_the_disk_cannot_flush(tmp_path, monkeypatch, app_module):
+    """磁碟不支援強制寫入：只是少一層斷電的保護，不能讓分離、匯入失敗。"""
+    import pipeline as P
+
+    def fail(_p):
+        raise OSError("不支援")
+
+    monkeypatch.setattr(P, "_flush_to_disk", fail)
+    y = np.full((2, 100), 0.5, np.float32)
+    P.save_stem(tmp_path, "mix", y)
+    P._replace_stems(tmp_path, {"lead": y, "back": y})
+    assert sorted(p.name for p in tmp_path.iterdir()) == sorted(f"{n}{P.STEM_EXT}" for n in ("mix", "lead", "back"))
+
+
+def test_unfinished_stem_swaps_are_done_before_the_queue_comes_back(app_module, monkeypatch):
+    """佇列裡的工作會讀寫分軌：要先換完才排回去。"""
+    import pipeline as P
+
+    order = []
+    monkeypatch.setattr(app_module, "read_queue", lambda: [])
+    monkeypatch.setattr(P, "library_ready", lambda: True)
+    monkeypatch.setattr(P, "finish_stem_swaps", lambda: order.append("swap"))
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: order.append("downloads") or [])
+    monkeypatch.setattr(app_module, "restore_queue", lambda saved: order.append("queue") or False)
+    app_module.restore()
+    assert order == ["swap", "downloads", "queue"]
+
+
+@pytest.mark.parametrize("where", ["song", "bug", "library"])   # bug：不是讀寫錯誤的其他例外
+def test_unreadable_song_does_not_stop_the_queue_from_coming_back(app_module, tmp_path, monkeypatch, where):
+    """硬碟壞軌、網路硬碟斷線：一首讀不到，別首照樣換完；不管哪裡讀不到，下載和佇列都要接著跑。"""
+    import pipeline as P
+
+    bad, song, done, order = tmp_path / "0000000000", tmp_path / "1111111111", [], []
+    for d in (bad, song):
+        d.mkdir()
+        (d / P.SWAP_FILE).write_text("{}", "utf-8")
+    own, listing = P._own_dir, P.Path.iterdir
+
+    def broken(d):
+        raise RuntimeError("沒想到的") if where == "bug" else OSError(22, "檔案或目錄損毀而且無法讀取")
+
+    monkeypatch.setattr(P, "LIB", tmp_path)
+    if where != "library":
+        monkeypatch.setattr(P, "_own_dir", lambda d: broken(d) if d == bad else own(d))
+    else:
+        monkeypatch.setattr(P.Path, "iterdir", lambda d: broken(d) if d == tmp_path else listing(d))
+    monkeypatch.setattr(P, "finish_stem_swap", done.append)
+    monkeypatch.setattr(P, "library_ready", lambda: True)
+    monkeypatch.setattr(app_module, "read_queue", lambda: [])
+    monkeypatch.setattr(app_module, "resume_downloads", lambda: order.append("downloads") or [])
+    monkeypatch.setattr(app_module, "restore_queue", lambda saved: order.append("queue") or False)
+    app_module.restore()
+    assert order == ["downloads", "queue"] and done == ([] if where == "library" else [song])
+
+
+@pytest.mark.parametrize("broken", ["[", "[" * 200_000, '{"lead": 5}', '{"lead": ["x", 1]}', '{"lead": [1e999, 1]}'])
+def test_leftover_swap_record_does_not_bring_back_old_stems(song, monkeypatch, broken):
+    """紀錄留著、但暫存檔是之後別次寫的：不能拿來換。壞掉的紀錄不影響別首。"""
+    import pipeline as P
+
+    P.write_wav(song / "back.tmp.flac", np.full((2, N), 0.9, np.float32))
+    (song / P.SWAP_FILE).write_text('{"lead": [1, 2], "back": [3, 4]}', "utf-8")
+    bad = song.parent / "ffffffffff"
+    bad.mkdir(exist_ok=True)
+    (bad / P.SWAP_FILE).write_text(broken, "utf-8")
+    monkeypatch.setattr(P, "LIB", song.parent)
+    P.finish_stem_swaps()
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.1, 0.2)
+    assert not (song / P.SWAP_FILE).exists() and not (bad / P.SWAP_FILE).exists()
+
+
 def test_replace_stems_ignores_old_wav_cleanup_failure(song, monkeypatch):
     """原本是舊的 WAV：兩軌新的 FLAC 都換好了，刪舊 WAV 被佔用不能讓呼叫端以為沒換成。"""
     import pathlib
@@ -586,3 +704,180 @@ def test_variant_write_error_is_not_swallowed(song, monkeypatch):
     monkeypatch.setattr(P, "write_wav", write)
     with pytest.raises(P.sf.LibsndfileError):
         P.step_variant(song, 2, 1.0, lambda *a: None)
+
+
+@pytest.mark.parametrize("wav", [False, True])   # 原本是舊的 WAV
+@pytest.mark.parametrize("restored", [0, 1])   # 換回幾軌之後被關掉
+def test_stem_swap_cut_off_while_rolling_back_restores_the_old_ones(song, monkeypatch, restored, wav):
+    """換失敗、換回原本的途中程式被關掉：下次開程式全部換回原本的，不能把剩下的往前換成一新一舊。"""
+    import pipeline as P
+
+    new = {n: np.full((2, N), v, np.float32) for n, v in (("lead", 0.6), ("back", 0.7), ("inst", 0.8))}
+    if wav:
+        for n, v in (("lead", 0.1), ("back", 0.2), ("inst", 0.3)):
+            (song / f"{n}.flac").unlink()
+            P.write_wav(song / f"{n}.wav", np.full((2, N), v, np.float32))
+    for n, y in new.items():
+        P.write_wav(song / f"{n}.tmp.flac", y)
+    (song / P.SWAP_FILE).write_text(json.dumps({n: P._file_id(song / f"{n}.tmp.flac") for n in new}), "utf-8")
+    for n in ("lead", "back"):   # 這兩軌換好了，伴奏被占用換不了
+        if not wav:
+            shutil.copy2(song / f"{n}.flac", song / f"{n}.flac.bak")
+        (song / f"{n}.tmp.flac").replace(song / f"{n}.flac")
+    for n in ("lead", "back")[:restored]:
+        if wav:
+            (song / f"{n}.flac").unlink()
+        else:
+            (song / f"{n}.flac.bak").replace(song / f"{n}.flac")
+    monkeypatch.setattr(P, "LIB", song.parent)
+    P.finish_stem_swaps()
+    want = (0.1, 0.2, 0.3) if restored else (0.6, 0.7, 0.8)   # 一軌都還沒換回：看起來和換到一半一樣，往前換完
+    assert tuple(_level(P, song, n) for n in ("lead", "back", "inst")) == want
+    assert not [p.name for p in song.iterdir() if ".tmp" in p.name or p.name.endswith(".bak") or p.name == P.SWAP_FILE]
+
+
+def _half_swapped(P, song):
+    """主唱換好了、合音還沒換就被關掉。"""
+    for n, v in (("lead", 0.6), ("back", 0.7)):
+        P.write_wav(song / f"{n}.tmp.flac", np.full((2, N), v, np.float32))
+    (song / P.SWAP_FILE).write_text(json.dumps({n: P._file_id(song / f"{n}.tmp.flac") for n in ("lead", "back")}), "utf-8")
+    (song / "lead.tmp.flac").replace(song / "lead.flac")
+
+
+@pytest.mark.parametrize("step", [10_000_000, 2_000_000_000])   # exFAT、FAT 記得的時間單位
+def test_cut_off_stem_swap_is_finished_after_moving_to_a_drive_with_coarse_times(song, monkeypatch, step):
+    """換到一半的歌複製到隨身碟：檔案時間被取整，還是要認得出新檔、換完，不能一新一舊。"""
+    import pipeline as P
+
+    _half_swapped(P, song)
+    for f in song.glob("*.flac"):
+        t = f.stat().st_mtime_ns
+        os.utime(f, ns=(t, t // step * step))
+    monkeypatch.setattr(P, "LIB", song.parent)
+    P.finish_stem_swaps()
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+    assert not (song / P.SWAP_FILE).exists()
+
+
+def test_swap_that_could_not_be_finished_keeps_its_new_files(song, monkeypatch):
+    """開程式時檔案被鎖住、沒換完：清理和「壓縮分軌」不能動還沒換上的新檔；要改這首的分軌之前先換完，換不了就不改。"""
+    import pipeline as P
+
+    _half_swapped(P, song)
+    monkeypatch.setattr(P, "LIB", song.parent)
+    real = P._replace_retry
+
+    def locked(src, dst):
+        if dst.name == "back.flac":
+            raise PermissionError("檔案被佔用")
+        real(src, dst)
+
+    monkeypatch.setattr(P, "_replace_retry", locked)
+    P.finish_stem_swaps()
+    P.update_meta(song, back_ranges=[[0, 1]])
+    with pytest.raises(PermissionError):
+        P.apply_back_ranges(song)
+    monkeypatch.setattr(P, "_replace_retry", real)
+    monkeypatch.setattr(P, "TEMP_KEEP_S", -1)
+    P.clean_song(song)
+    P.compact_song(song)
+    assert _level(P, song, "back") == 0.2
+    P.finish_stem_swaps()
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+
+
+def test_stem_swaps_in_folders_that_are_not_songs_are_left_alone(song, monkeypatch):
+    """使用者自己放在歌曲庫裡的備份資料夾：不碰。"""
+    import pipeline as P
+
+    _half_swapped(P, song)
+    copy = song.parent / "我的備份"
+    shutil.copytree(song, copy)
+    try:
+        monkeypatch.setattr(P, "LIB", song.parent)
+        P.finish_stem_swaps()
+        assert (copy / P.SWAP_FILE).exists() and (copy / "back.tmp.flac").exists() and not (song / P.SWAP_FILE).exists()
+    finally:
+        shutil.rmtree(copy)
+
+
+def test_swap_that_failed_and_could_not_be_undone_is_finished_later(song, monkeypatch):
+    """第二軌換不了、第一軌也換不回：現在是一新一舊。紀錄和新檔要留著，檔案放開後才換得完。"""
+    import pipeline as P
+
+    real = P._replace_retry
+
+    def replace(src, dst):
+        if src.name.endswith(".bak") or (dst.name == "back.flac" and src.name.startswith("back.tmp")):
+            raise PermissionError("檔案被佔用")
+        real(src, dst)
+
+    monkeypatch.setattr(P, "_replace_retry", replace)
+    with pytest.raises(PermissionError):
+        P._replace_stems(song, {"lead": np.full((2, N), 0.6, np.float32), "back": np.full((2, N), 0.7, np.float32)})
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.2)
+    monkeypatch.setattr(P, "_replace_retry", real)
+    P.finish_stem_swap(song)
+    assert (_level(P, song, "lead"), _level(P, song, "back")) == (0.6, 0.7)
+    assert not [p.name for p in song.iterdir() if ".tmp" in p.name or p.name.endswith(".bak") or p.name == P.SWAP_FILE]
+
+
+def test_filling_lead_gaps_finishes_the_last_swap_first(song, monkeypatch):
+    """補主唱之前先把上次的換完：不能拿一新一舊的分軌來算。那時做的 KEY 版本也不能再用。"""
+    import pipeline as P
+
+    P.invalidate_variants(song)
+    vd = song / "v2_k+3_s100"
+    vd.mkdir()
+    (vd / "lead.flac").write_bytes(b"x")
+    _half_swapped(P, song)
+    seen = []
+    monkeypatch.setattr(P, "_replace_retry", lambda src, dst, real=P._replace_retry: (seen.append(vd.exists()), real(src, dst)))
+    P.fix_lead_gaps(song)
+    assert seen[0] is False and not (song / P.SWAP_FILE).exists()
+    assert _level(P, song, "back") == 0.7
+
+
+def test_leftover_backups_of_a_swap_are_cleaned_up(song, monkeypatch):
+    """換好後刪不掉的備份：之後清掉。還沒換完的、別的 .bak、剛做的（修改時間是原檔的，看起來很舊）不動。"""
+    import pipeline as P
+
+    baks = [song / f"{n}.flac.bak" for n in ("lead", "back", "inst")]
+    for f in (*baks, song / "mine.bak"):
+        f.write_bytes(b"x" * 10)
+        os.utime(f, (1, 1))
+    P.clean_song(song)
+    assert all(f.exists() for f in baks)
+    monkeypatch.setattr(P, "TEMP_KEEP_S", -1)
+    (song / P.SWAP_FILE).write_text("{}", "utf-8")
+    P.clean_song(song)
+    assert all(f.exists() for f in baks)
+    (song / P.SWAP_FILE).unlink()
+    assert P.clean_song(song) == 30
+    assert not any(f.exists() for f in baks) and (song / "mine.bak").exists()
+
+
+@pytest.mark.parametrize("locked", [True, False])
+def test_separating_again_finishes_the_last_swap_first(song, monkeypatch, locked):
+    """上次換到一半的歌重新分離：先換完才開始；換不了就停，紀錄和新檔都留著。不然這次失敗後，會一直是一新一舊。"""
+    import pipeline as P
+
+    _half_swapped(P, song)
+    real, was = P._replace_retry, P.read_meta(song)
+
+    def replace(src, dst):
+        if locked and dst.name == "back.flac":
+            raise PermissionError("檔案被佔用")
+        real(src, dst)
+
+    def fail(*_a):
+        raise P.JobCancelled("停在這裡")
+
+    monkeypatch.setattr(P, "_replace_retry", replace)
+    monkeypatch.setattr(P, "module_status", lambda: {"uvr": True})
+    monkeypatch.setattr(P, "separate_uvr", fail)
+    with pytest.raises(PermissionError if locked else P.JobCancelled):
+        P.step_separate(song, {}, lambda *a: None)
+    assert (song / P.SWAP_FILE).exists() == (song / "back.tmp.flac").exists() == locked
+    assert _level(P, song, "back") == (0.2 if locked else 0.7)
+    assert not locked or P.read_meta(song) == was
