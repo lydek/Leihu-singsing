@@ -49,6 +49,7 @@ _USER_DATA = (
     "spawn.log",
     "logs/lyrics.log",
     "logs/claude.log",
+    "logs/desktop.log",
     "models/gpu_probe.json",
 )
 

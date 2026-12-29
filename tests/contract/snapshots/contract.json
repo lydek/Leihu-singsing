@@ -1151,6 +1151,8 @@
  },
  "lyrics_get": {
   "body": {
+   "align_method": null,
+   "aligned_at": null,
    "auto": "[00:00.20]辨識第一句\n[00:01.10]辨識第二句\n",
    "kana_at": {},
    "kana_fix": {},
@@ -1237,6 +1239,8 @@
  },
  "lyrics_old_get": {
   "body": {
+   "align_method": null,
+   "aligned_at": null,
    "auto": "",
    "kana_at": {},
    "kana_fix": {},
@@ -1257,6 +1261,8 @@
  },
  "lyrics_old_get_again": {
   "body": {
+   "align_method": null,
+   "aligned_at": null,
    "auto": "",
    "kana_at": {},
    "kana_fix": {},
@@ -2127,7 +2133,7 @@
    "norm_gain_db": 2.0,
    "norm_range": [
     -15.0,
-    12.0
+    24.0
    ],
    "norm_target": -16.0,
    "notes": [],
@@ -2244,13 +2250,14 @@
    "id": "songnew001",
    "key": 0,
    "last_opened": "<time>",
+   "loudness_stale": false,
    "lufs": -18.0,
    "lyrics_language": "zh",
    "lyrics_source": "online",
    "norm_gain_db": 2.0,
    "norm_range": [
     -15.0,
-    12.0
+    24.0
    ],
    "norm_target": -16.0,
    "notes": [],
@@ -2316,6 +2323,24 @@
   "headers": {},
   "status": 200
  },
+ "song_loudness": {
+  "body": {
+   "busy": false,
+   "combo_lufs": {
+    "001": -15.66,
+    "010": -14.78,
+    "011": -12.19,
+    "100": -14.72,
+    "101": -12.15,
+    "110": -11.74,
+    "111": -10.26
+   }
+  },
+  "content_type": "application/json",
+  "files": {},
+  "headers": {},
+  "status": 200
+ },
  "song_missing": {
   "body": {
    "error": "找不到這首歌"
@@ -2346,7 +2371,7 @@
    "norm_gain_db": -1.13,
    "norm_range": [
     -15.0,
-    12.0
+    24.0
    ],
    "norm_target": -16.0,
    "notes": [],
@@ -2410,11 +2435,12 @@
    "duration": 2.0,
    "id": "songold002",
    "last_opened": "<time>",
+   "loudness_stale": false,
    "lufs": -14.87,
    "norm_gain_db": -1.13,
    "norm_range": [
     -15.0,
-    12.0
+    24.0
    ],
    "norm_target": -16.0,
    "notes": [],

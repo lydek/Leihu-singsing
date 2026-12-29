@@ -109,6 +109,8 @@ def browser():
 def page(browser, server):
     """新的分頁（還沒開網址，測試可以先攔截請求）；console 錯誤和頁面例外收集在 page.errors，測試結束時一律檢查。"""
     ctx = browser.new_context(base_url=server, locale="zh-TW")
+    # 「換歌詞」一打開就會搜尋：不連真的歌詞網站（慢、離線會失敗）。測試自己用 page.route 攔的優先
+    ctx.route("**/lyrics/search*", lambda r: r.fulfill(json={"query": "", "queries": ["測試"], "results": []}))
     pg = ctx.new_page()
     pg.errors = []
     pg.on("console", lambda m: m.type == "error" and pg.errors.append(f"console: {m.text}"))

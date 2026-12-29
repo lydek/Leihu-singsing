@@ -18,3 +18,4 @@ sudachipy
 sudachidict_small
 pypinyin
 taibun
+pillow
