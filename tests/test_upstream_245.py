@@ -89,6 +89,35 @@ def test_lead_fix_needed_until_block_check_recorded(P, monkeypatch, tmp_path):
     assert not P.lead_fix_needed({**m, "lyrics_source": "online"})
 
 
+@pytest.mark.parametrize("scan", [True, False], ids=["scan", "job"])
+def test_checked_song_is_not_checked_again(P, monkeypatch, song, scan):
+    """沒有歌詞的歌檢查完要記下來：不然每次開程式都整首重讀、重判。背景掃描和實際搬移都要記。"""
+    from leihu.web import background
+
+    P.write_meta(song, {"id": SID, "steps": {"separate": True}, "separation": "uvr"})
+    _stems(P, song)
+    monkeypatch.setattr(P, "read_audio", lambda *a, mono=False, **k: np.zeros(SR if mono else (2, SR), np.float32))
+    monkeypatch.setattr(P, "lead_gap_check", lambda *a: (None, 0.0, {"lines": 0, "weak": 0, "moved_lines": 0}))
+    assert P.lead_fix_needed(P.read_meta(song))
+    assert not (background._lead_gap(SID) if scan else P.fix_lead_gaps(song))
+    assert not P.lead_fix_needed(P.read_meta(song))
+
+
+@pytest.mark.parametrize("moved", [12.0, 0.0])
+def test_lead_fix_job_measures_loudness_after_moving(P, monkeypatch, tmp_path, moved):
+    """主唱搬動後先重新量響度，再回報分軌完成；沒有搬就不用量。"""
+    calls = []
+    P.write_meta(tmp_path, {"id": "x", "steps": {"separate": True}})
+    monkeypatch.setattr(P, "song_dir", lambda sid: tmp_path)
+    monkeypatch.setattr(P, "fix_lead_gaps", lambda d: moved)
+    monkeypatch.setattr(P, "measure_stem_loudness", lambda d: calls.append("loudness"))
+    monkeypatch.setattr(P, "step_pitch", lambda *a: calls.append("pitch"))
+    report = lambda *a: None  # noqa: E731
+    report.stems_done = lambda: calls.append("stems_done")
+    P.lead_fix_job("x")(report)
+    assert calls == (["loudness", "stems_done", "pitch"] if moved else ["stems_done"])
+
+
 # ---------------------------------------------------------------- 響度
 
 
@@ -541,6 +570,13 @@ def test_estimated_times_are_not_used_as_align_hints(P, song, monkeypatch):
     assert P.align_hints(song, ["一句"]) == {0: 3.0}
     P.apply_candidate(song, {"plain": "一句\n兩句"})
     assert (song / "lyrics_online.lrc").exists() and P.align_hints(song, ["一句"]) == {}
+
+
+def test_sung_blocks_ignores_ranges_before_the_song(P):
+    lead = np.concatenate([_syllables(15, 0.1), _silence(15)])
+    back = np.concatenate([_silence(15), _syllables(15, 0.1, 1)])
+    want = P._sung_blocks(lead, back, SR, [])
+    assert want and P._sung_blocks(lead, back, SR, [(-2.0, -1.0)]) == want
 
 
 def test_auto_align_record_survives_edits_but_not_new_lyrics(app_module, P, song):

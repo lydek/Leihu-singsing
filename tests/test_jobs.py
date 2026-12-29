@@ -124,6 +124,20 @@ def test_finished_state_still_in_queue_is_not_purged(app_module, queues, monkeyp
     jobs.order()
 
 
+def test_delete_while_compacting_is_refused(app_module, queues, song):
+    """壓縮分軌是整個歌曲庫一個工作，佇列裡查不到是哪一首：正在壓縮的那首先不刪。"""
+    import pipeline as P
+
+    d, client = song("delcompact1"), app_module.app.test_client()
+    P.COMPACTING.add("delcompact1")
+    try:
+        r = client.delete("/api/songs/delcompact1")
+    finally:
+        P.COMPACTING.discard("delcompact1")
+    assert r.status_code == 400 and "壓縮" in r.get_json()["error"] and d.exists()
+    assert client.delete("/api/songs/delcompact1").status_code == 200
+
+
 def test_delete_while_prefetching_is_refused(app_module, queues, song):
     """28 的 A2：預先下載不是佇列裡的工作，刪掉資料夾後下載會再寫出殘缺的歌。"""
     import pipeline as P

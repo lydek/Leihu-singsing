@@ -54,6 +54,7 @@ def restore():
         time.sleep(2)
     with P.library_writer_since(gen) as same:   # fork（69）：搬移、換歌曲庫等排完才開始，不會把舊歌曲庫的工作排進新的
         if same:
+            P.finish_stem_swaps()   # 排回佇列之前：之後的工作會讀寫分軌
             left = resume_downloads()
             queued = restore_queue(saved)   # 先排回上次的佇列，queue_saver 才開始存新的
             if left:

@@ -226,6 +226,25 @@ def test_separation_and_its_fallback_get_decoded_audio(P, kept, monkeypatch):
     assert _names(kept) == ["source.opus"] and not (kept / "_sep").exists()
 
 
+@pytest.mark.parametrize("name", ["back", "inst"])
+def test_fallback_separation_replaces_all_stems_or_none(P, kept, monkeypatch, name):
+    """聲像分離備援換到一半有一軌寫不進去：三軌都還是原本的，不會一新一舊。"""
+    P.separate_dsp(kept, _quiet)
+    before = {s: P.stem_path(kept, s).read_bytes() for s in P.STEMS}
+    real, real_read = P._replace_retry, P.read_audio
+    monkeypatch.setattr(P, "read_audio", lambda p, *a, **k: real_read(p, *a, **k) * 0.5)   # 這次分出來的和上次不同
+
+    def replace(src, dst):
+        if src.name.startswith(f"{name}.tmp"):
+            raise PermissionError("檔案被佔用")
+        return real(src, dst)
+
+    monkeypatch.setattr(P, "_replace_retry", replace)
+    with pytest.raises(PermissionError):
+        P.separate_dsp(kept, _quiet)
+    assert {s: P.stem_path(kept, s).read_bytes() for s in P.STEMS} == before
+
+
 def test_cut_off_decode_does_not_replace_the_stems(P, kept, tmp_path, monkeypatch):
     """ffmpeg 解碼到一半失敗不會報錯，只會變短：重新分離（和聲像分離備援）要停下來，完整的分軌還在。"""
     P.separate_dsp(kept, _quiet)

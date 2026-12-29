@@ -426,6 +426,8 @@ def delete_song(sid):
             # fork（D2）：執行中的工作接著會寫出殘缺的 meta.json；拒絕時排隊中的工作照舊（28 A5）
             if jobs.song_running(sid) or vjobs.song_running(sid):
                 raise P.UserError("這首歌正在處理，請先停止工作再刪除")
+            if sid.lower() in P.COMPACTING:   # 壓縮是整個歌曲庫一個工作，佇列裡查不到是哪一首
+                raise P.UserError("這首歌正在壓縮分軌，請稍後再刪除")
             # fork（Codex r4-2、r4-3）：還拿著佇列的鎖時先把資料夾移走（同一個磁碟，很快）：放開鎖之後新的工作
             # 找不到這首歌，不會在刪到一半的資料夾裡開始；移不走（檔案被其他程式開著）就整個不刪，排隊的工作照舊
             if not d.exists():   # 複審 P3-2：同一首歌連按兩次刪除，另一個請求已經移走了

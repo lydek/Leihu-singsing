@@ -1169,6 +1169,8 @@ def _compact_bases(d: Path) -> list[Path]:
     不是歌曲編號的資料夾、名稱不符的子資料夾（使用者自己放的備份）不碰，和 list_songs、clean_song 一樣：壓縮不能復原。"""
     if not _SONG_ID_RE.fullmatch(d.name.lower()) or not (d / "meta.json").exists() or not _own_dir(d):
         return []
+    if (d / SWAP_FILE).exists():   # 分軌換到一半：壓縮會動到還沒換上的新檔
+        return []
     return [d, *(v for v in _variant_dirs(d) if v.name.startswith("v2_") and _own_dir(v) and not variant_stale(v) and not any(v.glob("*.tmp.*")))]
 
 
@@ -1294,6 +1296,14 @@ def _flush_to_disk(path: Path) -> None:
         with open(path, "rb+") as f:
             os.fsync(f.fileno())
     _retry_locked(flush)
+
+
+def _flush_if_possible(path: Path) -> None:
+    """fork：同上，但磁碟不支援、檔案一直被佔住時照常繼續：只是少一層斷電的保護，不能讓匯入、分離失敗。"""
+    try:
+        _flush_to_disk(path)
+    except OSError as e:
+        log_error("flush", e)
 
 
 def _write_pcm(path: Path, pcm: np.ndarray, sr: int, mark: str) -> int:
@@ -1442,6 +1452,7 @@ def save_stem(base: Path, name: str, y: np.ndarray, sr: int = SR) -> Path:
     tmp = base / f"{name}.tmp{STEM_EXT}"
     try:
         write_wav(tmp, y, sr, _new_mark(base, name))
+        _flush_if_possible(tmp)   # fork：改完名就斷電的話，會是壞檔、舊的也沒了
         _replace_retry(tmp, out)
     finally:
         tmp.unlink(missing_ok=True)   # fork：磁碟滿了留下的半個檔案會讓「壓縮分軌」跳過整首；換成功的已經不在了
@@ -1453,18 +1464,24 @@ def save_stem(base: Path, name: str, y: np.ndarray, sr: int = SR) -> Path:
 def _replace_stems(base: Path, stems: dict, sr: int = SR) -> None:
     """fork（70）：幾軌一起換（主唱補回同時改主唱、合音）。全部先寫好暫存檔才換；換之前複製一份原檔，
     換到一半失敗就換回原本的，不會留下一新一舊。用複製不用改名：程式在任何時間點被關掉，分軌檔都還在。
-    shortcut: 兩次改名之間被強制關閉（或換回也失敗）仍可能一新一舊，沒有開機復原；先標記 KEY 版本失效、
-    旋律待重做只會讓它們重做，修不好一新一舊的分軌（要重新分離；換不回的原檔在 .bak）。分軌都能從 mix
-    重新分離，所以先接受；要完全避免時改成寫交易紀錄、開機時依紀錄復原。"""
+    兩次改名之間被強制關閉、或換回也失敗的，下次開程式或要改這首的分軌之前，由 finish_stem_swap 照 SWAP_FILE 處理完。"""
     tmps: dict[str, Path] = {}
+    mixed = False
     try:
         for name, y in stems.items():
             tmps[name] = base / f"{name}.tmp{STEM_EXT}"
             write_wav(tmps[name], y, sr, _new_mark(base, name))
+            _flush_if_possible(tmps[name])
         _swap_stems(base, tmps)
+    except BaseException as e:
+        mixed = getattr(e, "mixed", False)
+        raise
     finally:
-        for t in tmps.values():   # 換成功的已經不在了
-            t.unlink(missing_ok=True)
+        if not mixed:   # 一新一舊時，紀錄和還沒換上的新檔都要留著，之後才換得完
+            with contextlib.suppress(OSError):   # 換好了，或已經換回原本的
+                (base / SWAP_FILE).unlink(missing_ok=True)
+            for t in tmps.values():   # 換成功的已經不在了
+                t.unlink(missing_ok=True)
     if STEM_EXT != ".wav":
         for name in stems:
             try:   # 新的 FLAC 已經生效（stem_path 先找 FLAC）；舊 WAV 刪不掉只是佔空間，不能讓呼叫端以為沒換成
@@ -1473,19 +1490,87 @@ def _replace_stems(base: Path, stems: dict, sr: int = SR) -> None:
                 log_error(f"replace_stems {name}.wav", e)
 
 
+SWAP_FILE = "stem_swap.json"   # 正在換的分軌：{哪一軌: 新檔的 [大小, 修改時間]}。只在新檔都寫好、還沒全部換完時存在
+
+
+def _file_id(p: Path) -> list[int]:
+    st = p.stat()
+    return [st.st_size, st.st_mtime_ns]
+
+
+def finish_stem_swaps() -> None:
+    """fork：上次換分軌換到一半程式被關掉的，把剩下的換完。只換一軌的話，搬動的那段主唱兩軌都有，之後的檢查也看不出來。
+    開程式時、排回佇列之前做：還沒有別的工作會寫分軌。"""
+    try:
+        songs = [d for d in LIB.iterdir() if _SONG_ID_RE.fullmatch(d.name.lower())]
+    except OSError as e:   # 不能丟出去：之後還要接著下載、排回佇列
+        return log_error("finish_stem_swaps", e)
+    for d in songs:
+        try:
+            if (d / SWAP_FILE).exists() and _own_dir(d):   # 使用者自己放的備份、連到別處的，不碰
+                finish_stem_swap(d)
+        except Exception as e:   # 被鎖住、硬碟壞軌：紀錄還在，下次開程式、或要改這首的分軌之前再換。別的錯也不能擋住別首和佇列
+            log_error(f"finish_stem_swaps {d.name}", e)
+
+
+def finish_stem_swap(d: Path) -> None:
+    """一首歌上次換到一半的分軌：每一軌都還是那時的新檔（還沒換的在暫存檔，換好的在正式檔）就把剩下的換完。
+    少了一軌，是換失敗、正在換回原本的時候被關掉：全部換回原本的。照著往前換會變成一新一舊。沒有紀錄就不做。"""
+    f = d / SWAP_FILE
+    if not f.exists():
+        return
+    try:
+        todo = loads_untrusted(f.read_text("utf-8"))
+        todo = {n: (int(todo[n][0]), int(todo[n][1])) for n in STEMS if n in todo}
+    except (ValueError, TypeError, LookupError, RecursionError):   # 紀錄壞掉
+        todo = {}
+    tmps, outs = ({n: d / f"{n}{x}{STEM_EXT}" for n in todo} for x in (".tmp", ""))
+
+    def same(p: Path, name: str) -> bool:
+        if not p.exists():
+            return False
+        (size, at), (want, was) = _file_id(p), todo[name]
+        # 歌曲庫複製到隨身碟：時間被取整（exFAT 10 毫秒、FAT 2 秒）
+        return size == want and (at == was or at % 10_000_000 == 0 and abs(at - was) <= 2_000_000_000)
+    left = [n for n in todo if same(tmps[n], n)]
+    invalidate_variants(d)   # 換到一半時做的 KEY 版本是一新一舊的；清不掉、記號也寫不進去就先不換
+    if all(n in left or same(outs[n], n) for n in todo):
+        for n in left:
+            _replace_retry(tmps[n], outs[n])
+            print(f"[separate] {d.name}：上次換到一半的 {n} 已換好", flush=True)
+        for n in todo:
+            if STEM_EXT != ".wav":
+                outs[n].with_suffix(".wav").unlink(missing_ok=True)   # 同 _replace_stems
+    else:
+        for n in todo:
+            bak = outs[n].with_name(outs[n].name + ".bak")
+            if same(outs[n], n) and bak.exists():
+                _replace_retry(bak, outs[n])
+            elif same(outs[n], n) and outs[n].with_suffix(".wav").exists():
+                outs[n].unlink()   # 原本是舊的 WAV
+        for n in left:
+            tmps[n].unlink()
+    for n in STEMS:
+        (d / f"{n}{STEM_EXT}.bak").unlink(missing_ok=True)
+    f.unlink()
+
+
 def _swap_stems(base: Path, tmps: dict) -> None:
     """暫存檔換成正式檔；換到一半失敗就把已經換掉的換回原本的。"""
     baks: dict[str, Path] = {}
     done: list[str] = []
     try:
-        for name, t in tmps.items():
+        for name in tmps:   # 先全部備份再換：兩次改名之間不夾著複製大檔
             out = base / f"{name}{STEM_EXT}"
             if out.exists():   # 原本是舊的 WAV 時新檔寫到 FLAC，不會蓋到它，不用備份
                 baks[name] = out.with_name(out.name + ".bak")
                 shutil.copy2(out, baks[name])
-            _replace_retry(t, out)
+        if len(tmps) > 1:
+            atomic_write_text(base / SWAP_FILE, json.dumps({name: _file_id(t) for name, t in tmps.items()}))
+        for name, t in tmps.items():
+            _replace_retry(t, base / f"{name}{STEM_EXT}")
             done.append(name)
-    except BaseException:
+    except BaseException as failed:
         for name in done:   # 每一軌各自盡力換回；換不回的備份檔留在磁碟上（不在 baks 裡，下面不會刪）
             out = base / f"{name}{STEM_EXT}"
             try:
@@ -1494,6 +1579,7 @@ def _swap_stems(base: Path, tmps: dict) -> None:
                 else:
                     out.unlink(missing_ok=True)   # 舊的 WAV 還在，stem_path 會再用它
             except OSError as e:
+                failed.mixed = True   # _replace_stems 要留著紀錄
                 log_error(f"replace_stems 換回 {name}", e)
         raise
     finally:
@@ -2539,17 +2625,21 @@ def clean_song(d: Path, used=lambda: 0.0, variant_idle: float = 1800.0) -> int:
         if now - last > TEMP_KEEP_S:
             shutil.rmtree(sep, ignore_errors=True)
             freed += size if not sep.exists() else 0
-    old = [(f, TEMP_KEEP_S) for f in (*d.glob("*.tmp"), *d.glob("*.tmp.*"),
+    swap = (d / SWAP_FILE).exists()   # fork：分軌換到一半，還沒換上的新檔在暫存檔裡
+    old = [(f, TEMP_KEEP_S) for f in (*d.glob("*.tmp"), *(() if swap else d.glob("*.tmp.*")),
                                     *(f for f in d.glob("v2_k*/*.tmp.*") if _VARIANT_NAME_RE.fullmatch(f.parent.name)))]
     td = d / "takes"
     if td.is_dir():
         old += [(f, PREVIEW_KEEP_S) for f in (*td.glob("*.vocal_*.wav"), *td.glob("*.preview.wav"))]
+    if not swap:   # fork：換分軌時的備份，換好後刪不掉的、或剛備份就被關掉的
+        old += [(f, TEMP_KEEP_S) for n in STEMS for f in d.glob(f"{n}{STEM_EXT}.bak")]
     for f, age in old:
         if f.name.startswith("original."):
             continue   # fork：匯入的原始檔（使用者選的檔案可能就叫 .tmp）
         try:
             st = f.stat()
-            if f.is_file() and now - st.st_mtime > age:
+            made = max(st.st_mtime, st.st_ctime) if f.suffix == ".bak" else st.st_mtime   # 備份的修改時間是原檔的
+            if f.is_file() and now - made > age:
                 f.unlink()
                 freed += st.st_size
         except OSError:
