@@ -27,7 +27,7 @@ from .common import (
     vjobs,
     yt_submit,
 )
-from .library import _LOUD_BUSY
+from .library import _LOUD_BUSY, _LOUD_LOCK
 from .live import _SETLIST_LOCK, _setlist_read
 
 
@@ -573,23 +573,38 @@ def loudness_backfill() -> None:
     tried = {}   # fork：量不出來的（檔案壞了）不要每 10 分鐘重算一次，分軌再改寫過才再試
     while True:
         try:
-            dirs = [d for d in P.LIB.iterdir() if d.is_dir() and (d / "meta.json").exists()]
+            # fork：只看歌曲編號的資料夾，使用者自己放的備份（「xxx - 複製」）不碰
+            with P.library_write_slot() as w:   # 列到一半不能換歌曲庫：舊的可能在已經拔掉的外接硬碟
+                dirs = [d for d in P.LIB.iterdir()
+                        if d.is_dir() and P._SONG_ID_RE.fullmatch(d.name.lower()) and (d / "meta.json").exists()] if w else []
         except OSError:
             dirs = []
         n = 0
         for d in dirs:
             try:
-                if not _loudness_due(d) or tried.get(d) == P._stems_sig(d):
+                with P.library_write_slot() as w:   # fork：讀到壞掉的 meta.json 會修好寫回：搬移中不讀，下一輪再看
+                    if d.parent != P.LIB:   # fork：途中改用別的歌曲庫：剩下的是舊的，下一輪再看新的。登記成寫入者之後才比
+                        break
+                    due = w and _loudness_due(d) and tried.get(d) != P._stems_sig(d)
+                if not due:
                     continue
                 while P.live_status()["hold"] or P.STORAGE.get("moving") \
                         or any(j["status"] == "running" for j in jobs.active() + vjobs.active()):
                     time.sleep(15)
                 with P.library_writer():   # fork（69）：搬移中等搬完，再用新的位置
                     d = P.LIB / d.name
-                    if d.name in _LOUD_BUSY or not _loudness_due(d):   # 等的期間開過這首、已經量好了，或歌刪掉了
-                        continue
-                    tried[d] = P._stems_sig(d)
-                    P.measure_stem_loudness(d)
+                    # fork：等的期間開過這首、已經在量或量好了就跳過；這裡在量時開這首歌，也不會同時再量一次
+                    with _LOUD_LOCK:
+                        if d.name in _LOUD_BUSY:
+                            continue
+                        _LOUD_BUSY.add(d.name)
+                    try:
+                        if not _loudness_due(d):
+                            continue
+                        tried[d] = P._stems_sig(d)
+                        P.measure_stem_loudness(d)
+                    finally:
+                        _LOUD_BUSY.discard(d.name)
                 n += 1
                 time.sleep(1)
             except Exception as e:

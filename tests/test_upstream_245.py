@@ -135,18 +135,20 @@ def test_loudness_backfill_measures_missing_and_changed_only(P, monkeypatch, tmp
     from leihu.web import background
 
     monkeypatch.setattr(P, "LIB", tmp_path)
-    for sid, steps in (("new", True), ("stale", True), ("ok", True), ("bad", True), ("raw", False)):
+    for sid, steps in (("newsong", True), ("stalesong", True), ("oksong", True), ("badsong", True), ("rawsong", False), ("openedsong", True), ("newsong - 複製", True)):   # 最後一個是使用者自己放的備份
         d = tmp_path / sid
         d.mkdir()
         _stems(P, d)
         P.write_meta(d, {"id": sid, "steps": {"separate": steps}})
-    P.update_meta(tmp_path / "stale", combo_lufs={"111": -9.0}, combo_lufs_sig="舊的")
-    P.update_meta(tmp_path / "ok", combo_lufs={"111": -9.0}, combo_lufs_sig=P._stems_sig(tmp_path / "ok"))
-    seen = []
+    P.update_meta(tmp_path / "stalesong", combo_lufs={"111": -9.0}, combo_lufs_sig="舊的")
+    P.update_meta(tmp_path / "oksong", combo_lufs={"111": -9.0}, combo_lufs_sig=P._stems_sig(tmp_path / "oksong"))
+    monkeypatch.setattr(background, "_LOUD_BUSY", {"openedsong"})   # 剛打開、正在量的那首：不要同時再量一次
+    seen, marked = [], []
 
     def measure(d):
         seen.append(d.name)
-        if d.name != "bad":   # 量不出來的不會寫回
+        marked.append(d.name in background._LOUD_BUSY)   # 正在量：這時開這首不會再量一次
+        if d.name != "badsong":   # 量不出來的不會寫回
             P.update_meta(d, combo_lufs={"111": -20.0}, combo_lufs_sig=P._stems_sig(d))
 
     class Stop(Exception):
@@ -165,7 +167,8 @@ def test_loudness_backfill_measures_missing_and_changed_only(P, monkeypatch, tmp
     monkeypatch.setattr(background.time, "sleep", sleep)
     with pytest.raises(Stop):
         background.loudness_backfill()
-    assert rounds == [["bad", "new", "stale"]] * 2   # 第二輪：量好的、量不出來的都不再算
+    assert rounds == [["badsong", "newsong", "stalesong"]] * 2   # 第二輪：量好的、量不出來的都不再算
+    assert all(marked) and {"openedsong"} == background._LOUD_BUSY   # 量完就放掉
 
 
 # ---------------------------------------------------------------- 對齊提醒
@@ -428,6 +431,104 @@ def test_alignment_uses_the_cpu_when_torch_cannot_use_this_gpu(P, monkeypatch, t
     monkeypatch.setattr(M, "align", lambda *a, **k: got.append(k["device"]) or [])
     G.t_mms(P, None, str(tmp_path), ["一"], [], None, cpu)
     assert got == [want]
+
+
+# ---------------------------------------------------------------- Codex 審查
+
+
+def test_song_reports_stale_when_its_own_numbers_are_old(app_module, P, monkeypatch, song):
+    """讀完 meta、還沒檢查就剛好在背景算完：回給畫面的是舊數字，要說是舊的，畫面才會再問。"""
+    from leihu.web import library
+
+    _stems(P, song)
+    old = {"combo_lufs": {"111": -30.0}, "combo_lufs_sig": "舊的"}
+    P.write_meta(song, {"id": SID, "steps": {"separate": True}, "combo_lufs": {"111": -15.0}, "combo_lufs_sig": P._stems_sig(song)})
+    assert library._refresh_loudness(SID, old) is True
+    assert library._refresh_loudness(SID, P.read_meta(song)) is False
+
+
+def test_loudness_backfill_stops_reading_old_library_after_switch(P, monkeypatch, tmp_path):
+    """掃到一半改用別的歌曲庫：不再讀舊的（可能在已經拔掉的外接硬碟），下一輪看新的。"""
+    from leihu.web import background
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    for d in (old / "firstsong", old / "othersong", new / "thirdsong"):
+        d.mkdir(parents=True)
+        (d / "meta.json").write_text("{}", "utf-8")
+    monkeypatch.setattr(P, "LIB", old)
+    read = []
+
+    def due(d):
+        read.append(d.parent.name)
+        monkeypatch.setattr(P, "LIB", new)
+        return False
+
+    class Stop(Exception):
+        pass
+
+    waits = iter([None, None])
+
+    def sleep(sec):
+        if next(waits, Stop) is Stop:   # 開頭等一次、第一輪結束等一次，第二輪結束就停
+            raise Stop
+
+    monkeypatch.setattr(background, "_loudness_due", due)
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    with pytest.raises(Stop):
+        background.loudness_backfill()
+    assert read == ["old", "new"]
+
+
+def test_loudness_backfill_checks_the_library_after_registering(P, monkeypatch, tmp_path):
+    """列歌曲資料夾時要登記成寫入者，換歌曲庫才會等它；列完、讀第一首之前換掉的，也不能再讀舊的。"""
+    import contextlib
+
+    from leihu.web import background
+
+    old, new = tmp_path / "old", tmp_path / "new"
+    for d in (old / "firstsong", new / "thirdsong"):
+        d.mkdir(parents=True)
+        (d / "meta.json").write_text("{}", "utf-8")
+    monkeypatch.setattr(P, "LIB", old)
+    read, slots, real = [], [], P.library_write_slot
+
+    @contextlib.contextmanager
+    def slot():
+        slots.append(1)
+        if len(slots) == 2:   # 第一次是列資料夾，第二次是讀第一首：登記之前剛好換掉
+            monkeypatch.setattr(P, "LIB", new)
+        with real() as w:
+            yield w
+
+    def sleep(sec):
+        if sec == 600:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(P, "library_write_slot", slot)
+    monkeypatch.setattr(background, "_loudness_due", lambda d: read.append(d.parent.name))
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        background.loudness_backfill()
+    assert (len(slots), read) == (2, [])
+
+
+def test_loudness_backfill_reads_nothing_while_library_is_moving(P, monkeypatch, tmp_path):
+    """讀到壞掉的 meta.json 會修好寫回：搬移中寫到舊位置，搬完就不見。"""
+    from leihu.web import background
+
+    (tmp_path / "movingsong").mkdir()
+    (tmp_path / "movingsong" / "meta.json").write_text("{壞掉", "utf-8")
+    monkeypatch.setattr(P, "LIB", tmp_path)
+    monkeypatch.setitem(P.STORAGE, "moving", True)
+    monkeypatch.setattr(background, "_loudness_due", lambda d: pytest.fail("搬移中不能讀"))
+
+    def sleep(sec):
+        if sec == 600:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(background.time, "sleep", sleep)
+    with pytest.raises(KeyboardInterrupt):
+        background.loudness_backfill()
 
 
 def test_estimated_times_are_not_used_as_align_hints(P, song, monkeypatch):

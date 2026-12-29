@@ -404,7 +404,17 @@ function songBus() {
   return S.bus;
 }
 // 開著的音軌（音量 ≥ 50%）組合；「原唱只給我聽」時觀眾聽不到原唱，以沒有原唱的組合為準
-const comboKey = () => ["lead", "back", "inst"].map(k => ((S.vol[k] ?? 1) >= 0.5 && !(k === "lead" && S.leadPrivate) ? "1" : "0")).join("");
+// fork：低於 50%、但實際上比開著的那些加起來還大聲的也算：不然卡拉OK 時把伴奏拉到 45%，會照幾乎沒聲音的合音軌加到上限，一下子變得很大聲。
+// 伴奏只要有開就當成 50% 來比：照實際音量比的話，拉到更低時又會換成照合音，反而變大聲
+export function comboKey() {
+  const keys = ["lead", "back", "inst"], combo = app.song?.combo_lufs || {};
+  const vol = keys.map(k => (k === "lead" && S.leadPrivate ? 0 : S.vol[k] ?? 1));
+  const power = vol.map((v, i) => { const l = combo[keys.map((_, j) => +(i === j)).join("")]; return l == null ? 0 : (keys[i] === "inst" && v ? Math.max(v, 0.5) : v) ** 2 * 10 ** (l / 10); });
+  const on = vol.map(v => v >= 0.5);
+  if (on.some(Boolean)) for (const i of [0, 1, 2].filter(i => !on[i]).sort((a, b) => power[b] - power[a]))
+    if (power[i] > power.reduce((sum, p, j) => sum + (on[j] ? p : 0), 0)) on[i] = true;
+  return on.map(Number).join("");
+}
 /* 1.6.5：依開著的音軌那一種組合的實際響度計算要加減多少，和伺服器端 norm_gain_db 的算法相同 */
 function songNormDb() {
   const m = app.song;   // 和 S.song 是同一個物件；用 app 的，響度重算好時畫面上的數字才會跟著變
@@ -415,7 +425,7 @@ function songNormDb() {
   return Math.min(hi, Math.max(lo, m.norm_target - lufs));
 }
 /** 2.4.5：這首的分軌改過、響度正在重算：算好就換成新的音量（通常在按播放前就好了） */
-async function waitLoudness(id: string) {
+export async function waitLoudness(id: string) {
   for (let i = 0; i < 30; i++) {
     await new Promise(r => setTimeout(r, 700));
     if (S.song?.id !== id) return;

@@ -1082,6 +1082,21 @@ def test_loudness_none_when_too_short_or_silent(P, sr, shape):
     assert P.integrated_loudness(np.zeros((*shape, sr * 12), dtype=np.float32), sr) is None
 
 
+def test_opening_a_song_waits_for_the_background_measurement(song, client, monkeypatch, P):
+    """背景正在第一次量這首：開歌時不同時再量一次，讓畫面等它量好；沒在量就照常量，量的時候背景也看得到。"""
+    from leihu.web import library
+
+    P.update_meta(song, lufs=-14.0, acapella=False)
+    seen = []
+    monkeypatch.setattr(P, "measure_stem_loudness", lambda d: seen.append(SID in library._LOUD_BUSY) or P.read_meta(d))
+    monkeypatch.setattr(library, "_LOUD_BUSY", {SID})
+    assert client.get(f"/api/songs/{SID}").get_json()["loudness_stale"] is True
+    assert seen == [] and {SID} == library._LOUD_BUSY   # 背景的記號留著
+    library._LOUD_BUSY.clear()
+    assert client.get(f"/api/songs/{SID}").status_code == 200
+    assert seen == [True] and not library._LOUD_BUSY
+
+
 def test_opening_a_song_refreshes_stale_loudness_in_background(song, client, monkeypatch, P):
     from leihu.web import library
 

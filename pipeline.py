@@ -1645,13 +1645,28 @@ def measure_stem_loudness(d: Path) -> dict:
         return meta
 
 
+def _combo_key(combo: dict, gains: dict) -> str:
+    """算響度用的音軌組合：音量 ≥ 0.5 的軌。fork：低於 0.5、但實際上比那些軌加起來還大聲的也算：
+    不然卡拉OK 時把伴奏拉到 45%，會照幾乎沒聲音的合音軌加到上限，一下子變得很大聲。伴奏只要有開就當成 50% 來比：
+    照實際音量比的話，拉到更低時又會換成照合音，反而變大聲。和 engine.ts 的 comboKey 相同。"""
+    vol = {k: gains.get(k, 1) or 0 for k in STEMS}
+    power = {k: 0.0 if (v := combo.get("".join("1" if x == k else "0" for x in STEMS))) is None
+             else (max(vol[k], 0.5) if k == "inst" and vol[k] else vol[k]) ** 2 * 10 ** (v / 10) for k in STEMS}
+    on = {k for k in STEMS if vol[k] >= 0.5}
+    if on:
+        for k in sorted((k for k in STEMS if k not in on), key=lambda k: -power[k]):
+            if power[k] > sum(power[x] for x in on):
+                on.add(k)
+    return "".join("1" if k in on else "0" for k in STEMS)
+
+
 def norm_gain_db(meta: dict, gains: dict | None = None) -> float:
     """播放時要加減幾 dB 才會到目標響度。小聲的歌最多加 24 dB（超過的部分由播放端的限幅器處理）。
-    gains 是各音軌的音量：有組合響度時，用開著的音軌（音量 ≥ 0.5）那一種組合的響度計算，
+    gains 是各音軌的音量：有組合響度時，用開著的音軌（見 _combo_key）那一種組合的響度計算，
     所以卡拉OK（關掉原唱）時伴奏也會調到一致的大小；拉桿的細部調整仍然照你設的比例。"""
     combo = meta.get("combo_lufs") or {}
     if gains is not None and combo:
-        key = "".join("1" if (gains.get(k, 1) or 0) >= 0.5 else "0" for k in STEMS)
+        key = _combo_key(combo, gains)
         if combo.get(key) is not None:
             return round(float(np.clip(TARGET_LUFS - combo[key], NORM_MIN_DB, NORM_MAX_DB)), 2)
     lufs = meta.get("lufs")
