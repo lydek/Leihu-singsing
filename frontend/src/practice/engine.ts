@@ -9,12 +9,13 @@ import { LIB, libGen } from "../lib/library";
 import { app, DELETING, practiceShown, type Song } from "../lib/state";
 import { store } from "../lib/store";
 import { clamp, fmt, imeBusy, keyText, noteName, onRelease } from "../lib/util";
-import { closeFineTune, FT } from "./fineTune";
+import { closeFineTune, FT, ftSaveDrag } from "./fineTune";
 import { shClose } from "./share";
 import { furiHTML, kanaSig, requestFuri } from "./kana";
-import { fillCharTimes, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
+import { between, fillCharTimes, followPunct, isInfoLine, isPunct, parseLrc, splitUnits, unitsText, type Line, type Unit } from "./lyrics";
 import {
-  applyLyrState, charAdjust, commitLines, undoLyrics, flushLyrics, LYR_SAVING, liveAdjust, syncFirstLine, resetPanel, endTap, stopTap, tapHit, tapping, unsavedLyrics,
+  applyLyrState, charAdjust, commitLines, undoLyrics, flushLyrics, LYR_SAVING, liveAdjust, syncFirstLine, keepRef, resetPanel, endTap, stopTap, NO_TIMES, tapHit, tapping, unsavedLyrics,
+  langKeeper, lyricsSeen,
 } from "./lyricsPanel";
 import { LIVE, queueAtEnd, queuePrefetch, syncFlagBtns } from "./live";
 import { overlayLeave, overlaySeek, overlaySync } from "./overlay";
@@ -136,22 +137,31 @@ export async function openSong(id: string) {
   if (DELETING.has(id)) throw new Error("這首歌正在刪除");
   pause();
   endTap();   // 打到一半：問要保留還是還原，打好的時間不會無聲消失
+  closeCharEdit(true);   // 快捷鍵、別的視窗換歌時輸入框還開著：下面 flushLyrics 一起存
   opening = id;
   const req = ++S.openReq, gen = libGen;   // 連點兩首時只有最後一次有效，不會歌詞和音樂對不上
   // 還沒送出的歌詞時間先存好，下面讀到的才是新的；fork（F7）：存歌詞卡住時最多等 2 秒，按了不會沒反應（沒存完的在背景繼續送）。
   // fork（F7 審查）：要開的就是還在存的那首時等存完（每次最多 15 秒）：不然讀到舊的，改完再存會蓋掉剛才的修改
   const flush = flushLyrics();
   await (LYR_SAVING.has(id) ? flush : Promise.race([flush, new Promise(ok => setTimeout(ok, 2000))]));
-  const [song, pitch, lyr] = await Promise.all([
+  let seen = lyricsSeen(id);
+  const keepLang = langKeeper(id);
+  let [song, pitch, lyr] = await Promise.all([
     api(`/api/songs/${id}`), api(`/api/songs/${id}/pitch`), api(`/api/songs/${id}/lyrics`),
   ]);
+  while (req === S.openReq && gen === libGen && lyricsSeen(id) !== seen) {   // 重開同一首，等的時候又改過、存好了：剛讀到的可能是存之前的
+    seen = lyricsSeen(id); lyr = await api(`/api/songs/${id}/lyrics`);
+  }
   if (req !== S.openReq || gen !== libGen) return;   // 等待中又開了別首，或改用了別的歌曲庫（讀到的是舊歌曲庫的）
   if (DELETING.has(id)) throw new Error("這首歌正在刪除");
+  keepLang(lyr);
   pause();
   endTap();   // 等的時候又在原本那首開始打點：S.song 換掉之前問
+  saveEditing();   // 還按著滑鼠拖字、等的時候又打開改字框：同樣先存進原本那首
   closeFineTune();   // 逐字微調視窗開著時換歌，先關掉（還原的循環點下面會清掉）
   S.bufs = {}; S.guide = null; S.dur = 0;   // 上一首的音訊先清掉：新的這首還沒載好（或載入失敗）時按播放，不會播到上一首
   shClose();   // 分享的是上一首的錄音：關掉、放掉試聽音訊，載入中的試聽也作廢（遠端、快捷鍵、待唱清單換歌時視窗可能開著）
+  keepRef();
   S.song = song; app.song = song; syncFlagBtns();
   const e = LIB.songs.find(x => x.id === id);
   if (e) { if (song.last_opened) e.last_opened = song.last_opened; e.takes = (song.takes || []).length; }   // 直播模式不重讀歌曲庫：「最近練過」「最常唱」排序要跟著變
@@ -719,6 +729,7 @@ export function autoChars(l: Line, i: number) {
   followFirstChar(l, S.lines[i + 1]?.t);
 }
 export function setLines(text: string) {
+  endDrag(); closeCharEdit();   // 改的是舊的那份
   closeFineTune();   // 整份歌詞換掉（對齊、套用候選完成）時，微調視窗的句子編號就不對了
   const timed = parseLrc(text).filter(l => l.t != null && l.text).sort((a, b) => a.t! - b.t!) as Line[];
   for (let i = timed.length - 1; i >= 0; i--) {   // 從後面往前：下一句的開頭先定下來
@@ -735,7 +746,7 @@ export function setLines(text: string) {
   // 沒有逐字時間的句子先自動分配（只用於顯示，不寫回歌詞，除非使用者調整或按「自動分配」）
   S.lines.forEach((l, i) => { if (!l.chars) autoChars(l, i); });
   S.dirty = true;
-  syncFirstLine();
+  syncFirstLine(true);
   requestFuri();
 }
 export function lineIndexAt(t: number) {
@@ -757,7 +768,7 @@ export function loopLine(t: number) {
   let k = Math.max(0, lineIndexAt(t + 0.05));
   while (k < S.lines.length && (!S.lines[k].text || isInfoLine(S.lines[k].text, S.song))) k++;
   const l = S.lines[k];
-  if (!l) return toast("這裡還沒有含時間的歌詞");
+  if (!l) return toast(S.lines.length ? "後面沒有可以循環的歌詞" : NO_TIMES);
   if (l.t >= S.dur - 0.1) return toast("這一句的時間超出歌曲長度，先調整歌詞時間");   // 錯版時間軸：不設倒過來的循環
   const b = Math.min(S.dur, (l.end ?? l.t + 4) + 0.5), a = Math.max(0, Math.min(l.t - 0.5, b - 1));   // 曲尾很短的一句：A 往前，至少循環 1 秒
   S.loopA = a; S.loopB = b;
@@ -792,6 +803,8 @@ export function bindEls(els: Els) {
   E = els;
   // 拖進度條時不要被播放位置拉回去；只看有沒有按著，不看焦點：點過之後焦點還在，條子會不動
   els.seek.addEventListener("pointerdown", e => { if (!e.button) seeking = true; });   // 右鍵不算：拖出去放開時收不到 pointerup
+  els.charEdit.addEventListener("compositionstart", () => (composing = true));
+  els.charEdit.addEventListener("compositionend", () => (composing = false));
   onRelease(() => { if (seeking) { seeking = false; S.dirty = true; } });
   new ResizeObserver(() => (S.dirty = true)).observe(els.roll);
   new ResizeObserver(() => fitLyrNow()).observe(els.lyr);
@@ -1138,7 +1151,7 @@ function unitEdges(base: HTMLElement, units: string[]): number[] | null {
     if (!wrapRows.length) { out.push(((ruby || range).getBoundingClientRect().left - W.left) / W.width); continue; }
     const r = [...(ruby || range).getClientRects()].find(r => r.width);
     if (!r) return null;
-    const k = Math.max(0, wrapRows.findIndex(w => r.top - o.top + r.height / 2 < w.bottom));
+    const row = wrapRows.findIndex(w => r.top - o.top + r.height / 2 < w.bottom), k = row < 0 ? wrapRows.length - 1 : row;   // 比最後一行還低：算最後一行
     out.push((wrapRows.slice(0, k).reduce((a, w) => a + w.right - w.left, 0) + r.left - o.left - wrapRows[k].left) / total);
   }
   out[0] = 0; out.push(1);
@@ -1365,10 +1378,13 @@ export function rollMove(e: PointerEvent) {
   } else {
     // 原版這裡用到沒有定義的 idx（拖第一個或最後一個字會出錯），這裡補上這句的位置
     const u = l.chars!, i = drag.i!, idx = S.lines.indexOf(l);
-    const lo = i > 0 ? u[i - 1].t! + 0.03 : (idx > 0 ? S.lines[idx - 1].t + 0.1 : 0);
-    const hi = i + 1 < u.length ? u[i + 1].t! - 0.03 : (S.lines[idx + 1]?.t ?? 1e9) - 0.03;
-    u[i].t = Math.round(clamp(drag.t0 + dt, lo, hi) * 100) / 100;
-    if (i === 0) l.t = u[0].t!;   // 第一個字就是這句的開始
+    // 標點和前一個字常常同時間：找前後的字要跳過，不然往右拖會卡住
+    const sung = (x: Unit) => !isPunct(x.c) && x.t != null, prev = u.slice(0, i).filter(sung).at(-1), next = u.slice(i + 1).find(sung);
+    const line = S.lines[idx - 1];
+    u[i].t = Math.round(between(drag.t0 + dt, prev ? prev.t! : line ? line.t : 0, next?.t ?? S.lines[idx + 1]?.t ?? 1e9,
+      prev ? 0.03 : line ? 0.1 : 0, 0.03) * 100) / 100;
+    followPunct(u);
+    if (!prev && sung(u[i])) l.t = u[i].t!;   // 第一個字就是這句的開始
   }
   S.dirty = true;
 }
@@ -1402,23 +1418,43 @@ export function rollUp() {
   }
   S.dirty = true;
 }
+/** 還按著滑鼠拖字、拖句子時換歌、換掉整份歌詞：結束拖曳。save：先把拖好的時間存進原本那首 */
+function endDrag(save = false) {
+  if (!drag || drag.kind === "seek") return;
+  if (save && drag.moved) rollUp();
+  drag = null;
+}
+let composing = false;   // 改字的輸入框正在選字
+/** 改字的輸入框開著時換歌、換掉整份歌詞：關掉。save：先把打好的字存進原本那首（還在選字的是半成品注音，不存） */
+function closeCharEdit(save = false) {
+  const inp = E?.charEdit;
+  if (!inp || inp.hidden) return;
+  if (save && !composing) return void inp.onblur?.(new FocusEvent("blur"));
+  if (save) toast("換歌或換歌詞時字還沒選完，打到一半的字沒有存", 5000);
+  inp.onkeydown = inp.onblur = null; inp.hidden = true;
+}
+/** 還按著滑鼠拖的字、打到一半的字寫回 S.lrc 並排進存檔：換歌、換掉整份歌詞之前叫 */
+export function saveEditing() { endDrag(true); ftSaveDrag(); closeCharEdit(true); }
 /* 雙擊旋律上的字：修改文字 */
 export function rollDblClick(e: MouseEvent) {
   const hit = hitTest(e.offsetX, e.offsetY);
   if (!hit || hit.kind !== "char") return;
   const box = (S.charHits || []).find(h => h.line === hit.line && h.i === hit.i)!;
-  const inp = E!.charEdit, chars = hit.line.chars!;
+  const inp = E!.charEdit, chars = hit.line.chars!, sid = S.song?.id;
   inp.value = chars[hit.i].c;
   inp.style.left = Math.max(44, box.x0 - 10) + "px"; inp.style.top = Math.max(24, box.y0 - 6) + "px";
-  inp.hidden = false; inp.focus(); inp.select();
+  composing = false; inp.hidden = false; inp.focus(); inp.select();
   const done = (ok: boolean) => {
     inp.onkeydown = inp.onblur = null; inp.hidden = true;   // fork：先拆掉：一藏起來就會觸發 blur，按 Esc 反而存進去
     const v = inp.value.trim();
-    if (!ok || !v || v === chars[hit.i].c) return;
-    const us = splitUnits(v);
-    us.forEach((u, k) => (u.t = chars[hit.i].t! + k * 0.12));
+    if (!ok || !v || v === chars[hit.i].c || S.song?.id !== sid || !S.lines.includes(hit.line)) return;
+    const us = splitUnits(v), t0 = chars[hit.i].t!;
+    const next = chars.slice(hit.i + 1).find(u => !isPunct(u.c) && u.t != null)?.t ?? S.lines[S.lines.indexOf(hit.line) + 1]?.t ?? Infinity;
+    const gap = Math.min(0.12, Math.max(0, next - t0) / us.length);   // 一個字改成好幾個：不能排到下一個字後面
+    us.forEach((u, k) => (u.t = Math.round((t0 + k * gap) * 100) / 100));
     us[us.length - 1].sp = chars[hit.i].sp;
     chars.splice(hit.i, 1, ...us);
+    followPunct(chars);
     hit.line.text = unitsText(chars); hit.line.autoChars = false;
     commitLines(true);
   };
@@ -1432,7 +1468,7 @@ watch(() => app.song, (s, old) => {
   if (s) return;
   // 歌被刪掉、換了歌曲庫：放掉這首的分軌和視窗，載入中的也作廢（不然按播放會播舊分軌、用到 S.song 的功能會出錯）
   if (S.playing) pause();
-  closeFineTune(); shClose(); stopTap();
+  closeFineTune(); endDrag(); closeCharEdit(); shClose(); stopTap();
   if (old?.id === opening) S.openReq++;   // 刪的就是正在重開的這首才作廢；途中按了別首照常開（換歌曲庫另外由 libGen 擋）
   S.audioReq++; S.loadingAudio = false; S.loadingText = ""; S.wantPlay = false; S.bufs = {}; S.guide = null; S.song = null;
   S.loopA = S.loopB = null;

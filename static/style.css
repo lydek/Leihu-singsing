@@ -671,6 +671,7 @@ dialog.sheet:not(.set-sheet) > .row:last-child, dialog.sheet > form > .row:last-
 .lyr-pane, #lsd-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
 .lyr-sec { display: grid; grid-template-columns: minmax(0, 1fr); gap: 8px; margin: 0; }
 .lyr-sec h3 { margin: 0; font-size: 14px; }
+#lsd-body { reading-flow: grid-order; }   /* Tab 的順序跟著畫面走 */
 #lsd-body #ls-box { order: -1; }   /* 「換歌詞」對話框：打開就搜尋，結果排在「貼上正確歌詞」前面 */
 .to-top { position: fixed; right: 16px; bottom: 16px; z-index: 4; background: var(--panel); box-shadow: 0 4px 16px rgb(0 0 0 / .25); }   /* fork：捲下去才出現 */
 body:not(.live) main { padding-bottom: 64px; }   /* 捲到底時「最上面」不蓋住最後一列的按鈕 */
@@ -735,5 +736,5 @@ body.live .stage .lyr > * { flex-shrink: 0; }   /* 長句折行時各行不壓�
 }
 /* 2.4.5：這首已經自動對齊過 */
 .align-done { display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; padding: 8px 12px; border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--good) 40%, transparent); background: color-mix(in srgb, var(--good) 10%, transparent); }
+  border: 1px solid color-mix(in srgb, var(--good) 40%, transparent); background: color-mix(in srgb, var(--good) 5%, transparent); }   /* 5%：淺色主題的字要有 4.5:1 */
 .align-done b { color: var(--good); }
