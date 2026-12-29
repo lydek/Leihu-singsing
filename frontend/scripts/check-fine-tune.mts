@@ -1,7 +1,7 @@
 // 逐字微調視窗的自我檢查（不需要瀏覽器）：npm test
 // 移植自 tests/test_upstream_242.py 的逐字微調測試
 import assert from "node:assert/strict";
-await import("./stub-dom.mts");
+const { toasts } = await import("./stub-dom.mts");
 const { bindFineTune, closeFineTune, FT, ftAB, ftBounds, ftDown, ftEnv, ftEnvBuf, ftGo, ftLineNow, ftLoopFrame, ftMoveAcross, ftMovePtr, ftNextCheck, ftNoAB, ftNudge, ftOk, ftPlay, ftRange, ftToggleLoop, ftUndo, ftUp, openFineTune } = await import("../src/practice/fineTune.ts");
 const { lineIndexAt, nudgeLoop, openSong, S, setLines } = await import("../src/practice/engine.ts");
 const { clearUndo, flushLyrics, LP, pushUndo, resetPanel, sendCheck, UNDO, undoLyrics } = await import("../src/practice/lyricsPanel.ts");
@@ -568,6 +568,285 @@ for (const adopt of [false, true]) {
 S.playing = false; S.wantPlay = false; S.loadingAudio = true; S.dur = 100;
 ftPlay(); assert.equal(S.wantPlay, true);
 ftPlay(); assert.equal(S.wantPlay, false);
+
+// ---- 把字搬到畫面外的句子：畫面跟著移過去，接著微調才有作用，也不會白白消掉那句的「需檢查」
+for (const [k, li, dir] of [[2, 1, -1], [1, 2, 1]]) {
+  S.lines = ["一二", "三四", "五六", "七八"].map((text, n) => ({ text, t: n, end: n + 1, chars: splitUnits(text).map((u, i) => ({ ...u, t: n + i * 0.4 })) })) as any;
+  S.lrc = ""; FT.k = k; FT.sel = { li, i: dir < 0 ? 0 : 1 };
+  ftMoveAcross(dir);
+  assert.deepEqual([FT.k, FT.sel!.li], [k + dir, li + dir]);
+  const u = S.lines[FT.sel!.li].chars![FT.sel!.i], was = u.t!;
+  ftNudge(0.05);
+  assert.equal(u.t, Math.round((was + 0.05) * 100) / 100);
+  await flushLyrics();
+}
+
+// ---- 把句首的字搬走：前面的標點跟著新的第一個字，不會留在上一句裡
+S.lines = ["一二", "「三四"].map((text, n) => ({ text, t: n, end: n + 1, chars: splitUnits(text).map((u, i) => ({ ...u, t: n + Math.max(0, i - n) * 0.4 })) })) as any;
+S.lrc = ""; FT.k = 1; FT.sel = { li: 1, i: 1 };
+ftMoveAcross(-1);
+assert.deepEqual(S.lines[1].chars!.map(u => [u.c, u.t]), [["「", 1.4], ["四", 1.4]]);
+await flushLyrics();
+
+// ---- 前後的字擠在一起（不到 0.06 秒）時微調：順序不能顛倒
+S.lines = [{ text: "你，好啊", t: 1, end: 3, chars: splitUnits("你，好啊").map((u, i) => ({ ...u, t: [1, 1, 1.01, 1.02][i] })) }] as any;
+S.lrc = ""; FT.k = 0; FT.sel = { li: 0, i: S.lines[0].chars!.findIndex(u => u.c === "好") };
+for (const d of [-1, 1]) {
+  ftNudge(d);
+  const ts = S.lines[0].chars!.map(u => u.t!);
+  assert.deepEqual(ts, [...ts].sort((a, b) => a - b), String(d));
+}
+await flushLyrics();
+
+// ---- 旋律上直接拖字、雙擊改字
+{
+  const { bindEls, rollDblClick, rollDown, rollMove, rollUp } = await import("../src/practice/engine.ts");
+  const { fakeEl } = await import("./stub-dom.mts");
+  const { app } = await import("../src/lib/state.ts");
+  const { nextTick } = await import("vue");
+  const on: Record<string, () => void> = {}, els: any = {};
+  for (const k of ["roll", "hud", "lyr", "lyrNow", "lyrCount", "lyrPrev", "lyrNext", "lyrNext2", "lyrNext3", "time", "seek", "view"]) els[k] = fakeEl(k);
+  const box = els.charEdit = Object.assign(fakeEl("char-edit"), { hidden: true, select() {}, addEventListener: (k: string, f: () => void) => (on[k] = f) });
+  Object.assign(els.roll, { clientWidth: 844, clientHeight: 400, setPointerCapture() {} });
+  (globalThis as any).MutationObserver ??= class { observe() {} };
+  (document as any).fonts ??= { addEventListener() {} };
+  (globalThis as any).addEventListener ??= () => {};
+  (globalThis as any).FocusEvent ??= Event;
+  bindEls(els);
+
+  const sent: [string, string][] = [];   // [哪一首, 存的歌詞]
+  let hold: Promise<void> | null = null;
+  globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+    const id = url.split("/")[3];
+    if (o.method === "PUT") { sent.push([id, JSON.parse(o.body as string).lrc]); return new Response("{}", { headers: { "content-type": "application/json" } }); }
+    if (url.endsWith("/variant")) throw new Error("不載音訊");
+    if (url.endsWith("/pitch")) await hold;
+    const body = url.endsWith("/pitch") ? { hop: 0.01, midi: [], notes: [] } : url.endsWith("/lyrics") ? { lrc: "[00:02.00]另一首" } : { id, title: id, takes: [] };
+    return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+  }) as any;
+  /** 開著 a 這首「你，好啊」；at：滑鼠按在第幾個字上 */
+  const open = (at: number, t = [1, 1, 2, 3]) => {
+    S.song = { id: "a", title: "a" } as any; S.notes = []; S.editLyr = true; S.dur = 10; S.t = 1;
+    setLines("[00:01.00]你，好啊\n[00:05.00]下一句");
+    S.lrc = "[00:01.00]你，好啊\n[00:05.00]下一句";
+    const line = S.lines[0];
+    line.chars!.forEach((u, i) => (u.t = t[i]));
+    S.charHits = [{ line, i: at, x0: 300, x1: 340, y0: 200, y1: 220 }] as any; S.lineHits = [];
+    return line;
+  };
+  const mouse = (x: number) => ({ offsetX: x, offsetY: 210, pointerId: 1, buttons: 1 }) as any;
+  const sorted = (l: any, why: string) => { const ts = l.chars.map((u: any) => u.t); assert.deepEqual(ts, [...ts].sort((x, y) => x - y), why); };
+
+  // 拖字：標點不會擋住，停在下一個字、下一句之前，標點跟在中間
+  for (const [at, x, lo, hi] of [[0, 840, 1.9, 2], [2, 840, 2.9, 3], [2, 0, 1, 1.1], [3, 840, 4.9, 5]] as number[][]) {
+    const l = open(at);
+    rollDown(mouse(320)); rollMove(mouse(x)); rollUp();
+    assert.ok(l.chars![at].t! >= lo && l.chars![at].t! <= hi, `第 ${at} 個字拖到 ${l.chars![at].t}`);
+    sorted(l, `拖第 ${at} 個字`);
+  }
+  await flushLyrics();
+
+  // 一個字改成好幾個：後面的標點跟著往後
+  const l = open(0);
+  rollDblClick(mouse(320));
+  box.value = "你們大家"; box.onblur();
+  assert.equal(l.text, "你們大家，好啊");
+  sorted(l, "改成好幾個字");
+  const near = open(0, [1, 1, 1.2, 3]);   // 下一個字很近：擠在它前面，不能排到後面去
+  rollDblClick(mouse(320));
+  box.value = "你們大家"; box.onblur();
+  sorted(near, "下一個字很近");
+  await flushLyrics();
+
+  // 整份歌詞換掉：輸入框關掉，打到一半的不存
+  sent.length = 0;
+  open(0); rollDblClick(mouse(320)); box.value = "改";
+  setLines("[00:01.00]換掉");
+  assert.equal(box.hidden, true);
+  await flushLyrics();
+  assert.deepEqual([sent, S.lines[0].text], [[], "換掉"]);
+
+  // 換歌：新的歌還在載入時才打開輸入框，打好的字存進原本那首；還在選字的不存
+  for (const ime of [false, true]) {
+    sent.length = 0;
+    open(0);
+    let go = () => {};
+    hold = new Promise<void>(ok => (go = ok));
+    const opened = openSong("b");
+    await new Promise(ok => setTimeout(ok, 20));
+    rollDblClick(mouse(320));
+    if (ime) on.compositionstart();
+    box.value = ime ? "ㄍㄞ" : "等";
+    go(); await opened; hold = null;
+    await flushLyrics();
+    assert.deepEqual([box.hidden, S.song?.id, sent.map(([id]) => id)], [true, "b", ime ? [] : ["a"]]);
+    if (!ime) assert.match(sent[0][1], /等，</);
+  }
+
+  // 還按著滑鼠拖字時換歌：拖好的時間存進原本那首，放開時不動新的那首。wait：等新的歌載入時才開始拖
+  for (const wait of [false, true]) {
+    sent.length = 0;
+    open(2);
+    const grab = () => { rollDown(mouse(320)); rollMove(mouse(840)); };
+    let go = () => {};
+    hold = new Promise<void>(ok => (go = ok));
+    if (!wait) grab();
+    const opened = openSong("b");
+    await new Promise(ok => setTimeout(ok, 20));
+    if (wait) grab();
+    go(); await opened; hold = null;
+    const lrc = S.lrc, undo = UNDO.n;
+    rollMove(mouse(0)); rollUp();
+    await flushLyrics();
+    assert.deepEqual([sent.map(([id]) => id), S.lrc, UNDO.n], [["a"], lrc, undo], String(wait));
+    assert.match(sent[0][1], /<00:02\.9\d>好/);
+  }
+  // 拖到一半整份歌詞換掉、歌被刪掉：放開時不存，也不出錯
+  for (const gone of [false, true]) {
+    sent.length = 0;
+    open(2); rollDown(mouse(320)); rollMove(mouse(840));
+    if (gone) { app.song = S.song; await nextTick(); app.song = null; await nextTick(); }
+    else setLines("[00:01.00]換掉");
+    rollUp();
+    await flushLyrics();
+    assert.deepEqual(sent, [], String(gone));
+  }
+
+  // 逐字微調視窗裡拖到一半
+  const ftOpen = async () => {
+    openFineTune();
+    for (let i = 0; i < 12; i++) await new Promise(r => setImmediate(r));   // 「需檢查」清單讀回來
+  };
+  const ftDrag = () => {
+    ftLoopFrame();
+    const [a, b] = ftRange(), X = (t: number) => 16 + (t - a) * (832 - 32) / (b - a);
+    const ev = (t: number) => ({ offsetX: X(t) + 5, offsetY: 500 - 100, pointerId: 1, button: 0, buttons: 1 }) as any;
+    ftDown(ev(3)); ftMovePtr(ev(3.5));
+    assert.ok(S.lines[0].chars![3].t! > 3.3, "有拖到「啊」");
+  };
+  const ftGrab = async () => { await ftOpen(); ftDrag(); };
+  // 換歌：拖好的時間存進原本那首（同旋律上拖字）
+  sent.length = 0;
+  open(3); await ftGrab();
+  await openSong("b"); ftUp();
+  await flushLyrics();
+  assert.deepEqual([FT.open, sent.map(([id]) => id)], [false, ["a"]]);
+  assert.match(sent[0][1], /<00:03\.[45]\d>啊/);
+
+  // 等本機對齊時正在拖字、改字：對齊完先問要不要換，改的不會無聲消失；換了也能復原
+  const songFetch = globalThis.fetch, DONE = "[00:02.00]對齊的";
+  const edits: Record<string, () => unknown> = {
+    drag: () => { rollDown(mouse(320)); rollMove(mouse(840)); },
+    type: () => { rollDblClick(mouse(320)); box.value = "等"; },
+    ft: ftGrab,
+    nudge: async () => { await ftOpen(); FT.sel = { li: 0, i: 3 }; ftNudge(0.05); },   // 換上之前就調整完了
+    ime: () => { rollDblClick(mouse(320)); on.compositionstart(); box.value = "ㄉㄥ"; },   // 半成品不存：不問，但要說一聲
+    first: () => { (document as any).activeElement = { id: "fl-time" }; LP.flTime = "0:09"; },   // 「第一句開始」打到一半
+    none: () => {},
+  };
+  for (const [name, edit] of Object.entries(edits)) for (const yes of [false, true]) {
+    open(3); clearUndo(); sent.length = 0;
+    const was = S.lrc, asked: string[] = [], resolved: boolean[] = [], quiet = !["drag", "type", "ft", "nudge"].includes(name);
+    toasts.length = 0;
+    LP.ref = "你，好啊\n下一句";
+    globalThis.confirm = (m?: string) => (asked.push(m!), yes);
+    globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+      if (o.method === "PUT") { sent.push(["a", JSON.parse(o.body as string).lrc]); return new Response("{}", { headers: { "content-type": "application/json" } }); }
+      if (url.endsWith("/resolve")) resolved.push(!!JSON.parse(o.body as string).undo);
+      if (url === "/api/songs/a") await edit();   // 對齊做完、換上之前的最後一次等待
+      const body = url.endsWith("/align/local") ? { job: "j" } : url.startsWith("/api/jobs/") ? { id: "j", status: "done" }
+        : url.startsWith("/api/status") ? { jobs: [{ id: "j", status: "done" }] } : url === "/api/songs/a/lyrics" ? { lrc: DONE, source: "aligned" }
+        : url.endsWith("/align/check") ? { lines: [{ line: 0, reasons: ["長音"] }], texts: ["你，好啊", "下一句"] } : {};
+      return new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+    }) as any;
+    await panel.alignLocal();
+    rollUp(); ftUp();
+    await flushLyrics();
+    const why = `${name} ${yes}`;
+    await panel.checksSent;
+    assert.equal(asked.length, quiet ? 0 : 1, why);
+    assert.equal(toasts.some(t => t.includes("字還沒選完")), name === "ime", why);
+    assert.deepEqual(resolved, !["ft", "nudge"].includes(name) ? [] : yes ? [false, true] : [false], why);   // 換上了：新的時間還沒檢查過，「需檢查」要放回去
+    (document as any).activeElement = null;
+    if (quiet || yes) {
+      assert.equal(LP.flTime, "0:02.00", why);
+      assert.equal(LP.ref, "對齊的", why);   // 框裡是跟著歌詞的：換成新的，不留著放棄的字，不然下次對齊會送出去
+      assert.deepEqual([S.lrc, sent], [DONE, []], why);
+      undoLyrics();
+      assert.equal(S.lrc === was, quiet, why);   // 復原回到剛改的那份
+      await flushLyrics();
+    } else assert.deepEqual([S.lrc !== DONE, S.lrc !== was, sent.map(x => x[1])], [true, true, [S.lrc]], why);
+  }
+
+  // 存檔時發現別的視窗也改過、選了用那一份：這時正在拖、正在改的要能用「復原」拿回來，也不能再存一次蓋掉那一份
+  for (const name of ["drag", "type", "ft", "nudge"]) {
+    open(2); clearUndo(); sent.length = 0;
+    const resolved: boolean[] = [];
+    globalThis.confirm = () => false;
+    globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+      const reply = (body: object, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+      if (o.method === "PUT") { sent.push(["a", JSON.parse(o.body as string).lrc]); (name === "ft" ? ftDrag : name === "nudge" ? () => {} : edits[name])(); return reply({ error: "改過了" }, 409); }
+      if (url.endsWith("/resolve")) resolved.push(!!JSON.parse(o.body as string).undo);
+      return reply(url === "/api/songs/a/lyrics" ? { lrc: DONE } : url.endsWith("/align/check") ? { lines: [{ line: 0, reasons: ["長音"] }], texts: ["你，好啊", "下一句"] } : {});
+    }) as any;
+    S.lines[1].t = 6; panel.commitLines(true);
+    const mine = S.lrc;
+    if (name === "nudge") await edits.nudge();
+    if (name === "ft") await ftOpen();   // 存檔中才打開的話，「需檢查」清單要等存完才讀
+    await flushLyrics();
+    rollUp(); ftUp();
+    await flushLyrics();
+    await panel.checksSent;
+    assert.deepEqual([S.lrc, sent.length, resolved], [DONE, 1, ["ft", "nudge"].includes(name) ? [false, true] : []], name);
+    undoLyrics();
+    assert.ok(S.lrc !== DONE && S.lrc !== mine, name);   // 正在改的那一步
+    undoLyrics();
+    assert.equal(S.lrc, mine, name);
+    globalThis.fetch = songFetch;
+    await flushLyrics();
+  }
+
+  // 重開同一首：歌詞先讀到、別的還在等，這時改了又存好：不能用先讀到的舊歌詞蓋回來
+  {
+    let server = "[00:01.00]舊", late = () => {};
+    const reply = (body: object) => new Response(JSON.stringify(body), { headers: { "content-type": "application/json" } });
+    globalThis.fetch = (async (url: string, o: RequestInit = {}) => {
+      if (o.method === "PUT") { server = JSON.parse(o.body as string).lrc; return reply({}); }
+      if (url.endsWith("/variant")) throw new Error("不載音訊");
+      if (url.endsWith("/pitch")) { await new Promise<void>(ok => (late = ok)); return reply({ hop: 0.01, midi: [], notes: [] }); }
+      return reply(url.endsWith("/lyrics") ? { lrc: server } : { id: "a", title: "a", takes: [] });
+    }) as any;
+    open(0); S.lrc = server; setLines(server);
+    const again = openSong("a");
+    await new Promise(ok => setTimeout(ok, 20));
+    panel.onLrcInput("[00:01.00]新"); await flushLyrics();
+    late(); await again;
+    assert.deepEqual([server, S.lrc], ["[00:01.00]新", "[00:01.00]新"]);
+  }
+
+  // 打點中還按著滑鼠拖字就打下一句：拖好的時間留著
+  globalThis.fetch = songFetch; globalThis.confirm = () => true;
+  open(2); clearUndo(); S.loadingAudio = true;
+  panel.tapStart(); S.t = 1.12; panel.tapHit();
+  const first = S.lines[0];
+  S.charHits = [{ line: first, i: 0, x0: 300, x1: 340, y0: 200, y1: 220 }] as any;
+  rollDown(mouse(320)); rollMove(mouse(400));
+  const dragged = first.t;
+  assert.ok(dragged > 1.05, "有拖到");
+  S.t = 5; panel.tapHit(); rollUp();
+  assert.equal(S.lines[0].t, dragged);
+  await flushLyrics();
+
+  // 文字框打字：連續打算一步，「復原」先退回打的字，不會一次退到更早的時間調整
+  open(0); clearUndo();
+  S.lines[1].t = 6; panel.commitLines(true);
+  const timed = S.lrc;
+  panel.onLrcInput(timed + "新"); panel.onLrcInput(timed + "新增");
+  assert.equal(UNDO.n, 2);
+  undoLyrics(); assert.equal(S.lrc, timed);
+  panel.onLrcInput(timed + "又"); assert.equal(UNDO.n, 2);   // 復原後馬上再打：另外算一步
+  await flushLyrics();
+}
 
 console.log("逐字微調檢查通過");
 process.exit(0);   // 模組載入時開了 setInterval，不結束 Node 不會自己停

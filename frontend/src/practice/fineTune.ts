@@ -4,8 +4,8 @@ import { api, toast } from "../lib/api";
 import { inField, spaceForButton } from "../lib/dialogs";
 import { clamp, fmt } from "../lib/util";
 import { changeVariant, colors, cur, distributeChars, lineIndexAt, lineLimit, pause, play, readColors, S, seek, setLineEnds } from "./engine";
-import { CJK, isPunct, unitsText, type Line } from "./lyrics";
-import { checksReady, checksSent, commitLines, endTap, liveAdjust, pushUndo, sendCheck, undoLyrics, type Check } from "./lyricsPanel";
+import { between, CJK, followPunct, isPunct, unitsText, type Line } from "./lyrics";
+import { checksReady, checksSent, commitLines, endTap, liveAdjust, NO_TIMES, pushUndo, sendCheck, undoLyrics, type Check } from "./lyricsPanel";
 
 type Sel = { li: number; i: number };
 type Hit = { x0: number; x1: number; y0: number; y1: number; li: number; i: number };
@@ -245,7 +245,7 @@ function ftCharPos(l: Line) {   // 每個字在句子文字裡的位置（對應
 }
 export function openFineTune() {
   endTap();   // 打點打到一半：先問要保留還是還原，不然下一下打點會把這裡調的蓋掉
-  if (!S.song || !S.lines.length) return toast("這首歌還沒有含時間的歌詞");
+  if (!S.song || !S.lines.length) return toast(NO_TIMES);
   saved = [S.loopA, S.loopB];
   FT.song = `${S.song.title}${S.song.artist ? " · " + S.song.artist : ""}`;
   FT.open = true;
@@ -258,6 +258,7 @@ function ftDropDrag() {   // 拖到一半不拖了：字回到原本的時間，
   if (drag && "u" in drag) drag.u.t = drag.t0;
   drag = null;
 }
+export function ftSaveDrag() { if (drag && "u" in drag) ftUp(); }   // 拖到一半換歌、換掉整份歌詞：拖好的先存（同旋律上拖字）
 let undoing = false;
 export function closeFineTune() {
   if (!FT.open || undoing) return;
@@ -301,9 +302,10 @@ function ftFlat() {   // 三句的字照時間順序排成一列（選字、拖�
 function ftMove(li: number, i: number, nt: number) {
   const flat = ftFlat(), k = flat.findIndex(f => f.li === li && f.i === i);
   if (k < 0) return;
-  const lo = k > 0 ? flat[k - 1].u.t! + 0.03 : (S.lines[ftLines()[0] - 1]?.t ?? -1) + 0.1;
-  const hi = k + 1 < flat.length ? flat[k + 1].u.t! - 0.03 : (S.lines[ftLines().slice(-1)[0] + 1]?.t ?? 1e9) - 0.05;
-  flat[k].u.t = Math.round(clamp(nt, Math.max(0, lo), hi) * 100) / 100;
+  const prev = flat[k - 1]?.u.t, next = flat[k + 1]?.u.t;
+  flat[k].u.t = Math.round(Math.max(0, between(nt, prev ?? S.lines[ftLines()[0] - 1]?.t ?? -1, next ?? S.lines[ftLines().slice(-1)[0] + 1]?.t ?? 1e9,
+    prev != null ? 0.03 : 0.1, next != null ? 0.03 : 0.05)) * 100) / 100;
+  followPunct(S.lines[li].chars!);
 }
 function ftSyncSel() {
   const s = FT.sel, f = s && S.lines[s.li] && S.lines[s.li].chars?.[s.i];
@@ -343,9 +345,11 @@ export function ftMoveAcross(dir: number) {   // 句首的字移到上一句結�
   else { const first = oc[0]; oc.unshift({ ...u, sp: !!first && ftNeedSp(u, first) }); }
   l.text = unitsText(l.chars!); o.text = unitsText(oc);
   l.autoChars = false; o.autoChars = false;
+  followPunct(l.chars!); followPunct(oc);   // 句首的標點跟著新的第一個字，不留在搬走的字原本的時間
   const f1 = l.chars!.find(x => !isPunct(x.c)); if (f1) l.t = f1.t!;
   const f2 = oc.find(x => !isPunct(x.c)); if (f2) o.t = f2.t!;
   FT.sel = { li: li + dir, i: dir < 0 ? oc.length - 1 : 0 };
+  if (!ftLines().includes(li + dir)) { FT.k += dir; ftLines().forEach(ftEnsureChars); }   // 字搬到畫面外的句子：畫面跟著移，不然接著微調沒有作用
   setLineEnds(); commitLines(true, true, step);
   ftFitLoop();
   toast(`「${u.c}」改屬於${dir < 0 ? "上一句" : "下一句"}`, 1500);

@@ -114,13 +114,13 @@ const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], [
         <section class="lyr-sec">
           <h3>貼上正確歌詞，自動對齊時間</h3>
           <div class="detail">
-            <div v-if="LP.alignedText" id="align-done" class="align-done"><b>✓ {{ LP.alignedText }}</b><span class="hint">{{ LP.alignedHint }}</span></div>
+            <div v-if="LP.alignedText" id="align-done" class="align-done"><b>✓ {{ LP.alignedText }}</b><span class="hint">{{ LP.checkN ? `還有 ${LP.checkN} 句沒把握：打開「逐字微調」一句一句檢查` : LP.alignedHint }}</span></div>
             <textarea id="ref-lyrics" v-model="LP.ref" aria-label="正確歌詞" placeholder="每行一句，照演唱順序貼上" style="min-height:120px"></textarea>
             <div class="row">
               <button id="align-local" class="primary" :disabled="LP.alignBusy" title="建議先用這個：強制對齊直接找出每個字的發音在歌聲的哪裡，一首約 10～30 秒，不花 API 費用。第一次會下載對齊模型（約 1.2 GB）" @click="alignLocal">本機對齊（免費）</button>
               <button id="align" :disabled="LP.alignBusy" title="歌詞和這個版本不完全一樣時用：Claude 判斷哪些句子這版沒唱，其他句子用強制對齊找出每個字的時間。需連網，一首約 1～3 分鐘、台幣十元上下的 API 費用" @click="align">用 Claude 對齊</button>
-              <span id="align-state" class="hint">{{ LP.alignState }}</span>
-              <button v-if="LP.alignDone && S.lines.length" id="align-ft" @click="alignFt">逐字微調</button>
+              <span id="align-state" class="hint">{{ LP.alignBusy && LP.alignFor.id !== S.song?.id ? `正在對齊「${LP.alignFor.title}」，做完才能對這首` : LP.alignState }}</span>
+              <button v-if="(LP.alignDone || LP.checkN) && S.lines.length" id="align-ft" @click="alignFt">逐字微調</button>
               <button v-if="LP.useAligned" id="use-aligned" @click="useLyrics('aligned')">{{ LP.useAlignedText }}</button>
               <button v-if="LP.lost" id="copy-lost" @click="copyLost">複製對齊結果</button></div>
             <span id="align-cost" class="hint">{{ LP.alignCost }}</span>
@@ -198,7 +198,7 @@ const LANGS = [["__cfg", "依設定"], ["", "自動判斷"], ["zh", "中文"], [
           <option value="srt">SRT 字幕</option>
           <option value="txt">純文字 TXT</option>
         </select>
-        <button id="exp-go" @click="exportLyrics">匯出歌詞</button>
+        <button id="exp-go" :disabled="LP.expBusy" @click="exportLyrics">匯出歌詞</button>
         <button v-show="LP.expPath" id="exp-show" class="ghost" @click="revealExport">顯示檔案</button>
         <button id="sheet-open" title="把旋律和歌詞畫成圖片（像樂譜一樣一句一列），只能看圖片的時候也能對著練" @click="S.song && (DLG.sheet = true)">旋律譜圖片…</button>
       </div>

@@ -648,6 +648,55 @@ def test_auto_aligned_song_shows_when_it_was_aligned(page):
     _expect()(page.locator("#align-done")).to_have_count(0)
 
 
+def test_unchecked_lines_are_shown_when_the_song_is_opened(page):
+    """自動對齊過、還有沒把握的句子：開歌就看得到幾句，也能直接打開逐字微調；不能只寫「不用再對齊」。"""
+    got = {"source": "online", "align_method": "mms", "aligned_at": 1766900000, "check_n": 2}
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), **got}))
+    page.goto("/")
+    _open_song(page, SID1)
+    expect = _expect()
+    expect(page.locator("#align-done")).to_contain_text("還有 2 句沒把握")
+    expect(page.locator("#align-done")).not_to_contain_text("不用再對齊")
+    _kb_focus(page, "#align-ft")
+    page.keyboard.press("Enter")
+    expect(page.locator("#ft")).to_be_visible()
+
+
+def test_pasted_lyrics_survive_opening_another_song(page):
+    """貼好正確歌詞、還沒對齊就去開別首：回來時框裡還是貼的字。"""
+    page.goto("/")
+    _open_song(page, SID1)
+    page.evaluate("document.querySelector('#ref-lyrics').value = '我貼的第一句\\n第二句'; document.querySelector('#ref-lyrics').dispatchEvent(new Event('input'))")
+    page.click("#back")
+    _open_song(page, SID2)
+    _expect()(page.locator("#ref-lyrics")).not_to_have_value("我貼的第一句\n第二句")
+    page.click("#back")
+    _open_song(page, SID1)
+    _expect()(page.locator("#ref-lyrics")).to_have_value("我貼的第一句\n第二句")
+    _expect()(page.locator("#align-state")).to_contain_text("還沒對齊")
+
+
+def test_other_songs_say_which_song_is_being_aligned(page):
+    """甲歌在對齊時，乙歌的對齊按鈕不能按：旁邊要說是哪一首在對齊，做完就能按。"""
+    done = []
+    page.route(f"**/api/songs/{SID1}/align/local", lambda r: r.fulfill(json={"job": "e2ealign"}))
+    page.route("**/api/jobs/e2ealign", lambda r: r.fulfill(json={"id": "e2ealign", "status": "cancelled" if done else "queued",
+                                                               "step": "排隊中", "progress": 0, "ahead": 2}))
+    page.goto("/")
+    _open_song(page, SID1)
+    expect, state = _expect(), page.locator("#align-state")
+    page.evaluate("document.querySelector('#ref-lyrics').value = '一句'; document.querySelector('#ref-lyrics').dispatchEvent(new Event('input'))")
+    page.evaluate("document.querySelector('#align-local').click()")
+    expect(state).to_have_text("排隊中，前面還有 2 個工作")
+    page.click("#back")
+    _open_song(page, SID2)
+    expect(state).to_have_text(re.compile("正在對齊「.+」，做完才能對這首"))
+    expect(page.locator("#align-local")).to_be_disabled()
+    done.append(1)
+    expect(page.locator("#align-local")).to_be_enabled()
+    expect(state).not_to_contain_text("正在對齊")
+
+
 def test_align_result_opens_fine_tune(page):
     """對齊完成後，結果旁邊的按鈕直接打開逐字微調視窗；關掉後焦點回到按鈕，復原對齊後按鈕收掉。"""
     _fake_local_align(page)
@@ -802,6 +851,59 @@ OPEN_CHAR_EDIT = """() => {
       c.dispatchEvent(new MouseEvent("dblclick", { clientX: b.left + x, clientY: b.top + y, bubbles: true }));
   return !box.hidden;
 }"""
+
+
+def test_character_being_edited_is_saved_to_its_own_song(page, server):
+    """旋律上改字改到一半，快捷鍵或別的視窗換了歌：打好的字存進原本那首，輸入框不能留到新的歌、寫進它的歌詞。"""
+    puts = []
+
+    def lyrics(r) -> None:
+        if r.request.method != "PUT":
+            return r.fallback()
+        puts.append((SID1 if SID1 in r.request.url else SID2, r.request.post_data_json["lrc"]))
+        r.fulfill(json={"ok": True})
+
+    page.route("**/api/songs/*/lyrics", lyrics)
+    with page.expect_response(lambda r: "/api/status" in r.url):   # 第一次輪詢只記下遠端開歌的序號
+        page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#adj-btn")
+    page.click("#lyr-edit")
+    page.wait_for_function(OPEN_CHAR_EDIT)
+    page.fill("#char-edit", "改")
+    _remote_open(server, SID2)
+    expect(page.locator("#p-title")).to_contain_text(SONGS[SID2], timeout=15_000)
+    expect(page.locator("#char-edit")).to_be_hidden()
+    page.wait_for_timeout(1200)   # 自動存檔等 0.8 秒
+    assert [sid for sid, _ in puts] == [SID1] and "改" in puts[0][1]
+
+
+def test_first_line_time_being_typed_is_dropped_when_song_changes(page, server):
+    """「第一句開始」打到一半，別的視窗換了歌：框裡換成新的那首，離開輸入框時不能平移它的歌詞。"""
+    puts = []
+
+    def lyrics(r) -> None:
+        if r.request.method != "PUT":
+            return r.fallback()
+        puts.append(r.request.url)
+        r.fulfill(json={"ok": True})
+
+    page.route("**/api/songs/*/lyrics", lyrics)
+    with page.expect_response(lambda r: "/api/status" in r.url):   # 第一次輪詢只記下遠端開歌的序號
+        page.goto("/")
+    expect = _expect()
+    _open_song(page, SID1)
+    page.click("#lyr-tab-time")
+    page.locator("#fl-time").press_sequentially("9")
+    expect(page.locator("#fl-time")).to_be_focused()
+    draft = page.locator("#fl-time").input_value()
+    _remote_open(server, SID2)
+    expect(page.locator("#p-title")).to_contain_text(SONGS[SID2], timeout=15_000)
+    expect(page.locator("#fl-time")).not_to_have_value(draft)
+    page.locator("#fl-time").blur()
+    page.wait_for_timeout(1200)   # 自動存檔等 0.8 秒
+    assert puts == []
 
 
 @pytest.mark.parametrize("case", ["tapping", "fine-tune", "offline"])
@@ -1500,6 +1602,7 @@ def test_change_lyrics_dialog(page, live):
     _open_song(page, SID1)
     page.click("#live-toggle" if live else "#adj-btn")
     page.click("#lv-search")
+    expect(page.locator("#ls-dlg #ls-q")).to_be_focused()   # 打開就能打字搜尋，不是停在「貼上正確歌詞」
     dlg = page.locator("#ls-dlg")
     for x in ("#ls-q", "#align-local", "#lrc-import", "#lyr-redo"):
         expect(dlg.locator(x)).to_be_visible()

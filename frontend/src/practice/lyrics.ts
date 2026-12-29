@@ -100,6 +100,20 @@ export function fillCharTimes(l: Line) {
   }
 }
 
+/** 放在前後兩個字（a、b）之間，各留一點空隙；擠到留不下空隙時，至少不讓順序顛倒 */
+export const between = (v: number, a: number, b: number, gapA: number, gapB: number) =>
+  (a + gapA <= b - gapB ? Math.min(b - gapB, Math.max(a + gapA, v)) : Math.min(Math.max(a, b), Math.max(a, v)));
+/** 標點不能自己對時間：前後的字移動後，跟著留在它們中間；句首的標點和第一個字同時 */
+export function followPunct(u: Unit[]) {
+  for (let i = 0; i < u.length; i++) {
+    if (!isPunct(u[i].c) || u[i].t == null) continue;
+    const prev = u.slice(0, i).some(x => !isPunct(x.c)) ? u[i - 1].t : null;
+    const next = u.slice(i + 1).find(x => !isPunct(x.c) && x.t != null)?.t;
+    if (next != null) u[i].t = prev == null ? next : Math.min(u[i].t!, next);
+    if (prev != null) u[i].t = Math.max(u[i].t!, prev);
+  }
+}
+
 /* 2.3.5：歌詞開頭的「歌名 - 歌手」標題行、作詞作曲這類資訊行（線上歌詞常有，例如「五天幾年 - 林凡」在 0:02） */
 // fork：職稱可以連著寫（作詞/作曲：）。和後端 leihu/lyrics_text.py 的 _CREDIT_ROLE 同一份，要一起改（有測試）
 const CREDIT_ROLE = "作词|作曲|编曲|作詞|編曲|词曲|詞曲|填词|填詞|制作人|製作人|制作|製作|监制|監製|演唱|原唱|词|詞|曲|" +

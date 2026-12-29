@@ -1,7 +1,7 @@
 // 移植自 static/app.js 的「直播模式（精簡版面）」段：
 // 左邊歌曲清單（搜尋、分類、抽歌），右邊大字歌詞＋播放列＋原曲／卡拉OK、音量、歌詞即時調整。
 // 只是同一個畫面換版面，所有功能（KEY、背景處理、直播歌詞）照常運作
-import { reactive, watch } from "vue";
+import { nextTick, reactive, watch } from "vue";
 import { api, toast, toastState } from "../lib/api";
 import { togglePauseAll } from "../lib/jobs";
 import { LIB, libGen, libReady, songMatches } from "../lib/library";
@@ -47,6 +47,8 @@ export function setLive(on: boolean) {
 export function openLsDlg() {
   if (!S.song) return toast("還沒選歌");
   LIVE.lsDlg = true;
+  // 搜尋框用 CSS 排到最前面，瀏覽器會把焦點給 DOM 裡第一個的「貼上正確歌詞」
+  nextTick(() => document.getElementById("ls-q")?.focus());
   if (!LP.lsResults.length) searchLyrics("");
 }
 
@@ -179,8 +181,9 @@ function songKeyFor(s: Record<string, any>) {
   return { key: clamp((useDefault ? s.key : saved.key) || 0, -6, 6), speed: useDefault ? 1 : saved.speed || 1 };
 }
 export function queuePrefetch(t: number) {
+  if (!app.live || !S.dur || S.dur - t > 45) return;   // 每一格畫面都會呼叫：先判斷便宜的
   const id = queueSongs()[0]?.id;
-  if (!app.live || !id || prefetched === id || !S.dur || S.dur - t > 45) return;
+  if (!id || prefetched === id) return;
   prefetched = id;
   const s = songById(id); if (!s) return;
   api(`/api/songs/${id}/variant`, { json: songKeyFor(s) }).catch(() => {});
