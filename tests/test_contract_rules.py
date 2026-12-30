@@ -37,6 +37,32 @@ def test_d4_accepts_exactly_the_two_deleted_songs_jobs():
     assert unexpected == {} and list(expected) == ["D4"]
 
 
+def test_d4_accepts_only_the_forks_queue_order():
+    """評分、匯出排到別首的處理前面是預期的；沒有提前、超過自己這首的處理都不是。"""
+    own, other, take, export = _job(0), _job(1, "process", "compact", ""), _job(2, "take", "t1"), _job(3, "export", "t1")
+    up = [own, other, take, export, UPSTREAM[1], UPSTREAM[3]]
+    for mine, ok in (([own, take, export, other], True), ([own, other, take, export], False),
+                     ([take, export, own, other], False), ([own, export, take, other], False)):
+        _, expected, unexpected = C.compare(_cases(mine, 4), _cases(up, 6))
+        assert ("D4" in expected, unexpected == {}) == (ok, ok), mine
+
+
+def test_expected_queue_order_is_the_real_one(app_module):
+    """核對用的 _quick_first 和真的佇列排出來的要一樣，包括好幾首歌交錯的。"""
+    import itertools
+
+    import pipeline as P
+    kinds = [("process", "a"), ("take", "a"), ("export", "b"), ("process", "b"), ("take", "c"), ("process", "c"), ("compact", "")]
+    q = P.Jobs()
+    for case in itertools.permutations(kinds, 5):
+        q.state, q.pending = {}, []
+        for n, (kind, sid) in enumerate(case):
+            q.state[n] = {"id": n, "kind": kind, "song": sid, "status": "queued"}
+            q.pending.insert(q._place(kind, sid), (n, None))
+        want = [q.state[n] for n, _ in q.pending]
+        assert C._quick_first([q.state[n] for n in range(len(case))]) == want
+
+
 def test_d4_rejects_other_jobs_disappearing():
     """別首歌的工作整批消失（這一邊的清單空了、queued_total 0）不能被 D4 放行。"""
     _, expected, unexpected = C.compare(_cases([], 0), _cases(UPSTREAM, 3))
