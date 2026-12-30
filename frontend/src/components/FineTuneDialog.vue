@@ -34,7 +34,8 @@ watch(() => FT.open, open => {
     // 放在「播放這三句」：用鍵盤打開時 Space 是按焦點所在的按鈕，放在「完成」會一按就關掉
     void nextTick(() => { if (FT.open) focusOn("#ft-play"); });
   } else {
-    if (back?.isConnected) back.focus();
+    // 沒把握的句子都處理完，打開它的「逐字微調」就不見了：放到分頁按鈕。不放「本機對齊」，空白鍵一按就會重新對齊
+    (back?.isConnected ? back : document.getElementById("lyr-tab-get"))?.focus();
     back = null;
   }
 });

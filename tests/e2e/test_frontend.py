@@ -40,8 +40,8 @@ def _remote_open(server: str, sid: str) -> None:
 
 
 def _kb_focus(page, selector: str) -> None:
-    """用鍵盤的方式把焦點移到按鈕上（:focus-visible）：先按一下 Shift，瀏覽器才把接下來的焦點當成鍵盤操作。"""
-    page.keyboard.press("Shift")
+    """用鍵盤的方式把焦點移到按鈕上（:focus-visible）：先按一下 Tab，瀏覽器和 dialogs.ts 才把接下來的焦點當成鍵盤操作。"""
+    page.keyboard.press("Tab")
     page.locator(selector).focus()
     assert page.locator(selector).evaluate("e => e.matches(':focus-visible')"), selector
 
@@ -660,6 +660,57 @@ def test_unchecked_lines_are_shown_when_the_song_is_opened(page):
     _kb_focus(page, "#align-ft")
     page.keyboard.press("Enter")
     expect(page.locator("#ft")).to_be_visible()
+
+
+def test_fine_tune_returns_the_focus_when_its_button_is_gone(page):
+    """沒把握的句子都處理完，打開視窗的「逐字微調」就不見了：關掉後焦點要留在歌詞面板，不掉到頁面上。"""
+    left = {"check_n": 1}
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), "source": "online", "align_method": "mms", "aligned_at": 1766900000, **left}))
+    page.route("**/api/songs/*/align/check", lambda r: r.fulfill(json={"lines": [{"line": 0, "reasons": ["轉音"], "low": [0]}][:left["check_n"]], "texts": ["測試"]}))
+    page.route("**/api/songs/*/align/check/resolve", lambda r: left.update(check_n=0) or r.fulfill(json={"ok": True}))
+    expect = _expect()
+    page.goto("/")
+    _open_song(page, SID1)
+    _kb_focus(page, "#align-ft")
+    page.keyboard.press("Enter")
+    expect(page.locator("#ft-ok")).to_be_enabled()   # 清單讀好、選到那個字才能按
+    page.locator("#ft-ok").press("Enter")
+    expect(page.locator("#ft-ok")).to_be_hidden()
+    page.keyboard.press("Escape")
+    expect(page.locator("#ft")).to_be_hidden()
+    expect(page.locator("#align-ft")).to_have_count(0)
+    expect(page.locator("#lyr-tab-get")).to_be_focused()
+    _wait_audio(page)
+    _watch_play(page)
+    page.keyboard.press("Space")   # 分頁按鈕用不到空白鍵：照樣播放
+    _played(page, True)
+
+
+def test_space_plays_after_a_window_opened_by_mouse_is_closed_with_esc(page):
+    """滑鼠打開逐字微調、設定，按 Esc 關掉：焦點回到那顆按鈕，空白鍵照樣播放，不會又打開。鍵盤打開的，空白鍵還是按按鈕。"""
+    got = {"source": "online", "align_method": "mms", "aligned_at": 1766900000, "check_n": 1}
+    page.route(f"**/api/songs/{SID1}/lyrics", lambda r: r.fulfill(json={**r.fetch().json(), **got}))
+    expect, box = _expect(), page.locator("#ft")
+    page.goto("/")
+    _open_song(page, SID1)
+    _wait_audio(page)
+    _watch_play(page)
+    page.click("#align-ft")
+    expect(box).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(box).to_be_hidden()
+    expect(page.locator("#align-ft")).to_be_focused()
+    page.keyboard.press("Space")
+    _played(page, True)
+    expect(box).to_be_hidden()
+    page.keyboard.press("Tab")   # 改用鍵盤操作
+    _kb_focus(page, "#align-ft")
+    page.keyboard.press("Enter")
+    expect(box).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(box).to_be_hidden()
+    page.keyboard.press("Space")
+    expect(box).to_be_visible()
 
 
 def test_pasted_lyrics_survive_opening_another_song(page):
