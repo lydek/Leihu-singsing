@@ -48,7 +48,7 @@ OUT = ROOT / "tests" / "private" / "upstream"
 BASE = "v2.3.2"  # 第一階段的基準（refactor-port-plan.md 3.8）
 
 D4_CASES = ("status_end", "status_live", "status_override", "status_paused")
-D4_NOTE = "~ /body/jobs: 已核對：上游多 2 個刪掉的歌的 process 工作（all、youtube），其他工作相同，queued_total 少 2"
+D4_NOTE = "~ /body/jobs: 已核對：上游多 2 個刪掉的歌的 process 工作（all、youtube），其他工作相同（評分、匯出提前），queued_total 少 2"
 D4_SONGS = {"all": "song_upload", "youtube": "youtube_add"}   # 多出來的工作標籤 → 建立被刪的那首歌的案例
 
 
@@ -57,9 +57,24 @@ def _body_id(c) -> str | None:
     return body.get("id") if isinstance(body, dict) else None
 
 
+def _quick_first(jobs: list[dict]) -> list[dict]:
+    """上游的佇列照加入順序；fork 的評分、匯出排到還沒開始處理的歌前面，同一首先排的除外（jobs.py 的 _place）。"""
+    out: list[dict] = []
+    for j in jobs:
+        at, quick = len(out), ("take", "export")
+        if j.get("kind") in quick:
+            at = next((n for n, x in enumerate(out) if x.get("kind") == "process"), at)
+            at = max([at, *(n + 1 for n, x in enumerate(out) if x.get("kind") in ("process", *quick)
+                            and x.get("song") == j.get("song") and x.get("status") != "cancelled")])
+            while at < len(out) and out[at].get("kind") in quick:
+                at += 1
+        out.insert(at, j)
+    return out
+
+
 def _align_d4(case: str, snap_c, res_c, deleted: dict | None = None):
     """D4（下一版第 2 批）：上游的 /api/status 還列著被刪掉的兩首歌的排隊工作。只有多出來的剛好是那 2 個
-    process 工作（all、youtube）、其他工作逐一相同、queued_total 剛好多 2 時，才把上游那兩個欄位換成這一邊的，
+    process 工作（all、youtube）、其他工作逐一相同、順序剛好是 _quick_first 排出來的、queued_total 剛好多 2 時，才把上游那兩個欄位換成這一邊的，
     並回傳 D4_NOTE（記成預期差異）；不符合就原樣回傳，差異照常列為未預期（Codex r4-7）。
     deleted：標籤 → 被刪的那首歌遮蔽後的編號（基準的 song_upload、youtube_add 回應），多出來的工作要剛好是
     那兩首歌的（複審 P3-6）。"""
@@ -85,7 +100,7 @@ def _align_d4(case: str, snap_c, res_c, deleted: dict | None = None):
     ok = (len(rest) == 2 and all(r.get("kind") == "process" and r.get("status") == "queued" for r in rest)
           and sorted(r.get("label") for r in rest) == ["all", "youtube"]
           and all(r.get("song") is not None and r.get("song") == (deleted or {}).get(r.get("label")) for r in rest)
-          and [key(r) for r in rj if r not in rest] == [key(j) for j in sj] and rt - st == 2)
+          and [key(r) for r in _quick_first([r for r in rj if r not in rest])] == [key(j) for j in sj] and rt - st == 2)
     if not ok:
         return res_c, None
     body = dict(res_c["body"], jobs=sj, queued_total=st)
@@ -108,7 +123,8 @@ RULES: list[tuple[str, str, object]] = [
         "下一版第 2 批：刪掉的歌的排隊工作改成已取消，不再列在 /api/status。"
         "song_delete_uploaded、song_delete_youtube 刪掉的兩首歌的 all、youtube 工作從清單消失，queued_total 少 2。"
         "Codex r4-7：原本只看欄位名稱，別首的工作整批消失也會放行；改成 compare() 先核對（_align_d4：上游多出來的"
-        "剛好是 2 個 process 的 all／youtube、其他工作逐一相同、queued_total 剛好少 2），核對通過才記成這一條",
+        "剛好是 2 個 process 的 all／youtube、其他工作逐一相同、queued_total 剛好少 2），核對通過才記成這一條。"
+        "2.4.5.1：評分、匯出排到還沒開始處理的歌前面，順序也照這個規則核對（_quick_first）",
         lambda c, d: c in D4_CASES and d == D4_NOTE,
     ),
     (
@@ -152,6 +168,11 @@ RULES: list[tuple[str, str, object]] = [
         "模型選擇",
         "fork：高品質人聲分離可以選模型（hq_vocal_model，預設和上游相同）：設定多這一個鍵；/api/status 多目前的旋律版本",
         lambda c, d: re.fullmatch(r"\+ (/body|/files/DATA/~?config\.json)/hq_vocal_model=\"ep317\"|\+ /body/pitch_algo=2", d) is not None,
+    ),
+    (
+        "匯入時間",
+        "fork：匯入歌詞記下時間是不是估的（import_rough），估的不當對齊參考：匯入過的歌的資料多這一個欄位",
+        lambda c, d: re.fullmatch(r"\+ (/body\[\d+\]|/files/DATA/~library/songnew001/meta\.json)/import_rough=false", d) is not None,
     ),
     (
         "分軌壓縮-空間",
