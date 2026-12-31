@@ -584,7 +584,8 @@ def align_with_hints(run, hints: dict, total: float):
     off, agree = hint_offset(st, hints)
     if agree < 0.7:   # 版本不同、或線上歌詞時間本來就亂：不能當依據
         return units, off, agree
-    hs = sorted((h, li) for li, h in hints.items())
+    # fork：加上位移後落在音檔外的句子放不進去，會讓整次都排不出來，真的跑掉的句子反而先被放掉
+    hs = sorted((h, li) for li, h in hints.items() if -1.0 < h + off < total - 1.0)
     free, tight, units2 = set(), set(), None
     for _ in range(5):
         bad = [li for h, li in hs if li in st and li not in free and abs(st[li][0] - h - off) > 1.0]

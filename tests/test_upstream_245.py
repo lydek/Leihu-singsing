@@ -291,6 +291,26 @@ def test_align_with_hints_pulls_drifted_line_back():
     assert agree < 0.7 and runs == [None] and units[8]["start"] == 49.0
 
 
+@pytest.mark.parametrize("edge", [{9: 118.5}, {0: -4.0}])
+def test_align_with_hints_ignores_online_times_outside_the_song(edge):
+    """線上版比較長，有一句加上位移後在音檔外：放不進去，不能讓整次排不出來、反而放掉真的跑掉的那句。"""
+    import mms_align as M
+
+    hints = {**{i: 10.0 * i for i in range(10)}, **edge}
+    drift = [10.0 * i + 2 for i in range(10)]
+    drift[4] = 82.0   # 差最多：排不出來時會先放掉它
+
+    def run(win):
+        if win is None:
+            return _units(drift)
+        if any(lo >= 119.0 or first < 0 for lo, _hi, first in win.values()):   # 同 viterbi：排不下就沒有結果
+            return None
+        return _units([10.0 * i + 2 if i != 4 or 4 in win else drift[4] for i in range(10)])
+
+    units, off, _ = M.align_with_hints(run, hints, 120.0)
+    assert off == 2.0 and units[8]["start"] == 42.0
+
+
 def test_align_with_hints_keeps_the_last_usable_round():
     """聽不清楚的那句已經拉回線上時間附近，再收緊一次排不出來：用前一次的結果，不能回到完全沒限制的。"""
     import mms_align as M
