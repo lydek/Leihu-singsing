@@ -196,6 +196,20 @@ def test_gpu_retry_does_not_use_an_idle_worker_from_before_the_error(G, monkeypa
     assert (a.killed, old.killed, new.killed, pool.no_retry) == (True, True, False, set())
 
 
+def test_worker_marked_stale_while_being_returned_is_dropped(G, monkeypatch):
+    """剛做完、正要放回去的那一刻，別的工作顯示卡出錯把它標成不能用：不能放回去給重試的拿。"""
+    pool, w = _pool(G, monkeypatch, [("ok", 1)])
+    real = pool._release
+
+    def release(w):
+        w.stale = True
+        real(w)
+
+    monkeypatch.setattr(pool, "_release", release)
+    assert pool.call("separate", "x") == 1
+    assert w.killed and w not in pool.workers
+
+
 def test_gpu_error_that_does_not_go_away_is_retried_once(G, monkeypatch):
     """換了還是一樣：照原本的方式退回；同一種工作之後不再多試，但壞的子程式照樣換掉。"""
     pool, ws = _workers(G, monkeypatch, [LOST], [LOST], [LOST])

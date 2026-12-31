@@ -777,9 +777,12 @@ class Pool:
 
     def _release(self, w: _Worker) -> None:
         with self.cv:
-            w.busy = False
-            w.last = time.time()
-            self.cv.notify_all()
+            if not w.stale:   # fork：在鎖裡看：call() 可能剛好這時標上，放回去會被拿來重試
+                w.busy = False
+                w.last = time.time()
+                self.cv.notify_all()
+                return
+        self._drop(w)
 
     def _drop(self, w: _Worker) -> None:
         w.kill()
@@ -907,7 +910,7 @@ class Pool:
                 if time.time() - last > stall:
                     raise GpuStalled(f"{self.label} {stall:.0f} 秒沒有回應（{name}）")
         finally:
-            if ok and w.alive() and not w.stale:
+            if ok and w.alive():
                 self._release(w)
             else:
                 self._drop(w)
