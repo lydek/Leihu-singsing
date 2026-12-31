@@ -37,7 +37,7 @@ const clock = globalThis.AudioContext.prototype as any;
 clock.currentTime = 0;
 globalThis.AudioWorkletNode = class { port = {}; connect = (n: unknown) => n; disconnect() {} } as any;
 
-const { deleteTake, detect, dropTakesOf, nsdf, MIC, resendLost, micFrame, refreshTakes, rescoreTake, selectTake, setMicDev, takeAtRisk, tkDelete, toggleMic, toggleRec, unsentTakes, uploadTake } = await import("../src/practice/mic.ts");
+const { askTakes, deleteTake, detect, dropTakesOf, nsdf, MIC, resendLost, resetMic, micFrame, refreshTakes, rescoreTake, selectTake, setMicDev, takeAtRisk, tkDelete, toggleMic, toggleRec, unsentTakes, uploadTake } = await import("../src/practice/mic.ts");
 const { S, setLeadPrivate } = await import("../src/practice/engine.ts");
 const LIBRARY = await import("../src/lib/library.ts"), { bumpLibGen } = LIBRARY;
 const { markRaw } = await import("vue");
@@ -310,6 +310,28 @@ for (const [at, fail] of [["wait", 503], ["post", 400]] as const) {   // 刪掉�
   answers[1](json({ takes: [{ id: "a", status: "done" }] })); await second;
   answers[0](json({ takes: [{ id: "a", status: "scoring" }] })); await first;
   assert.equal(MIC.takes[0].status, "done");
+  MIC.takes = [];
+}
+
+// ---- 重開同一首：開歌前問的清單慢到，不能蓋回「評分中」；開歌途中問的（剛錄好的那筆）不能少
+for (const when of ["before", "during"]) {
+  const answers: ((r: Response) => void)[] = [];
+  globalThis.fetch = (() => new Promise<Response>(r => answers.push(r))) as any;
+  S.song = { id: "s" } as any; MIC.takes = [];
+  let slow!: Promise<void>, asked!: number;
+  if (when === "before") slow = refreshTakes();
+  asked = askTakes();
+  if (when === "during") slow = refreshTakes();
+  await tick();
+  resetMic([{ id: "a", status: "done" }], asked);
+  await tick();
+  answers[0](json({ takes: [{ id: "a", status: "scoring" }] })); await slow;
+  assert.equal(MIC.takes[0].status, "done");
+  assert.equal(answers.length, when === "during" ? 2 : 1);
+  if (when === "during") {
+    answers[1](json({ takes: [{ id: "a", status: "done" }, { id: "b", status: "done" }] })); await tick(); await tick();
+    assert.deepEqual(MIC.takes.map(t => t.id), ["a", "b"]);
+  }
   MIC.takes = [];
 }
 

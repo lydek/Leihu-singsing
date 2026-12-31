@@ -651,8 +651,14 @@ export async function deleteTake(id: string) {
   if (S.take?.id === id) { S.take = null; S.takeBuf = null; }   // 等回應時選了別筆：不清掉那筆
   refreshTakes();
 }
+/** 開歌讀歌曲資料之前叫，回傳值交給 resetMic：看得出讀的時候有沒有人又問過清單 */
+export const askTakes = () => ++takesReq;
 // 開歌時重設（同原版 openSong）
-export function resetMic(takes: any[]) {
+export function resetMic(takes: any[], asked: number) {
   judgeReset(); keyHintReset(); MIC.last = "";
   renderTakes(takes);
+  const again = takesReq > asked;
+  takesShown = takesReq;   // 重開同一首：還沒回來的都不用了，慢到的舊清單不能蓋回「評分中」
+  // 開歌途中又問過的，或評分完的（工作輪詢那時通知的是上一首）：再問一次，不然少了剛錄好的、一直停在「評分中」
+  if (again || takes?.some(t => t.status === "scoring")) refreshTakes();
 }
