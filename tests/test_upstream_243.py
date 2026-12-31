@@ -442,8 +442,12 @@ def test_manual_alignment_keeps_lyrics_edited_meanwhile(song, client, monkeypatc
     assert "aligned" not in client.get(url).get_json()
     assert client.post(url + "/use", json={"which": "aligned"}).status_code == 400
 
-    (song / P.ALIGNED_FILE).write_text("{}", "utf-8")   # 沒有人改就直接換上，上次留著的不要了
-    run()
+    (song / P.ALIGNED_FILE).write_text("{}", "utf-8")
+    run()   # 結果和現在的一樣：畫面上的歌詞沒變，留著的那份也不動
+    assert P.read_meta(song)["lyrics_source"] == source and (song / P.ALIGNED_FILE).exists()
+    now = lrc.read_text("utf-8")
+    assert client.put(url, json={"lrc": EDITED, "expect": now}).status_code == 200
+    run()   # 沒有人改就直接換上，上次留著的不要了
     assert P.read_meta(song)["lyrics_source"] == source and not (song / P.ALIGNED_FILE).exists()
 
 

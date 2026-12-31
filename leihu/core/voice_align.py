@@ -931,9 +931,11 @@ AUTO_ALIGNED: dict[str, dict[str, str]] = {}
 def save_aligned(d: Path, m: dict, r: dict, before: str | None) -> bool | None:
     """手動對齊做完時在 mutate_meta 裡叫。before 是開始對齊時的歌詞（None 就不比對）：期間改過就不換，結果另外留著、回傳 None；
     其他同 write_aligned。"""
+    if r["lrc"] == _read_lyrics(d) and m.get("lyrics_source") in ("claude", "aligned"):
+        return write_aligned(d, m, r)   # 和現在這份對齊結果一樣（連按兩次、兩個視窗各按一次）：更新紀錄和清單就好，留著的那份（可能是付費的）不動
     if before is None or not lyrics_differ(d, [before, AUTO_ALIGNED.get(d.name, {}).get(before, before)]):
-        # 現在這份也是剛對齊好、沒動過的（可能是付費的）：先留著，「復原」和「改用對齊結果」才換得回來。結果一樣就不用留
-        with keep_aligned(d, m, mark=False, hold=r["lrc"] != _read_lyrics(d)) as kept:
+        # 現在這份也是剛對齊好、沒動過的（可能是付費的）：先留著，「復原」和「改用對齊結果」才換得回來
+        with keep_aligned(d, m, mark=False) as kept:
             listed = write_aligned(d, m, r)
         if not kept:
             drop_aligned(d)

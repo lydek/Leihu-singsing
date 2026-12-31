@@ -947,6 +947,22 @@ def test_aligning_again_keeps_the_untouched_paid_result(app_module, P, song, bac
     assert record() == was and was["source"] == "claude" and P.is_held(song, new["lrc"])
 
 
+@pytest.mark.parametrize("where", ["again", "two windows"])
+def test_same_alignment_twice_keeps_the_paid_result(app_module, P, song, where):
+    """本機對齊連按兩次、或兩個視窗各按一次，第二次的結果一樣：留著的 Claude 那份不能被收走，也不能說期間改過。"""
+    c, url = app_module.app.test_client(), f"/api/songs/{SID}/lyrics"
+    a, _ = _hold_two(P, song)
+    P.drop_aligned(song)
+    new = {"lrc": "[00:04.00]甲\n", "source": "aligned", "fields": {"align_method": "mms", "aligned_at": 4.0}, "check": [], "lines": ["甲"]}
+    saved = []
+    for before in (a, new["lrc"] if where == "again" else a):
+        P.mutate_meta(song, lambda m, before=before: saved.append(P.save_aligned(song, m, new, before)) and False)
+    assert saved == [True, True] and P.is_held(song, a)
+    assert c.post(f"{url}/use", json={"which": "aligned"}).status_code == 200
+    got = c.get(url).get_json()
+    assert (got["lrc"], got["source"], got["check_n"]) == (a, "claude", 1)
+
+
 @pytest.mark.parametrize("name", ["lyrics_online.lrc", "lyrics.lrc"])
 def test_online_lyrics_that_cannot_be_saved_keep_the_alignment(P, song, monkeypatch, name):
     """付費對齊好的歌套用線上歌詞，兩個檔案有一個寫不進去：歌詞、來源、清單、留著的那份、線上歌詞那一份都要和原本一樣。"""
