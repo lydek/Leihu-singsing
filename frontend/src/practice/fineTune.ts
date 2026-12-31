@@ -191,18 +191,32 @@ function ftShow(k: number) {
 let flags = new Map<Line, Check>(), checkReq = 0;
 let checks: Check[] = [], checkTexts: string[] = [];   // fork：還沒處理的清單、對齊時每一句的文字：復原換掉整份歌詞時，不用等伺服器就能重新配對
 const BRACKETS = /\[[^\]]*\]/g;   // 同 parseLrc
-function ftMatchChecks() {
+/** fork：標過的句子（texts 的第幾句）現在在第幾句；改過字、刪掉的沒有。和 mms_align.py 的 flags_left 相同，面板的句數是那邊算的 */
+export function matchFlags(lines: number[], texts: string[], nowTexts: string[]) {
   const norm = (s: string) => s.replace(BRACKETS, "").replace(/\s+/g, " ").trim();   // 逐字歌詞會把全形、連續空白收成一個半形，也不顯示方括號裡的字
-  const at = (texts: string[], text: string) => texts.flatMap((s, i) => (norm(s) && norm(s) === norm(text) ? [i] : []));   // 這句文字出現在哪幾行
-  const now = S.lines.map(l => l.text), taken = new Set<number>();
-  flags = new Map();
-  for (const c of checks) {
-    const was = at(checkTexts, c.text!), is = at(now, c.text!);
-    // fork：副歌重複的句子，前後插入或刪除別句時照順序，第幾次出現就配第幾次；次數變了才找最近、還沒配過的
-    const best = was.length === is.length ? is[was.indexOf(c.line)]
-      : is.filter(i => !taken.has(i)).sort((a, b) => Math.abs(a - c.line) - Math.abs(b - c.line))[0];
-    if (best != null) { taken.add(best); flags.set(S.lines[best], c); }
+  const was = texts.map(norm), now = nowTexts.map(norm), n = was.length, m = now.length, flagged = new Set(lines.filter(i => was[i]));
+  const at = (all: string[], text: string) => all.flatMap((s, i) => (s === text ? [i] : []));
+  const out = new Map<number, number>();
+  for (const i of flagged) {   // 副歌重複的句子，前後插入或刪除別句時照順序，第幾次出現就配第幾次
+    const a = at(was, was[i]), b = at(now, was[i]);
+    if (a.length === b.length) out.set(i, b[a.indexOf(i)]);
   }
+  if (out.size === flagged.size) return out;
+  // 次數變了：整份照順序比對，才知道刪掉的是哪一次。一樣多時先配沒標的：刪掉的多半是標出來的那句
+  const w = (i: number) => 2 * n + (flagged.has(i) ? 0 : 1), best = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--)
+    best[i][j] = Math.max(best[i + 1][j], best[i][j + 1], was[i] === now[j] ? w(i) + best[i + 1][j + 1] : 0);
+  for (let i = 0, j = 0; i < n && j < m;) {
+    if (was[i] === now[j] && best[i][j] === w(i) + best[i + 1][j + 1]) { if (flagged.has(i) && !out.has(i)) out.set(i, j); i++; j++; }
+    else if (best[i][j] === best[i + 1][j]) i++;
+    else j++;
+  }
+  return out;
+}
+function ftMatchChecks() {
+  const at = matchFlags(checks.map(c => c.line), checkTexts, S.lines.map(l => l.text));
+  flags = new Map();
+  for (const c of checks) if (at.has(c.line)) flags.set(S.lines[at.get(c.line)!], c);
   FT.checkN = flags.size;
 }
 async function ftLoadCheck() {

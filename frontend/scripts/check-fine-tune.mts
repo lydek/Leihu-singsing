@@ -1,8 +1,9 @@
 // 逐字微調視窗的自我檢查（不需要瀏覽器）：npm test
 // 移植自 tests/test_upstream_242.py 的逐字微調測試
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 const { toasts } = await import("./stub-dom.mts");
-const { bindFineTune, closeFineTune, FT, ftAB, ftBounds, ftDown, ftEnv, ftEnvBuf, ftGo, ftLineNow, ftLoopFrame, ftMoveAcross, ftMovePtr, ftNextCheck, ftNoAB, ftNudge, ftOk, ftPlay, ftRange, ftToggleLoop, ftUndo, ftUp, openFineTune } = await import("../src/practice/fineTune.ts");
+const { bindFineTune, closeFineTune, FT, ftAB, ftBounds, ftDown, ftEnv, ftEnvBuf, ftGo, ftLineNow, ftLoopFrame, ftMoveAcross, ftMovePtr, ftNextCheck, ftNoAB, ftNudge, ftOk, ftPlay, ftRange, ftToggleLoop, ftUndo, ftUp, matchFlags, openFineTune } = await import("../src/practice/fineTune.ts");
 const { lineIndexAt, nudgeLoop, openSong, S, setLines } = await import("../src/practice/engine.ts");
 const { clearUndo, flushLyrics, LP, pushUndo, resetPanel, sendCheck, UNDO, undoLyrics } = await import("../src/practice/lyricsPanel.ts");
 const panel = await import("../src/practice/lyricsPanel.ts");
@@ -216,6 +217,10 @@ for (const [name, lines, texts, now, want] of [
   closeFineTune();
   await flushLyrics();
 }
+
+// ---- fork：次數變了也照順序找，刪掉的那句不會標到別句（和 mms_align.flags_left 用同一份案例）
+for (const [name, lines, texts, now, want] of JSON.parse(readFileSync(new URL("../../tests/flag_cases.json", import.meta.url), "utf-8")))
+  assert.deepEqual(Object.fromEntries(matchFlags(lines, texts, now)), want, name);
 
 // ---- fork：副歌重複的兩句都標需檢查，前面插入歌詞之後也各配一句，不會都配到同一句
 {
