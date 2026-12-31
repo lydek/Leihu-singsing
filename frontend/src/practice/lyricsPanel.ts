@@ -842,7 +842,7 @@ export async function showAligned(job: string) {
   const sid = S.song!.id, same = songHere(), old = S.lrc;
   const here = () => same() && S.lrc === old && !tap && !replacing && unsavedLyrics(sid) === undefined && !LYR_SAVING.has(sid) && !LP.alignBusy && !FT.open
     && !rollEditing() && !typingTime();
-  if (alignShown.has(job) || !here() || old !== (ownAlign.get(job) ?? lyrState?.lrc)) return;
+  if (alignShown.has(job) || !here() || old !== (ownAlign.get(job) ?? onServer.get(sid))) return;   // 不能比 lyrState：重讀來源時它先換成新的，畫面還沒換
   alignShown.add(job);
   const keepLang = langKeeper(sid);
   try {

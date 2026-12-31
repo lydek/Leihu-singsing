@@ -134,6 +134,25 @@ for (const during of ["none", "wait", "reload", "reload-adopt", "get", "adopt"])
   }
 }
 
+// ---- 本機對齊做完、換上之前讀歌曲資料失敗一次：下一次輪詢照樣換上，不能停在舊的時間卻說已經對齊過
+{
+  let broken = true;
+  globalThis.fetch = (async (url: string) => {
+    if (url === "/api/songs/a/align/local") return json({ job: "late" });
+    if (url === "/api/jobs/late") return json({ status: "done", step: "" });
+    if (url === "/api/songs/a/lyrics") return json({ lrc: "[00:01.00]第一句", source: "aligned" });
+    if (url === "/api/songs/a") return broken ? new Response("{}", { status: 500 }) : json({ align_method: "mms", align_check: 0 });
+    return json({ jobs: [] });
+  }) as any;
+  S.song = { id: "a", title: "甲" } as any; S.lrc = "[00:09.00]第一句";
+  applyLyrState({ lrc: S.lrc, source: "online" }); LP.ref = "第一句";
+  await alignLocal();
+  assert.equal(S.lrc, "[00:09.00]第一句");
+  broken = false; await showAligned("late");
+  assert.equal(S.lrc.trim(), "[00:01.00]第一句");
+  assert.match(LP.alignState, /^對齊完成/);
+}
+
 // ---- 本機對齊的途中換了歌：失敗、取消要說是哪一首，不寫進別首的面板
 for (const [status, want] of [["error", "「甲」對齊失敗：壞了"], ["cancelled", "「甲」的對齊已取消"]]) {
   globalThis.fetch = (async (url: string) => {

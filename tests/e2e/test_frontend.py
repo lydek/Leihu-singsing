@@ -998,9 +998,10 @@ def test_alignment_queued_elsewhere_reaches_the_open_song(page, case):
     def lyrics(r) -> None:
         if r.request.method == "PUT":
             puts.append(r.request.post_data_json["lrc"])
+            state["lrc"] = puts[-1]   # 對齊完才存的也一樣：存進去之後，伺服器上就是這一份
             return r.fulfill(json={"ok": True})
         j = r.fetch().json()
-        r.fulfill(json={**j, "lrc": done if state["done"] else puts[-1] if puts else j["lrc"]})
+        r.fulfill(json={**j, "lrc": state.get("lrc", j["lrc"])})
 
     page.route("**/api/status*", status)
     page.route(f"**/api/songs/{SID1}/lyrics", lyrics)
@@ -1020,11 +1021,16 @@ def test_alignment_queued_elsewhere_reaches_the_open_song(page, case):
             page.click("#lv-plus")
         expect(page.locator("#lv-undo")).to_have_count(1)
     saved = len(puts)
-    state["done"] = True
+    state.update(done=True, lrc=done)
     if case != "idle":
         page.wait_for_event("response", lambda r: "/api/status" in r.url)
         page.wait_for_timeout(500)
         assert ("自己改的" if case == "edited" else before) in page.locator("#lrc").input_value()
+    if case == "edited":   # 停手 2 秒後存好，之後再輪詢也不換
+        page.wait_for_timeout(2500)
+        page.wait_for_event("response", lambda r: "/api/status" in r.url)
+        page.wait_for_timeout(500)
+        assert puts and "自己改的" in page.locator("#lrc").input_value()
     if case == "tapping":
         page.click("#tap-stop")
     if case != "edited":
