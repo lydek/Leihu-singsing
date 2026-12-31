@@ -545,6 +545,35 @@ def _by_line(units: list[dict]) -> dict[int, list[dict]]:
     return by
 
 
+def flags_left(lines: list[dict], texts: list[str], now: list[str]) -> int:
+    """fork：「需檢查」的句子還有幾句在現在的歌詞（now）裡；改過字、刪掉的不算。texts 是對齊時的每一句。
+    配對方式和 fineTune.ts 的 matchFlags 相同：逐字微調標出幾句，面板就寫幾句。"""
+    def norm(s: str) -> str:
+        return " ".join(re.sub(r"\[[^\]]*\]", "", s).split())
+    was, now = [norm(x) for x in texts], [norm(x) for x in now]
+    flagged = {c["line"] for c in lines if 0 <= c["line"] < len(was) and was[c["line"]]}
+    kept = {i for i in flagged if was.count(was[i]) == now.count(was[i])}
+    if kept == flagged:
+        return len(kept)
+    # 重複的句子（副歌）次數變了：整份照順序比對，才知道刪掉的是哪一次。一樣多時先配沒標的：刪掉的多半是標出來的那句
+    n, m = len(was), len(now)
+    best = [[0] * (m + 1) for _ in range(n + 1)]
+    for i in range(n - 1, -1, -1):
+        w = 2 * n + (i not in flagged)
+        for j in range(m - 1, -1, -1):
+            best[i][j] = max(best[i + 1][j], best[i][j + 1], w + best[i + 1][j + 1] if was[i] == now[j] else 0)
+    i = j = 0
+    while i < n and j < m:
+        if was[i] == now[j] and best[i][j] == 2 * n + (i not in flagged) + best[i + 1][j + 1]:
+            kept |= {i} & flagged
+            i, j = i + 1, j + 1
+        elif best[i][j] == best[i + 1][j]:
+            i += 1
+        else:
+            j += 1
+    return len(kept)
+
+
 def align_with_hints(run, hints: dict, total: float):
     """run(windows) → units。先不限制對一次；線上歌詞的句子時間和大部分句子都一致時（同一個版本），
     還差很多的那幾句就是跑掉了：限制每句要在線上歌詞時間附近，再對一次。

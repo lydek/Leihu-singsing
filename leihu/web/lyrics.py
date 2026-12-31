@@ -50,6 +50,16 @@ def _check_list(d) -> dict:
         return {"lines": [], "texts": []}
 
 
+def _checks_left(d, lrc: str) -> int:
+    """還有幾句沒把握，只算現在的歌詞裡還有的：改好字、刪掉之後就不用檢查了。清單不動，復原後會再算進來。"""
+    got = _check_list(d)
+    try:
+        import mms_align as M
+        return M.flags_left(got["lines"], got["texts"], [l["text"] for l in P.parse_lrc(lrc) if l["t"] is not None])
+    except Exception:   # 接用的歌曲庫裡的清單，內容不一定對
+        return 0
+
+
 def _get_lyrics(sid, w):
     d = P.song_dir(sid)
 
@@ -63,8 +73,8 @@ def _get_lyrics(sid, w):
         if c != t and w:   # 在 _META_LOCK 裡重讀歌詞和來源再寫回：同時存進來的手動歌詞不會被當成辨識結果改掉
             P.rewrite_text(d / n, lambda t2: P.fixed_lyrics(n, t2, P.read_meta(d)))
         return c
-    left = _check_list(d).get("lines")
-    return jsonify(lrc=rd("lyrics.lrc"), auto=rd("lyrics_auto.lrc"), online=rd("lyrics_online.lrc"),
+    lrc = rd("lyrics.lrc")
+    return jsonify(lrc=lrc, auto=rd("lyrics_auto.lrc"), online=rd("lyrics_online.lrc"),
                    source=meta.get("lyrics_source"), online_info=meta.get("lyrics_online"),
                    unreliable=not P.recognition_reliable(meta),
                    recognized=meta.get("lyrics_recognized") is not False or (d / "lyrics_auto.lrc").exists(),
@@ -72,7 +82,7 @@ def _get_lyrics(sid, w):
                    language=meta.get("language"), song_language=meta.get("lyrics_language"),
                    align_method=meta.get("align_method"), aligned_at=meta.get("aligned_at"),
                    kana_fix=meta.get("kana_fix") or {}, kana_at=meta.get("kana_at") or {},
-                   **({"check_n": len(left)} if left and isinstance(left, list) else {}),   # fork：還有幾句沒把握，面板開歌時就要看得到
+                   **({"check_n": left} if (left := _checks_left(d, lrc)) else {}),   # fork：還有幾句沒把握，面板開歌時就要看得到
                    **({"aligned": True} if (d / P.ALIGNED_FILE).exists() else {}))   # fork：有沒換上的對齊結果
 
 

@@ -7,6 +7,7 @@ import shutil
 import sys
 import threading
 import time
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -903,7 +904,20 @@ def test_check_list_of_replaced_lyrics_is_dropped(app_module, P, song, source, l
     assert c.get(url).get_json()["check_n"] == 1
     assert c.put(url, json={"lrc": "[00:02.00]乙\n", "manual": True}).status_code == 200
     got = c.get(url).get_json()
-    assert (got.get("check_n"), got["align_method"], got["aligned_at"]) == ((1, "mms", 1.0) if left else (None, None, None))
+    assert (got["align_method"], got["aligned_at"]) == (("mms", 1.0) if left else (None, None))
+    assert len(c.get(f"/api/songs/{SID}/align/check").get_json()["lines"]) == (left or 0)
+    assert "check_n" not in got   # 標的那句已經不在歌詞裡：沒有要檢查的
+    if left:   # 改回來就又算
+        assert c.put(url, json={"lrc": "[00:03.00]甲\n"}).status_code == 200
+        assert c.get(url).get_json()["check_n"] == 1
+
+
+@pytest.mark.parametrize(("lines", "texts", "now", "want"), [c[1:] for c in json.loads((Path(__file__).parent / "flag_cases.json").read_text("utf-8"))])
+def test_check_count_only_has_lines_still_in_the_lyrics(lines, texts, now, want):
+    """面板寫還有幾句沒把握，要和逐字微調標出來的一樣（frontend/scripts/check-fine-tune.mts 用同一份案例）。"""
+    import mms_align as M
+
+    assert M.flags_left([{"line": i} for i in lines], texts, now) == len(want)
 
 
 def _hold_two(P, song):
