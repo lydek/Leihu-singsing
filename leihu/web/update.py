@@ -128,7 +128,7 @@ def _download_and_install() -> None:
                 raise P.UserError("還有錄音或歌曲資料沒寫完，所以沒有更新。等它寫完，重新開啟練唱台再更新一次")
             P.STORAGE["installing"] = True
         if save_queue() is False:   # 防毒、備份程式鎖住 queue.json：關掉的話，剛排的工作就不見了
-            raise P.UserError("處理清單存不進去，所以沒有更新。請稍後再試一次")
+            raise P.UserError("處理清單存不進去，所以沒有更新。請重新開啟練唱台再更新一次")
         flags = 0x00000008 | 0x00000200   # DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP：程式關閉時安裝檔不會跟著結束
         if P.spawned("installer", cmd):
             return
@@ -138,7 +138,7 @@ def _download_and_install() -> None:
             proc = subprocess.Popen(cmd, creationflags=flags, close_fds=True)
         # 安裝檔會先關掉這個程式：等得到它結束，就是沒有裝成。不改回來的話，到重開之前都不能再更新或搬移歌曲庫
         proc.wait()
-        raise P.UserError("安裝沒有完成，請再試一次，或到下載頁手動下載安裝檔")
+        raise P.UserError("安裝沒有完成。請重新開啟練唱台再更新一次，或到下載頁手動下載安裝檔")
     except Exception as e:
         P.STORAGE["closing"] = P.STORAGE["installing"] = False
         UPDATE.update(state="error", error=str(e) if isinstance(e, P.UserError) else f"更新失敗：{e}")

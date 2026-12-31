@@ -329,7 +329,7 @@ export function applyLyrState(lyr: Record<string, any>, shown = true) {   // sho
   LP.useAutoText = lyr.unreliable ? "改用辨識結果（不準確）" : "改用辨識結果";
   LP.useOnline = !!lyr.online && lyr.source !== "online";
   LP.useAligned = !!lyr.aligned;
-  LP.useAlignedText = lyr.source === "claude" || lyr.source === "aligned" ? "改用另一份對齊結果" : "改用對齊結果";
+  LP.useAlignedText = lyr.source === "claude" || lyr.source === "aligned" ? "改用對齊結果（另一份）" : "改用對齊結果";
   LP.alignedText = hasTimes(lyr.lrc) ? alignedText(lyr) : "";   // 時間被清掉的要再對一次，不能說不用
   LP.alignedHint = lyr.source === "manual" ? "再對齊一次會蓋掉手動調整的時間" : "不用再對齊，除非要換歌詞";
   LP.checkN = lyr.check_n || 0;
